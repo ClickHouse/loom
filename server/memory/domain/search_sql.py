@@ -197,21 +197,35 @@ def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") ->
     column; "" for none), binding `user_id`, `session_id` and `session_ids`. They test
     columns of a row's identity, the same for every version of it, so the fact leg's head
     set takes them too (`fact_sql.head_test_sql`)."""
+    return user_session_bounds(q.user_id, q.session_id, q.session_ids, params, alias)
+
+
+def user_session_bounds(
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
+    params: dict[str, Any],
+    alias: str = "e",
+) -> list[str]:
+    """The user and session conditions of a read over a table of memory rows (`alias.` on
+    each column; "" for none), their values bound in `params` as `user_id`, `session_id`
+    and `session_ids`. None names every user or every session, and an empty
+    `session_ids` every session."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []
-    if q.user_id is not None:
+    if user_id is not None:
         bounds.append(f"{col}user_id = {{user_id:String}}")
-        params["user_id"] = q.user_id
+        params["user_id"] = user_id
     # Read scope. `session_id` sits in the sort key of memory_embeddings next to user_id,
     # so both predicates prune parts before the distance sort: the cheapest place to bound
     # how far one read can reach.
-    if q.session_id is not None:
+    if session_id is not None:
         bounds.append(f"{col}session_id = {{session_id:String}}")
-        params["session_id"] = q.session_id
-    if q.session_ids:
+        params["session_id"] = session_id
+    if session_ids:
         # The caller's session set; same sort-key prune.
         bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
-        params["session_ids"] = [str(s) for s in q.session_ids]
+        params["session_ids"] = [str(s) for s in session_ids]
     return bounds
 
 

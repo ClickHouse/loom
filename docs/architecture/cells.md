@@ -2514,8 +2514,12 @@ directory's `claimed_at` and claim version and drops a live claim, since the res
 have rewound its redeem, and a platform admin reissues it. The carry posts the cell's state
 too, so a suspension or a reactivation the restore rewound comes back; it goes only to a
 router whose feed answers `suspended_at`, since one of the build before suspension refuses
-it, and the directory's state stays on an org a later build moved past suspended. At the
-feed's end the cell posts
+it, and the directory's state stays on an org a later build moved past suspended. The
+cell's copy holds no scheduled deletion, so a carried `active` or `suspended` state clears
+the directory's: the carry cannot tell a schedule still asked for from one a rewound
+reactivation cancelled, and never leaves one for the worker to start. A schedule lost this
+way leaves the org suspended for a platform admin to delete or reactivate, and its receipt
+answers 404. At the feed's end the cell posts
 `reconciled` with the generation it read under, and the router sets the cell's
 `reconciled_generation` to it only while it is still the cell's `mutation_generation`: a
 claim that commits meanwhile costs one more reload. Until they are equal, `org.update` and
@@ -2637,14 +2641,15 @@ org created before owner claims: a platform admin issues one with
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   token carries `org_admin` only when a read that started after its issue time found the row
-  live: a password sign-in takes its issue time before it checks the password and reads the
-  row, and a mint whose roles an earlier request read (the dashboard's callback, a code
-  exchange, a device poll, a refresh) reads the row again after taking its issue time
-  (`login.roles_at_issue`). With no router the read sees every removal that returned on
-  another replica. A failed read gives a sign-in `writer`, but fails a code exchange, device
-  poll or refresh, whose refresh grant would keep the demotion: the client retries. A
-  password sign-in's token never refreshes, so a removal
-  (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
+  live: a sign-in reads the row as it checks the person, and a mint of a role that read
+  found (the dashboard's callback, a password sign-in's session, a code exchange, a device
+  poll, a refresh) reads it again after taking its issue time (`login.roles_at_issue`). With
+  no router the read sees every removal that returned on another replica. A failed read as
+  the person is checked gives the sign-in `writer`, the lesser role, which a session's
+  refresh grant then keeps until the person signs in again, since a refresh never promotes.
+  A failed read at a mint that saves a refresh grant fails the mint, since the grant would
+  keep the demotion: the client retries. An access token keeps its role until it expires, so
+  a removal (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
   the row on the org's cell and writes a cutoff on the org and the subject
   (`revocation.org_admin_key`), taken from the clock once the revoke returned. A sign-in
   whose read missed the removal was therefore issued before the cutoff, and its token ends
@@ -2676,20 +2681,20 @@ org created before owner claims: a platform admin issues one with
   platform admin, reads the address with `org.owner.get`, which with no router answers none
   for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
   with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
-  org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
-  client's session. With no router the change gives an org in use with no row its row first,
-  as the host's `loom org admin add` does. The address is stored trimmed and lowercased,
-  with no confirmation mail: the dashboard shows it to every admin of the org. The org's
-  cell serves both ops, and the router takes the change only from the cell the org is placed
-  on (404 for another) and only for an active or suspended org. No audit row holds the
-  address, since `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record
-  whether one was named, `org.owner.set`'s whether it changed, and the router's
-  `org_owner_set` the version. The deletion's tombstone blanks it. The cell's copy in
-  `loom.orgs` has no address, so the carry of a row a directory restore rewound blanks it,
-  since the restored address may be one the org's admins replaced: the org has none until an
-  admin sets it again. Under the Postgres authority with no router there is no directory,
-  and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
+  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
+  session. With no router the change gives an org in use with no row its row first, as the
+  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
+  both ops, and the router takes the change only from the cell the org is placed on (404 for
+  another) and only for an active or suspended org. No audit row holds the address, since
+  `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record whether one
+  was named, `org.owner.set`'s whether it changed, and the router's `org_owner_set` the
+  version. The deletion's tombstone blanks it. The cell's copy in `loom.orgs` has no
+  address, so the carry of a row a directory restore rewound blanks it, since the restored
+  address may be one the org's admins replaced: the org has none until an admin sets it
+  again. Under the Postgres authority with no router there is no directory, and both ops
+  answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 
@@ -2792,29 +2797,58 @@ would then refuse its reactivation too.
 
 ### Deleting an org
 
-A platform admin deletes a suspended org with `org.delete`. The org moves to `deleting`
-at once, which every process refuses as it refuses a suspended org, and the `org_delete`
-worker then erases its rows and moves it to `deleted`. Both states are final: no op makes
-the org active again, and its name is never given to another org.
+`org.delete` suspends an org and schedules its deletion `LOOM_ORG_DELETE_GRACE_DAYS`
+from the call, in one write. A platform admin calls it for any org, and an org admin for
+its own org on a token its principal uses itself (`Operation.own_org_admin`): no role
+admits both, since a platform admin's role counts only where it is the one asked for. When
+the grace has passed the `org_delete` worker moves the org to `deleting`, which every
+process refuses as it refuses a suspended org, erases its rows and moves it to `deleted`.
+Both states are final: no op makes the org active again, and its name is never given to
+another org.
 
-- **The grace.** `org.delete` refuses an active org with 409 `ORG_NOT_SUSPENDED`, and an
-  org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago with 409 `ORG_DELETE_GRACE`,
-  whose `deletable_at` says when it may be deleted. `immediate` with a `reason` skips the
-  grace, and the audit row records both. A resend answers the org as it is.
-- **The write.** On a cell, the first cell asks the router, which writes `deleting` and
-  `deleting_at` in the directory row's transaction with an `org_delete` audit row (router
-  migration `009_org_deletion.sql`). The first cell refuses `org.delete` with 409
+- **The schedule.** The call writes `suspended`, `delete_after`, the requester, the reason
+  and the sha256 of a receipt to the directory row, with an `org_delete` audit row. A
+  resend, or a call on an org already deleting or deleted, answers the deletion under way
+  with no receipt and changes nothing. A call once `delete_after` has passed moves the org
+  to `deleting` instead, as the start below does, and keeps the first receipt. A platform
+  admin's `immediate` with a `reason` moves the org to `deleting` at once, from `active`
+  too, and on a scheduled org keeps its first receipt; an org admin's is refused with 422,
+  and its grace is at least a day whatever `LOOM_ORG_DELETE_GRACE_DAYS` says, so the
+  operator can always cancel its deletion. A platform admin's call naming the org its own
+  token acts in is refused with 422, as its suspension is, since that token could not cancel
+  it, unless the token is also an org admin of the org: then it is that org admin's call.
+- **The cancel.** During the grace, `org.update state=active` reactivates the org and
+  clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
+  work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,
+  so `org.update state=suspended` of an active org writes none. A cell's copy of the row
+  holds no schedule, so a carry after a directory restore that posts `active` or
+  `suspended` clears it too ([reconciling](#reconciling-after-a-restore-or-a-claim)).
+- **The write.** On a cell, the cell that serves the call asks the router: the first cell
+  for a platform admin, and the org's own cell for an org admin, as for its other org
+  admin changes. The router accepts `POST /cells/v1/cells/<cell>/orgs/delete` from the
+  first cell, and from the org's own cell without `immediate`, and writes the row in one
+  transaction with its audit row (router migrations `009_org_deletion.sql` and
+  `016_org_delete_schedule.sql`). A cell refuses `org.delete` with 409
   `ORG_REGISTRY_REQUIRED` until its registry is required, since a deleted org has no live
   row and only a required registry refuses an org with none ([backfill and the required
   registry](#backfill-and-the-required-registry)). The feed carries the row to the org's
   cell like any other change.
-- **The stop wait.** The worker runs on each cell, and with no router on the deployment.
-  It finds the orgs deleting or deleted in the deployment's own record of them (a cell's
+- **The start.** Each pass of the worker first lists, from the directory, the suspended orgs
+  placed on its cell whose `delete_after` has passed (with no router, every such org): a
+  cell asks the router with the `cell=<itself>` and `due=true` filters, so each cell, the
+  first one included, starts only its own orgs. Each goes to `deleting` through the same
+  delete write, which moves only an org still suspended past its `delete_after`, so one
+  reactivated between the list and the write stays active.
+- **The stop wait.** The worker runs on each cell, and with no router on the deployment. It
+  finds the orgs deleting or deleted in the deployment's own record of them (a cell's
   `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
-  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
-  org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
-  org, and D is the largest pass deadline of the enabled workers and of their last passes,
-  which ends any pass that took an item of the org before. Where content writers run
+  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the org, S
+  is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the org, and
+  D is the largest pass deadline, now and in their last passes, of the enabled workers that
+  can still write the org's rows, which ends any pass that took an item of the org before. D
+  leaves out the workers that write no org's rows, the compiler tiers, which write only for
+  a configured repository (`registry.REPOSITORY_WORKERS`), for an org with no repository
+  registry row (active or removed) and no operator entry. Where content writers run
   (`LOOM_CONTENT_WRITER_PORT`), D adds how long after such a pass's last write a writer may
   still append to its batch log: its batch's delay, `LOOM_CONTENT_WRITER_IDLE_RELEASE_SECONDS`
   and its release (`content_writer.last_log_bound_s`). That leaves out the sends of a batch
@@ -2829,8 +2863,11 @@ the org active again, and its name is never given to another org.
   journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
   A cell whose registry is not required starts no deletion, and says so in a log line each
   pass.
-- **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
-  accounts, as for a namespace erasure ([worker account
+- **The erasure.** On a cell, the content key step comes first: the org's content namespaces
+  stop and leave every read, in the org's share of the pass's time, and one transaction
+  deletes their source and hold keys, after which no sealed byte of the org opens ([deleting
+  an org](content-shards.md#deleting-an-org)). Then the source workers delete the tokens of
+  the org's worker accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
   its worker confirmed, and one no worker can be asked about goes with the Postgres tables.
   While an account is unconfirmed the org stays at this step, and a pass that confirmed none
@@ -2838,16 +2875,19 @@ the org active again, and its name is never given to another org.
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each saving its place in
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
-  it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the link target check worker's cursors, the document
-  bucket, the external backends), the org's usage meter totals, kept in the record, and one
-  delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
-  one runs; the content writers' [batch logs](content-writers.md#the-batch-log), with no
-  `org` column, take theirs by the orgs' ids in the content directory. While a
-  `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too,
-  refusals included ([authority migration](authority-migration.md)), in transactions of at
-  most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share
-  of the pass's time, never less than one Postgres statement's bound
+  it; a row parked after its attempts is left for the count to find. Then the content shard
+  step: the org's rows leave its pooled shards and its dedicated shards' databases are
+  dropped, with their backups and caches, before its content directory rows go. Then the
+  steps no `org` column reaches (instance transfers, the link target check worker's cursors,
+  the document bucket, the external backends), the org's usage meter totals, kept in the
+  record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
+  the table's last one runs; the content writers' [batch
+  logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
+  ids the deletions recorded at the content key step. While a `loom authority migrate`
+  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  ([authority migration](authority-migration.md)), in transactions of at most
+  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
+  the pass's time, never less than one Postgres statement's bound
   (`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. An org its share runs
   out on, or that finds every long Postgres session of the process in use, goes on at the
   next pass; one the step cannot reach otherwise counts a round. The audit trail, the
@@ -2860,15 +2900,18 @@ the org active again, and its name is never given to another org.
   pass. A replica sync or count of the batch logs that does not end in most of a pass is such
   a failure; one that other work left less time waits for the next pass and counts no round.
   After three such rounds the org stays, named in a log line and the
-  `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again. A delete
-  still failing is found again by every org that reaches its table, so clear it first: fix
-  its cause, or end it with `KILL MUTATION` on the table's mutation whose command names
-  `loom.org_delete`. One org's failed erase step holds up no other org. The calls a deleting
-  or deleted org's clients still send are refused, and their request rows name no org, so
-  the count does not find them.
+  `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again, but leaves
+  a deletion still in its stop wait to that wait. A delete still failing is found again by
+  every org that reaches its table, so clear it first: fix its cause, or end it with
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One org's
+  failed erase step holds up no other org. The calls a deleting or deleted org's clients
+  still send are refused, and their request rows name no org, so the count does not find
+  them. A count that found nothing keeps in the record each store it counted, at 0, and
+  when: the receipt answers them.
 - **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
-  router, which moves the row to `deleted`, clears its display name and claim, frees its
-  placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
+  router, which moves the row to `deleted`, clears its display name, claim, requester and
+  reason (the receipt hash stays, so the receipt answers to the end), frees its placement
+  slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
   so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
   names it is refused, and an instance import naming it is refused. The worker writes one
   `org.deleted` audit row.
@@ -2876,14 +2919,31 @@ the org active again, and its name is never given to another org.
   `usage_meter` rows at each earlier cell to their 400-day TTL, numbers keyed by its name
   with no content, and the deletion's final sums in `org_deletions` cover the deleting cell
   only.
-- **With no router**, `org.delete` writes `deleting` to the deployment's own directory
-  (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
-  `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's removal and count above,
-  and the close writes `deleted` to the directory row. The worker runs only where every
-  process refuses what that directory holds not active (auth on). A build before migration
-  215 has no worker and does not keep the new columns when it rewrites the row, so
-  `org.delete` answers 503 while a live replica runs one. A Postgres deployment with no
-  router has no directory, and its `org.delete` answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+- **The receipt.** `org.delete` answers a receipt and `receipt_url`, and mails the receipt
+  to the caller's own sign-in address where the server sends mail; the directory keeps only
+  its sha256. Posting the org's name and the receipt to `/org/deletion`, with no token,
+  answers the schedule, then the worker's step and when its stop wait ends, on a cell when
+  the content key step made the org's sealed content unreadable and when the last backup of
+  a shard that held its rows expires, then each store counted at 0, the org's final usage
+  sums and when it counted: a page for the form that `GET /org/deletion` serves, JSON for a
+  JSON post. The org's own cell serves it (with no router, every process), and an unknown
+  org or receipt answers with 404; 30 of those from one address within 15 minutes answer
+  429 with `Retry-After`. `org.get` answers the same as its `deletion`. The call's answer
+  also names the org's active legal holds, which go with it, where the answering cell holds
+  its rows. Only `org.delete` with `reissue_receipt` replaces a receipt: for an org whose
+  deletion is scheduled, under way or ended, it writes only the new receipt's hash, with an
+  `org_delete_receipt` audit row, and the earlier receipt answers 404 from then on; an org
+  with no deletion answers 409. It is how a platform admin gives a receipt back to an org
+  admin who lost it, whose own token is refused once the org is suspended.
+- **With no router**, `org.delete` writes the schedule to the deployment's own directory
+  (ClickHouse migrations `215_org_deletion.sql` and `532_org_delete_schedule.sql`), and the
+  record is ClickHouse `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's
+  removal and count above, and the close writes `deleted` to the directory row. The worker
+  runs only where every process refuses what that directory holds not active (auth on). A
+  build before migration 215 has no worker and does not keep the deletion columns when it
+  rewrites the row, so `org.delete` answers 503 while a live replica runs one. A Postgres
+  deployment with no router has no directory, and its `org.delete` answers 503
+  `ORG_REGISTRY_UNAVAILABLE`.
 
 ### With no router
 
@@ -3765,15 +3825,14 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables
   (`schemas/migrations/094_cell_heartbeats.sql` is the ClickHouse table no build writes);
-- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
-  run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
+- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call, run
+  after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
   (`server/transport/gates.py`), MCP's checks of a call in the token's own org and of a
   search's fan-out, `check_authorized`, `admit_org` and the task watch; alone only by the
-  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the
-  CLI) and by `authz._check_restricted`, which runs after the gate's acted-for check;
+  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the CLI);
   `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
-  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
-  every route and fails if a transport calls `ensure_held` itself;
+  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of every
+  route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
   (`server/router/routing.py`, which decides, and the forward) and by org host

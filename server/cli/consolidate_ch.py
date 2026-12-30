@@ -14,13 +14,16 @@ unit deletes a row of theirs (`_Unit._after_commit`)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, Literal
 
-from server.cli import absorb_objects, move_ch
+from server.cli import absorb_objects, consolidate_people, move_ch
 from server.cli.move_ch import Endpoint, Table
 from server.core import absorbs_here, ch, ch_errors, ch_params
 from server.core.ch_names import SCHEMA, TELEMETRY
@@ -53,8 +56,8 @@ NOT_CARRIED: Mapping[str, str] = {
     # Keyed by the numeric org ids of the source's content directory, which stays behind
     # (`consolidate_pg.LEFT_BEHIND`): the same id can be another org's here.
     "content_term_stats": "the term statistics of the source's content shards, under its org ids",
-    # `entity_pairs` is copied: keyed by org and address, it holds admins' decisions, and
-    # no erasure step reads a decided pair's person keys, which stay under the source's key.
+    "content_org_lists": "the org lists of the source's content shards, under its org ids",
+    # Entity pairs hold admins' decisions. A rename also translates their person keys.
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this
 # deployment does not hold, and never one that wields platform_admin, which spans every org.
@@ -359,6 +362,12 @@ class Absorb:
     # (`absorb_all`): the bot copy and, with ClickHouse alone, the revocation copy leave
     # out the same source bots.
     held: list[str] = field(default_factory=list)
+    source_org: str = ""  # a single org landing under another name in orgs
+    people: consolidate_people.People = field(default_factory=consolidate_people.People, repr=False)
+
+    @property
+    def there(self) -> list[str]:
+        return [self.source_org] if self.source_org else self.orgs
 
     def key(self, table: str) -> str:
         """A table's name in the absorb's records."""
@@ -460,7 +469,7 @@ def _absorb_all(a: Absorb, src: Any, dst: Any) -> AbsorbReport:
             # bot copy: a name another org's bot took here since an earlier read would
             # otherwise be copied over, under the newest row the name keeps.
             a.held = held_bots(dst, a.target.database, a.orgs)
-            a.filters[BOTS] = bot_filter(a.source.database, a.orgs, a.held)
+            a.filters[BOTS] = bot_filter(a.source.database, a.there, a.held)
         if a.commit is not None:
             a.commit()
 
@@ -506,6 +515,221 @@ def absorb_telemetry(a: Absorb, roll_ups: tuple[str, str] | None) -> AbsorbRepor
     )
 
 
+def category_ids(src: Any, database: str, org: str, target: str) -> dict[tuple[str, str], str]:
+    """A category and every link to it must agree with a registration under
+    the new name. The catalog includes tombstones, which can still have links."""
+    from server.cli.import_clickgap import _clickgap_canon_name
+
+    ids: dict[tuple[str, str], str] = {}
+    taken: set[tuple[str, str]] = set()
+    for namespace, old, name in src.query(
+        f"SELECT DISTINCT namespace, category_id, name FROM {move_ch.quoted(database)}.categories "
+        "WHERE org = {org:String}",
+        parameters={"org": org},
+        settings=dict(FRESH_READS),
+    ).result_rows:
+        for spelling in (name, _clickgap_canon_name(name)):
+            suffix = f"\x00{namespace}\x00{spelling}"
+            if hashlib.sha256((org + suffix).encode()).hexdigest()[:32] == old:
+                new = hashlib.sha256(f"{target}\x00{namespace}\x00{name}".encode()).hexdigest()[:32]
+                if (namespace, old) in ids or (namespace, new) in taken:
+                    raise move_ch.MoveRefused("categories: ambiguous category ids")
+                ids[namespace, old] = new
+                taken.add((namespace, new))
+                break
+        else:
+            raise move_ch.MoveRefused("categories: a category id does not match its name")
+    return ids
+
+
+def check_category_links(src: Any, database: str, org: str, target: str) -> None:
+    ids = category_ids(src, database, org, target)
+    for key in src.query(
+        f"SELECT DISTINCT namespace, category_id FROM {move_ch.quoted(database)}.memory_categories "
+        "WHERE org = {org:String}",
+        parameters={"org": org},
+        settings=dict(FRESH_READS),
+    ).result_rows:
+        if tuple(key) not in ids:
+            raise move_ch.MoveRefused("memory_categories: a link names a missing category")
+
+
+_MINING = {"decision_mining", "decision_mining_spend"}
+_EDGES = {"document_links", "document_link_targets"}
+
+
+def _mining_source(source: str, target: str, namespace: str, old: str) -> str:
+    from server.knowledge.domain import mining
+
+    if not mining.may_be_uploads_id(old):
+        return old
+    if old != mining.uploads_source_id(source, namespace):
+        raise move_ch.MoveRefused("decision_mining: unknown upload source id")
+    return mining.uploads_source_id(target, namespace)
+
+
+_REVERSE = {"document_link_targets": "target_key", "link_target_checks": "from_key"}
+
+
+@contextmanager
+def _link_reader(source: Endpoint, table: str) -> Iterator[Any]:
+    """A reverse lookup needs its own session while the source streams rows."""
+    if table not in _REVERSE:
+        yield None
+        return
+    reader = move_ch.connect(source)
+    try:
+        yield reader
+    finally:
+        move_ch.close_quietly(reader)
+
+
+def _link_ids(
+    src: Any, db: str, org: str, target: str, required: set[int], *, documents: bool
+) -> dict[int, int]:
+    """Recover just this block's reverse keys from their forward addresses."""
+    from server.knowledge.domain import addresses, document_links
+
+    db = move_ch.quoted(db)
+    if documents:
+        forward = (
+            f"SELECT DISTINCT target_key, target_namespace, target_uri FROM {db}.document_links"
+        )
+        column = "target_key"
+    else:
+        forward = f"SELECT DISTINCT from_key, namespace, from_address FROM {db}.item_links"
+        column = "from_key"
+    scope = f" WHERE org = {{org:String}} AND {column} IN {{keys:Array(UInt64)}}"
+    ids: dict[int, int] = {}
+    inverse: dict[int, int] = {}
+    for keys in batched(required, 1000):
+        for old, ns, address in src.query(
+            forward + scope, parameters={"org": org, "keys": list(keys)}, settings=dict(FRESH_READS)
+        ).result_rows:
+            try:
+                original = (
+                    document_links.target_key(org, ns, address)
+                    if documents
+                    else addresses.key(org, address)
+                )
+                new = (
+                    document_links.target_key(target, ns, address)
+                    if documents
+                    else addresses.key(target, address)
+                )
+            except ValueError as e:
+                raise move_ch.MoveRefused("a link has no portable address") from e
+            if (
+                old != original
+                or ids.setdefault(old, new) != new
+                or inverse.setdefault(new, old) != old
+            ):
+                raise move_ch.MoveRefused("a link key does not identify one address")
+    if required - ids.keys():
+        raise move_ch.MoveRefused("a reverse link has no matching forward address")
+    return ids
+
+
+def _rewrite_links(
+    lookup: Any, database: str, table: str, org: str, target: str, rows: list[dict[str, Any]]
+) -> None:
+    from server.knowledge.domain import addresses, document_links
+
+    if table == "document_links":
+        for row in rows:
+            if row["target_key"]:
+                ns, uri = row["target_namespace"], row["target_uri"]
+                if row["target_key"] != document_links.target_key(org, ns, uri):
+                    raise move_ch.MoveRefused("document_links: mismatched target address")
+                row["target_key"] = document_links.target_key(target, ns, uri)
+    elif table in _REVERSE:
+        column = _REVERSE[table]
+        needed = {r[column] for r in rows if r[column]}
+        links = _link_ids(
+            lookup, database, org, target, needed, documents=table == "document_link_targets"
+        )
+        for row in rows:
+            if row[column]:
+                row[column] = links[row[column]]
+            if table == "link_target_checks" and row["to_key"]:
+                try:
+                    if addresses.key(org, row["to_address"]) != row["to_key"]:
+                        raise move_ch.MoveRefused(
+                            "link_target_checks: mismatched destination address"
+                        )
+                    row["to_key"] = addresses.key(target, row["to_address"])
+                except ValueError as exc:
+                    raise move_ch.MoveRefused(
+                        "link_target_checks: invalid destination address"
+                    ) from exc
+
+
+def _retry_payload(projection: str, payload: str, org: str, target: str) -> str:
+    """Two retries use a serialized identity instead of the failure row's org."""
+    from server.memory.app.projection_failures import EXPIRY_MIRROR, SENSITIVITY_FACTS
+
+    if projection not in (EXPIRY_MIRROR, SENSITIVITY_FACTS):
+        return payload
+    try:
+        data = json.loads(payload)
+        if projection == EXPIRY_MIRROR:
+            items = data["items"]
+            if not isinstance(items, list) or not items:
+                raise ValueError
+            keys = [key for key, _, _ in items]
+        else:
+            keys = [data["key"]]
+    except (ValueError, TypeError, KeyError, IndexError) as e:
+        raise move_ch.MoveRefused("memory_projection_failures: malformed retry") from e
+    for key in keys:
+        if not isinstance(key, list) or len(key) != 6 or not all(isinstance(k, str) for k in key):
+            raise move_ch.MoveRefused("memory_projection_failures: malformed retry identity")
+        if key[0] != org:
+            raise move_ch.MoveRefused("memory_projection_failures: a retry names another org")
+        key[0] = target
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def check_renamed_ids(src: Any, source: Endpoint, org: str, target: str) -> None:
+    database = source.database
+    check_category_links(src, database, org, target)
+    with src.query_row_block_stream(
+        f"SELECT projection, payload FROM {move_ch.quoted(database)}.memory_projection_failures "
+        "WHERE org = {org:String} AND status != 'resolved'",
+        parameters={"org": org},
+        settings=dict(FRESH_READS),
+    ) as blocks:
+        for block in blocks:
+            for projection, payload in block:
+                _retry_payload(projection, payload, org, target)
+    for table in sorted(_MINING):
+        for ns, old in src.query(
+            "SELECT DISTINCT namespace, toString(source_id) "
+            f"FROM {move_ch.quoted(database)}.{table} "
+            "WHERE org = {org:String} AND substring(toString(source_id), 15, 1) = '5'",
+            parameters={"org": org},
+            settings=dict(FRESH_READS),
+        ).result_rows:
+            _mining_source(org, target, ns, old)
+    for table, cols in (
+        ("document_links", ["target_key", "target_namespace", "target_uri"]),
+        ("document_link_targets", ["target_key"]),
+        ("link_target_checks", ["from_key", "to_key", "to_address"]),
+    ):
+        with (
+            _link_reader(source, table) as lookup,
+            src.query_row_block_stream(
+                f"SELECT {', '.join(cols)} FROM {move_ch.quoted(database)}.{table} "
+                "WHERE org = {org:String}",
+                parameters={"org": org},
+                settings={**FRESH_READS, "max_block_size": 4096},
+            ) as blocks,
+        ):
+            for block in blocks:
+                rows = [dict(zip(cols, values, strict=True)) for values in block]
+                _rewrite_links(lookup, database, table, org, target, rows)
+
+
 @dataclass
 class _Unit:
     """One table's absorb: by partition where both sides lay the table out alike, else whole
@@ -520,7 +744,8 @@ class _Unit:
 
     @property
     def by_partition(self) -> bool:
-        return self.source_table.partition_key == self.table.partition_key
+        # An org can enter the partition key directly or through a stored bucket.
+        return not self.a.source_org and self.source_table.partition_key == self.table.partition_key
 
     @property
     def extra(self) -> Filter:
@@ -541,25 +766,80 @@ class _Unit:
     @property
     def reset(self) -> dict[str, str]:
         """The columns set to a constant on each row copied here (`RESET`)."""
-        return {c: v for (t, c), v in RESET.items() if t == self.table.name}
+        constants = {c: v for (t, c), v in RESET.items() if t == self.table.name}
+        if self.a.source_org:
+            constants["org"] = "{new_org:String}"
+            if self.table.name == "org_directory":
+                # A claim binds its org and issuer. Retain the version so the
+                # destination can reissue a fresh claim without reusing a version.
+                constants.update(
+                    owner_claim_sha256="''",
+                    owner_claim_expires_at="CAST(NULL AS Nullable(DateTime64(3)))",
+                    owner_claim_opens_at="CAST(NULL AS Nullable(DateTime64(3)))",
+                )
+            if self.table.name in {"chunk_ivf", "memory_chunk_ivf", "memory_ivf"}:
+                constants["part_key"] = (
+                    "toUInt32(if(band = 0, cityHash64({new_org:String}, namespace) % 64, "
+                    "band + (cid % 8)))"
+                )
+        return constants
+
+    @property
+    def address_keys(self) -> dict[str, str]:
+        """The forward and reverse indexes both use the org in their address keys."""
+        if not self.a.source_org:
+            return {}
+        if self.table.name in {"address_aliases", "address_alias_owners"}:
+            return {"alias_key": "alias_address"}
+        if self.table.name == "item_links":
+            return {"from_key": "from_address", "to_key": "to_address"}
+        if self.table.name == "item_link_ends":
+            return {"end_key": "end_address", "other_key": "other_address"}
+        return {}
+
+    @property
+    def scoped_columns(self) -> set[str]:
+        """Fields whose contents refer to the original org."""
+        if self.a.source_org:
+            if self.table.name in consolidate_people.COLUMNS:
+                return set(consolidate_people.COLUMNS[self.table.name])
+            if self.table.name in {"categories", "memory_categories"}:
+                return {"category_id"}
+            if self.table.name in _MINING:
+                return {"source_id"}
+            if self.table.name in _EDGES:
+                return {"target_key"}
+            if self.table.name == "link_target_checks":
+                return {"from_key", "to_key"}
+            if self.table.name == "audit_log":
+                return {"row_hash"}
+            if self.table.name in {"memory_extraction_queue", "memory_projection_failures"}:
+                return {"payload"}
+            if self.table.name in {"shared", "shared_versions"}:
+                return {"promoted_from"}
+        return set(self.address_keys)
 
     @property
     def rewritten(self) -> set[str]:
         """The columns that differ here from the source's, which the tallies leave out."""
-        return self.resealed | self.relocated | set(self.reset)
+        return self.resealed | self.relocated | set(self.reset) | self.scoped_columns
 
     @property
     def org_set(self) -> str:
         """The orgs a unit's record says this pass copied it for, marked `UNSEALED` when
         the pass leaves its sealed values out."""
         unsealed = self.a.reseal is None and self.sealed is not None and bool(self.sealed.columns)
-        return self.a.org_set + (UNSEALED if unsealed else "")
+        orgs = self.a.org_set
+        if self.a.source_org and self.table.name == "speaker_erasure_items":
+            # Never reuse a copy that can still authorize a deletion under the new org.
+            orgs += "+archived"
+        return orgs + (UNSEALED if unsealed else "")
 
     def absorb(self, done: Mapping[str, Done], tr: TableReport) -> None:
         parts = move_ch.partitions(self.src, self.a.source.database, self.table.name)
         held = set(
             _org_partitions(
-                self.src, self.a.source.database, self.table.name, self.a.orgs, self.extra
+                self.src, self.a.source.database, self.table.name, self.a.there, self.extra
             )
         )
         if self.by_partition:
@@ -598,7 +878,13 @@ class _Unit:
                 # between passes of an absorb of every org it holds) is judged by its tally
                 # over this run's orgs too: the org's rows may sit in parts copied before.
                 now = self._kept(pid)
-                if now == (done[pid].rows, done[pid].checksum):
+                # A retry can update only its payload. A rename omits that field
+                # from the tally, so changed parts need a fresh copy.
+                if (
+                    now == (done[pid].rows, done[pid].checksum)
+                    and "payload" not in self.scoped_columns
+                    and not (self.a.source_org and self.table.name in consolidate_people.COLUMNS)
+                ):
                     marked = _sealed_as(sets, done[pid].parts)
                     record(self.dst, self.a, self.table.name, pid, marked, now)
                     continue
@@ -689,7 +975,7 @@ class _Unit:
             self.src,
             self.a.source.database,
             self.table,
-            self.a.orgs,
+            self.a.there,
             None if pid in (None, move_ch.WHOLE) else pid,
             skip=self.rewritten,
             extra=self.extra,
@@ -741,7 +1027,7 @@ class _Unit:
         parts = move_ch.partitions(self.src, self.a.source.database, self.table.name)
         if pid is None:
             ours = _org_partitions(
-                self.src, self.a.source.database, self.table.name, self.a.orgs, self.extra
+                self.src, self.a.source.database, self.table.name, self.a.there, self.extra
             )
             return move_ch.part_sets({p: v for p, v in parts.items() if p in ours}).parts
         held = parts.get(pid)
@@ -838,11 +1124,15 @@ class _Unit:
         into this deployment's bucket first; every row naming an object names its place
         here."""
         cols = [c.name for c in self.table.stored]
-        where, params = _where(self.a.orgs, pid, self.extra)
+        where, params = _where(self.a.there, pid, self.extra)
+        location = absorb_objects.CH_TARGET
+        if self.a.source_org:
+            params["new_org"] = self.a.orgs[0]
+            location = absorb_objects.CH_RENAMED
         source = f"{move_ch.quoted(self.a.source.database)}.{move_ch.quoted(self.table.name)}"
         reset = self.reset
         exprs = [
-            f"{absorb_objects.CH_TARGET} AS {move_ch.quoted(c)}"
+            f"{location} AS {move_ch.quoted(c)}"
             if c in self.relocated
             else f"{reset[c]} AS {move_ch.quoted(c)}"
             if c in reset
@@ -865,9 +1155,14 @@ class _Unit:
                 ).result_rows:
                     self.a.relocation.copy(str(uri))
             params = {**params, "root": self.a.relocation.root}
+        # Qualify the source column so the SELECT alias cannot replace it in WHERE.
+        if self.a.source_org:
+            where = "t." + where
         select = f"SELECT {', '.join(exprs)} FROM {source} AS t WHERE {where}"
         db = self.a.source.database
         parts = move_ch.ordered_parts(self.src, db, self.table, pid)
+        if self.scoped_columns:
+            return self._stage_scoped(staging, cols, select, params, parts)
         if not self.resealed:
             return move_ch.copy_rows(
                 self.src, self.dst, self._q(staging), cols, select, params, parts
@@ -892,6 +1187,63 @@ class _Unit:
             written += len(rows)
         return written
 
+    def _stage_scoped(
+        self,
+        staging: str,
+        cols: list[str],
+        select: str,
+        params: dict[str, Any],
+        parts: list[str] | None,
+    ) -> int:
+        """A renamed audit log or address index can span many parts. Rewrite a
+        block at a time, keeping the source read order."""
+        written = 0
+        keys = self.address_keys
+        categories = (
+            category_ids(self.src, self.a.source.database, self.a.source_org, self.a.orgs[0])
+            if "category_id" in self.scoped_columns
+            else None
+        )
+        table = self.table.name
+        for sql, args, settings in move_ch.part_reads(select, params, parts):
+            with (
+                _link_reader(self.a.source, table) as lookup,
+                self.src.query_row_block_stream(
+                    sql,
+                    parameters=args,
+                    settings={**settings, "max_block_size": 4096},
+                    query_tz="UTC",
+                ) as blocks,
+            ):
+                for block in blocks:
+                    rows = [dict(zip(cols, values, strict=True)) for values in block]
+                    _rewrite_links(
+                        lookup,
+                        self.a.source.database,
+                        table,
+                        self.a.source_org,
+                        self.a.orgs[0],
+                        rows,
+                    )
+                    for row in rows:
+                        if categories is not None:
+                            new = categories.get((row["namespace"], row["category_id"]))
+                            if not new:
+                                raise move_ch.MoveRefused("categories changed during the copy")
+                            row["category_id"] = new
+                        else:
+                            self.a.people.translate(table, row)
+                            _rename_fields(table, row, self.a.source_org, keys)
+                    if rows:
+                        self.dst.insert(
+                            f"{self.a.target.database}.{staging}",
+                            [list(row.values()) for row in rows],
+                            column_names=cols,
+                            settings=dict(move_ch.INSERT_SETTINGS),
+                        )
+                    written += len(rows)
+        return written
+
     def _rewrite(self, column: str, value: Any) -> str:
         if not value or (self.table.name, column) in CLEARED:
             return ""
@@ -906,6 +1258,39 @@ class _Unit:
                 "one"
             )
         return got
+
+
+def _rename_fields(table: str, row: dict[str, Any], source: str, keys: dict[str, str]) -> None:
+    """The SELECT already mapped org. Verify the original event before hashing
+    the destination scope. A queued request replays its stored org verbatim."""
+    from server.knowledge.domain.addresses import key
+    from server.observability import audit
+
+    if table in _MINING:
+        row["source_id"] = _mining_source(
+            source, row["org"], row["namespace"], str(row["source_id"])
+        )
+    elif table == "audit_log":
+        if not audit.row_matches_hash({**row, "org": source}):
+            raise move_ch.MoveRefused("audit_log: the source audit hash does not match")
+        row["row_hash"] = audit.stored_row_hash(row)
+    elif table == "memory_projection_failures" and row["status"] != "resolved":
+        row["payload"] = _retry_payload(row["projection"], row["payload"], source, row["org"])
+    elif table == "memory_extraction_queue" and row["payload"]:
+        data = json.loads(row["payload"])
+        if not isinstance(data, dict) or data.get("org") != source:
+            raise move_ch.MoveRefused("memory_extraction_queue: the request names another org")
+        data["org"] = row["org"]
+        row["payload"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    elif table in {"shared", "shared_versions"}:
+        # Promotion identities keep slashes in the fields after the org.
+        prefix = f"{source}/{row['namespace']}/"
+        if any(not entry.startswith(prefix) for entry in row["promoted_from"]):
+            raise move_ch.MoveRefused(f"{table}: a promotion names another scope")
+        row["promoted_from"] = [row["org"] + entry[len(source) :] for entry in row["promoted_from"]]
+    for column, address in keys.items():
+        if row[column]:
+            row[column] = key(row["org"], row[address])
 
 
 def _unsealed(recorded_parts: str) -> bool:

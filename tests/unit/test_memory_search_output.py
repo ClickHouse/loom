@@ -60,6 +60,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         }
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.3)
     monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
     set_request_repo(HERE)
@@ -152,6 +153,8 @@ async def test_an_answer_by_key_uses_the_full_fact_when_a_chunk_outscores_it(
     tags = (ELSEWHERE if elsewhere else HERE, "speaker:riley", "about:other")
     _hold(world, **{key: tags, "accounts/local": (HERE,)})
     fact, local = world.hits_by_ns["ns"]
+    # the row and its chunk are stored in the namespace, as the legs read them
+    fact = replace(fact, row_namespace="ns")
     chunk = replace(
         fact,
         source="chunk",
@@ -168,7 +171,7 @@ async def test_an_answer_by_key_uses_the_full_fact_when_a_chunk_outscores_it(
         hits.append(replace(fact, status="active", rank_score=0.08, distance=0.92))
     world.hits_by_ns["ns"] = fold_set_chunks(
         hits,
-        {ChunkId("a", "-", key, 0, chunk.chunk_sha256): parent},
+        {ChunkId("a", "-", key, 0, chunk.chunk_sha256, "ns"): parent},
     )
 
     async def read(*_: Any) -> list[dict[str, Any]]:
@@ -342,6 +345,7 @@ async def test_a_named_answer_needs_a_current_head(
             raise TimeoutError
 
         patch_handler_name(monkeypatch, "guidance_heads", timeout)
+        patch_handler_name(monkeypatch, "judged_heads", timeout)
     for k in (1, 2):
         original = edit in ("tags", "reindexed") or (edit == "review" and query == key)
         if score == 0.60:
@@ -1337,6 +1341,7 @@ def _timeout_first_decision(patch: pytest.MonkeyPatch) -> None:
         return await heads(keys)
 
     patch.setattr(guidance, "guidance_heads", unresponsive)
+    patch.setattr(guidance, "judged_heads", unresponsive)
 
 
 @pytest.mark.usefixtures("pages")
@@ -3009,6 +3014,7 @@ def _path_match(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
 
 
 @pytest.mark.usefixtures("pages")
@@ -3148,6 +3154,7 @@ async def test_a_ranked_page_checks_the_whole_value_that_supplied_a_chunk(
         status="",
         content_sha256="",
         chunk_sha256=sha,
+        row_namespace="ns",
     )
     q = SearchQuery(
         org="o",
@@ -3216,12 +3223,13 @@ async def test_a_passage_read_keeps_the_search_within_its_sessions(
 
     async def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "memory_belief_sources" in sql:
-            return [
-                {"evidence_id": "source", "name": payload.memory_name(rows[0], search.namespace)}
-            ]
+            name = payload.memory_name(rows[0], search.namespace)
+            return [{"evidence_id": "source", "name": name, "namespace": name[0]}]
         assert "memory_evidence" in sql and "session_id IN {sessions:Array(String)}" in sql
         assert params["sessions"] == ["first", "second"]
-        return [{"eid": "source", "body": "within the session", "source_class": "external"}]
+        [(name, eid)] = params["pairs"]
+        body = {"body": "within the session", "source_class": "external"}
+        return [{"namespace": name, "eid": eid, **body}]
 
     monkeypatch.setattr(payload, "get_client", lambda: SimpleNamespace(query_all=read))
     found = await payload._source_passages(rows, search)
@@ -3445,11 +3453,12 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
             status="",
             content_sha256="",
             chunk_sha256=sha,
+            row_namespace="ns",
         )
         [fact] = fold_set_chunks(
             [part],
             {
-                ChunkId("a", "-", "second", index, sha): SetChunkRow(
+                ChunkId("a", "-", "second", index, sha, "ns"): SetChunkRow(
                     ("a", "-", "-"), version, (HERE,), "asserted", False
                 )
             },
@@ -3926,6 +3935,7 @@ async def test_a_matching_body_cannot_keep_an_old_type_or_provenance(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     more = {"memory_type": "semantic"} if filtered else {}
     results = await _order(query=key, top_k=1, **more)
     assert results == ([key] if changed == "tags" else ["guide"])
@@ -5061,6 +5071,7 @@ async def test_a_demoted_key_outside_the_pool_stays_below_a_clean_fact(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     out = await handler.handle_memory_search_op(_asked(query=key, top_k=k, demote_tags=["noise"]))
     assert _keys(out) == ["guide", key][:k]
     if k == 2:
@@ -5193,6 +5204,7 @@ async def test_facts_from_a_digest_do_not_displace_a_named_fact(
 
     monkeypatch.setattr(ch, "get_client", Store)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     out = await handler.handle_memory_search_op(_asked(query=key, top_k=1, search_mode="lexical"))
     assert seen == ["guide"]
     assert _keys(out) == [key]

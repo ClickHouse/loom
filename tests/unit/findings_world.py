@@ -40,6 +40,15 @@ SCHEMA_ID = "00000000-0000-0000-0000-0000000000f1"
 ISSUE_2, ISSUE_3 = "issue://example/app/2", "issue://example/app/3"
 AGENT = "process:bot"
 PERSON = "human:ana@example.com"
+# A schema's name and how a refusal writes it (`quoted_name`): an ordinary one, one that
+# holds a quote mark, and one whose quoted form is past the bound on a listed name. The
+# last is made of quote marks: a name of plain characters past that bound makes an address
+# over the address bound, which a record write refuses first.
+SCHEMA_NAMES = [
+    pytest.param(SCHEMA, "'finding'", id="ordinary"),
+    pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+    pytest.param("'" * 512, "(name not shown)", id="past-the-bound"),
+]
 LINK_JSON = '{"address_field":"item","relation":"suspected_cause","title_field":"summary"}'
 FIELD_DEFS = [
     {"field_name": "item", "field_type": "string", "required": True, "identity": True},
@@ -71,16 +80,21 @@ RETIRED = relations.index(
 
 
 def record(
-    item: object = ISSUE_2, *, key: str = "", summary: str = "The retry loop drops a page."
+    item: object = ISSUE_2,
+    *,
+    key: str = "",
+    summary: str = "The retry loop drops a page.",
+    schema: str = SCHEMA,
 ) -> MemoryRecordWriteInput:
-    """A finding's record write by the agent, keyed by `key` or by its item."""
+    """A finding's record write by the agent to the schema `schema`, keyed by `key` or by
+    its item."""
     fields = {"summary": RecordFieldInput(value=summary)}
     if item is not None:
         fields["item"] = RecordFieldInput(value=item)  # type: ignore[arg-type]
     return MemoryRecordWriteInput(
         org=ORG,
         namespace=NS,
-        schema_name=SCHEMA,
+        schema_name=schema,
         memory_key=key,
         fields=fields,
         agent="bot",
@@ -107,6 +121,8 @@ class World:
     ch: RecordingCH = field(default_factory=lambda: RecordingCH(strict=False))
     links: Store = field(default_factory=Store)
     link_json: str = LINK_JSON
+    # the name of the namespace's schema
+    schema: str = SCHEMA
     # the schema's status; None: the namespace holds no such schema
     schema_status: str | None = "active"
     open: bool = True
@@ -168,7 +184,7 @@ class World:
         )
 
     def owner(self, memory_key: str) -> str:
-        return finding_address(NS, SCHEMA, memory_key)
+        return finding_address(NS, self.schema, memory_key)
 
     def live(self, owner: str) -> list[tuple[str, str, str, str, str]]:
         """The live link rows of `owner`: (asserter, relation, from, basis, authority)."""
@@ -186,11 +202,11 @@ class World:
         return SCHEMA_ID, FIELD_DEFS, {f["field_name"]: f for f in FIELD_DEFS}, self.link_json
 
     async def _schema_row(self, org: str, namespace: str, name: str) -> dict[str, Any] | None:
-        if (namespace, name) != (NS, SCHEMA) or self.schema_status is None:
+        if (namespace, name) != (NS, self.schema) or self.schema_status is None:
             return None
         return {
             "schema_id": SCHEMA_ID,
-            "name": SCHEMA,
+            "name": self.schema,
             "status": self.schema_status,
             "link_json": self.link_json,
         }

@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
+from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_selection import _ordered_anchors
 
 if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
+
     from loom.file_catalog import FileCatalog
 
 _STOP = frozenset(
@@ -27,6 +32,7 @@ _STOP = frozenset(
     return import new def""".split()
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
     r"\b(?:return|throw|raise|except|switch|case|if|else|for|while|match|yield|catch|try|"
@@ -41,6 +47,35 @@ _RUST = _COMMON | {"match", "while", "await"}
 _BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
 _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
+_TYPESCRIPT = (".ts", ".mts", ".cts")
+_ROLE_CALL = re.compile(rb"tor(?=[ \t]*[(<])", re.I)
+_CALL_OR_WRITE = re.compile(rb"[\w$](?=[ \t]*(?:[(<]|=(?!=)))")
+_CALLEE = {
+    "call": "function",
+    "call_expression": "function",
+    "new_expression": "constructor",
+    "method_invocation": "name",
+    "object_creation_expression": "type",
+}
+_MEMBER = {
+    "attribute": "attribute",
+    "member_expression": "property",
+    "selector_expression": "field",
+}
+_ROUTINES = {
+    "function_definition",
+    "function_declaration",
+    "function_expression",
+    "generator_function",
+    "generator_function_declaration",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+    "lambda",
+    "lambda_expression",
+    "arrow_function",
+    "func_literal",
+}
 
 
 _TRANSFER = 2
@@ -49,8 +84,11 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
+_MEMO_WORDS = 4096
+_Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
 _Digest = Callable[[str], bytes]
+_ActionUse = tuple[bytes, int, Literal["call", "input", "write"]]
 
 
 def _base(word: str) -> str:
@@ -78,28 +116,151 @@ def _parts(word: str) -> tuple[str, ...]:
     )
 
 
-def _tokens(line: str, memo: dict[str, tuple[str, ...]]) -> Iterator[tuple[str, int]]:
+def _tokens(line: str, memo: dict[str, _Spelling]) -> Iterator[tuple[str, int]]:
     previous = ""
     for match in _WORD.finditer(line, 0, _MAX_LINE):
         word = match[0]
+        start = match.start()
         if word[0].isdigit():
-            yield "#" + word, match.start()
+            yield "#" + word, start
             continue
-        if "_" in word or any(c.isupper() for c in word[1:]):
-            yield "@" + word.lower(), match.start()
-        if word not in memo:
-            if len(memo) >= 4096:
+        cached = memo.get(word)
+        if cached is None:
+            if len(memo) >= _MEMO_WORDS:
                 memo.clear()
-            memo[word] = _parts(word)
-        for part in memo[word]:
+            exact = "@" + word.lower() if "_" in word or any(c.isupper() for c in word[1:]) else ""
+            cached = memo[word] = (exact, _parts(word))
+        name, parts = cached
+        if name:
+            yield name, start
+        for part in parts:
             if previous and part != previous:
-                yield ":" + previous + " " + part, match.start()
-            yield part, match.start()
+                yield ":" + previous + " " + part, start
+            yield part, start
             previous = part
 
 
 def terms(name: str, digest: _Digest) -> set[bytes]:
     return {digest(t) for t in _parts(name)}
+
+
+def role_terms(text: str, digest: _Digest) -> tuple[tuple[bytes, bytes], ...]:
+    """Keep a role such as selector separate from the operation selection in the ranking."""
+    return tuple(
+        (digest(_base(word)), digest(_base(word[:-3] + "or")))
+        for part in _PART.findall(text)
+        if (word := part.lower().removesuffix("s")).endswith("tion") and len(word) >= 7
+    )
+
+
+def _invocation(node: Node) -> Node | None:
+    if node.type not in (
+        "identifier",
+        "property_identifier",
+        "field_identifier",
+        "type_identifier",
+    ):
+        return None
+    parent = node.parent
+    if parent and (member := _MEMBER.get(parent.type)):
+        if parent.child_by_field_name(member) != node:
+            return None
+        node, parent = parent, parent.parent
+    # Java names the constructed type before its type arguments and after its qualifier.
+    if parent and parent.type == "scoped_type_identifier" and not node.next_named_sibling:
+        node, parent = parent, parent.parent
+    if parent and parent.type == "generic_type" and not node.prev_named_sibling:
+        node, parent = parent, parent.parent
+    if not parent or not (field := _CALLEE.get(parent.type)):
+        return None
+    return parent if parent.child_by_field_name(field) == node else None
+
+
+def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
+    # Parsing is unnecessary when no name has the requested suffix.
+    if not candidates.search(source):
+        return
+    extension = path[path.rfind(".") :]
+    if extension in (*_TYPESCRIPT, ".js", ".mjs", ".cjs"):
+        extension = ".ts"
+    if not (parser := _parser(extension)):
+        return
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError):
+        return
+    if root.has_error or root.descendant_count > 30_000:
+        return
+    for match in candidates.finditer(source):
+        node = root.descendant_for_byte_range(*match.span())
+        if node and node.end_byte == match.end():
+            yield node
+
+
+def _routine(node: Node) -> int | None:
+    """Find the nearest routine body without crossing a class or a signature."""
+    while parent := node.parent:
+        if parent.type in _ROUTINES:
+            return parent.start_byte if parent.child_by_field_name("body") == node else None
+        if parent.type in ("class_definition", "class_body"):
+            break
+        node = parent
+    return None
+
+
+def _local_write(node: Node) -> bool:
+    assignment = node.parent
+    if (
+        node.type != "identifier"
+        or not assignment
+        or assignment.type not in ("assignment", "assignment_expression")
+        or assignment.child_by_field_name("left") != node
+    ):
+        return False
+    statement = assignment.parent
+    return bool(statement and statement.type == "expression_statement")
+
+
+@dataclass(frozen=True, slots=True)
+class Routine:
+    role_calls: frozenset[tuple[bytes, int]]
+    action_uses: frozenset[_ActionUse]
+
+
+def _role_evidence(path: str, source: bytes, digest: _Digest) -> tuple[Routine, ...]:
+    """Keep only the calls and writes near a role call in the same routine."""
+    if not _ROLE_CALL.search(source):
+        return ()
+    roles: dict[int, set[tuple[bytes, int]]] = defaultdict(set)
+    uses: dict[int, set[_ActionUse]] = defaultdict(set)
+    for node in _nodes(path, source, _CALL_OR_WRITE):
+        call = _invocation(node)
+        if not call and not _local_write(node):
+            continue
+        owner = _routine(node)
+        if owner is None:
+            continue
+        section = node.start_point.row // passages.SECTION_LINES
+        name = source[node.start_byte : node.end_byte].decode()
+        if call:
+            if name.lower().endswith("tor") and (parts := _parts(name)):
+                roles[owner].add((digest(parts[-1]), section))
+                continue
+            uses[owner].update((digest(word), section, "call") for word in _parts(name))
+            if arguments := call.child_by_field_name("arguments"):
+                for arg in arguments.named_children:
+                    if arg.type == "identifier":
+                        block = arg.start_point.row // passages.SECTION_LINES
+                        text = source[arg.start_byte : arg.end_byte].decode()
+                        uses[owner].update((digest(word), block, "input") for word in _parts(text))
+        else:
+            uses[owner].update((digest(word), section, "write") for word in _parts(name))
+    routines = []
+    for owner, calls in roles.items():
+        nearby = {i for _, s in calls for i in (s - 1, s, s + 1)}
+        actions = frozenset(use for use in uses[owner] if use[1] in nearby)
+        routines.append(Routine(frozenset(calls), actions))
+    return tuple(routines)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -109,18 +270,41 @@ class Document:
     positions: Mapping[bytes, tuple[int, ...]]
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
+    type_only: bool = False
+    routines: tuple[Routine, ...] = ()
+    header: bytes = b""
+    accesses: frozenset[bytes] = frozenset()
+
+
+def _accesses(
+    text: str, mask: bytearray, header: bytearray | None, digest: _Digest
+) -> frozenset[bytes]:
+    # Index exact member accesses separately. Adding them to the word
+    # positions would lengthen the passage and change unrelated scores.
+    names = set()
+    for hit in _QUALIFIED_NAME.finditer(text):
+        if mask[hit.start()] != 1 or (header and header[hit.start()]):
+            continue
+        names.add(hit[0].lower().replace("::", "."))
+    return frozenset(digest(name) for name in names)
 
 
 def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
+    headers: dict[str, bytearray] = {}
     links = connections.build(
-        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
+        catalog,
+        verified,
+        digest,
+        terms=lambda text: terms(text, digest),
+        masks=masks,
+        headers=headers,
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest)
+    docs = _build(verified, masks, headers, digest)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -148,14 +332,66 @@ def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
     return word in {"try", "else"} and after.startswith("{")
 
 
+def _local_type_export(item: Node) -> bool:
+    # A module specifier can survive as an empty import or re-export
+    # under verbatimModuleSyntax. Only local exports are inert here.
+    if item.type != "export_statement" or item.child_by_field_name("source"):
+        return False
+    clause = next((n for n in item.named_children if n.type == "export_clause"), None)
+    return clause is not None and all(
+        n.type == "export_specifier" and any(c.type == "type" for c in n.children)
+        for n in clause.named_children
+        if not n.is_extra
+    )
+
+
+def _type_only(parser: Parser, source: bytes) -> bool:
+    """A function type can look like a callback implementation in the lexical index."""
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError):
+        return False
+    if root.has_error or root.descendant_count > 30_000:
+        return False
+    for item in root.named_children:
+        if item.is_extra or item.type == "empty_statement":
+            continue
+        if item.type in ("import_statement", "export_statement"):
+            if any(child.type == "type" for child in item.children) or _local_type_export(item):
+                continue
+            item = item.child_by_field_name("declaration") or item
+        if item.type not in (
+            "type_alias_declaration",
+            "interface_declaration",
+            "ambient_declaration",
+        ):
+            return False
+    return True
+
+
+def _layout(
+    path: str, ends: list[int], code: bytearray, control: int, digest: _Digest
+) -> passages.Layout:
+    if not ends or ends[-1] != len(code):
+        ends.append(len(code))
+    title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return passages.Layout(
+        tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
+    )
+
+
 def _build(
-    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+    verified: Mapping[str, str],
+    masks: dict[str, bytearray],
+    headers: dict[str, bytearray],
+    digest: _Digest,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
-    memo: dict[str, tuple[str, ...]] = {}
+    memo: dict[str, _Spelling] = {}
     lexicon: dict[str, bytes] = {}
     docs = []
+    parser = _parser(".ts") if any(p.endswith(_TYPESCRIPT) for p in masks) else None
     for path, text in verified.items():
         if path not in masks:
             continue
@@ -166,6 +402,8 @@ def _build(
         reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
         active = bytearray()
         mask = masks[path]
+        declarations = headers.get(path)
+        header = bytearray()
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
@@ -192,18 +430,35 @@ def _build(
                     lexicon[term] = digest(term)
                 positions[lexicon[term]].append(len(code))
                 code.append(mask[start + i])
+                if declarations:
+                    header.append(declarations[start + i])
                 remaining -= 1
             start += len(line) + 1
             if n % passages.SECTION_LINES == 0:
                 ends.append(len(code))
-        if not ends or ends[-1] != len(code):
-            ends.append(len(code))
-        title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        layout = passages.Layout(
-            tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
-        )
+        layout = _layout(path, ends, code, control, digest)
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
+        source = text.encode()
+        type_only = (
+            parser is not None
+            and path.endswith(_TYPESCRIPT)
+            and not any(active)
+            and any(word in text for word in ("type", "interface", "declare"))
+            and _type_only(parser, source)
+        )
+        docs.append(
+            Document(
+                path,
+                layout,
+                postings,
+                sha256(source).digest(),
+                bytes(active),
+                type_only,
+                _role_evidence(path, source, digest),
+                bytes(header),
+                _accesses(text, mask, declarations, digest),
+            )
+        )
     return tuple(docs)
 
 
@@ -220,6 +475,94 @@ def ranked(
         for term, _ in _tokens(part, {})
     }
     return passages.rank(docs, weights, code_only=code_only)
+
+
+def _body_word(doc: Document, index: int) -> bool:
+    return doc.layout.code[index] == 1 and not (doc.header and doc.header[index])
+
+
+def body_mentions(doc: Document, words: set[bytes]) -> bool:
+    return any(_body_word(doc, i) for word in words for i in doc.positions.get(word, ()))
+
+
+def observed_names(docs: tuple[Document, ...], context: str, digest: _Digest) -> bool:
+    """An identifier in a symptom must appear in the code the reader will inspect."""
+    for name in _ordered_anchors(context):
+        if "." in name:
+            key = digest(name.lower())
+            if not any(key in doc.accesses for doc in docs):
+                return False
+        elif not any(body_mentions(doc, {digest("@" + name.lower())}) for doc in docs):
+            return False
+    return True
+
+
+def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bool) -> bool:
+    """A Python signature can match both questions even when the body is a stub."""
+    terms = words & hit.code_terms
+    if not terms:
+        return False
+    ends = doc.layout.ends
+    for start in hit.supported:
+        if active and not any(doc.active[start : start + 2]):
+            continue
+        if not doc.header:
+            return True
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(start + 1, len(ends) - 1)]
+        for word in terms:
+            indexes = doc.positions.get(word, ())
+            for pos in range(bisect_left(indexes, lo), bisect_left(indexes, hi)):
+                i = indexes[pos]
+                if _body_word(doc, i):
+                    return True
+    return False
+
+
+def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest: _Digest) -> str:
+    """A single answer needs independent code evidence for both operations."""
+    context, left, right = parts
+    observed = terms(context, digest)
+    whole = ranked(docs, parts, digest)
+    if len(whole) < 2 or whole[0].score <= whole[1].score or whole[0].local < 2:
+        return ""
+    code = ranked(docs, parts, digest, code_only=True)
+    if (
+        len(code) < 2
+        or code[0].path != whole[0].path
+        or code[0].local < 3
+        or code[0].score <= 1.2 * code[1].score
+    ):
+        return ""
+    owner = code[0].path
+    doc = next(d for d in docs if d.path == owner)
+    if doc.type_only or not observed_names((doc,), context, digest):
+        return ""
+    # Common words can make a large utility file lead both questions.
+    # Each action must contribute its own code term to a winning window.
+    support = whole[0].code_terms | code[0].code_terms
+    decisive = False
+    for part, other in ((left, right), (right, left)):
+        candidates = ranked(docs, (part,), digest, code_only=True)
+        if not candidates:
+            return ""
+        first, second = candidates[:2]
+        shared = terms(other, digest) | observed
+        action = passages.action_text(part)
+        distinct = terms(action, digest) - shared
+        # A condition can connect an action to the report, but cannot
+        # replace evidence for the action in the winning window.
+        context_words = distinct if action == part else terms(part, digest) - shared
+        if (
+            first.path != owner
+            or first.score <= second.score
+            or not in_body(doc, first, context_words & support, active=True)
+            or (action != part and not in_body(doc, first, distinct, active=True))
+        ):
+            return ""
+        if first.score > 1.5 * second.score:
+            decisive = True
+    return owner if decisive else ""
 
 
 def _nearby(

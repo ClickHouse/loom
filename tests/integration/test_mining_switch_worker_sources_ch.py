@@ -18,6 +18,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.knowledge.domain import mining
 from tests.fixtures.mining_sources import (
     DIGEST,
     NAME,
@@ -124,11 +125,7 @@ async def test_a_writer_is_refused_and_the_switch_beside_another_change_is_the_w
     [
         ("connected", "A person's connected account is never mined for decisions."),
         # A crawl source takes no kind options, so it is a rolling Drive source.
-        (
-            "crawl",
-            "A rolling Drive source's copies are derived again within its rolling_days "
-            "window and a decision would outlive them, so its documents are not mined.",
-        ),
+        ("crawl", mining.ROLLING_NOT_MINED),
     ],
     ids=["connected", "crawl"],
 )
@@ -183,6 +180,7 @@ async def test_a_later_assignment_keeps_the_switch(
             "namespace": HOME,
             "name": NAME,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": f"{NAME}-1",
             "generation": 2,

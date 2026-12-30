@@ -29,7 +29,12 @@ from pydantic_core.core_schema import ErrorType
 from server.auth import authz, machines
 from server.core import ch, governance_journal
 from server.core.ch import sequential_reads
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
 from server.core.read_envelope import Applied
@@ -123,17 +128,25 @@ class CardUpdate:
 
 @dataclass(frozen=True, slots=True)
 class Cards:
-    """The cards `cards_of` read, by source name; both maps {} when they could not be
-    read."""
+    """The cards `cards_of` read, by source name; every map empty and `read` false when
+    they could not be read."""
 
     # Each card as an answer shows it.
     summaries: dict[str, SourceCardSummary] = dataclasses.field(default_factory=dict)
     # The contract columns each card's row holds, which the contract view reads; never
     # served as they are.
     contracts: dict[str, CardContract] = dataclasses.field(default_factory=dict)
-    # The sources whose card names mail, which a worker source's acknowledgement counts
-    # (`collection_wide_ack.state`).
-    mailed: set[str] = dataclasses.field(default_factory=set)
+    # The sources whose card says they need the acknowledgement, naming mail or ignored
+    # access columns, which a worker source's acknowledgement counts
+    # (`exposure.card_needs_ack`, `collection_wide_ack.state`).
+    needing_ack: set[str] = dataclasses.field(default_factory=set)
+    # False when the cards could not be read: what a card says is then not known.
+    read: bool = True
+
+    def says_needs_ack(self, name: str) -> bool | None:
+        """Whether the card of source `name` says it needs the acknowledgement
+        (`needing_ack`); None when the cards could not be read."""
+        return name in self.needing_ack if self.read else None
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -367,9 +380,7 @@ async def require_cards_fleet(sent: Mapping[str, Any] | None = None) -> None:
 
 async def _require_card_admin(org: str, namespace: str) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise await authz.scope_refusal(
-            "a namespace administrator sets a source's card", Role.ADMIN, org, namespace
-        )
+        raise AuthInsufficientError("a namespace administrator sets a source's card")
 
 
 @functools.cache
@@ -632,7 +643,8 @@ async def cards_of(
     they are shown (`items`): to an admin, or to every caller with `item_maps_for_all`, as
     the catalogue shows an item's text to whoever sees the item. A list reads no map, and
     its `card_lint`, an admin's alone, names the description's findings alone. A source
-    with no card answers the blank card. No card when the cards could not be read."""
+    with no card answers the blank card. No card, and `read` false, when the cards could
+    not be read."""
     if not srcs:
         return Cards()
     shown = await admin()
@@ -643,7 +655,7 @@ async def cards_of(
         )
     except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
         degradations.partial(op, "cards_unread", e)
-        return Cards()
+        return Cards(read=False)
     own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
     pending = await _tags_pending(srcs, own, op=op)
     reach = reach_of(srcs[0].org)
@@ -663,8 +675,8 @@ async def cards_of(
         out.summaries[name].tags_pending = pending.get(name)
         out.summaries[name].lifecycle = archive
         out.contracts[name] = contract_choice.card_contract(row)
-        if row is not None and exposure.names_mail(row.get("mail")):
-            out.mailed.add(name)
+        if exposure.card_needs_ack(row):
+            out.needing_ack.add(name)
     return out
 
 
@@ -851,9 +863,7 @@ async def update_card(
         )
         applied: list[Applied] = []
         if ctx.mail is not None:
-            # A mailbox added to what an acknowledgement covered stores the source due,
-            # before the card names it: withheld until a person renews the
-            # acknowledgement once every live process keeps acknowledgements.
+            # Before the card write: `stamp_mailboxes` says why.
             applied = await collection_wide_ack.stamp_mailboxes(
                 live, ctx.mail.before, ctx.mail.after
             )

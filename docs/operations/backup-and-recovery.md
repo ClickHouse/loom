@@ -35,11 +35,11 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 `loom backup run` takes ClickHouse's native `BACKUP` of Loom's tables in three table
 groups, each on its own schedule, and records every attempt in `loom.backup_points`:
 
-| Group        | Tables                                                                                                                                                                                                            | Backed up        | Recovery point                                                                                            |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the namespaces' label settings, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour; 24 hours for the address history a restore takes from a content path ([layouts](#backup-layouts)) |
-| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                                                     | every 30 minutes | 1 hour                                                                                                    |
-| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands, and the namespaces' label settings again                                                                                 | daily            | 24 hours                                                                                                  |
+| Group        | Tables                                                                                                                                                                                                                                            | Backed up        | Recovery point                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the namespaces' label settings, the org's public grants switch, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour; 24 hours for the address history a restore takes from a content path ([layouts](#backup-layouts)) |
+| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                                                                                     | every 30 minutes | 1 hour                                                                                                    |
+| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands, and the namespaces' label settings again                                                                                                                 | daily            | 24 hours                                                                                                  |
 
 `server/core/backup_groups.py` lists the first two groups. A table joins a group when it
 lands and stays in it; one that must be backed up more often later joins a second group as
@@ -49,15 +49,18 @@ the governance backups hold from backup layout 1 on ([layouts](#backup-layouts))
 namespaces' label settings (`loom.namespace_label_settings`) were a content table when
 native backups began and joined the governance group at backup layout 1, so a restore loses
 at most an hour of their changes; a restore of a backup taken before then still finds them
-in the content backup ([layouts](#backup-layouts)). The KeeperMap
-tables (leases, heartbeats, latches) and the migration runner's `_` tables hold
-coordination state that a restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
-table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
-restore brings back only the tables the migrations create, and the rollback copy is the
-rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
-only the rollback copy holds is in no backup. A group's recovery point is the most data a
-restore of its newest backup loses; each group is backed up at half of it or more often,
-so one failed 30-minute backup stays inside the hour.
+in the content backup ([layouts](#backup-layouts)). The org's public grants switch
+(`loom.org_public_grants`) joined the governance group at backup layout 2, in the
+change that created it, so a restore loses at most an hour of its changes, a turn off
+included. The KeeperMap tables (leases, heartbeats, latches) and the migration
+runner's `_` tables hold coordination state that a restored deployment writes again,
+and are not backed up. Nor are a rebuild's copies of a table, the twin
+`loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a restore
+brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A
+change only the rollback copy holds is in no backup. A group's recovery point is the
+most data a restore of its newest backup loses; each group is backed up at half of it
+or more often, so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of
@@ -242,7 +245,8 @@ content backup takes hours.
 
 A backup layout names which group's backups hold each table. Layout 0 is every path with
 no `-g`, as each build before the first move wrote; from layout 1 the governance backups
-hold `loom.namespace_label_settings` too, and the content backups keep holding it.
+hold `loom.namespace_label_settings` too, and from layout 2 `loom.org_public_grants`, and
+the content backups keep holding both.
 `loom backup restore` reads the layout from each path and takes every table from one path:
 the label settings from the governance path where its layout holds them, else from the
 content path. Any set of paths of one head restores the label settings, whichever build
@@ -1011,7 +1015,9 @@ A deployment with content shards backs each shard up with its warehouse's servic
 ClickHouse Cloud warehouse by its service's own backups, whose configuration the start
 checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTINATION`, an
 S3 API bucket prefix without which the deployment refuses to start
-([backups](../architecture/content-shards.md#backups)).
+([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
+lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
+since ([restore](../architecture/content-shards.md#restore)).
 
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
@@ -2261,11 +2267,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
-  namespace's readers and an org's event to the org's admins and to platform admins. A
-  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
-  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
-  names `-` reads its own org. The report of each run of the restore lists every event for
-  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  namespace's readers and an org's event to the org's admins; a token of one org that names
+  `-` reads its own org. A deployment's event (a revocation lifted, a rate limit, budget or
+  setting raised) is read by no token through `audit.list`, since `platform_admin` reaches
+  no org's reads: the report of each run of the restore lists every event for the operator
+  who ran it. A change filed on a namespace the restore lacks is filed on its
   org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
   request id may name the namespace): that namespace's readers went with it, and the org's
   admins may not read the namespace or what it holds. The report names the namespace, the

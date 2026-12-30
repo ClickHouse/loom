@@ -1,7 +1,7 @@
 """Proposals are served only when asked, never retire or flag
 an established fact, are rejected on failed graded runs only under an
-owner-set `auto` policy, and are accepted only by a human administrator
-who is not the proposer."""
+owner-set `auto` policy, and need a reviewer unless a team rule
+authorizes publication of an eligible copy."""
 
 from __future__ import annotations
 
@@ -791,6 +791,49 @@ async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only)
     assert not ch.calls
 
 
+async def test_postgres_publication_skips_ambiguous_keys_before_the_cap(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.core import pg
+    from server.memory.store import pending_heads_by_keys, pg_memory
+
+    rows = [
+        {"memory_key": key, "agent": agent, "content_sha256": _HASH}
+        for key, agent in [("tips/a", "-"), ("tips/a", "other"), ("tips/b", "-")]
+    ]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_key_heads", AsyncMock(return_value=rows))
+    keys = ["tips/a", "tips/b"]
+    assert await pending_heads_by_keys("o", "n", keys, cap=2, unambiguous_only=True) == [rows[2]]
+    assert await pending_heads_by_keys("o", "n", keys, cap=2) == rows
+
+
+async def test_parked_memory_rows_hold_automatic_publication(monkeypatch):
+    """A parked active or rejected copy can be absent from the group in ClickHouse."""
+    from unittest.mock import AsyncMock
+
+    from server.core import pg, unconfirmed
+    from server.memory.app import team_promotion
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.store import pg_memory
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH()
+    barrier = AsyncMock(return_value=pg_memory.Barrier({}, parked=True))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", AsyncMock(return_value=None))
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(team_promotion, "permitted", AsyncMock(return_value=True))
+    rule = pp.TeamPromotion(key_prefix="tips/", topic="lesson")
+    heads = [{"memory_key": "tips/a", "content_sha256": _HASH}]
+    with pytest.raises(ProjectionBehindError, match="parked"):
+        await team_promotion.candidates("o", "n", rule, heads, {"tips/a"}, ch)
+    barrier.assert_awaited_once_with(
+        "o", ["n"], pg_memory.MEMORY_ROW, parked="history", marked=False
+    )
+    assert not ch.calls
+
+
 async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops
@@ -854,7 +897,13 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
     assert out.model_dump(mode="json") == {
         "proposals": [],
         "total": 4,
-        "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
+        "policy": {
+            "mode": "auto",
+            "min_passes": 3,
+            "max_fails": 0,
+            "reject_after_fails": 2,
+            "promotion": None,
+        },
         # A count is not a page: it carries no cursor.
         "next_cursor": "",
         # Only a count of `mine` answers the capture review counts.
@@ -940,3 +989,199 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
     assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1, 2)}
     # No id, no statement: a client that fails every read is never asked.
     assert await usage.usage_totals("o", "n", [], ch=Down()) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "publish",
+        "manual",
+        "failed",
+        "too few",
+        "same author",
+        "same source",
+        "revoked",
+        "conflict",
+        "sensitive",
+        "telemetry",
+        "contact",
+        "no consent",
+        "stale",
+        "harm",
+        "policy changed",
+        "review enabled",
+        "missing source",
+        "unrelated topic",
+        "old rule",
+        "support rejected",
+        "support paused",
+        "busy",
+        "flush failed",
+    ],
+)
+async def test_publish_identical_contributions_only_under_both_rules(
+    case: str, repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import run_feedback
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.delete_marks import copy_rule_trace
+    from server.memory.store.pg_memory import AdmissionContendedError
+
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(case != "busy"))
+    monkeypatch.setattr(
+        run_feedback, "labels_landed", AsyncMock(return_value=case != "flush failed")
+    )
+    keys = ["tips/a", "tips/b"]
+    rule = pp.TeamPromotion(topic="lesson", key_prefix="tips/", min_contributors=2)
+    policy = pp.ProposalPolicy(promotion=rule)
+    policies = [policy, pp.ProposalPolicy() if case == "policy changed" else policy]
+    monkeypatch.setattr(p, "policy_for", AsyncMock(side_effect=policies))
+    monkeypatch.setattr(team, "permitted", AsyncMock(side_effect=[True, case != "review enabled"]))
+    rules = []
+    tags = ["share-with-team", "lesson", "auto-publish"]
+    for index, key in enumerate(keys):
+        owner = "one" if not index or case == "same author" else "two"
+        source = "first" if not index or case == "same source" else "second"
+        rid = "rule" + str(index)
+        rules.append(
+            dict(
+                enabled=case != "revoked",
+                rule_id=rid,
+                owner=owner,
+                from_namespace=source,
+                revision=2 if case == "old rule" else 1,
+                conditions='{"tags_all":["share-with-team"]}'
+                if case == "manual"
+                else '{"tags_all":["share-with-team","auto-publish"]}',
+            )
+        )
+        row = _proposal_row(key, "proposed").model_copy(
+            update=dict(
+                memory_type="semantic",
+                version=1_800_000_000_000_000_000,
+                actor="human:" + owner,
+                agent="-",
+                user_id="-",
+                session_id="-",
+                source_trace=copy_rule_trace(rid, 1),
+                cross_promoted_from_namespace=source,
+                cross_promoted_from_memory_id="d64c94c7-a7c3-4e36-8ddf-f8713990ad70",
+                tags=tags,
+                pinned=False,
+                requires_review=True,
+                expires_at=None,
+            )
+        )
+        repo["rows"][key] = row
+    changes = {
+        "conflict": {"conflict_with": ["id-fact"]},
+        "sensitive": {"sensitivity": "high"},
+        "telemetry": {"tags": [*tags, "telemetry:session"]},
+        "contact": {"entities": ["person@example.com"]},
+        "no consent": {"tags": tags[:2]},
+        "missing source": {"cross_promoted_from_namespace": ""},
+        "unrelated topic": {"tags": tags[::2]},
+    }
+    first = repo["rows"][keys[0]]
+    repo["rows"][keys[0]] = first.model_copy(update=changes.get(case, {}))
+    reads = 0
+
+    async def heads(org: str, namespace: str, names: list[str], **kw: Any) -> list[Any]:
+        nonlocal reads
+        reads += 1
+        if reads == 3 and case == "support rejected":
+            repo["rows"][keys[1]] = repo["rows"][keys[1]].model_copy(
+                update={"version": 2, "status": "rejected"}
+            )
+        if reads == 3 and case == "support paused":
+            rules[1]["enabled"] = False
+        if reads == 3 and case == "stale":
+            repo["rows"][keys[0]] = first.model_copy(update={"version": 2})
+        return [
+            dict(
+                memory_key=k,
+                memory_id=repo["rows"][k].memory_id,
+                version=repo["rows"][k].version,
+                content_sha256=_HASH,
+            )
+            for k in names
+        ]
+
+    no_text_history(monkeypatch)
+    grades = p.GradedCounts(passes=1 if case == "too few" else 2, fails=int(case == "failed"))
+    counted = AsyncMock(return_value={keys[0]: grades})
+    monkeypatch.setattr(p, "graded_counts", counted)
+    monkeypatch.setattr(team.memory, "pending_heads_by_keys", heads)
+    monkeypatch.setattr(team.proposals, "promotion_groups", AsyncMock(return_value={_HASH: keys}))
+    monkeypatch.setattr(team.stored_rules, "list_live", AsyncMock(return_value=rules))
+    monkeypatch.setattr(
+        team.usage,
+        "usage_totals",
+        AsyncMock(return_value={first.memory_id: (0, int(case == "harm"), 0)}),
+    )
+    ch = _CH()
+    if case == "support rejected":
+        with pytest.raises(AdmissionContendedError):
+            await p.apply_policy("o", "n", keys[:1], ch=ch)
+        assert not ch.inserts and not repo["audit"]
+        return
+    result = await p.apply_policy("o", "n", keys[:1], ch=ch)
+    assert counted.call_args.kwargs["floors"] == {keys[0]: 1_800_000_000}
+    if case != "publish":
+        assert result == [] and ch.inserts == [] and not repo["audit"]
+        return
+    assert [(d.memory_key, d.decision, d.counts, d.row.memory_id) for d in result] == [
+        (keys[0], "accept", grades, first.memory_id)
+    ]
+    ((saved,),) = ch.inserts
+    assert saved["status"] == "active" and not saved["requires_review"]
+    assert saved["actor"] == "human:one" and saved["source_trace"] == first.source_trace
+    assert not saved["verified_by"] and not saved["verified_sha256"] and not saved["verified_at"]
+    assert repo["audit"] == [("memory.proposal_accept", "process:curator", keys[0])]
+    assert repo["subjects"][0]["policy_accepted"]
+    assert repo["announced"] == [("memory.written", keys[0])]
+    assert repo["mirror"] == [saved]
+
+
+def test_publication_needs_an_explicit_complete_rule() -> None:
+    for bad in (
+        {"key_prefix": "*", "topic": "lesson"},
+        {"key_prefix": "tips/", "topic": "auto-publish"},
+        {"key_prefix": "tips/", "topic": "lesson", "min_passes": True},
+        {"key_prefix": "tips/", "topic": "lesson", "min_passes": 1},
+        {"key_prefix": "tips/", "topic": "lesson", "min_members": 2},
+    ):
+        assert pp.parse_policy({"promotion": bad}) == pp.ProposalPolicy()
+        stored = {"mode": "auto", "reject_after_fails": 2, "promotion": bad}
+        assert pp.parse_policy(stored) == pp.ProposalPolicy(mode="auto", reject_after_fails=2)
+        with pytest.raises(ValidationError):
+            pp.ProposalPolicy.model_validate(stored)
+
+
+@pytest.mark.parametrize("guard", ["review", "writer_proposals", "protection", "open"])
+async def test_team_promotion_respects_registry_guards(
+    monkeypatch: pytest.MonkeyPatch, guard: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.review_policy import NamespaceRules
+
+    monkeypatch.setattr(type(team.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(team.curator_gates, "mode_on", AsyncMock(return_value=True))
+    monkeypatch.setattr(team.curator_gates, "served", AsyncMock(return_value="open"))
+    rules = NamespaceRules(**({guard: "on"} if guard != "open" else {}))
+    monkeypatch.setattr(team.review_gate, "read", AsyncMock(return_value={"n": rules}))
+    assert await team.permitted("o", "n", object()) == (guard == "open")
+
+
+def test_contributors_need_a_distinct_source_each() -> None:
+    from server.memory.domain.team_contribution import enough_contributors
+
+    pairs = [("a", "one"), ("a", "two"), ("b", "three"), ("c", "three")]
+    assert enough_contributors(pairs, 2)
+    assert not enough_contributors(pairs, 3)
+    assert enough_contributors([*pairs, ("b", "one")], 3)

@@ -122,7 +122,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
         kept = [
             r
             for r in stored
-            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before[:2])
+            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before)
         ]
         return kept[: kw["limit"]]
 
@@ -152,7 +152,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
     )
     assert reads == [
         (*mar, None),
-        (*mar, (stored[0].ts, "r-mar-2", None)),
+        (*mar, (stored[0].ts, "r-mar-2")),
         (*feb, None),
         (*jan, None),
     ]
@@ -444,7 +444,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
     from server.knowledge.app import source_reads_as
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset(), readable=None)
+        return OrgWideView(hidden=frozenset(), readable=frozenset())
 
     async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
         return source_reads_as.NO_MAPPINGS
@@ -490,7 +490,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
         (bot_activity, "bots_answering_unmapped"),
     ):
         monkeypatch.setattr(module, name, unread)
-    [registry] = await account_admin.registry_bots(None, [row])
+    [registry] = await account_admin.registry_bots(None, [row], platform=False)
     assert tuple(registry) == _REGISTRY_BOT_KEYS
     assert sections.project("bots", registry) == sections.project("bots", listed)
 

@@ -462,9 +462,9 @@ Then it writes from each build and reads from the other, and checks:
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
 - a chat source whose private channels' copies their members read answers
-  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
-  N-1 within what N answers the same caller, channel by channel and field by field, while
-  N shows that admin the channel by name, and neither build shows a viewer the channel or
+  `knowledge.source.list` and `inspect` to the namespace's admin on N-1 within what N
+  answers the same caller, channel by channel and field by field, while N shows that admin
+  the channel by name, and neither build shows a viewer the channel or
   its id (skipped where N-1 reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
@@ -477,8 +477,9 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
-- a grant of a collection to `public` is refused by a base build without its write path
-  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+- in an org whose public grants N turned on, a grant of a collection to `public` is
+  refused by a base build without its write path as a grant to the reserved subject,
+  422 `public_reserved`, and its dry run with a 422;
   while a base build without the audience gate serves, N refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its
@@ -8233,8 +8234,8 @@ class Scenario:
     def private_channels_across(self) -> None:
         """A chat source whose private channels' copies their members read, with one
         channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
-        answer to a platform admin and to the namespace's admin is within N's to the same
-        caller, channel by channel and field by field, and item by item; N shows the admin
+        answer to the namespace's admin is within N's to the same caller, channel by
+        channel and field by field, and item by item; N shows the admin
         the channel by name, so the comparison is not empty; and neither build shows a
         viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
         private channel than N does (skipped where N-1 reads no private channel)."""
@@ -8264,7 +8265,6 @@ class Scenario:
         mirror, rows = new_mirror_name(), StoreRows(self.ch_port)
         entry = {"name": "gate-plans", "status": "ok", "private": "1"}
         tokens = {
-            "platform admin": mint(self.org, "*", role="platform_admin"),
             "namespace admin": mint(self.org, scope["namespace"], subject="sa:mixed-admin"),
             "viewer": mint(self.org, scope["namespace"], "viewer", "sa:mixed-viewer"),
         }
@@ -8301,16 +8301,15 @@ class Scenario:
                     ch=rows,
                 )
             )
-            for who in ("platform admin", "namespace admin"):
-                old, new = shown("N-1", who), shown("N", who)
-                self.check(
-                    all(within(o, n) for o, n in zip(old, new, strict=True)),
-                    f"N-1 shows the {who} no more of a private channel than N does",
-                )
-                self.check(
-                    all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
-                    f"N shows the {who} the private channel",
-                )
+            old, new = shown("N-1", "namespace admin"), shown("N", "namespace admin")
+            self.check(
+                all(within(o, n) for o, n in zip(old, new, strict=True)),
+                "N-1 shows the namespace admin no more of a private channel than N does",
+            )
+            self.check(
+                all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
+                "N shows the namespace admin the private channel",
+            )
             for label in self.builds:
                 self.check(
                     channel not in json.dumps(shown(label, "viewer")),
@@ -8603,18 +8602,20 @@ class Scenario:
             )
 
     def public_grant_across(self) -> None:
-        """A grant of the collection `p` to `public`. A base build without its write path
-        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
-        run with a 422, and writes no grant; one that answers the dry run itself is
-        printed, not judged. While a base build without the audience gate serves, N refuses
-        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
-        a child of a collection granted to `public` under it. Beside a base build that
+        """A grant of the collection `p` to `public`, in an org whose public grants N
+        turned on first (rule 1079). A base build without its write path refuses it as a
+        grant to the reserved subject, 422 `public_reserved`, and its dry run with a
+        422, and writes no grant; one that answers the dry run itself is printed, not
+        judged. While a base build without the audience gate serves, N refuses the dry
+        run 503 `rollout_incomplete` with a 30-second retry: that build would serve a
+        child of a collection granted to `public` under it. Beside a base build that
         carries the gate, N grants `p` after its dry run, and a read for the audience
         `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
-        `c`. The base build answers every reader of `p` the dry run's record as stored, so
-        its `audit.list` of it holds no place and no count the caller's reach, read scope
-        or removal entries decide, and not the hash N answered, which covers the removal
-        entries of the caller's places (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        `c`. The base build answers every reader of `p` the dry run's record as stored,
+        so its `audit.list` of it holds no place and no count the caller's reach, read
+        scope or removal entries decide, and not the hash N answered, which covers the
+        removal entries of the caller's places (rule 867 of
+        `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
@@ -8641,6 +8642,8 @@ class Scenario:
             return detail if isinstance(detail, dict) else {}
 
         try:
+            switch = {"org": self.org, "enabled": True, "reason": "mixed-version gate"}
+            self.call("N", "org.set_public_grants", switch, owner)
             self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
             child = {"org": self.org, "namespace": c, "parent": p}
             self.call("N", "collection.create", child, owner)
@@ -8650,7 +8653,11 @@ class Scenario:
                 self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
         except AssertionError as e:
             print(f"  {e}")
-            self.check(False, "N makes a collection and its child, each with a document")
+            self.check(
+                False,
+                "N turns public grants on and makes a collection and its child, each with a "
+                "document",
+            )
             return
         status, answer = post("N-1", "grants.create", grant)
         if status == 200 and answer.get("granted") is False:

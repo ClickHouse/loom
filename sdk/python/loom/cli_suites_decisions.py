@@ -49,8 +49,10 @@ of it, and voids your labels in it.
 
 `report` computes the task's figures per origin and per source, each with its counts,
 its Wilson 95% interval and its state, stores them as the task's latest report and
-prints them with the origins below the gate. It changes no setting, source or default,
-so it takes no `--apply`.
+prints them with the origins below the gate. The stored report counts no per-item item
+or decision and none that carries a label; the printed figures add those your access
+admits, and say how many. It changes no setting, source or default, so it takes no
+`--apply`.
 
 `--json` prints the operation's answer; `--list` and `--claim`, which call it until
 they are done, print one answer that holds every call's items. Without `--apply`, a
@@ -381,7 +383,8 @@ def _report_line(answer: Mapping[str, Any]) -> str:
 
 def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     """A task: its id, state and draw time, its rule as the server states it, each
-    origin's progress and its latest report."""
+    origin's progress, how many decision reviews it could not read because an access
+    check could not be made now (`precision_unread`), and its latest report."""
     if answer.get("state") == "none":
         return [_none(namespace)]
     drawn = cli_output.utc_minute(answer.get("drawn_at"))
@@ -399,7 +402,18 @@ def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
             ),
         ]
         lines += [f"  {row}" for row in _table(cells)]
+    if unread := sum(_count(_mapping(held).get("precision_unread")) for held in progress.values()):
+        reviews = "review" if unread == 1 else "reviews"
+        lines.append(
+            f"  {_line(unread)} decision {reviews} could not be read because an access check "
+            "could not be made now; read the task again after the source syncs"
+        )
     return [*lines, f"  report  {_report_line(answer)}"]
+
+
+def _count(value: object) -> int:
+    """A count the server answered, 0 for none or for a value that is not one."""
+    return value if isinstance(value, int) and value > 0 else 0
 
 
 def _figure(name: str, figure: Mapping[str, Any]) -> tuple[str, ...]:
@@ -441,9 +455,31 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         lines += ["by source", *(f"  {row}" for row in _table(cells))]
     below = [_line(origin) for origin in answer.get("below_gate") or []]
     passed = [_line(origin) for origin in answer.get("public_default_origins") or []]
+    added = _count(answer.get("caller_counted"))
+    counted = "item or decision" if added == 1 else "items and decisions"
+    left = _count(answer.get("caller_unchecked"))
+    noun = "item is" if left == 1 else "items are"
+    unchecked = (
+        [
+            f"{_line(left)} {noun} left out because an access check could not be made now; "
+            "run the report again after the source syncs"
+        ]
+        if left
+        else []
+    )
+    caller = (
+        [
+            f"these figures also count {_line(added)} {counted} your access admits that not "
+            "every admin reads; the stored report leaves them out"
+        ]
+        if added
+        else []
+    )
     return [
         *lines,
         f"below the gate: {', '.join(below)}" if below else "no origin is below the gate",
+        *caller,
+        *unchecked,
         f"Loom's public stratum passed: {', '.join(passed) or 'no origin'}",
     ]
 

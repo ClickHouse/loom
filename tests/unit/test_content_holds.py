@@ -1,0 +1,816 @@
+"""Legal holds on content namespaces without stores (server/knowledge/app/content_holds.py,
+server/knowledge/domain/content_holds.py): a namespace's holds as its shard statements bind
+them, a mirror's and unreadable holds, the hold rule's statement, the hold key's wrap
+subkey, the read of held versions' document keys, and the release leg: its place in the
+source governance worker, the failures it notes and the start of its read of the holds let
+go.
+tests/integration/test_content_holds_pg.py runs them on Postgres and ClickHouse."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import os
+import random
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.codegen import content_schema
+from server.code.domain.index.repo_documents import address_prefix
+from server.core import ch_params, content_directory, content_placement, pg
+from server.core.content_directory import Entry, ShardRange, doc_bucket
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError
+from server.knowledge.app import content_erasure, content_holds, content_writer
+from server.knowledge.app.legal_holds import hold_row
+from server.knowledge.domain import content_seal as cs
+from server.knowledge.domain.content_batch import Op, Refusal
+from server.knowledge.domain.content_holds import (
+    HELD_KEYS_ANY,
+    NO_HOLDS,
+    ShardHolds,
+    bucket_params,
+    bucket_range,
+    rule_statement,
+    shard_holds,
+)
+from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS, HeldSet, Hold, Target
+from server.knowledge.domain.sources import source_tag
+from server.knowledge.store import hold_keys, pg_legal_holds
+from server.knowledge.store import shard_holds as shard_store
+from server.knowledge.workers import source_governance
+from server.settings import settings
+from server.workers import pass_context
+from tests.unit import clickhouse_local
+
+TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
+MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
+SOURCE = uuid.UUID("11111111-2222-4333-8444-555555555555")
+FOREVER = float("inf")
+
+
+def _hold(hold_no: int, *targets: Target, state: str = "active") -> dict[str, Any]:
+    return hold_row(
+        Hold(
+            org="acme",
+            namespace="team",
+            hold_no=hold_no,
+            state=state,
+            reason="matter",
+            targets=targets,
+            placed_by="human:ann",
+            placed_at=None,
+            updated_by="human:ann",
+            updated_at=None,
+            released_by="",
+            released_at=None,
+            erased_at=None,
+            version=1,
+        )
+    )
+
+
+# -- a namespace's holds -----------------------------------------------------------------
+
+
+def test_a_namespaces_targets_bind_as_tags_shard_keys_and_address_prefixes() -> None:
+    held = HeldSet({"drive": (1, 2)}, {"doc://a": (3,)}, {"0123456789": (2,)})
+    assert shard_holds(held) == ShardHolds(
+        tags=((source_tag("drive"), 1), (source_tag("drive"), 2)),
+        docs=((cs.doc_address("doc://a"), 3),),
+        repos=((address_prefix("0123456789"), 2),),
+    )
+    found = shard_holds(held)
+    assert found.key_holds == {1, 2} and found.doc_holds == {3} and found.holds == {1, 2, 3}
+    assert shard_holds(HeldSet({}, {})).empty() and NO_HOLDS.empty()
+
+
+@pytest.fixture
+def records(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+
+    async def active_rows_in(
+        _conn: Any, org: str, namespaces: Any
+    ) -> dict[str, list[dict[str, Any]]]:
+        assert (org, list(namespaces)) == ("acme", ["team"])
+        return {"team": rows} if rows else {}
+
+    monkeypatch.setattr(pg_legal_holds, "active_rows_in", active_rows_in)
+    return rows
+
+
+async def test_a_namespace_reads_its_owners_holds_and_a_mirror_their_source_targets(
+    records: list[dict[str, Any]],
+) -> None:
+    records += [
+        _hold(1, Target("source", "drive", str(SOURCE))),
+        _hold(2, Target("document", "doc://a"), Target("repository", "0123456789")),
+    ]
+    holds = await content_holds.read_on("conn", TEAM, "team")
+    assert holds.owner == "team" and holds.numbers == (1, 2)
+    assert holds.shard.key_holds == {1, 2} and holds.shard.doc_holds == {2}
+    # A mirror holds no document or repository target: only its parent's source targets.
+    mirrored = await content_holds.read_on("conn", MIRROR, "team")
+    assert mirrored.shard == ShardHolds(tags=((source_tag("drive"), 1),))
+
+
+async def test_more_holds_than_a_namespace_may_hold_or_one_unread_hold_everything(
+    records: list[dict[str, Any]],
+) -> None:
+    records += [_hold(n, Target("source", "drive")) for n in range(1, MAX_ACTIVE_HOLDS + 2)]
+    with pytest.raises(HoldsUnreadableError):
+        await content_holds.read_on("conn", TEAM, "team")
+    records[:] = [_hold(1, Target("namespace", "team"))]  # a kind this build does not know
+    with pytest.raises(HoldsUnreadableError):
+        await content_holds.read_on("conn", TEAM, "team")
+
+
+async def test_a_hold_read_that_postgres_fails_holds_everything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @contextlib.asynccontextmanager
+    async def gone() -> AsyncIterator[Any]:
+        raise ConnectionError("postgres is gone")
+        yield
+
+    async def owner_of(entry: Entry) -> str:
+        return entry.namespace
+
+    monkeypatch.setattr(pg, "connection", gone)
+    monkeypatch.setattr(content_holds, "owner_of", owner_of)
+    with pytest.raises(HoldsUnreadableError):
+        await content_holds.read(TEAM)
+
+
+def test_a_step_runs_again_only_on_a_target_its_first_read_did_not_find() -> None:
+    first = ShardHolds(tags=(("source:s", 1), ("source:s", 2)), docs=((b"d" * 16, 2),))
+    # A hold released or a target removed since: what the step read keeps all the rest.
+    assert first.covers(ShardHolds(tags=(("source:s", 1),)))
+    assert first.covers(NO_HOLDS)
+    # A new hold, or a target added to a hold the first read found.
+    assert not first.covers(ShardHolds(tags=(("source:s", 3),)))
+    assert not first.covers(ShardHolds(tags=(("source:s", 1),), docs=((b"e" * 16, 1),)))
+    assert not first.covers(ShardHolds(repos=(("repo://x/", 1),)))
+
+
+# -- the hold rule -----------------------------------------------------------------------
+
+
+def test_a_bucket_range_holds_exactly_the_keys_its_writer_owns() -> None:
+    for writer_buckets in (1, 2, 3, 7, 64):
+        ranges = [bucket_range(b, writer_buckets) for b in range(writer_buckets)]
+        assert ranges[0][0] == bytes(16) and ranges[-1][1] == b"\xff" * 16
+        for key in [os.urandom(16) for _ in range(200)]:
+            owner = doc_bucket(key, writer_buckets)
+            assert [b for b, (lo, hi) in enumerate(ranges) if lo <= key <= hi] == [owner]
+    with pytest.raises(ValueError):
+        bucket_range(2, 2)
+
+
+def test_the_rule_ends_only_live_superseded_and_deleted_versions_under_the_guard() -> None:
+    guard = content_placement.head_guard(TEAM, erasure=True)
+    sql, _ = rule_statement(guard, 7, 11, NO_HOLDS, [], [])
+    assert sql.startswith("/* content:hold_rule */\nINSERT INTO heads (")
+    assert "IN ('live', 'superseded', 'deleted')" in sql and "'erased'" in sql
+    assert "v.top + 1" in sql and sql.rstrip().endswith("SETTINGS join_use_nulls = 0")
+    assert f"AND {guard}" in sql
+    # An erased head keeps no key, group or person.
+    assert "v.newest_wrapped_key" not in sql and "v.newest_key_no" in sql
+
+
+def test_the_rules_parameters_name_each_holds_keys_and_a_bucket_its_range() -> None:
+    holds = ShardHolds(tags=(("source:drive", 1),), docs=((b"d" * 16, 2),))
+    _, params = rule_statement("1", 7, 11, holds, [(SOURCE, 2), (SOURCE, 2)], [(SOURCE, 1, 1)])
+    assert (params["org_id"], params["ns_id"]) == (7, 11) and "first" not in params
+    assert params["live0"] == [(SOURCE, 2)] and params["kept0"] == [(SOURCE, 1, 1)]
+    assert params["doc_holds"] == [2] and params["held_names0"] == [("source:drive", 1)]
+    assert params["held_docs0"] == [(b"d" * 16, 2)]
+    first, last = bucket_range(1, 2)
+    assert bucket_params(1, 2) == {"first": first, "last": last}
+
+
+# -- keys --------------------------------------------------------------------------------
+
+
+def test_a_hold_keys_wrap_subkey_is_neither_a_source_keys_nor_the_whole_key() -> None:
+    secret = os.urandom(cs.KEY_BYTES)
+    hold_wrap = cs.hold_wrap_key(cs.HoldKey(secret))
+    source_wrap, source_sealing = cs.subkeys(cs.SourceKey(secret))
+    taken = {hold_wrap.secret, source_wrap.secret, source_sealing.secret}
+    # Postgres re-wraps source keys under the whole hold key: no subkey is those bytes.
+    assert len(taken) == 3 and secret not in taken
+    with pytest.raises(TypeError):
+        cs.hold_wrap_key(cs.SourceKey(secret))  # type: ignore[arg-type]
+    document = cs.new_document_key()
+    assert cs.unwrap(hold_wrap, cs.wrap(hold_wrap, document)) == document
+
+
+def test_a_wait_names_the_sagas_erasure_or_a_fresh_one_outside_a_saga() -> None:
+    saga = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    assert str(content_holds.erasure_id(saga)) == saga
+    assert content_holds.erasure_id("") != content_holds.erasure_id("")
+
+
+# -- the release leg ---------------------------------------------------------------------
+
+
+async def test_the_release_leg_reaches_content_shards_under_the_postgres_authority_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list[str] = []
+
+    async def release_holds(result: content_holds.Released, stop_at: float) -> None:
+        ran.append("holds")
+        result.holds += 1
+
+    async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
+        ran.append("waits")
+        result.waits += 2
+
+    monkeypatch.setattr(content_holds, "release_holds", release_holds)
+    monkeypatch.setattr(content_erasure, "finish_waits", finish_waits)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not (await source_governance._content_holds_leg(stop_at=1e18)).any()
+    assert ran == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    done = await source_governance._content_holds_leg(stop_at=1e18)
+    assert ran == ["holds", "waits"] and (done.holds, done.waits, done.left) == (1, 2, False)
+
+
+async def test_a_content_release_that_fails_is_noted_and_left_for_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    noted: list[str] = []
+
+    async def release_holds(result: content_holds.Released, stop_at: float) -> None:
+        raise ConnectionError("postgres is gone")
+
+    monkeypatch.setattr(content_holds, "release_holds", release_holds)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    done = await source_governance._content_holds_leg(stop_at=1e18)
+    assert done.left and noted == ["content legal holds"]
+
+
+async def test_a_hold_let_go_on_a_namespace_being_moved_waits_for_a_later_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moving = Entry(**{**TEAM.__dict__, "state": "moving"})
+
+    async def covered(org: str, owner: str) -> list[Entry]:
+        return [moving]
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        raise AssertionError("no key is deleted while a namespace it covered is moving")
+        yield
+
+    monkeypatch.setattr(content_holds, "_covered", covered)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    result = content_holds.Released()
+    await content_holds._let_go("acme", "team", 1, result)
+    assert result.left and result.holds == 0
+
+
+class _LetGo:
+    """The holds with a key and no active record, and the orgs whose hold rule fails."""
+
+    def __init__(self) -> None:
+        self.keys: list[tuple[str, str, int]] = []
+        self.fails: set[str] = set()
+        self.limits: list[int] = []
+
+
+@pytest.fixture
+def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
+    """The stores a release pass reads and writes, in memory: each hold covers one content
+    namespace, its owner's."""
+    f = _LetGo()
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def read_let_go(_conn: Any, limit: int, start: int) -> list[tuple[str, str, int]]:
+        # As the store's statement: key order from the hold `start` picks, wrapping round.
+        f.limits.append(limit)
+        stored = sorted(f.keys)
+        at = start % len(stored) if stored else 0
+        return (stored[at:] + stored[:at])[:limit]
+
+    async def covered(org: str, owner: str) -> list[Entry]:
+        return [Entry(**{**TEAM.__dict__, "org": org, "namespace": owner})]
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(
+        org: str, namespace: str, buckets: Any, *, entry: Any = None
+    ) -> AsyncIterator[list[Any]]:
+        yield []
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        return content_holds.Holds(entry.namespace)
+
+    async def apply_rule(entry: Entry, holds: content_holds.Holds) -> int:
+        if entry.org in f.fails:
+            raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
+        return 1
+
+    async def delete_hold(_conn: Any, org: str, namespace: str, hold_no: int) -> None:
+        f.keys.remove((org, namespace, hold_no))
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "transaction", connection)
+    monkeypatch.setattr(hold_keys, "let_go", read_let_go)
+    monkeypatch.setattr(hold_keys, "delete_hold", delete_hold)
+    monkeypatch.setattr(content_holds, "_covered", covered)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_holds, "apply_rule", apply_rule)
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
+    return f
+
+
+async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    # The read starts at the hold that fails, so the other hold is read after a failure.
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    let_go.fails = {"acme"}
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.erased, result.failed) == (1, 1, ["acme/team/H-1"])
+    assert noted == ["content hold release"] and let_go.keys == [("acme", "team", 1)]
+    # The key of the hold that failed stays, so the next call reads the hold.
+    let_go.fails = set()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.holds, again.failed) == (1, []) and let_go.keys == []
+    assert noted == ["content hold release"]
+
+
+async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when holds that cannot be read are noted on the pass as a failure, or stop the
+    holds read after them: the hold let go is counted `unreadable` and keeps its key."""
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        if entry.org == "acme":
+            raise content_holds.unreadable(entry.namespace)
+        return content_holds.Holds(entry.namespace)
+
+    monkeypatch.setattr(content_holds, "read", read)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.unreadable, result.holds, result.failed) == (1, 1, [])
+    assert noted == [] and let_go.keys == [("acme", "team", 1)]
+
+
+async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    monkeypatch.setattr(settings, "content_hold_release_page", 4)
+    monkeypatch.setattr(content_holds.secrets, "randbits", random.Random(7).getrandbits)
+    stuck = [("acme", "team", n) for n in range(1, 5)]
+    let_go.keys = [*stuck, *(("zeta", "docs", n) for n in range(1, 4))]
+    let_go.fails = {"acme"}
+    passes = 0
+    while let_go.keys != stuck:
+        passes += 1
+        assert passes <= 8, "the random start never reached every hold that can be let go"
+        result = content_holds.Released()
+        await content_holds.release_holds(result, FOREVER)
+        # A pass reads one page, whatever the holds it leaves in place.
+        assert result.left and result.holds + len(result.failed) <= 4
+    assert let_go.limits == [4] * passes
+
+
+async def test_the_read_of_the_holds_let_go_sends_its_limit_and_its_start() -> None:
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            return [{"org": "acme", "namespace": "team", "hold_no": 3}]
+
+    assert await hold_keys.let_go(Conn(), 100, 2**62) == [("acme", "team", 3)]
+    # What the statement returns for a start is held on Postgres, by the integration case.
+    [(_sql, args)] = sent
+    assert args == (100, 2**62)
+
+
+# -- a step's keys -------------------------------------------------------------------------
+
+
+def _lacking(doc_key: bytes, hold_no: int = 2) -> shard_store.Lacking:
+    return shard_store.Lacking(doc_key, 1, "doc://a", SOURCE, 1, b"w", hold_no)
+
+
+@pytest.fixture
+def shard(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """One shard of `TEAM`'s writer buckets, the step's statements on it recorded."""
+    s: dict[str, Any] = {"calls": [], "found": None}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def make(_conn: Any, org: str, holds: Any) -> None:
+        s["calls"].append(("make", sorted(holds)))
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(hold_keys, "make", make)
+    return s
+
+
+async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_them_back(
+    shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows go as carries of their versions through the writer, under the step's own
+    leases, so the batch log holds them. A version whose source key no hold keeps gets no
+    row: the rule erases it, and the read back does not wait for it."""
+    holds = content_holds.Holds("team", (2,), ShardHolds(docs=((b"a" * 16, 2),)))
+    written = content_holds.held_key_row(TEAM, b"a" * 16, 1, 2, b"x")
+    held = [object()]
+    refusals: list[Refusal | None] = [None]
+
+    async def lacking(*_a: Any) -> list[shard_store.Lacking]:
+        return [_lacking(b"a" * 16), _lacking(b"b" * 16)]
+
+    async def rows(entry: Entry, owner: str, found: Any) -> dict[Any, list[dict[str, Any]]]:
+        return {("doc://a", 1): [written]}
+
+    async def write(entry: Entry, leases: Any, entries: Any) -> list[Refusal | None]:
+        assert leases is held
+        shard["calls"].append(("write", [(e.op, e.source_uri, e.content_version) for e in entries]))
+        assert [e.rows for e in entries] == [{"held_keys": (written,)}]
+        return refusals
+
+    async def read_back(_c: Any, org_id: int, ns_id: int, versions: Any, holds: Any) -> Any:
+        shard["calls"].append(("read", sorted(versions), sorted(holds)))
+        return shard["found"]
+
+    monkeypatch.setattr(shard_store, "lacking", lacking)
+    monkeypatch.setattr(content_holds, "_held_key_rows", rows)
+    monkeypatch.setattr(content_writer, "write_as_operation", write)
+    monkeypatch.setattr(shard_store, "held_keys", read_back)
+    shard["found"] = {(b"a" * 16, 1): {2: b"x"}}
+    assert await content_holds.write_held_keys(TEAM, holds, held) == 1  # type: ignore[arg-type]
+    assert shard["calls"] == [
+        ("make", [("team", 2)]),
+        ("write", [(Op.CARRY, "doc://a", 1)]),
+        ("read", [(b"a" * 16, 1)], [2]),
+    ]
+    # A row it wrote and did not read back, or one the writer refused, stops the step
+    # before any key goes.
+    shard["found"] = {}
+    with pytest.raises(BackendUnavailableError):
+        await content_holds.write_held_keys(TEAM, holds, held)  # type: ignore[arg-type]
+    shard["found"], refusals[0] = {(b"a" * 16, 1): {2: b"x"}}, Refusal.ABSENT
+    shard["calls"].clear()
+    with pytest.raises(BackendUnavailableError):
+        await content_holds.write_held_keys(TEAM, holds, held)  # type: ignore[arg-type]
+    assert [c[0] for c in shard["calls"]] == ["make", "write"]
+
+
+async def test_the_kept_source_keys_are_read_one_writer_bucket_at_a_time(
+    shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holds = content_holds.Holds("team", (1,), ShardHolds(tags=(("source:s", 1),)))
+
+    async def source_keys(
+        _c: Any, org_id: int, ns_id: int, held: Any, bucket: int, buckets: int
+    ) -> list[tuple[uuid.UUID, int, int]]:
+        shard["calls"].append(("bucket", bucket, buckets))
+        return [(SOURCE, 1, 1), (SOURCE, bucket + 1, 1)]
+
+    monkeypatch.setattr(shard_store, "source_keys", source_keys)
+    both = Entry("acme", "team", 7, 11, (ShardRange(0, 1, 0),), "active", 1, 2)
+    kept = await content_holds.kept_source_keys(both, holds)
+    assert shard["calls"] == [("bucket", 0, 2), ("bucket", 1, 2)]
+    assert kept == [("team", 1, "team", SOURCE, 1), ("team", 1, "team", SOURCE, 2)]
+
+
+async def test_only_a_hold_that_keeps_source_keys_gets_a_key_in_the_key_transaction(
+    shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def rewrap(_conn: Any, org: str, kept: Any) -> int:
+        shard["calls"].append(("rewrap", list(kept)))
+        return len(kept)
+
+    monkeypatch.setattr(hold_keys, "rewrap", rewrap)
+    kept = [("team", 1, "team", SOURCE, 1)]
+    held = ShardHolds(tags=(("source:s", 1),), docs=((b"a" * 16, 2),))
+    assert await content_holds.rewrap(
+        "conn", TEAM, content_holds.Holds("team", (1, 2, 3), held), kept
+    )
+    assert shard["calls"] == [("make", [("team", 1)]), ("rewrap", kept)]
+    shard["calls"].clear()
+    docs_only = content_holds.Holds("team", (2,), ShardHolds(docs=((b"a" * 16, 2),)))
+    assert await content_holds.rewrap("conn", TEAM, docs_only, []) == 0
+    assert shard["calls"] == []
+
+
+async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose holds' owner never had a hold gets no statement. One with a hold
+    record, active or released, gets the rule on each bucket the restore replayed, on the
+    restore's client, with no placement guard: the restore's fence keeps writers out."""
+    calls: list[tuple[Any, ...]] = []
+    recorded = [False]
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def owner_of(_entry: Entry) -> str:
+        return "team"
+
+    async def any_on(_conn: Any, org: str, namespace: str) -> bool:
+        calls.append(("any", org, namespace))
+        return recorded[0]
+
+    async def read_on(_conn: Any, _entry: Entry, owner: str) -> content_holds.Holds:
+        return content_holds.Holds(owner, (1,), ShardHolds(tags=(("source:s", 1),)))
+
+    async def live_keys(_conn: Any, _org: str, _namespace: str) -> list[tuple[uuid.UUID, int]]:
+        return [(SOURCE, 2)]
+
+    async def kept_keys(*_a: Any) -> list[tuple[int, uuid.UUID, int]]:
+        return [(1, SOURCE, 1)]
+
+    async def apply_rule(c: Any, sql: str, params: dict[str, Any]) -> int:
+        unguarded = sql.rstrip().endswith(
+            f"AND {content_holds.UNGUARDED}\nSETTINGS join_use_nulls = 0"
+        )
+        calls.append(("rule", c, unguarded, params["first"], params["live0"], params["kept0"]))
+        return 3
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(content_holds, "owner_of", owner_of)
+    monkeypatch.setattr(pg_legal_holds, "any_on", any_on)
+    monkeypatch.setattr(content_holds, "read_on", read_on)
+    monkeypatch.setattr(content_holds.source_keys, "live_keys", live_keys)
+    monkeypatch.setattr(hold_keys, "kept_keys", kept_keys)
+    monkeypatch.setattr(shard_store, "apply_rule", apply_rule)
+    assert await content_holds.rule_after_restore("new", TEAM, [1]) == 0
+    assert calls == [("any", "acme", "team")]
+    recorded[0] = True
+    calls.clear()
+    assert await content_holds.rule_after_restore("new", TEAM, [1]) == 3
+    first, _ = bucket_range(1, TEAM.writer_buckets)
+    assert calls == [
+        ("any", "acme", "team"),
+        ("rule", "new", True, first, [(SOURCE, 2)], [(SOURCE, 1, 1)]),
+    ]
+
+
+# -- more targets than one field carries ---------------------------------------------------
+
+
+def _joined(params: dict[str, Any], name: str) -> list[Any]:
+    """The rows `ch_params.bound_rows` bound as `name0`, `name1`, ..., in order."""
+    found, n = [], 0
+    while f"{name}{n}" in params:
+        found += params[f"{name}{n}"]
+        n += 1
+    return found
+
+
+# Once in each bound table's SELECT, whatever the number of fields its list takes.
+_ONE_TABLE = "tupleElement(p, 1)"
+
+
+async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> None:
+    """Four holds of 500 documents each, beside 2,000 source targets and as many live and
+    kept keys: every list each statement binds fits one field. The rule binds each list
+    whole as one table and the source key read every source target and no document
+    target; a read by document keys binds its own part of the document targets, and every
+    part together holds them all."""
+    docs = tuple((n.to_bytes(16, "big"), 1 + n % 4) for n in range(2_000))
+    tags = tuple((source_tag(f"shared-drive-of-the-matter-{n:04d}"), 5) for n in range(2_000))
+    holds = ShardHolds(tags=tags, docs=docs)
+    live = [(uuid.UUID(int=n), 1) for n in range(2_000)]
+    kept = [(uuid.UUID(int=n), 1, 5) for n in range(2_000)]
+    assert not any(map(ch_params.fits, (docs, tags, live, kept)))
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return []
+
+        async def execute(self, sql: str, params: dict[str, Any], **_options: Any) -> int:
+            sent.append((sql, params))
+            return 0
+
+    def fit(statements: list[tuple[str, dict[str, Any]]]) -> bool:
+        lists = [v for _, params in statements for v in params.values() if isinstance(v, list)]
+        bound = all(f"{{{name}:" in sql for sql, params in statements for name in params)
+        return bound and all(map(ch_params.fits, lists))
+
+    c: Any = Shard()
+    assert await shard_store.source_keys(c, 7, 11, holds, 0, 1) == []
+    [(sql, params)] = sent
+    assert fit(sent) and sql.count(_ONE_TABLE) == 2
+    assert _joined(params, "held_names") == list(tags) and _joined(params, "held_docs") == []
+
+    sent.clear()
+    assert await shard_store.lacking(c, 7, 11, holds) == []
+    assert len(sent) > 1 and fit(sent)
+    assert [p for _, params in sent for p in _joined(params, "held_docs")] == list(docs)
+    assert all(_joined(params, "held_names") == [] for _, params in sent)
+
+    sent.clear()
+    assert await shard_store.named(c, 7, 11, holds, [k for k, _ in docs]) == {}
+    assert len(sent) > 1 and fit(sent)
+    assert [p for _, params in sent for p in _joined(params, "held_docs")] == list(docs)
+    assert all(_joined(params, "held_names") == list(tags) for _, params in sent)
+
+    sent.clear()
+    sql, params = rule_statement("1", 7, 11, holds, live, kept)
+    await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
+    assert fit(sent) and "{live1:" in sql and "{kept1:" in sql
+    assert sql.count(_ONE_TABLE) == 4
+    assert _joined(params, "live") == live and _joined(params, "kept") == kept
+    assert _joined(params, "held_docs") == list(docs)
+
+
+# -- a bucket of many documents under many targets -----------------------------------------
+
+# A writer bucket's documents, about one block of rows: a statement that compares each head
+# with a constant target list holds a copy of the list for every row.
+_DOCS = 65_536
+# The cap each statement runs under, on four threads.
+_CAPPED = {"max_memory_usage": 1 << 30, "max_threads": 4}
+_KEY = uuid.UUID(int=0xABC)
+_REPO = "0123456789"
+
+
+class _Capped(clickhouse_local.KeptCH):
+    """A shard whose database is kept under its path, every statement under `_CAPPED`."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return await super().query_all(sql, params, settings=_CAPPED)
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:
+        clickhouse_local.run([sql], "SELECT 1", params, path=self.path, settings=_CAPPED)
+        return 0
+
+
+def _shard_table(table: str) -> str:
+    return content_schema.tables()[table].render().split("\nSETTINGS ")[0]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_thousands_of_targets_over_a_bucket_of_65536_documents_fit_a_memory_cap(
+    tmp_path: Path,
+) -> None:
+    """2,000 document targets in four holds, 2,000 source targets and a repository target
+    over one bucket of 65,536 live documents, all sealed by one source: the even ones under
+    its live key 2, the odd ones under its deleted key 1, which the source and repository
+    holds keep. Every statement runs under a 1 GiB cap and finds what the targets name; the
+    rule ends each odd document no hold keeps, a document target's version without its
+    `held_keys` row included."""
+    drives = [source_tag(f"shared-drive-of-the-matter-{n:04d}") for n in range(2_000)]
+    docs = tuple(((5 + 16 * i).to_bytes(16, "big"), 1 + i % 4) for i in range(2_000))
+    holds = ShardHolds(
+        tags=tuple((t, 5) for t in drives), docs=docs, repos=((address_prefix(_REPO), 6),)
+    )
+    c = _Capped(tmp_path, _shard_table("heads"), _shard_table("held_keys"))
+    # Every 8th document from 1 carries a held source's tag, every 8th from 3 is in the
+    # held repository, and the even document targets have their `held_keys` row.
+    c.create(
+        "INSERT INTO heads (org_id, ns_id, doc_key, content_version, head_version, state, "
+        "source_uri, source_id, tags, wrapped_key, key_no) "
+        "SELECT 7, 11, unhex(leftPad(hex(number), 32, '0')), 1, 1, 'live', "
+        f"if(number % 8 = 3, concat('{address_prefix(_REPO)}', toString(number)), "
+        f"concat('doc://d/', toString(number))), toUUID('{_KEY}'), "
+        "if(number % 8 = 1, [concat('source:shared-drive-of-the-matter-', "
+        "leftPad(toString(intDiv(number, 8) % 2000), 4, '0'))], []), 'w', "
+        f"if(number % 2 = 0, 2, 1) FROM numbers({_DOCS})",
+        "INSERT INTO held_keys (org_id, ns_id, doc_key, content_version, hold_no, wrapped_key) "
+        "SELECT 7, 11, unhex(leftPad(hex(5 + 32 * number), 32, '0')), 1, "
+        "1 + (2 * number) % 4, 'h' FROM numbers(1000)",
+    )
+
+    def named_by(n: int) -> tuple[int, ...]:
+        """The holds that name document `n`: the source hold, the repository hold, or the
+        hold of document target `i`."""
+        if n % 8 == 1:
+            return (5,)
+        if n % 8 == 3:
+            return (6,)
+        i, rest = divmod(n - 5, 16)
+        return (1 + i % 4,) if rest == 0 and 0 <= i < 2_000 else ()
+
+    found = await shard_store.source_keys(c, 7, 11, holds, 0, 1)
+    assert sorted(found) == [(str(_KEY), 1, 5), (str(_KEY), 1, 6)]
+    keys = [n.to_bytes(16, "big") for n in range(4_000)]
+    named = await shard_store.named(c, 7, 11, holds, keys)
+    assert named == {k: named_by(n) for n, k in enumerate(keys) if named_by(n)}
+    lacking = await shard_store.lacking(c, 7, 11, holds)
+    assert sorted((x.doc_key, x.hold_no) for x in lacking) == sorted(docs[1::2])
+
+    live = [(_KEY, 2), *((uuid.UUID(int=n), 1) for n in range(1, 2_000))]
+    kept = [(_KEY, 1, 5), (_KEY, 1, 6), *((uuid.UUID(int=n), 1, 5) for n in range(1, 1_999))]
+    sql, params = rule_statement("1", 7, 11, holds, live, kept)
+    await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
+    erased = await c.query_all("SELECT hex(doc_key) AS k FROM heads WHERE state = 'erased'")
+    rowless = {int.from_bytes(k, "big") for k, _ in docs[1::2]}
+    unheld = {n for n in range(1, _DOCS, 2) if not named_by(n) or n in rowless}
+    assert {int(r["k"], 16) for r in erased} == unheld
+
+
+# -- a user erasure's waits ----------------------------------------------------------------
+
+
+class _Shard:
+    """A content shard client that answers the done waits' reads from `keys`."""
+
+    def __init__(self, keys: list[tuple[Any, ...]]) -> None:
+        self.keys = keys
+        self.deleted: list[list[tuple[Any, ...]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert params["before"] == NOW
+        rows = [k for k in self.keys if k > params["after"]][: params["limit"]]
+        names = ("org_id", "ns_id", "hold", "erasure")
+        return [{**dict(zip(names, k, strict=False)), "doc_key_hex": k[4].hex()} for k in rows]
+
+    async def execute(self, sql: str, params: dict[str, Any]) -> None:
+        assert sql.startswith("/* content:hold_waits_done */ DELETE FROM hold_waits")
+        assert "ins_time < {before:DateTime64(3)}" in sql and params["before"] == NOW
+        self.deleted.append(list(params["keys"]))
+
+
+NOW = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+async def test_a_finished_wait_leaves_by_key_a_page_at_a_time() -> None:
+    erasure = uuid.UUID(int=5)
+    keys = [(7, 11, 1, erasure, bytes([n]) * 16) for n in range(5)]
+    c = _Shard(keys)
+    assert await shard_store.forget_done(c, NOW, 2) == 5  # type: ignore[arg-type]
+    assert c.deleted == [keys[0:2], keys[2:4], keys[4:5]]
+
+
+# -- a version a document hold keeps -------------------------------------------------------
+
+
+async def test_held_document_keys_are_read_in_parts_that_each_fit_one_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The drain asks for a whole batch of versions at once, more than one field carries:
+    each part fits, and every part's rows are opened."""
+    hold, document = cs.HoldKey(bytes(32)), cs.new_document_key()
+    wrapped = base64.b64encode(cs.wrap(cs.hold_wrap_key(hold), document)).decode()
+    versions = [(n.to_bytes(16, "big"), 1) for n in range(2_000)]
+    sent: list[list[tuple[bytes, int]]] = []
+
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert sql == HELD_KEYS_ANY and (params["org_id"], params["ns_id"]) == (7, 11)
+            sent.append(params["versions"])
+            doc_key, version = params["versions"][0]
+            row = {"doc_key_hex": doc_key.hex(), "content_version": version, "hold_no": 3}
+            return [{**row, "wrapped_key_base64": wrapped}]
+
+    async def owners(org: str, namespaces: Any) -> dict[str, str]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def unwrapped(_conn: Any, org: str, namespace: str, hold_nos: Any) -> Any:
+        assert (org, namespace, set(hold_nos)) == ("acme", "team", {3})
+        return {3: hold}
+
+    monkeypatch.setattr(shard_store, "hold_owners", owners)
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(hold_keys, "unwrapped", unwrapped)
+    opened = await shard_store.held_document_keys(TEAM, Shard(), versions)  # type: ignore[arg-type]
+    assert len(sent) > 1 and [v for part in sent for v in part] == versions
+    assert all(ch_params.fits(part) for part in sent)
+    assert opened == {part[0]: document for part in sent}
+    parts = len(sent)
+    # No versions, no statement.
+    assert await shard_store.held_document_keys(TEAM, Shard(), []) == {}  # type: ignore[arg-type]
+    assert len(sent) == parts

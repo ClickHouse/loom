@@ -68,6 +68,11 @@ class OriginProgress(BaseModel):
     # (confirmed, corrected or marked wrong).
     precision_drawn: int = 0
     precision_reviewed: int = 0
+    # Mined decisions drawn whose review in the namespace's mirror could not be read because
+    # an access check could not be made now, and on which no review read stands:
+    # `precision_reviewed` counts them as not reviewed. Which those are:
+    # docs/features/memory/decision-strata.md#per-item-items.
+    precision_unread: int = 0
     # Documents drawn for the labelling sample.
     documents_drawn: int = 0
     # Documents a link of a sampled document joined to its set.
@@ -176,6 +181,14 @@ class DecisionSampleOutput(BaseModel):
     below_gate: list[str] = Field(default_factory=list)
     # When the latest report was computed (UTC); null before the first.
     reported_at: datetime | None = None
+    # On a `report` answer: the per-item items and decisions, and those that carry a label,
+    # your access admits that its figures count. The stored report, which `get` answers,
+    # counts none of them, so its figures differ from this answer's while this is above 0.
+    caller_counted: int = 0
+    # On a `report` answer: the items it left out because a copy's access could not be
+    # checked now, that a figure might count once it can; `get` answers 0. Which those are:
+    # docs/features/memory/decision-strata.md#per-item-items.
+    caller_unchecked: int = 0
     # The origins Loom ships decision mining on for, whose public stratum passed the gate.
     public_default_origins: list[str] = Field(default_factory=list)
 

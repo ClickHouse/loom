@@ -19,6 +19,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -51,10 +52,11 @@ def test_worker_names_are_unique() -> None:
 
 
 @pytest.mark.parametrize("row", _ROWS, ids=[w.name for w in _ROWS])
-def test_a_rows_switches_are_boolean_settings(row: registry._Worker) -> None:
+def test_a_rows_switches_are_typed_settings(row: registry._Worker) -> None:
     for switch in (row.enabled, row.also_requires):
         if switch is not None:
-            assert switch in _FIELDS and _FIELDS[switch].annotation is bool, switch
+            expected = bool | Literal["findings"] if switch == "curator_enabled" else bool
+            assert switch in _FIELDS and _FIELDS[switch].annotation == expected, switch
     # A misspelt method would surface only while the flag is off.
     if row.starts_while is not None:
         assert row.enabled is not None and callable(getattr(Settings, row.starts_while))
@@ -64,7 +66,7 @@ def test_a_rows_switches_are_boolean_settings(row: registry._Worker) -> None:
 def test_a_rows_cadences_use_numbers_or_numeric_settings(row: registry._Worker) -> None:
     if isinstance(row.interval, int):
         assert row.interval > 0
-        assert registry._spec_for(row).interval_seconds == row.interval
+        assert registry.worker_spec(row.name).interval_seconds == row.interval
         assert registry.worker_meta()[row.name]["interval_seconds"] == row.interval
     names = [row.idle_interval, row.max_pass_setting, row.interval]
     for name in (n for n in names if isinstance(n, str)):
@@ -79,6 +81,7 @@ _CADENCE_SETTINGS = {
     "conflict_resolver": "memory_conflict_resolver_interval_seconds",
     "content_recount": "knowledge_content_recount_interval_seconds",
     "content_term_stats": "knowledge_content_term_stats_interval_seconds",
+    "content_embed_drain": "content_embed_drain_interval_seconds",
     "oauth_signin_state_sweep": "oauth_signin_state_sweep_interval_seconds",
     "mcp_session_run_sweep": "mcp_session_run_sweep_interval_seconds",
     "pg_delivery": "pg_delivery_interval_seconds",
@@ -95,7 +98,7 @@ def test_a_workers_spec_takes_its_cadence_from_its_setting(
     interval = _CADENCE_SETTINGS[name]
     assert row.interval == interval
     monkeypatch.setattr(settings, interval, 7)
-    assert registry._spec_for(row).interval_seconds == 7
+    assert registry.worker_spec(name).interval_seconds == 7
 
 
 def test_only_the_always_on_worker_runs_with_every_switch_off() -> None:
@@ -107,7 +110,7 @@ import json, sys
 from server.settings import Settings, settings
 from server.workers import registry
 for name, field in Settings.model_fields.items():
-    if name.endswith("_enabled") and field.annotation is bool:
+    if name == "curator_enabled" or (name.endswith("_enabled") and field.annotation is bool):
         setattr(settings, name, False)
 before = set(sys.modules)
 specs = registry.enabled_workers()
@@ -175,7 +178,7 @@ def test_a_workers_spec_takes_its_pass_deadline_from_its_setting(
     (row,) = [w for w in _ROWS if w.name == name]
     assert row.max_pass_setting == _DEADLINE_SETTINGS[name]
     monkeypatch.setattr(settings, row.max_pass_setting, 42.0)
-    assert registry._spec_for(row).max_pass_seconds == 42.0
+    assert registry.worker_spec(name).max_pass_seconds == 42.0
 
 
 # The clang tier's budget is `None` here because it is not a number in the row: it
@@ -206,7 +209,7 @@ def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
         attempts = compiler_tier.checkout_move_attempts()
     monkeypatch.setattr(settings, harness_setting, 3500.0)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
-    spec = registry._spec_for(_row(name))
+    spec = registry.worker_spec(name)
     assert spec.git_fetch_budgets == attempts
     assert spec.deadline_seconds() == 3500.0 + registry._TIER_HEADROOM_S + attempts * 3600.0
 
@@ -216,10 +219,9 @@ def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(
 ) -> None:
     from server.settings import settings
 
-    row = _row("extraction_queue")
     monkeypatch.setattr(settings, "extraction_queue_max_pass_seconds", 0.0)
     monkeypatch.setattr(settings, "extraction_queue_interval_seconds", 60)
-    assert registry._spec_for(row).deadline_seconds() == 240.0
+    assert registry.worker_spec("extraction_queue").deadline_seconds() == 240.0
 
 
 def test_a_pass_deadline_is_a_setting_or_derived_in_its_worker() -> None:
@@ -257,7 +259,7 @@ def _deployment(monkeypatch: pytest.MonkeyPatch, authority: str, cell: str) -> s
     from server.settings import settings
 
     for name, field in _FIELDS.items():
-        if name.endswith("_enabled") and field.annotation is bool:
+        if name == "curator_enabled" or (name.endswith("_enabled") and field.annotation is bool):
             monkeypatch.setattr(settings, name, True)
     monkeypatch.setattr(settings, "storage_authority", authority)
     monkeypatch.setattr(settings, "cell", cell)
@@ -344,6 +346,17 @@ def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
 
     lead = "Sweeps " + "row " * 44 + "under"
     doc = lead + " (`reason: too_many_rows`) and stops"
+    assert registry._first_sentence(doc) == first_sentence(doc) == lead + "…"
+
+
+def test_a_description_cut_after_a_full_stop_ends_without_the_stop() -> None:
+    """Fails when the registry's cut at 200 characters keeps a full stop before the "…",
+    or when the registry cuts such a docstring by another rule than the documentation
+    generator's."""
+    from scripts.codegen.page_summary import first_sentence
+
+    lead = "Sweeps " + "row " * 47 + "e.g"
+    doc = lead + ". the oldest first, and stops"
     assert registry._first_sentence(doc) == first_sentence(doc) == lead + "…"
 
 

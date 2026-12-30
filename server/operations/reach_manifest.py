@@ -38,6 +38,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "audit.mirror_purges": ("sdk_method",),
     "audit.reads": (
         "sdk_method",
         "sdk_example",
@@ -442,7 +443,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "conversation.list_saved_messages": ("sdk_method",),
-    "conversation.save_message": ("sdk_method",),
+    "conversation.save_message": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "conversation.saved_status": ("sdk_method",),
     "conversation.search": (
         "sdk_method",
@@ -1774,6 +1778,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.list_accessible": ("sdk_method",),
@@ -1972,6 +1977,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.public_grants": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.register_ontology": (
         "sdk_method",
         "sdk_example",
@@ -1990,6 +1999,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "org.set_model_calls": (
         "sdk_method",
+        "dashboard",
+    ),
+    "org.set_public_grants": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.set_retention": ("sdk_method",),
@@ -2232,6 +2246,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.claim": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "task.complete": (

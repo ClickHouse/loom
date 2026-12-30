@@ -170,6 +170,7 @@ EXEMPT: dict[str, str] = {
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.content_term_stats": _DERIVED,
+    "loom.content_org_lists": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
     "loom.session_term_freq": _DERIVED,
@@ -321,6 +322,12 @@ EXEMPT: dict[str, str] = {
 
 PG_EXEMPT: dict[str, str] = {
     "loom.governance_outbox": _GOVERNANCE_OUTBOX,
+    "loom.permission_feeds": (
+        "a mirrored source's permission feed (a cursor and times, no content): each row names "
+        "the registry source id it was written for and every read passes the id of the source "
+        "it holds, so a later owner of the name reads none of an earlier source's row, and the "
+        "erasure of a content namespace deletes them"
+    ),
     "loom.cursors": (
         "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
         "boot copy's record under org ''; each row names the registry source id it was "
@@ -364,6 +371,14 @@ PG_EXEMPT: dict[str, str] = {
     "loom.content_source_keys": (
         "the keys a content namespace's shard rows are sealed under, wrapped, and the count "
         "of each source's keys; no content"
+    ),
+    "loom.content_hold_keys": (
+        "a legal hold's key on a content namespace, wrapped, no content; a namespace with an "
+        "active hold is never removed, and the release leg deletes the key"
+    ),
+    "loom.content_hold_source_keys": (
+        "the source keys a legal hold keeps, wrapped under the hold's key, no content; the "
+        "release leg deletes them with the hold's key"
     ),
     "loom.content_key_retirements": (
         "an org's retirement state; its cursor names the namespace a key pass reached, no content"

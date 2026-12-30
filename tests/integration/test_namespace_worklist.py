@@ -109,7 +109,9 @@ _LISTING_ROLES = {
     STALE: "viewer",
     REVIEW: "viewer",
     DISCUSSION_DECISION: "viewer",
-    "decision_owner_inactive": "writer",
+    "decision_owner_inactive": "viewer",
+    "decision_orphaned": "admin",
+    "decision_owner_unadmitted": "viewer",
     "proposal": "viewer",
     LINK_SUGGESTION: "viewer",
     "change_request": "viewer",
@@ -123,9 +125,17 @@ _LISTING_ROLES = {
     "extractor_audit_due": "admin",
     CHANNELS: "admin",
     PROPOSED: "admin",
+    "observed_waiting": "admin",
+    "accountable_person_needed": "admin",
+    "acknowledgement_due": "admin",
+    "declaration_due": "admin",
     QUESTION: "viewer",
     CORRECTION: "writer",
     "labelled_output": "viewer",
+    "publication_requested": "viewer",
+    "publication_declined": "viewer",
+    "label_item_gone": "viewer",
+    "kept_person_inactive": "admin",
     "names_replaced": "viewer",
 }
 _NO_WORK = dict.fromkeys(_LISTING_ROLES, 0)
@@ -2321,6 +2331,7 @@ def test_channels_waiting_for_their_notice_are_listed_to_an_admin_until_confirme
         "revision": None,
         "state": "pending_notice",
         "label": "#eng-api",
+        "source_class": "imported",
         **NO_STEWARD,
     }
     assert [e["ref"] for e in out["entries"]] == list(waiting)

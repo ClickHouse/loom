@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core import naming
 from server.core.hashing import served_row_value
 from server.memory.app import change_requests
 from server.memory.app.set_commit import _peer_in_read_scope
@@ -146,7 +147,10 @@ async def refuse_beside_pin(
     passes, and so does one that keeps the text of `head`, unless it brings that text back
     to reads: none of them asks, but for a new text under an agent's own pin, which may
     stand beside no protected row (423, `pin_refusal`). `value`: the new text, where `row`
-    does not hold it yet."""
+    does not hold it yet. The holders are read in the target, as memory.set reads them,
+    whichever name `row` is stored under: a label scope with a shadow as its target holds
+    none of that shadow's label sets, so it would read a row of any of them as one the
+    writer may read."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
@@ -154,7 +158,10 @@ async def refuse_beside_pin(
     if row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id, row):
         return
     key = str(row["memory_key"])
-    writer = Identity(**{field: row[field] for field in Identity.model_fields})
+    target = naming.target_of(str(row["namespace"]))
+    writer = Identity(
+        **{field: row[field] for field in Identity.model_fields} | {"namespace": target}
+    )
     holders = await conflict_candidates.pinned_key_holders(
         ch, writer, [key], [scope_id], others=pins
     )

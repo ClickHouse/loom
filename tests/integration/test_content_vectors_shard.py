@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import content_directory, content_placement, governance_journal, pg
+from server.core import ch, content_directory, content_placement, governance_journal, pg
 from server.erasure.store import census
 from server.knowledge.app import model_switch
 from server.knowledge.app.content_vectors import NewChunk, Version, reuse
@@ -60,7 +60,13 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     monkeypatch.setattr(governance_journal, "STRICT", True)
     monkeypatch.setattr(governance_journal, "_census", census.content_tables())
     async with own_shards(monkeypatch) as found:
-        yield found
+        # A retired model's space drops the org's lists under it, on the cell.
+        cell = ch.get_client()
+        await cell.connect()
+        try:
+            yield found
+        finally:
+            await cell.disconnect()
 
 
 async def _place(org: str, namespace: str, shard: int) -> content_directory.Entry:
@@ -544,7 +550,7 @@ async def test_a_chunk_the_new_model_refused_lets_the_switch_flip_and_its_parked
     assert not await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
     found = await store.backfill(client, team.org_id, team.ns_id, OLD, NEW)
     assert (found.behind, found.unqueued, found.unembedded) == (0, 0, 1)
-    assert await store.requeue(client, team.org_id, team.ns_id, OLD, NEW) == 0
+    assert await store.requeue(client, team.org_id, team.ns_id, OLD, NEW, beside=True) == 0
     await model_switch.advance(team)
     assert await _switch(shards, org, "team") == ([NEW], [])
     assert await _count(client, "embed_queue", team, NEW) == 0

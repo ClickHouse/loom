@@ -19,7 +19,7 @@ import pytest
 
 from server.core import content_keys as core_keys
 from server.core import election_fence
-from server.core.content_keys import RETIRED_KEY_TABLES
+from server.core.content_keys import HOLD_WRAPPED_TABLES, RETIRED_KEY_TABLES
 from server.erasure.store import key_retirement
 from server.erasure.store.key_retirement import Cost, Retirement, TablePage
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
@@ -134,6 +134,20 @@ async def test_the_writer_takes_the_orgs_key_lock_shared_then_makes_then_reads_b
     assert "last.wrapped IS NULL" in source_keys._MAKE
 
 
+async def test_the_cutover_takes_keys_for_registered_sources_whatever_their_state() -> None:
+    """Fails when the content tier's cutover, which copies the documents of an inactive
+    source or one being deleted under its key, gets no key for such a source, or when a
+    namespace that takes no writes gets one."""
+    conn = _Conn([{"namespace": "team", "source_id": SOURCE, "key_no": 1, "key": KEY}])
+    found = await source_keys.writer_keys(conn, "acme", [("team", SOURCE)], registered=True)
+    assert found == {("team", SOURCE): (1, SourceKey(KEY))}
+    assert conn.statements()[2:] == [source_keys._MAKE_REGISTERED, source_keys._SEALING_REGISTERED]
+    for sql in (source_keys._MAKE_REGISTERED, source_keys._SEALING_REGISTERED):
+        assert "d.state = ANY($4::text[])" in sql
+        assert "FROM loom.knowledge_sources s" in sql
+        assert "s.active" not in sql and "pending_delete" not in sql
+
+
 async def test_a_delete_keeps_each_addresss_last_row_and_marks_the_org_last() -> None:
     """A delete clears the keys, deletes each address's keyless rows below its last, and
     marks the org owed a retirement as its last statement, only when it cleared a key. A
@@ -179,9 +193,10 @@ def _created(sql: str) -> dict[str, str]:
 
 
 def test_every_content_key_table_in_the_migrations_is_retired() -> None:
-    """A `loom.content_*keys` table is `loom.content_keys` (the walk's) or a table of
-    `RETIRED_KEY_TABLES`; a planted one fails."""
-    retired = {t.table for t in RETIRED_KEY_TABLES}
+    """A `loom.content_*keys` table is `loom.content_keys` (the walk's), a table of
+    `RETIRED_KEY_TABLES` or one under a hold's key (`HOLD_WRAPPED_TABLES`); a planted one
+    fails."""
+    retired = {t.table for t in RETIRED_KEY_TABLES} | set(HOLD_WRAPPED_TABLES)
 
     def unretired(sql: str) -> set[str]:
         tables = set(_created(sql))
@@ -274,7 +289,12 @@ def test_a_table_page_reads_a_range_of_the_primary_key_past_its_cursor() -> None
 
 
 def test_the_key_tables_hold_no_memory_content_and_say_why() -> None:
-    for table in ("loom.content_source_keys", "loom.content_speaker_keys"):
+    for table in (
+        "loom.content_source_keys",
+        "loom.content_speaker_keys",
+        "loom.content_hold_keys",
+        "loom.content_hold_source_keys",
+    ):
         assert "wrapped key material" in PG_NO_MEMORY_CONTENT[table]
 
 
@@ -347,12 +367,13 @@ async def test_the_table_pass_pages_each_table_past_its_cursor_and_ends_after_th
     assert (page.table, page.after, page.last, page.held) == (first, after, LAST, 2)
     assert conn.sent[0][1] == ("acme", *after)
     assert conn.sent[-1] == (key_retirement._STEPPED, ("acme", 4))
-    # A cursor in a later table reads no earlier one.
-    r = Retirement("acme", 4, 0, None, None, None, second.table, [])
-    conn = page_conn({second.table: (0, 0)})
+    # A cursor in the last table reads no earlier one.
+    last = RETIRED_KEY_TABLES[-1]
+    r = Retirement("acme", 4, 0, None, None, None, last.table, [])
+    conn = page_conn({last.table: (0, 0)})
     assert (await key_retirement.table_page(r)).table is None
     measured = [sql for sql, _ in conn.sent if sql.startswith(key_retirement._EXPLAIN)]
-    assert measured and all(f" {second.table} " in sql for sql in measured)
+    assert measured and all(f" {last.table} " in sql for sql in measured)
 
 
 @pytest.fixture

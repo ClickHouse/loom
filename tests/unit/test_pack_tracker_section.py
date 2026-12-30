@@ -5,12 +5,15 @@ namespace's cache must never hold a restricted tracker namespace's rows), or
 unavailable. A binding on Loom's store answers each caller from its own reach: a pack
 leaves its rows out, and a review brief serves them to its caller, is not stored and reads
 no stored brief; the readers of the stored risk fit, of a stored pack's tracker section and
-of the backport report read none over such a binding."""
+of the backport report read none over such a binding, and the status answers such a
+namespace's state rows without the fit's. A pack writes each row of the section as one
+line, as it does every line it joins, and a stored pack is cut of the section by position."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -29,6 +32,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, risk_fit
 from server.code.domain.index import risk_calibration as rc
 from server.code.store import backport_gaps as gr
+from server.code.store.index import CodeRepo
 from server.core.errors import AuthInsufficientError
 from server.core.field_classes import Declaration
 from server.observability import degradations
@@ -546,6 +550,20 @@ async def _risk(org: str, ns: str, state: _State) -> dict[str, Any]:
     )
 
 
+def _status_rows() -> dict[str, dict[str, str]]:
+    """A code namespace's state rows as the status holds them: its head and its stored
+    risk fit."""
+    at = "2026-09-10 00:00:00"
+    return {
+        "git_head": {"value": "a" * 40, "detail": "", "updated_at": at},
+        risk_fit.STATE_KEY: {
+            "value": json.dumps(_State().fit),
+            "detail": "n=400 positives=16 base_rate=0.04",
+            "updated_at": at,
+        },
+    }
+
+
 # The risk section of a namespace with no fit.
 NO_FIT = rb.section(
     rb.EMPTY,
@@ -568,17 +586,18 @@ PACK_OTHER = "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_FILES])
 
 
 class _Packs:
-    """A code namespace's stored pack of PR 42, whose tracker section holds an open issue's
-    title; `reads` keeps each point read."""
+    """A code namespace's stored pack of PR 42, `PACK` unless one is given, whose tracker
+    section holds an open issue's title; `reads` keeps each point read."""
 
-    def __init__(self) -> None:
+    def __init__(self, pack: str = PACK) -> None:
+        self.pack = pack
         self.reads: list[int] = []
 
     async def context_pack(self, org: str, ns: str, pr_number: int) -> dict[str, Any]:
         self.reads.append(pr_number)
         return {
-            "pack": PACK,
-            "pack_tokens": packs.estimate_tokens(PACK),
+            "pack": self.pack,
+            "pack_tokens": packs.estimate_tokens(self.pack),
             "merge_commit_sha": "m" * 40,
         }
 
@@ -736,6 +755,44 @@ async def test_a_brief_s_risk_section_reads_no_fit_over_a_binding_on_loom_s_stor
 
 
 @pytest.mark.parametrize("request_of", STORE_REQUESTS)
+async def test_the_status_s_state_rows_hold_no_risk_fit_over_a_binding_on_loom_s_store(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any
+) -> None:
+    """`code.index_status` answers such a namespace's state rows without the fit's, in a
+    map of its own, with no read of the binding and no note, whatever the request reads
+    of the binding."""
+    if request_of is not None:
+        request_of(monkeypatch)
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(tl.ORG, CODE, rows)
+        notes = degradations.current()
+    assert served == {"git_head": rows["git_head"]}
+    assert rows == _status_rows() and notes == []  # the map handed in holds the fit's row
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+async def test_the_status_s_state_rows_hold_the_risk_fit_over_an_external_binding_and_with_no_binding(
+    wired: Any,
+) -> None:
+    """Every reader of such a code namespace reads its tracker alike, so the status answers
+    the map it holds, the fit's row in it. The source is asked for its store once for a
+    bound namespace, no source is asked for a namespace with no binding, and a map with
+    no fit row is answered as it is with no store check."""
+    src = wired(_Source())
+    rows = _status_rows()
+    assert await risk_fit.state_rows_served(ORG, NS, rows) is rows
+    assert src.reads_loom_calls == 1
+    assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
+    assert src.reads_loom_calls == 1
+    assert rows == _status_rows()
+    src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
+    head_only = {"git_head": rows["git_head"]}
+    assert await risk_fit.state_rows_served(ORG, NS, head_only) is head_only
+    assert src.reads_loom_calls == 1
+
+
+@pytest.mark.parametrize("request_of", STORE_REQUESTS)
 @pytest.mark.parametrize(
     ("sections", "served"),
     [
@@ -840,8 +897,8 @@ async def test_a_store_check_that_fails_serves_no_stored_tracker_row(
     wired: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A store check that raises is answered as a binding on Loom's store, with a note:
-    no fit, the pack without its tracker section, no report row; a brief built with the
-    note is not stored."""
+    no fit, the pack without its tracker section, no report row, the status's state rows
+    without the fit's; a brief built with the note is not stored."""
 
     async def unread(org: str, ns: str) -> bool:
         raise RuntimeError("the binding was not read")
@@ -863,6 +920,10 @@ async def test_a_store_check_that_fails_serves_no_stored_tracker_row(
         out = await _gaps(ORG, NS)
         assert _no_report_row(out) and world.report.calls == []
         assert world.authorized == [[f"{NS}-26-6"]] and degradations.current() == note
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(ORG, NS, rows)
+        assert served == {"git_head": rows["git_head"]} and degradations.current() == note
 
 
 @pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
@@ -871,7 +932,8 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_track
 ) -> None:
     """Which tracker a code namespace is bound to is not known on a process that holds no
     read of the links, so the readers answer as over a binding on Loom's store and ask no
-    source: no fit, the pack without its tracker section, no report row."""
+    source: no fit, the pack without its tracker section, no report row, the status's state
+    rows without the fit's."""
     src = wired(_Source())
     _links_unread(monkeypatch)
     state = _State()
@@ -883,6 +945,10 @@ async def test_a_process_with_no_read_of_the_tracker_links_reads_no_stored_track
     world = _report_world(monkeypatch, ORG, code_ns)
     with degradations.unit():
         assert _no_report_row(await _gaps(ORG, code_ns)) and world.report.calls == []
+    rows = _status_rows()
+    with degradations.unit():
+        served = await risk_fit.state_rows_served(ORG, code_ns, rows)
+        assert served == {"git_head": rows["git_head"]}
     assert src.reads_loom_calls == 0
 
 
@@ -933,7 +999,7 @@ async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no
     ]
     assert notes == [] and src.naming_calls == []
     # the source is asked for its store once per build, per stored pack found and per report
-    # call; no source is built for a namespace with no binding
+    # call; no source is asked for a namespace with no binding
     assert src.reads_loom_calls == (1 + 1 + 2 if code_ns == NS else 0)
 
 
@@ -942,8 +1008,9 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
 ) -> None:
     """With `NS` bound to a tracker on Loom's store and `code-other` bound to none, the
     readers of `NS` read no row stored of its tracker (no fit, the pack without its tracker
-    section, no report row) and the readers of `code-other` read theirs. The case fails
-    when a reader asks the store check for another namespace than its call's."""
+    section, no report row, the status's state rows without the fit's) and the readers of
+    `code-other` read theirs. The case fails when a reader asks the store check for another
+    namespace than its call's."""
     src = wired(_Source())
     src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
     state = _State()
@@ -952,6 +1019,8 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
     assert out.context == PACK_OTHER and stored.reads == [42]
     world = _report_world(monkeypatch, ORG, NS)
     assert _no_report_row(await _gaps(ORG, NS)) and world.report.calls == []
+    rows = _status_rows()
+    assert await risk_fit.state_rows_served(ORG, NS, rows) == {"git_head": rows["git_head"]}
 
     risk = await _risk(ORG, "code-other", state)
     assert risk["status"] == rb.SERVED and state.reads == [risk_fit.STATE_KEY]
@@ -961,6 +1030,8 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
     report = await _gaps(ORG, "code-other")
     assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
     assert world.report.calls == ["rows_for_namespace", "namespace_stats"]
+    assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
+    assert rows == _status_rows()
 
 
 def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names() -> None:
@@ -972,3 +1043,426 @@ def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names()
     assert packs.without_tracker_section(other) == "\n".join([*PACK_HEAD, *PACK_FILES])
     head_only = packs.filter_sections(packs.without_tracker_section(PACK), ["qa"])
     assert head_only == "\n".join(PACK_HEAD)
+
+
+ROW_8 = "- open #8 [major]: another issue title"
+HEAD_AND_TESTS = "\n".join([*PACK_HEAD, *PACK_TESTS])
+
+
+def _stored(header: str, blank: bool) -> str:
+    """`PACK` with a line equal to `header` and a second row inside its tracker section,
+    after an empty line when `blank`."""
+    inside = [*([""] if blank else []), header, ROW_8]
+    return "\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, *inside, *PACK_FILES])
+
+
+# Every line boundary of `str.splitlines`, whitespace that is none of them, then a run of both.
+SEPS = {
+    "lf": "\n",
+    "cr": "\r",
+    "crlf": "\r\n",
+    "vt": "\v",
+    "ff": "\f",
+    "fs": "\x1c",
+    "gs": "\x1d",
+    "rs": "\x1e",
+    "nel": "\x85",
+    "line_separator": "\u2028",
+    "paragraph_separator": "\u2029",
+    "tab": "\t",
+    "two_spaces": "  ",
+    "no_break_space": "\xa0",
+    "mixed_run": " \n\n\t",
+}
+
+
+@pytest.mark.parametrize("sep", list(SEPS.values()), ids=list(SEPS))
+async def test_a_pack_writes_each_row_of_its_tracker_section_as_one_line(
+    wired: Any, sep: str
+) -> None:
+    """The section is its header and one line per row, each starting with `- `: every run
+    of whitespace in a row's text, a line break of any kind included, is written as one
+    space, with none at the row's end, in the fact line and in an issue's severity, its
+    bisect outcome and its title alike. The `tests` filter of a pack built with those
+    lines answers the head and the tests section."""
+    tests_header = packs.SECTION_HEADERS["tests"]
+    wired(
+        _Source(
+            issues=[
+                {
+                    "number": 7,
+                    "title": "an issue title" + sep + tests_header,
+                    "severity_level": "critical",
+                },
+                {"number": 8, "title": "another issue title", "severity_level": "major"},
+                {"number": 9, "title": "", "severity_level": "minor"},
+                {
+                    "number": 10,
+                    "title": "a change title" + sep,
+                    "severity_level": "major" + sep + "impact",
+                    "bisect_outcome": "CONVERGED" + sep + "early",
+                },
+            ],
+            pr={
+                "repo": REPO,
+                "number": 77,
+                "is_pr": 1,
+                "has_test": 0,
+                "ci_result": "success" + sep + tests_header,
+                "reviewers": [],
+                "labels": [],
+            },
+        )
+    )
+    lines = await packs._tracker_lines(ORG, NS, 77, SYMS)
+    assert lines == [
+        "",
+        packs.SECTION_HEADERS["qa"],
+        "- [tracker] #77: adds no test; CI success ## Related tests; fixes #12; backported by #90.",
+        "- open #7 [critical]: an issue title ## Related tests",
+        ROW_8,
+        "- open #9 [minor]:",
+        "- open #10 [major impact, bisect CONVERGED early]: a change title",
+    ]
+    assert all(row.splitlines() == [row] and row.startswith("- ") for row in lines[2:])
+    pack = "\n".join([*PACK_HEAD, *PACK_TESTS, *lines, *PACK_FILES])
+    assert packs.filter_sections(pack, ["tests"]) == HEAD_AND_TESTS
+
+
+@pytest.mark.parametrize("blank", [False, True], ids=["no_empty_line", "empty_line"])
+@pytest.mark.parametrize("name", [name for name in packs.SECTION_HEADERS if name != "qa"])
+def test_a_stored_pack_is_cut_of_its_tracker_section_from_its_header_to_the_header_of_the_changed_files(
+    name: str, blank: bool
+) -> None:
+    """Every line from the tracker header up to the last line that is the header of the
+    changed files is left out, whatever it holds: the pack's other sections are answered."""
+    stored = _stored(packs.SECTION_HEADERS[name], blank)
+    assert packs.without_tracker_section(stored) == PACK_OTHER
+
+
+def test_the_cut_of_the_tracker_section_by_position() -> None:
+    """The cut starts at the first line that is the tracker header and ends before the last
+    line that is the header of the changed files, or at the pack's end with no such line
+    after the tracker header; a header is its text with any whitespace after it."""
+    cut, headers = packs.without_tracker_section, packs.SECTION_HEADERS
+    qa, tests, files = headers["qa"], headers["tests"], headers["files"]
+    head_and_files = "\n".join([*PACK_HEAD, *PACK_FILES])
+    # the tracker section last, with and without a line equal to a named header inside it
+    assert cut("\n".join([*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER])) == HEAD_AND_TESTS
+    last = [*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, tests, ROW_8]
+    assert cut("\n".join(last)) == HEAD_AND_TESTS
+    # the only header of the changed files before the tracker header: cut to the end
+    assert cut("\n".join([*PACK_HEAD, *PACK_FILES, *PACK_TRACKER, ROW_8])) == head_and_files
+    # each of the two headers followed by spaces
+    spaced_files = ["", files + " ", "- src/x.cpp"]
+    spaced = [*PACK_HEAD, *PACK_TESTS, "", qa + "  ", tests, ROW_8, *spaced_files]
+    assert cut("\n".join(spaced)) == "\n".join([*PACK_HEAD, *PACK_TESTS, *spaced_files])
+    # two tracker headers: from the first
+    twice = [*PACK_HEAD, *PACK_TESTS, *PACK_TRACKER, tests, ROW_8, *PACK_TRACKER, *PACK_FILES]
+    assert cut("\n".join(twice)) == PACK_OTHER
+    # two headers of the changed files after the tracker header: to the last
+    assert cut(_stored(files, False)) == PACK_OTHER
+    # no tracker header
+    assert cut("\n".join(PACK_HEAD)) == "\n".join(PACK_HEAD) and cut("") == ""
+    # a pack whose rows are one line each and that holds each of the two headers once
+    assert cut(PACK) == packs.filter_sections(PACK, [name for name in headers if name != "qa"])
+
+
+async def test_a_stored_pack_is_cut_by_position_before_the_sections_filter_and_the_budget(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a binding on Loom's store `code.context_pack` cuts the stored pack of its
+    tracker section by position, then applies the request's `sections` and the token
+    budget to the pack as cut: `tokens_used` and `truncated` are of the context served."""
+    stored_pack = _stored(packs.SECTION_HEADERS["tests"], False)
+    for sections, served in (
+        ([], PACK_OTHER),
+        (["tests"], HEAD_AND_TESTS),
+        (["tests", "qa"], HEAD_AND_TESTS),
+        (["qa"], "\n".join(PACK_HEAD)),
+    ):
+        out, stored = await _pack(monkeypatch, tl.ORG, CODE, sections, stored=_Packs(stored_pack))
+        assert out.context == served and out.source == "precomputed" and not out.truncated
+        assert out.tokens_used == packs.estimate_tokens(out.context) and stored.reads == [42]
+    budget = packs.estimate_tokens(PACK_OTHER)
+    out, stored = await _pack(
+        monkeypatch, tl.ORG, CODE, token_budget=budget, stored=_Packs(stored_pack)
+    )
+    assert out.context == PACK_OTHER and not out.truncated and out.tokens_used == budget
+    assert stored.reads == [42]
+    # a budget over the head and the tests section and under the pack as cut
+    tight = packs.estimate_tokens(HEAD_AND_TESTS) + 3
+    assert tight == 34 and tight < budget
+    out, stored = await _pack(
+        monkeypatch, tl.ORG, CODE, token_budget=tight, stored=_Packs(stored_pack)
+    )
+    assert out.context == packs.fit_pack_budget(PACK_OTHER, tight)[0] and out.truncated
+    assert "issue title" not in out.context
+    assert out.tokens_used == packs.estimate_tokens(out.context) and stored.reads == [42]
+    assert on_loom.statements == [] and on_loom.edge_calls == []
+
+
+# The twelve texts of a pack that the build reads, each with its value in the base pack.
+TEXTS = {
+    "title": "a change title (#7)",
+    "symbol_name": "pkg::f",
+    "signature": "(a, b)",
+    "symbol_path": "src/s.cpp",
+    "caller_name": "pkg::g",
+    "caller_path": "src/k.cpp",
+    "co_change_path": "src/g.cpp",
+    "test_path": "tests/test_t.py",
+    "review_path": "src/r.cpp",
+    "review_author": "ci",
+    "related_title": "another change title",
+    "changed_path": "src/c.cpp",
+}
+# Each entry of `SEPS` as a pack holds it inside a title, a name or a path: the escape of
+# each line boundary, any other whitespace as it is.
+WRITTEN = {
+    "lf": "\\n",
+    "cr": "\\r",
+    "crlf": "\\r\\n",
+    "vt": "\\x0b",
+    "ff": "\\x0c",
+    "fs": "\\x1c",
+    "gs": "\\x1d",
+    "rs": "\\x1e",
+    "nel": "\\x85",
+    "line_separator": "\\u2028",
+    "paragraph_separator": "\\u2029",
+    "tab": "\t",
+    "two_spaces": "  ",
+    "no_break_space": "\xa0",
+    "mixed_run": " \\n\\n\t",
+}
+
+
+def _forms(name: str, sep: str) -> list[tuple[str, str]]:
+    """Text `name` as (handed to the build, written in the pack) in five forms, with
+    separator `sep` before the text of the tracker header, before that of the header of the
+    changed files, inside the text, at its start and at its end (a title is written without
+    the whitespace at its end); a signature holds it in place of its one space, at both
+    ends and at its end alone."""
+    base, handed, written = TEXTS[name], SEPS[sep], WRITTEN[sep]
+    qa, files = packs.SECTION_HEADERS["qa"], packs.SECTION_HEADERS["files"]
+    if name == "signature":
+        return [
+            (base + handed + qa, f"{base} {qa}"),
+            (base + handed + files, f"{base} {files}"),
+            ("(a," + handed + "b)", base),
+            (handed + base + handed, base),
+            (base + handed, base),
+        ]
+    return [
+        (base + handed + qa, base + written + qa),
+        (base + handed + files, base + written + files),
+        (base[:1] + handed + base[1:], base[:1] + written + base[1:]),
+        (handed + base, written + base),
+        (base + handed, base if name == "title" else base + written),
+    ]
+
+
+def _sections_of(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The lines of the pack of PR 7 that holds `texts`: its head under "" and the rows of
+    each section under the section's name."""
+    return {
+        "": [
+            f"# PR #7: {texts['title']}",
+            "merge commit: cccccccccccc · files changed: 2 · symbols touched: 1",
+        ],
+        "symbols": [
+            "callers below are lower_bound (treesitter_only_files)",
+            f"- `{texts['symbol_name']}{texts['signature']}` — {texts['symbol_path']}:42"
+            " · 1 caller",
+            f"    ← `{texts['caller_name']}` ({texts['caller_path']}:9)",
+        ],
+        "co_change": [
+            f"- {texts['co_change_path']} (changed in 4 of the last 4 PRs touching these files)"
+        ],
+        "tests": [f"- {texts['test_path']}"],
+        "reviews": [
+            f'- {texts["review_path"]}:12 — "a review comment" (#5, @{texts["review_author"]})'
+        ],
+        "prs": [f"- #5: {texts['related_title']} (1 shared files)"],
+        "qa": PACK_TRACKER[2:],
+        "files": [f"- {texts['changed_path']}", "- src/w.cpp"],
+    }
+
+
+def _joined(sections: dict[str, list[str]], names: list[str]) -> str:
+    """The head of `sections` and its sections `names`, each after an empty line and under
+    its header, as one text."""
+    lines = list(sections[""])
+    for name in names:
+        lines += ["", packs.SECTION_HEADERS[name], *sections[name]]
+    return "\n".join(lines)
+
+
+async def _built(
+    mp: pytest.MonkeyPatch, texts: dict[str, str], *, commit_sha: str = "c" * 40
+) -> str:
+    """The pack the build writes for PR 7 and the sha `commit_sha` over a repository whose
+    reads answer from `texts`, one row each and four pull requests for the co-change row,
+    and a tracker that answers the row of `PACK_TRACKER`."""
+
+    class _NoRows:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
+            return []
+
+    async def tracker_lines(*_a: Any) -> list[str]:
+        return list(PACK_TRACKER)
+
+    async def live_callers_of_symbols(org: str, ns: str, ids: list[str], *, limit: int) -> Any:
+        assert ids == ["s1"]
+        return [
+            {
+                "f": texts["caller_name"],
+                "t": texts["symbol_name"],
+                "path": texts["caller_path"],
+                "line": 9,
+            }
+        ]
+
+    async def pr_history_for(org: str, ns: str, *, paths: list[str], limit: int) -> Any:
+        return [
+            {"pr_number": n, "files": ["src/w.cpp", texts["co_change_path"]]} for n in (1, 2, 3, 4)
+        ]
+
+    async def related_tests_for_paths(org: str, ns: str, paths: list[str]) -> list[str]:
+        return [texts["test_path"]]
+
+    async def review_comments_for(
+        org: str, ns: str, paths: list[str], *, exclude_pr: int, limit: int
+    ) -> Any:
+        return [
+            {
+                "pr_number": 5,
+                "path": texts["review_path"],
+                "line": 12,
+                "author": texts["review_author"],
+                "body": "a review comment",
+            }
+        ]
+
+    async def prs_overlapping_paths(org: str, ns: str, paths: list[str], *, exclude_pr: int) -> Any:
+        return [{"pr_number": 5, "title": texts["related_title"], "overlap": 1}]
+
+    mp.setattr(packs, "_tracker_lines", tracker_lines)
+    repo: Any = CodeRepo(_NoRows())  # type: ignore[arg-type]
+    repo.live_callers_of_symbols = live_callers_of_symbols
+    repo.pr_history_for = pr_history_for
+    repo.related_tests_for_paths = related_tests_for_paths
+    repo.review_comments_for = review_comments_for
+    repo.prs_overlapping_paths = prs_overlapping_paths
+    return await packs.build_pr_pack(
+        repo,
+        "org-a",
+        "a",
+        pr_number=7,
+        title=texts["title"],
+        commit_sha=commit_sha,
+        changed_paths=[texts["changed_path"], "src/w.cpp"],
+        changed_symbols=[
+            {
+                "symbol_id": "s1",
+                "qualified_name": texts["symbol_name"],
+                "signature": texts["signature"],
+                "path": texts["symbol_path"],
+                "start_line": 42,
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize("sep", list(SEPS))
+@pytest.mark.parametrize("text", [*TEXTS, "every_text"])
+async def test_a_pack_writes_each_text_on_the_line_the_build_joins_it_on(
+    monkeypatch: pytest.MonkeyPatch, text: str, sep: str
+) -> None:
+    """Each title, name, signature and path the build reads is on the line the build joins
+    it on, one text at a time and all twelve at once, in each form of `_forms`: a signature
+    holds every run of the separators of `SEPS` as one space, with none at its ends, and
+    any other text holds the escape of each line boundary, with a tab, two spaces and a
+    no-break space as they are, except at the end of a title, which is written without
+    them. The lines of the pack are the elements the build wrote, the lines that start with
+    `## ` are the build's headers in order, the pack without its tracker section is the
+    pack without those three lines, and the filter of each section answers the head and
+    that section."""
+    names = list(packs.SECTION_HEADERS)
+    for form in range(5):
+        handed, written = dict(TEXTS), dict(TEXTS)
+        for name in TEXTS if text == "every_text" else [text]:
+            handed[name], written[name] = _forms(name, sep)[form]
+        pack = await _built(monkeypatch, handed)
+        sections = _sections_of(written)
+        assert pack == _joined(sections, names)
+        assert pack.splitlines() == pack.split("\n")
+        headers = [line for line in pack.split("\n") if line.startswith("## ")]
+        assert headers == list(packs.SECTION_HEADERS.values())
+        other = _joined(sections, [name for name in names if name != "qa"])
+        assert packs.without_tracker_section(pack) == other
+        for name in names:
+            assert packs.filter_sections(pack, [name]) == _joined(sections, [name])
+
+
+@pytest.mark.parametrize("sep", list(SEPS))
+async def test_a_pack_writes_a_text_outside_the_twelve_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, sep: str
+) -> None:
+    """A separator inside the sha the build is handed is on the head's second line as a
+    title, a name or a path holds it: the escape applies where the build joins its
+    elements."""
+    handed, written = SEPS[sep], WRITTEN[sep]
+    pack = await _built(monkeypatch, TEXTS, commit_sha="ccccc" + handed + "c" * 34)
+    sections = _sections_of(TEXTS)
+    sha = "ccccc" + written + "c" * (7 - len(handed))
+    sections[""][1] = f"merge commit: {sha} · files changed: 2 · symbols touched: 1"
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    assert pack.splitlines() == pack.split("\n")
+
+
+async def test_a_pack_leaves_out_a_placeholder_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signature that starts with `(scip:` is left out of its symbol's row."""
+    pack = await _built(monkeypatch, {**TEXTS, "signature": "(scip:deadbeef)"})
+    sections = _sections_of({**TEXTS, "signature": ""})
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    assert "- `pkg::f` — src/s.cpp:42 · 1 caller" in pack.split("\n")
+
+
+def test_the_line_ends_a_pack_escapes_are_the_ones_splitlines_ends_a_line_at() -> None:
+    """`_LINE_ENDS` holds exactly the characters `str.splitlines` ends a line at."""
+    ends = {c for c in range(sys.maxunicode + 1) if len(f"a{chr(c)}b".splitlines()) == 2}
+    assert set(packs._LINE_ENDS) == ends
+
+
+async def test_a_signature_holds_every_whitespace_character_as_one_space(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of every character `str.isspace` names is one space of a signature, and none
+    at its ends."""
+    run = "".join(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
+    pack = await _built(monkeypatch, {**TEXTS, "signature": f"{run}(a,{run}b){run}"})
+    assert pack == _joined(_sections_of(TEXTS), list(packs.SECTION_HEADERS))
+
+
+async def test_a_budget_keeps_a_row_of_a_pack_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A parameter list on several lines is one row of the pack, with single spaces, and at
+    every budget from the pack's size down to 1 each line `fit_pack_budget` answers that
+    starts with `- ` or four spaces is a row of the pack."""
+    pack = await _built(monkeypatch, {**TEXTS, "signature": "(\n    a,\n    b,\n)"})
+    sections = _sections_of({**TEXTS, "signature": "( a, b, )"})
+    assert pack == _joined(sections, list(packs.SECTION_HEADERS))
+    row = "- `pkg::f( a, b, )` — src/s.cpp:42 · 1 caller"
+    rows = [line for name in packs.SECTION_HEADERS for line in sections[name]]
+    assert row in rows
+    size = packs.estimate_tokens(pack)
+    assert size == 198 and packs.fit_pack_budget(pack, size) == (pack, False)
+    kept_rows = set()
+    for budget in range(size - 1, 0, -1):
+        fitted, truncated = packs.fit_pack_budget(pack, budget)
+        assert truncated and packs.estimate_tokens(fitted) <= budget
+        kept = [line for line in fitted.split("\n") if line.startswith(("- ", "    "))]
+        assert set(kept) <= set(rows)
+        kept_rows.add(tuple(line for line in kept if line.startswith("- `pkg::f")))
+    assert kept_rows == {(row,), ()}

@@ -408,9 +408,9 @@ class NamespaceRegisterInput(BaseModel):
 
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
-    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator accepts a proposal with
-    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # graded runs reach `reject_after_fails` (0 = never). An explicit promotion
+    # rule also permits publication of tagged team copies.
+    # None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
@@ -431,7 +431,8 @@ class NamespaceRegisterInput(BaseModel):
             "`off`, `findings` or `assist`, which calls a model: "
             f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
             "The mode says whether the curator's scheduled pass reads this namespace: "
-            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "none does under `off`. A shared memory namespace starts in `findings` "
+            "when registered here. A pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
             "and to draft an answer to a question people keep asking, or to an open "
@@ -728,7 +729,7 @@ class NamespaceGetOutput(AudienceEcho):
     captured_conflict_confidence: float | None = None
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
-    # (0 = never), and no policy accepts one; the manual default when unset.
+    # (0 = never). Publication of team copies needs its own rule.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.

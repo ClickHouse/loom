@@ -492,22 +492,31 @@ async def _delete_spend(ch: _CHClient, where: str, params: dict[str, Any]) -> in
         )
 
 
+# The newest-call rows of the subjects that name a user: the end user's `user:<user_id>`,
+# and each spelling that names the user and nobody else (`naming`), in any letter case,
+# by the term the ledger step rewrites a `subject` by.
+_LAST_SEEN_USER = f"org = {{org:String}} AND (subject = {{p:String}} OR {EVENT_SUBJECT_USER})"
+
+
 async def delete_last_seen_by_user(
     org: str,
     user_id: str,
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The newest-call row of an end user (`user:<user_id>`). Its
-    refresh reads only ledger rows newer than its mark, which the scrub has
-    already taken the subject off, so the row is not written back."""
-    where = "org = {org:String} AND subject = {p:String}"
+    """The newest-call rows of the subjects that name the user: `user:<user_id>`, and
+    each of `naming` (the spellings that name the user and nobody else, lower-cased) in
+    any letter case. A refresh that starts after the scrub reads only ledger rows newer
+    than its mark, whose `subject` the scrub has rewritten by the same terms, and writes
+    no row back; one that read the ledger before the scrub can, as the step's entry in
+    `saga_steps.USER_STEPS` says."""
     return await count_then_mutate(
         "loom.subject_last_seen",
-        count_where=where,
+        count_where=_LAST_SEEN_USER,
         mutation="DELETE",
-        mutation_where=where,
-        params={"org": org, "p": "user:" + user_id},
+        mutation_where=_LAST_SEEN_USER,
+        params={"org": org, "p": "user:" + user_id, "naming": list(naming)},
         final=False,
         ch=ch,
     )
@@ -655,17 +664,8 @@ async def delete_shared_embeddings_by_user(
     key alone would reach another namespace's shared row of the same spelling.
     """
     ch = ch or _default_client()
-    found: set[tuple[str, str]] = set()
-    for params in await _promoted_slices(org, user_id, ch=ch):
-        rows = await ch.query_all(
-            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
-            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
-            params={"org": org, **params},
-        )
-        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
-    pairs = sorted(found)
     total = 0
-    for part in chunks(pairs):
+    for part in chunks(await _copy_pairs(org, user_id, ch=ch)):
         total += await delete_scoped(
             "loom.memory_embeddings",
             org=org,
@@ -679,6 +679,30 @@ async def delete_shared_embeddings_by_user(
             "loom.memory_embeddings", org, scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
+
+
+async def _copy_pairs(org: str, user_id: str, *, ch: _CHClient) -> list[tuple[str, str]]:
+    """The (namespace, memory_key) of the shared copies `_PROMOTED_FROM` matches, sorted."""
+    found: set[tuple[str, str]] = set()
+    for params in await _promoted_slices(org, user_id, ch=ch):
+        rows = await ch.query_all(
+            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
+            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
+            params={"org": org, **params},
+        )
+        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
+    return sorted(found)
+
+
+async def user_copy_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str]:
+    """The keys of the shared copies `delete_shared_by_user` deletes, the key a window
+    lists a copy under: those of the copies ClickHouse holds and, under Postgres, of the
+    heads the saga's Postgres pages removed (`_shared_erased`). Read as a decision: these
+    keys alone select the answers the step deletes, and no census counts an answer by them."""
+    with decision_reads():
+        keys = {key for _, key in await _copy_pairs(org, user_id, ch=ch)}
+        keys.update(key for _, key, _ in (await _shared_erased(org))[0])
+    return sorted(keys)
 
 
 async def delete_memory_by_namespace(

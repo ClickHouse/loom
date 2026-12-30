@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "cost-test"  # the seeded token is of this org
+
 
 def _utc_today() -> date:
     """Today's date in UTC.
@@ -65,7 +67,7 @@ async def test_empty_namespace_returns_zero_totals(control_plane_url: str) -> No
     from loom import Agent
 
     ns = f"cost-empty-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         today = _utc_today()
         result = await a.cost.summary(
             from_date=today - timedelta(days=7),
@@ -83,7 +85,7 @@ async def test_summary_surfaces_emitted_events(control_plane_url: str, ch_client
     from loom import Agent
 
     ns = f"cost-fill-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(5):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic", wait_for_verdict=True)
         # Wait for the emitter to flush
@@ -118,7 +120,7 @@ async def test_summary_filters_by_operation(control_plane_url: str, ch_client) -
     from loom import Agent
 
     ns = f"cost-flt-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(3):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
         await _wait_for_events(ch_client, ns, expected_min=3)
@@ -141,7 +143,7 @@ async def test_summary_groups_by_multiple_dimensions(control_plane_url: str, ch_
     from loom import Agent
 
     ns = f"cost-mg-{uuid.uuid4().hex[:6]}"
-    org = "cost-test"
+    org = ORG
     base = control_plane_url
 
     async with Agent(org=org, namespace=ns, agent="alpha", base_url=base) as a:
@@ -169,6 +171,7 @@ async def test_summary_groups_by_multiple_dimensions(control_plane_url: str, ch_
 async def test_org_wide_summary_aggregates_namespaces(
     control_plane_url: str,
     ch_client,
+    mint_test_token,
 ) -> None:
     """namespace=None aggregates across all the org's namespaces."""
     from loom import Agent
@@ -176,27 +179,30 @@ async def test_org_wide_summary_aggregates_namespaces(
     org = f"cost-org-{uuid.uuid4().hex[:6]}"
     ns_a = f"a-{uuid.uuid4().hex[:6]}"
     ns_b = f"b-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=org)
 
-    async with Agent(org=org, namespace=ns_a, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org, namespace=ns_a, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
         for i in range(2):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
-    async with Agent(org=org, namespace=ns_b, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org, namespace=ns_b, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
         for i in range(2):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
     await _wait_for_events(ch_client, ns_a, expected_min=2)
     await _wait_for_events(ch_client, ns_b, expected_min=2)
 
-    # Reader needs PLATFORM_ADMIN to see the org-wide rollup —
-    # cost.summary is scope-aware, so a
-    # plain writer only sees its own namespace. Mint an admin token
-    # for the reader specifically.
+    # cost.summary is scope-aware: a plain writer sees only its own namespace, and an org
+    # admin of the org reads the org-wide rollup.
     from server.auth.jwt import mint_token
 
     admin_tok = mint_token(
         subject="cost-test-admin",
         org=org,
         namespaces=["*"],
-        roles=["platform_admin"],
+        roles=["org_admin"],
         ttl_seconds=600,
         is_service_account=True,
     )
@@ -228,7 +234,7 @@ async def test_summary_date_window_excludes_past(control_plane_url: str, ch_clie
     from loom import Agent
 
     ns = f"cost-pst-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(3):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
         await _wait_for_events(ch_client, ns, expected_min=3)
@@ -249,7 +255,7 @@ async def test_scan_rows_sum_the_estimated_response_tokens(
     from loom import Agent
 
     ns = f"cost-rt-{uuid.uuid4().hex[:6]}"
-    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(3):
             await a.memory.set(
                 f"k{i}",

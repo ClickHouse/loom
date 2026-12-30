@@ -8,10 +8,11 @@ publish to is refused `no_publisher`, a dry run stores nothing, and only a dry r
 leave the target out. Any caller but the row's person is answered as for a missing row,
 and a decline of a request that does not name the caller as for a missing request. A
 holder's disclosure to another target than the request's answers as for a missing row and
-leaves the request open. A row kept in x's personal collection, which l holds no grant
+leaves the request open. A row kept in x's personal namespace, which l holds no grant
 on, is read by id and published by l through the request alone, while every other op l
 sends by its id answers as for a missing row; once x could publish it, x's own request
-names x, and x publishes it to the request's target alone.
+names x, and x publishes it to the request's target alone. Once x shares the kept row, its
+declined request leaves x's worklist, since no request can name the row.
 """
 
 from __future__ import annotations
@@ -46,8 +47,8 @@ pytestmark = pytest.mark.asyncio
 
 # A namespace l does not write.
 T2 = "eng-two"
-# x's personal collection, which l holds no grant on.
-HOME = "col-me-x"
+# x's personal namespace, which l holds no grant on.
+HOME = "personal-x"  # the namespace Loom provisions for x
 NEXT = "The list price rises five percent next quarter."
 # The text of a second kept row: one that restates `TEXT` is merged into the first.
 OTHER = "The warehouse lease ends in the spring of next year."
@@ -62,8 +63,8 @@ def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
 
 
 async def _kept_at_home(d: Requesting, key: str, **more: Any) -> str:
-    """x's row of `key` kept in x's personal collection after reading `P`, written with a
-    token of x's sign-in session that reaches the collection (`xh`) and the `memory.set`
+    """x's row of `key` kept in x's personal namespace after reading `P`, written with a
+    token of x's sign-in session that reaches it (`xh`) and the `memory.set`
     fields `more`; its memory id."""
     w = d.w
     now = naive_utc_now()
@@ -139,6 +140,15 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     assert await d.requests_view() == []
 
 
+async def _declined(d: Requesting) -> int:
+    """How many declined requests x's worklist of `eng` lists."""
+    body = {"namespace": ENG, "kinds": ["publication_declined"]}
+    listed = await d.call("xw", "namespace.worklist", body)
+    assert listed.status_code == 200, listed.text
+    (kind,) = [k for k in listed.json()["kinds"] if k["kind"] == "publication_declined"]
+    return int(kind["total"])
+
+
 async def test_a_decline_is_shown_to_the_person_and_ends_the_holders_read(
     requesting: Requesting,  # noqa: F811
 ) -> None:
@@ -151,11 +161,29 @@ async def test_a_decline_is_shown_to_the_person_and_ends_the_holders_read(
     state = await d.state(memory_id)
     assert state["state"] == "declined" and state["closed_at"], state
     assert not (await d.read("ld", memory_id))["found"]
-    body = {"namespace": ENG, "kinds": ["publication_declined"]}
-    listed = await d.call("xw", "namespace.worklist", body)
-    assert listed.status_code == 200, listed.text
-    (kind,) = [k for k in listed.json()["kinds"] if k["kind"] == "publication_declined"]
-    assert kind["total"] == 1, kind
+    assert await _declined(d) == 1
+
+
+async def test_a_declined_request_leaves_the_worklist_once_its_row_is_shared(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """x's share of the kept row is the row's next version under the same id, without x's
+    kept entry: `memory.publish_request` answers it as a missing row, so no request can
+    settle the declined one, and x's worklist leaves it out."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    request = await d.opened(memory_id)
+    assert await d.decline(request["request_id"])
+    assert await _declined(d) == 1
+    share = {"memory_id": memory_id, "per_item_outcome": "labelled"}
+    shared = await d.call("xw", "memory.update_by_id", share)
+    assert shared.status_code == 200 and shared.json()["updated"] is True, shared.text
+    (head,) = await d.writes.heads("kept-plan")
+    assert kept_entries(head["entries"]) == [], head
+    assert (await d.read("xw", memory_id))["found"]
+    asked = await d.request(memory_id, ENG, dry_run=True)
+    assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
+    assert await _declined(d) == 0
 
 
 async def _keyed(
@@ -322,7 +350,7 @@ async def test_a_row_kept_in_a_personal_collection_is_published_through_its_requ
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     assert opened.json()["holders"] == ["l"], opened.text
-    # Right after the open, by id: no grant of l's reaches x's personal collection.
+    # Right after the open, by id: no grant of l's reaches x's personal namespace.
     got = await d.read("ld", memory_id)
     assert got["found"] and got["value"] == TEXT, got
     (line,) = await d.requests_view()
@@ -359,7 +387,7 @@ async def test_a_row_kept_in_a_personal_collection_is_published_through_its_requ
 async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     requesting: Requesting,  # noqa: F811
 ) -> None:
-    """l reads x's requested decision, kept in x's personal collection, by its id, yet l's
+    """l reads x's requested decision, kept in x's personal namespace, by its id, yet l's
     confirm and l's correction with a wrong hash answer as for an id nobody holds, with no
     hash of the decision, and record no review."""
     d = requesting
@@ -392,6 +420,8 @@ async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone
     # x now holds `eng`'s declassify role and writes it, as l does.
     await d.grant("x", ENG, "admin", version=3)
     memory_id = await _kept_at_home(d, "home-plan")
+    # A caller who writes the row's own namespace is offered that one, so x now only reads it.
+    await d.grant("x", HOME, "viewer", version=4)
     xd = d.dashboard("x", ENG, HOME, session=SESSION)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
@@ -405,7 +435,8 @@ async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone
     sent = preview.json()["disclosure_preview"]
     refused = await d.confirm(memory_id, sent, target=T2, who=xd)
     assert refused.status_code == 422, refused.text
-    assert detail(refused)["message"] == DISCLOSURE_TARGET_TEXT.format(target=ENG)
+    # A target no request names is refused against the row's own namespace.
+    assert detail(refused)["message"] == DISCLOSURE_TARGET_TEXT.format(target=HOME)
     assert (await _home_state(d, memory_id))["state"] == "open"
     done = await d.confirm(memory_id, sent, who=xd)
     assert done.status_code == 200 and done.json()["updated"] is True, done.text

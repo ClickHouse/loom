@@ -125,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
     user_params,
@@ -224,8 +225,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`). The table still holds a namespace's rows under that column
-    # (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
+    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
+    # rows under that column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -566,7 +568,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
     # census time from loom.memory's tombstoned rows and the edge links; once
     # `memory.retire` has deleted the memory rows the predicates read 0, as
-    # `USER_CHUNKS` does.
+    # `USER_CHUNKS` does. The answers that list a row of another step under the row's own
+    # key are deleted with the row, by the step the row's census entry reopens
+    # (`memory.retire` for a copy).
     Substrate(
         "loom.entity_communities",
         USER_COMMUNITY_ROWS,
@@ -580,6 +584,7 @@ _CENSUS: tuple[Substrate, ...] = (
         USER_PRECEDENT_KEYS,
         "ask_precedents.delete",
         "ask_precedents.delete",
+        ns_also=WINDOW_NS_HAS,
     ),
     Substrate(
         "loom.llm_response_cache",
@@ -1500,6 +1505,7 @@ _CENSUS: tuple[Substrate, ...] = (
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
+CONTENT_COMPACT = "content.compact"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
@@ -1564,7 +1570,10 @@ def _moved_row(cell: Substrate) -> Substrate:
 
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
-    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "vectors", "vector_codes")),
+    *(
+        _content_row(t, _OF_USER_HEADS)
+        for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
+    ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
@@ -1581,10 +1590,10 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # every other table go with the drop, its usage counts and writer epochs too: they
     # count under an id no namespace takes again.
     dataclasses.replace(_content_row("placement", None), not_residue="state = 'dropped'"),
-    *(
-        _content_row(t, None)
-        for t in ("metering", "writer_epochs", "pass_marks", "hold_waits", "pass_sets")
-    ),
+    *(_content_row(t, None) for t in ("metering", "writer_epochs", "pass_marks", "pass_sets")),
+    # The documents a user erasure skipped under a legal hold, by the erased user's id: the
+    # compaction pass deletes a wait's rows once its done row is past `DONE_KEPT_DAYS`.
+    dataclasses.replace(_content_row("hold_waits", UID), user_step=CONTENT_COMPACT),
     *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
 )
 
@@ -1593,7 +1602,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (
         "a namespace's ids, generation, state and cell, and its org and namespace names"
     ),
-    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.metering": (
+        "counts per namespace, metric and hour, or minute for the drain's settled queue rows; "
+        "no document or person"
+    ),
     "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
     "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
     "content.embed_queue": (
@@ -1601,7 +1613,8 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
         "its segment"
     ),
     "content.hold_waits": (
-        "the documents a step skipped under a legal hold, by hold, erasure and key; ids only"
+        "the documents a step skipped under a legal hold, by hold, erasure and key, with the "
+        "erased user's id; ids only"
     ),
     "content.pass_sets": (
         "the keys a pass run's deletes name, by run, and the deleted versions restores make "
@@ -1613,16 +1626,24 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # the versions its run staged (docs/architecture/content-shards.md#the-masking-pass): `head`
 # names the head rows below an erased, scrubbed or withdrawn version's newest. A superseded
 # version keeps its heads and segments for history reads, and a deleted one its vectors and
-# per-document rows for `knowledge.restore`. A table with no entry loses a namespace's rows
-# only with the namespace's drop; `sync_entries` is one until a head names its entry.
+# per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
+# the org lists' sums lose a version's members before the delete that takes them, and a
+# restore landing between the two would leave them short. A table with no entry loses a
+# namespace's rows only with the namespace's drop; `sync_entries` is one until a head names
+# its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {
     "content.heads": ("head",),
     "content.segments": _GONE,
-    "content.vectors": ("superseded", *_GONE),
+    **dict.fromkeys(("content.vectors", "content.vector_codes_org"), ("superseded", *_GONE)),
     **dict.fromkeys(
-        ("content.vector_codes", "content.chunk_terms", "content.postings", "content.embed_queue"),
+        (
+            "content.vector_codes",
+            "content.chunk_terms",
+            "content.postings",
+            "content.embed_queue",
+        ),
         _ENDED,
     ),
     "content.held_keys": _GONE,
@@ -1649,8 +1670,9 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
 #                                       rows, as it keeps the events.
-#   subject_last_seen.delete         — an end user's newest-call row: an
-#                                       identifier, no memory content.
+#   subject_last_seen.delete         — the newest-call rows of the subjects
+#                                       that name the user: an identifier and a
+#                                       time, no memory content.
 #   consolidated.tombstone           — loom.memory rows under another identity,
 #                                       their search rows, code links and event
 #                                       refs. The memory and search rows count
@@ -1683,8 +1705,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
-    # (docs/architecture/content-shards.md#term-statistics).
-    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
+    # (docs/architecture/content-shards.md#term-statistics). The org lists' sums hold no
+    # row of a namespace once the masking pass subtracted its members before its deletes,
+    # and the pass then deletes its records on the shard; an org's deletion takes the sets
+    # by `org` (docs/architecture/content-shards.md#org-lists).
+    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE, "loom.content_org_lists"),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.
@@ -1851,7 +1876,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # would fail the census of every erasure a hold outlives), finished by the release leg's
     # run_released and deleted with every version by hold_waits.delete_done 90 days after
     # they finished, once the ledger row they extend has expired; the audit row
-    # erasure.hold_wait.finished (an address hash, no user id) is the lasting record.
+    # erasure.hold_wait.finished (a keyed address hash, no user id) is the lasting record.
     "erasure_hold_waits.record": ("loom.erasure_hold_waits",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
@@ -2082,6 +2107,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and group labels; no memory."
     ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
+    "loom.org_public_grants": (
+        "whether an org's grants to public serve, and who said so; no memory."
+    ),
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.content_screen_terms": (
         "an org's outbound screen terms and detector actions, authored by its admins; policy "
@@ -2089,14 +2117,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, owner address, version, state, "
-        "when it was suspended, moved to deleting and deleted, and its owner claim's hash and "
-        "times; no memory, no subject. A deleted org's row is kept, with no display name or "
-        "owner address, so its name stays retired."
+        "when it was suspended, moved to deleting and deleted, its owner claim's hash and "
+        "times, and a scheduled deletion's time, requester, reason and receipt hash; no "
+        "memory. A deleted org's row is kept, with no display name, owner address, requester "
+        "or reason, so its name stays retired and its receipt answers."
     ),
     "loom.org_deletions": (
         "with no router, the org_delete job's record of each org it erases: its step, its "
-        "place in each step, the time its stop wait started and the org's final usage sums; "
-        "no memory content, kept after the org is deleted."
+        "place in each step, the time its stop wait started, the org's final usage sums and "
+        "the rows its last count found in each store, and when; no memory content, kept "
+        "after the org is deleted."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects that are org admins of an org (by a "
@@ -2148,8 +2178,22 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
-        "principals and vocabulary values, and a row built from an op's input holds other "
-        "text as its length alone (`audit.input_subject`)."
+        "principals, document addresses and vocabulary values, and a row built from an op's "
+        "input holds other text as its length alone (`audit.input_subject`). A document's "
+        "removal, deferral, purge, rewrite, exclusion, listed retirement or hold wait names "
+        "it by a hash of its address keyed by the root secret and bound to the row's org "
+        "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
+        "hash a reader could confirm a guessed address against; a sync's retirement of one "
+        "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
+        "delete does. The read of a "
+        "per-item decision names the item it was read through by its mirror and a hash of "
+        "its address keyed by the root secret, never the address, which can hold an "
+        "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
+        "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
+        "to a reader the decision is served to. A row keeps no `source_resource_id` that "
+        "cites a document (`audit_label.stored_subject`), and a write's row whose label "
+        "carries per-item items no document reference of its `derived_from` "
+        "(`labels.audited_refs`): a citation can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
@@ -2401,8 +2445,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
     "loom.org_directory": (
-        "none: an org's owner address, which its admins change and the org's deletion "
-        "blanks; a person erasure removes a person's words, not an org's contact"
+        "none: an org's owner address, which its admins change, and who asked for its "
+        "deletion, both blanked once the org is deleted; a person erasure removes a person's "
+        "words, not an org's contact"
     ),
     "loom.org_identity_groups": (
         "none: the org directory's groups by id, display name and the group's own "

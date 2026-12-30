@@ -40,11 +40,18 @@ vi.mock("../api/auditLog", async (importOriginal) => ({
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(async () => []),
+  getNamespace: vi.fn(async ({ namespace }: { namespace: string }) => ({
+    namespace,
+    active: true,
+    kind: "memory",
+    own: namespace === "personal-olga",
+    visibility: "private",
+  })),
 }));
 
 const ABSENT = "Copy rules are not available on this deployment yet.";
 const DESCRIPTION =
-  "A copy rule proposes each new memory it selects in another namespace to team for review: nothing lands until a reviewer approves it, and nobody gets access to the source. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
+  "A copy rule proposes each new memory it selects in another namespace to team for review. Team members get no new access to the source. Only eligible contributions can be published by a team rule. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.";
 const UNREADABLE = "This server cannot read what this rule selects.";
 const WITHHELD = "withheld";
 const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
@@ -155,6 +162,75 @@ async function menuOf(user: User, rule: string) {
 }
 
 describe("CopyRules", () => {
+  function listedProject() {
+    const rule_id = "project-" + "b".repeat(32);
+    const project = {
+      ...RUNBOOKS,
+      from_namespace: "personal-olga",
+      rule_id,
+      conditions: {
+        memory_type: "semantic",
+        key_prefix: `lessons/${rule_id}/`,
+        tags_all: ["auto-publish", "project-lesson", "project-team:team", "share-with-team"],
+        tags_any: ["decision", "gotcha", "investigation", "limit", "runbook"],
+      },
+      schedule: { live: true, every_hours: 1, revision: 3, consented_at: RUNBOOKS.created_at },
+    };
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [project],
+      project_rule_id: rule_id,
+      unattended_runs_enabled: true,
+    });
+    return project;
+  }
+  it.each(["deletes", "revises"])(
+    "offers sharing again after a member %s their active project rule",
+    async (action) => {
+      const user = userEvent.setup();
+      const project = listedProject();
+      useStore.setState({
+        whoami: { ...person(OLGA), is_service_account: false },
+        myNamespaces: [member("writer"), { ...member("admin"), namespace: project.from_namespace, kind: "memory" }],
+      });
+      page();
+      const menu = await menuOf(user, project.rule_id);
+      if (action === "deletes") {
+        await user.click(menu.remove);
+        const confirm = await screen.findByRole("dialog", { name: `Delete copy rule ${project.rule_id}?` });
+        await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+      } else {
+        await user.click(menu.revise);
+        const dialog = await screen.findByRole("dialog", { name: "Revise copy rule" });
+        await user.type(within(dialog).getByLabelText("Key starts with"), "ops/");
+        await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      }
+      expect(await screen.findByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
+    },
+  );
+  it("does not offer to pause a project rule after its schedule is turned off", async () => {
+    const project = listedProject();
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: { ...project, schedule: null }, revised: false });
+    page();
+    await userEvent.setup().click(await screen.findByRole("switch", { name: `Run on a schedule: ${project.rule_id}` }));
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pause sharing" })).toBeNull();
+  });
+  it("pauses a member’s automatic sharing without deleting any rule", async () => {
+    const project = listedProject();
+    const { rule_id } = project;
+    vi.mocked(setCopyRule).mockResolvedValue({
+      rule: { ...project, enabled: false, schedule: { ...project.schedule, live: false } },
+      revised: false,
+    });
+    render(<CopyRules />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Pause sharing" }));
+    expect(setCopyRule).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: "team" }),
+      expect.objectContaining({ rule_id, enabled: false }),
+    );
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(deleteCopyRule).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetNamespaceRoleCache();
     seed(OLGA, "writer");

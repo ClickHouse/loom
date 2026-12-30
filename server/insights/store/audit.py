@@ -18,10 +18,11 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -96,12 +97,13 @@ def _ts_sql(ts: datetime) -> str:
 
 # The rows about one document: removed, deferred, purged or rewritten by Loom, a legal
 # hold's wait for it ended, and deleted, moved, restored or excluded by a person or a
-# sync. Three ways name it: the per-document rows and the exclusions by the sha256 of its
-# address (`removal_audit.address_sha256`) in `address_sha256`, `address_sha256s` or
-# `released_sha256s`; a sync's listed retirement and the delete a released hold lets run
-# by that sha256 in `address_sha256s`; and a person's deletes, moves and restores, and a
-# sync retirement written before the hash lists, by the address itself in `source_uri` or
-# `source_uris`.
+# sync. A row names it by the keyed hash of its address (`removal_audit.address_hmac`):
+# the per-document rows in `address_hmac`, an exclusion in `address_hmacs` or
+# `released_hmacs`, a sync's listed retirement and the delete a released hold lets run in
+# `address_hmacs`. The same rows an earlier build wrote name it by the sha256 of the
+# address in `address_sha256`, `address_sha256s` or `released_sha256s`. A person's
+# deletes, moves and restores, and a sync's retirement of one document
+# (`source_sync.retire`), name the address itself in `source_uri` or `source_uris`.
 DOCUMENT_EVENTS = (
     "knowledge.delete",
     "knowledge.bulk_delete",
@@ -116,12 +118,47 @@ DOCUMENT_EVENTS = (
 )
 _DOCUMENT_MATCH = (
     " AND event_type IN {doc_events:Array(String)}"
-    " AND (JSONExtractString(subject, 'address_sha256') IN {doc_h:Array(String)}"
+    " AND (JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
+    " OR hasAny(JSONExtract(subject, 'address_hmacs', 'Array(String)'), {doc_k:Array(String)})"
+    " OR hasAny(JSONExtract(subject, 'released_hmacs', 'Array(String)'), {doc_k:Array(String)})"
+    " OR JSONExtractString(subject, 'address_sha256') IN {doc_h:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'address_sha256s', 'Array(String)'), {doc_h:Array(String)})"
     " OR hasAny(JSONExtract(subject, 'released_sha256s', 'Array(String)'), {doc_h:Array(String)})"
     " OR JSONExtractString(subject, 'source_uri') IN {doc_u:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'source_uris', 'Array(String)'), {doc_u:Array(String)}))"
 )
+
+
+class DocumentMatch(NamedTuple):
+    """What a document check matches the DOCUMENT_EVENTS rows on: the keyed hashes rows of
+    this build name the document by (`removal_audit.address_hmac`), the sha256s rows of
+    an earlier build name it by, and the addresses a person's deletes, moves and restores
+    name. `sha256_of` pairs each keyed hash with the sha256 of the same address, as
+    `audit.list` answers it in `document_sha256_of`."""
+
+    hmacs: list[str]
+    sha256s: list[str]
+    addresses: list[str]
+    sha256_of: dict[str, str]
+
+    def empty(self) -> bool:
+        return not (self.hmacs or self.sha256s or self.addresses)
+
+
+def _purge_match(document: DocumentMatch) -> tuple[str, dict[str, Any]]:
+    """The term that keeps the purge rows naming one of `document`'s hashes, and its
+    parameters. A mirror's check takes each form of an address with the id of every source
+    of its kind, in every mirror (`audit._mirror_match`), so each list is bound in as many
+    parameters as it needs (`ch_params.one_of`)."""
+    keyed, by_key = ch_params.one_of(
+        "JSONExtractString(subject, 'address_hmac')", document.hmacs, "doc_k"
+    )
+    earlier, by_sha256 = ch_params.one_of(
+        "JSONExtractString(subject, 'address_sha256')", document.sha256s, "doc_h"
+    )
+    return f" AND ({keyed} OR {earlier})", {**by_key, **by_sha256}
+
+
 # The rows of an ontology term's history: every audited op that changes one term writes
 # its `kind` and `name` in the subject (tests/unit/test_audit_term_filter.py holds this
 # list to the registry). In one namespace its rows lie in one range of the sort key
@@ -158,16 +195,20 @@ _ITEM_TIME = "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'item_t
 
 async def removed_on_day(
     org: str, namespace: str, source: str, day: date, *, limit: int, ch: _CHClient | None = None
-) -> list[str]:
-    """The address hashes, sorted, `limit` at most, of the `source` documents whose item
-    time (a meeting's start) falls on the UTC `day` and that a `.removed` or `.deferred`
-    row names. Such a row is written after the document, so after its item time: the `ts`
-    bound an hour before the day (a store's clock ahead of the server's) drops none of
-    them and lets the primary key skip every older granule."""
+) -> tuple[list[str], list[str]]:
+    """(keyed hashes, sha256s), each sorted, of the `source` documents whose item time (a
+    meeting's start) falls on the UTC `day` and that a `.removed` or `.deferred` row
+    names: the keyed hash a row of this build holds, the sha256 a row of an earlier build
+    holds. `limit` hashes at most in all, every sha256 before any keyed hash, so a keyed
+    hash read is never one whose sha256 was cut. Such a row is written after the
+    document, so after its item time: the `ts` bound an hour before the day (a store's
+    clock ahead of the server's) drops none of them and lets the primary key skip every
+    older granule."""
     start = datetime.combine(day, time(), UTC)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT JSONExtractString(subject, 'address_sha256') AS h
+        SELECT DISTINCT JSONExtractString(subject, 'address_hmac') AS k,
+               JSONExtractString(subject, 'address_sha256') AS h
         FROM loom.audit_log
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND event_type IN {{types:Array(String)}}
@@ -175,8 +216,9 @@ async def removed_on_day(
           AND JSONExtractString(subject, 'source') = {{source:String}}
           AND {_ITEM_TIME} >= {_ts_sql(start)}
           AND {_ITEM_TIME} < {_ts_sql(start + timedelta(days=1))}
-          AND JSONExtractString(subject, 'address_sha256') != ''
-        ORDER BY h
+          AND (JSONExtractString(subject, 'address_hmac') != ''
+               OR JSONExtractString(subject, 'address_sha256') != '')
+        ORDER BY k, h
         LIMIT {{lim:UInt32}}
         """,
         params={
@@ -187,7 +229,8 @@ async def removed_on_day(
             "lim": int(limit),
         },
     )
-    return [str(r["h"]) for r in rows]
+    keyed = sorted(str(r["k"]) for r in rows if r["k"])
+    return keyed, sorted(str(r["h"]) for r in rows if not r["k"])
 
 
 async def list_page(
@@ -200,9 +243,10 @@ async def list_page(
     resolver_memory_ids: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
-    before: tuple[datetime, str, str | None] | None = None,
+    before: tuple[datetime, str] | None = None,
     write: tuple[datetime, str] | None = None,
-    document: tuple[list[str], list[str]] | None = None,
+    document: DocumentMatch | None = None,
+    purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
     limit: int,
@@ -211,17 +255,19 @@ async def list_page(
     """One page of an org's events, newest first: at most `limit` rows
     inside the caller-visible `scope_where` (built by the handler's
     visibility decision), whose actor is exactly one of `actors` when
-    given, strictly older than the keyset `before` =
-    (ts, request_id, row_hash) of the previous page's last row. Two rows can share
-    a millisecond and a request id (one write's several audit rows), so the per-row
-    hash breaks the tie; a cursor without the hash (row_hash None) keysets on
-    (ts, request_id), and the handler then never ends a page inside one write.
-    `write` = (ts, request_id) keeps only that one write's rows. `document` =
-    (address hashes, addresses) keeps only the DOCUMENT_EVENTS rows that name one of
-    them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
-    address in `source_uri` or `source_uris`. `term` = (kind, name or None) keeps only
-    the ONTOLOGY_EVENTS rows of terms of that kind, of that exact name when given, that
-    are no dry run. `reasons` keeps only the rows whose subject's `reason` is one of them."""
+    given, strictly older than the keyset `before` = (ts, request_id) of the
+    previous page's last write. One write's several audit rows share a millisecond
+    and a request id, and their hashes need not differ (a legacy row has none), so the
+    reader never ends a page inside one write (`audit_pages.whole_writes`).
+    `write` = (ts, request_id) keeps only that one write's rows. `document` keeps only
+    the DOCUMENT_EVENTS rows that name one of its values: a keyed hash in `address_hmac`,
+    `address_hmacs` or `released_hmacs`, a sha256 in `address_sha256`, `address_sha256s`
+    or `released_sha256s`, an address in `source_uri` or `source_uris`. `purged` keeps
+    only the rows whose `address_hmac` or `address_sha256` is one of its hashes, a
+    `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
+    name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
+    name when given, that are no dry run. `reasons` keeps only the rows whose subject's
+    `reason` is one of them."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -246,23 +292,25 @@ async def list_page(
         where += " AND ts < {until:DateTime64(3)}"
         params["until"] = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
     if before is not None:
-        cur_ts, cur_rid, cur_hash = before
+        cur_ts, cur_rid = before
         # Keyset via tuple comparison.
-        if cur_hash is not None:
-            where += (
-                f" AND (ts, request_id, row_hash) < "
-                f"({_ts_sql(cur_ts)}, {{c_rid:String}}, {{c_hash:FixedString(64)}})"
-            )
-            params["c_hash"] = cur_hash
-        else:
-            where += f" AND (ts, request_id) < ({_ts_sql(cur_ts)}, {{c_rid:String}})"
+        where += f" AND (ts, request_id) < ({_ts_sql(cur_ts)}, {{c_rid:String}})"
         params["c_rid"] = cur_rid
     if write is not None:
         where += f" AND ts = {_ts_sql(write[0])} AND request_id = {{w_rid:String}}"
         params["w_rid"] = write[1]
     if document is not None:
         where += _DOCUMENT_MATCH
-        params.update(doc_events=list(DOCUMENT_EVENTS), doc_h=document[0], doc_u=document[1])
+        params.update(
+            doc_events=list(DOCUMENT_EVENTS),
+            doc_k=list(document.hmacs),
+            doc_h=list(document.sha256s),
+            doc_u=list(document.addresses),
+        )
+    if purged is not None:
+        match, bound = _purge_match(purged)
+        where += match
+        params.update(bound)
     if term is not None:
         kind, name = term
         where += _TERM_MATCH

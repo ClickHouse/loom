@@ -21,6 +21,7 @@ import inspect
 import json
 import re
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,20 +31,24 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
+from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
-from server.core import tenant_pool
+from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
+from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
-from server.knowledge.app import gap_drafts, gaps
+from server.knowledge.app import field_masking, gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
 from server.knowledge.app.corrections import CorrectionLink
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
-from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
+from server.knowledge.domain.citations import EXCERPT_BREAK, PASSAGE_AROUND, joined_passages
+from server.knowledge.store import field_classes as field_values
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorStatusInput,
@@ -84,8 +89,14 @@ from server.tasks.domain.session_runs import (
     request_run_id,
 )
 from server.workers import registry
+from tests.unit._field_class_world import (
+    classed_world,
+    parties_world,
+    requests_with_another_party,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
+from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
 from tests.unit.test_stewardship_assign import NS as WORLD_NS
 from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
@@ -878,6 +889,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "rejected_7d": 0,
             "accepted_30d": 0,
             "rejected_30d": 0,
+            "decided_unavailable": "",
             "overridden_30d": 0,
             "overridden_since": None,
             "overridden_unavailable": "",
@@ -3668,10 +3680,12 @@ def _decision(
     actor: str = "human:reviewer",
     n: int | None = None,
     content: int | None = None,
+    labels: Any = None,
 ) -> str:
     """One audit row written `age_days` days ago by `actor`. With `n`, the decision on
     proposal `n` as `memory.proposal_decide` records it: its id and the hash of the
-    content decided, `_sha(n)` unless `content` names another."""
+    content decided, `_sha(n)` unless `content` names another, and with `labels` the
+    labels of a proposal stored with one (`audit_label.FIELD`)."""
     subject = (
         "{}"
         if n is None
@@ -3680,7 +3694,9 @@ def _decision(
                 "memory_key": f"lesson-{n}",
                 "memory_id": _id(n),
                 "content_sha256": _sha(n if content is None else content),
-            }
+                **({} if labels is None else {audit_label.FIELD: labels}),
+            },
+            sort_keys=True,
         )
     )
     return (
@@ -4101,6 +4117,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "rejected_7d": 1,
         "accepted_30d": 0,
         "rejected_30d": 1,
+        "decided_unavailable": "",
         # No pass row holds an opinion, so no decision row is read for the count.
         "overridden_30d": 0,
         "overridden_since": None,
@@ -4586,6 +4603,232 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     ]
 
 
+async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the passage a draft's evidence shows holds a value of a field class
+    one party of the request does not read (an audience, the bot behind an agent, the bot
+    a person's call runs through, a trusted caller that carries the call), or its quote
+    spans do not follow the masked text; when the admin alone reads it masked; or when
+    field classes that cannot be read serve a passage or fail the op, where the section
+    is said unread. The request under an audience is built past the gate, which answers
+    a narrowed audience for this op (403 `audience_unsupported`) before the handler
+    runs."""
+    _store(monkeypatch)
+    quote = "the plan is the annual one"
+    # The passage begins inside the value, so its mask is one character longer.
+    passage = f"CME-7 renewal call: {quote}."
+    start = passage.index(quote)
+    found = _found(passage, start, start + len(quote))
+    found.answer._stored_at = (NS, "kb://doc-1.md")
+    rows = [_draft(1, tokens=(_token(start, len(quote)),))]
+    _draft_reads(monkeypatch, rows=rows, checks={"kb://doc-1.md": [found]})
+    parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_values.ItemValue(NS, "kb://doc-1.md", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_values, "item_values", item_values)
+
+    async def shown() -> Any:
+        drafts = (await _status(sections=["drafts"])).drafts
+        assert drafts is not None
+        return drafts
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        (item,) = (await shown()).items
+    assert (item.evidence.verdict, item.evidence.passage) == ("found", passage)
+    assert item.evidence.quote_spans == [[start, start + len(quote)]]
+
+    masked = MASKED + passage[len("CME-7") :]
+    requests = await requests_with_another_party(
+        monkeypatch, "curator.status", org=ORG, namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            (item,) = (await shown()).items
+        assert (item.evidence.verdict, item.evidence.passage) == ("found", masked)
+        ((first, last),) = item.evidence.quote_spans
+        assert (first, last) == (start + 1, start + 1 + len(quote))
+        assert masked[first:last] == quote
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound, metered=False):
+        drafts = await shown()
+    assert (drafts.items, drafts.unavailable) == ([], "unreadable")
+    assert degradations.current() == ["curator.status: drafts_unread (field_classes_unavailable)"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param("ACME\u00a0Corp", id="no-break space"),
+        pytest.param("ACME  Corp", id="run of spaces"),
+        pytest.param("ACME\tCorp", id="tab"),
+        pytest.param("\uff21\uff23\uff2d\uff25 Corp", id="full-width letters"),
+        pytest.param("Su\ufb03x Corp", id="ligature"),
+        pytest.param("Socie\u0301te\u0301 Corp", id="decomposed accent"),
+    ],
+)
+async def test_a_drafts_evidence_passage_masks_a_value_in_the_form_quotes_are_compared_in(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The passage a draft's evidence shows is cut from the compared form of its
+    document. Fails when a mask does not find there the compared form of a value of a
+    field class the request does not read, when the quote's span does not select the
+    quote in the masked passage, or when the passage is not counted once."""
+    from server.knowledge.domain.citations import compared_text, locate_each
+    from server.knowledge.domain.citations import passage as passage_around
+
+    _store(monkeypatch)
+    quote = "the plan is the annual one"
+    text = compared_text(f"Opening words. The renewal call with {stored}: {quote}. Closing words.")
+    ((token, _),) = locate_each(text, [quote])
+    excerpt, ((low, high),) = passage_around(text, token)
+    form = compared_text(stored)
+    assert form in excerpt and form != stored
+    found = _found(excerpt, low, high)
+    found.answer._stored_at = (NS, "kb://doc-1.md")
+    _draft_reads(monkeypatch, rows=[_draft(1, tokens=(token,))], checks={"kb://doc-1.md": [found]})
+    world = classed_world(
+        monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("kb://doc-1.md", stored, ns=NS)
+
+    drafts = (await _status(sections=["drafts"])).drafts
+
+    assert drafts is not None
+    (item,) = drafts.items
+    assert item.evidence.passage == excerpt.replace(form, MASKED)
+    ((first, last),) = item.evidence.quote_spans
+    assert item.evidence.passage[first:last] == quote
+    assert world.counted == [("customer_id", "corrections", 1)]
+
+
+async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the passage of a draft with two quotes, whose excerpts overlap around
+    a value of a field class the request does not read, repeats or drops a character of
+    the text, or a span does not select its quote: the mask is not the value's length,
+    shorter than one value here and longer than another, so excerpts masked before they
+    are joined no longer line up. Fails also when the end of a value an excerpt starts
+    inside or the start of a value an excerpt ends inside is served, when the span of a
+    quote that ends inside a value does not end where its `masked` ends, when a passage
+    is masked by the values of another draft's document, or when the drafts of one call
+    are masked in more than one read of their documents' values."""
+    from server.knowledge.domain.citations import compared_text
+    from server.knowledge.domain.citations import passage as passage_around
+
+    _store(monkeypatch)
+    first, second = "the plan is the annual one", "the renewal is due in March"
+    far, third = "the invoice goes to the finance team", "the seats are counted in May"
+    # The last quote ends inside a value, on `ACME` of `ACME-70`.
+    last = "the contract is signed by ACME"
+    text = compared_text(
+        f"{'opening words ' * 9}{first}. {'filler ' * 12}Account ACME-70 asked for Kite. "
+        f"{'filler ' * 12}{second}. {'closing words ' * 20}ACME-70 {'filler ' * 33}a {far}. "
+        f"{third}{' filler' * 33} and ACME-70 {'closing words ' * 20}{last}-70."
+    )
+    places = [place.start() for place in re.finditer("ACME-70", text)]
+    assert len(places) == 4
+    # An excerpt is cut inside the second place the value stands in, after its first
+    # character, and inside the third, after `ACME`.
+    assert text.index(far) - PASSAGE_AROUND == places[1] + len("A")
+    assert text.index(third) + len(third) + PASSAGE_AROUND == places[2] + len("ACME")
+    quotes = (first, second, far, third, last)
+    tokens = tuple(_token(text.index(quote), len(quote)) for quote in quotes)
+
+    def check(token: str, uri: str) -> Passage:
+        excerpt, ((low, high),) = passage_around(text, token)
+        found = _found(excerpt, low, high)
+        found.answer._stored_at = (NS, uri)
+        return found
+
+    checks = [check(token, "kb://doc-1.md") for token in tokens]
+    _draft_reads(
+        monkeypatch,
+        rows=[_draft(1, tokens=tokens), _draft(2, tokens=tokens[:2])],
+        checks={
+            "kb://doc-1.md": checks,
+            "kb://doc-2.md": [check(token, "kb://doc-2.md") for token in tokens[:2]],
+        },
+    )
+    parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+    # Each document holds its own value; the second one's is shorter than `masked`.
+    held = {"kb://doc-1.md": "ACME-70", "kb://doc-2.md": "Kite"}
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        reads.append(sorted(items))
+        return [
+            field_values.ItemValue(NS, uri, "customer", held[uri], "keyword") for _, uri in items
+        ]
+
+    monkeypatch.setattr(field_values, "item_values", item_values)
+    joined, spans = joined_passages(
+        (token, found.passage, found.quote_spans)
+        for token, found in zip(tokens, checks, strict=True)
+    )
+    # The first two excerpts overlap, as do the next two; the last stands apart.
+    near, apart, end = joined.split(EXCERPT_BREAK)
+    assert [joined[low:high] for low, high in spans] == list(quotes)
+    assert near.count("ACME-70") == 1 and near.count("Kite") == 1
+    assert apart.startswith("-70 ") and apart.endswith(" ACME") and "ACME-70" not in apart
+    assert end.endswith(f"{last}-70.") and end.count("ACME-70") == 1
+    pair = joined_passages(
+        (token, found.passage, found.quote_spans)
+        for token, found in zip(tokens[:2], checks[:2], strict=True)
+    )
+    assert pair[0] == near
+
+    async def shown() -> Any:
+        drafts = (await _status(sections=["drafts"])).drafts
+        assert drafts is not None
+        return drafts.items
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        both, one = await shown()
+    assert (both.evidence.passage, both.evidence.quote_spans) == (joined, spans)
+    assert (one.evidence.passage, one.evidence.quote_spans) == pair
+
+    masked = EXCERPT_BREAK.join(
+        (
+            near.replace("ACME-70", MASKED),
+            MASKED + apart[len("-70") : -len("ACME")] + MASKED,
+            end.replace("ACME-70", MASKED),
+        )
+    )
+    requests = await requests_with_another_party(
+        monkeypatch, "curator.status", org=ORG, namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        reads.clear()
+        with acting_as(auth), reach.bound(bound, metered=False):
+            both, one = await shown()
+        # Each character of the text once, and no part of the value.
+        assert both.evidence.passage == masked
+        quoted = [masked[low:high] for low, high in both.evidence.quote_spans]
+        # The span of the quote that ends inside the value ends where its mask ends.
+        assert quoted == [first, second, far, third, last.replace("ACME", MASKED)]
+        # The second draft's passage masks its own document's value, and no other's.
+        assert one.evidence.passage == near.replace("Kite", MASKED)
+        assert [one.evidence.passage[low:high] for low, high in one.evidence.quote_spans] == [
+            first,
+            second,
+        ]
+        # One read of the values of both drafts' documents.
+        assert reads == [[(NS, "kb://doc-1.md"), (NS, "kb://doc-2.md")]]
+
+
 # ---------------------------------------------------------------- a request for opinions
 
 
@@ -4830,6 +5073,7 @@ def _decided(decision: str, age_s: int, n: int, content: int | None = None) -> d
         "decided_ms": (NOW - age_s) * 1000,
         "id": _id(n),
         "content_sha256": _sha(n if content is None else content),
+        "labels": "",
     }
 
 
@@ -5074,7 +5318,12 @@ class _Slices:
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
         self.asked.append((len(params["ids"]), params["lim"]))
-        row = {"event_type": "memory.proposal_reject", "decided_ms": 1, "content_sha256": ""}
+        row = {
+            "event_type": "memory.proposal_reject",
+            "decided_ms": 1,
+            "content_sha256": "",
+            "labels": "",
+        }
         return [{**row, "id": params["ids"][0]}] * min(self.each, params["lim"])
 
 
@@ -5230,7 +5479,7 @@ async def test_the_new_counts_follow_the_scope_rule_of_decided_7d(
     real = store.proposal_decisions
     _store(monkeypatch)
 
-    async def over_the_table(org: str, ns: str) -> dict[str, int]:
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
         return await real(org, ns, ch=ch)
 
     monkeypatch.setattr(store, "proposal_decisions", over_the_table)
@@ -5268,6 +5517,209 @@ async def test_a_rejection_its_undo_reopened_is_no_decision() -> None:
         "accepted_30d": 1,
         "rejected_30d": 2,
     }
+
+
+# A proposal stored with a label: in the namespace's derived shadow under the label set
+# `_READ_SET`, as `memory.set` stores a write drawn from other namespaces; and a proposal
+# of the namespace itself that carries a removal. Their decision rows carry the label.
+_SHADOW, _READ_SET, _REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"
+_LABEL = {
+    "namespace": _SHADOW,
+    "input_namespaces": ["r1#0"],
+    "label_set_id": _READ_SET,
+    "reach_removed": [],
+}
+_REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+# Labels no reader can read: not a list, and an entry that names no namespace.
+_UNREADABLE = (_SHADOW, [{"label_set_id": _READ_SET}])
+_READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+_NO_SHADOW = LabelScope(targets=(NS,))
+_HIDES_REMOVAL = LabelScope(
+    targets=(NS,), shadows={_SHADOW: (_READ_SET,)}, unheld={NS: (_REMOVAL,)}
+)
+# The scope the loader answers when the label state cannot be read: no shadow set, and the
+# removals unread, which leaves out every row that carries one.
+_UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
+    """Every read takes `scope` as the request's label scope; None installs no loader,
+    the plain filter a request with no caller reads."""
+
+    held = scope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert held is not None
+        return held
+
+    monkeypatch.setattr(label_scope, "_loader", None if scope is None else load)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "accepted", "rejected"),
+    [(_READS_SET, 2, 1), (_NO_SHADOW, 1, 1), (_HIDES_REMOVAL, 2, 0), (_UNREAD, 1, 0), (None, 1, 1)],
+    ids=["admits the label", "no shadow set", "removal unheld", "label state unread", "no caller"],
+)
+async def test_a_decision_counts_only_for_a_reader_served_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, accepted: int, rejected: int
+) -> None:
+    """Over the statement: fails when a decision on a proposal stored with a label is
+    counted for a reader whose label scope does not admit the label, when one is not
+    counted for a reader whose scope does, or when a decision whose labels cannot be read
+    is counted for anyone. The counts are of the rows `audit.list` serves the reader."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_accept", 2, n=2, labels=[_LABEL]),
+        _decision("memory.proposal_reject", 3, n=3, labels=[_REMOVED]),
+        *(
+            _decision("memory.proposal_accept", 1, n=4 + i, labels=labels)
+            for i, labels in enumerate(_UNREADABLE)
+        ),
+    )
+    counts = await store.proposal_decisions(ORG, NS, ch=ch)
+    assert counts == {
+        "accepted_7d": accepted,
+        "rejected_7d": rejected,
+        "accepted_30d": accepted,
+        "rejected_30d": rejected,
+    }
+    rows = await ch.query_all("SELECT event_type, subject FROM loom.audit_log")
+    shown = await audit_label.served(ORG, [r["subject"] for r in rows])
+    listed = Counter(r["event_type"] for r, kept in zip(rows, shown, strict=True) if kept)
+    assert (listed["memory.proposal_accept"], listed["memory.proposal_reject"]) == (
+        accepted,
+        rejected,
+    )
+
+
+def _at_once(inserts: list[str]) -> str:
+    """The single-row inserts of `_decision` as one insert of every row."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("hidden", [0, 1], ids=["at the bound", "past the bound"])
+async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
+    monkeypatch: pytest.MonkeyPatch, hidden: int
+) -> None:
+    """Over the statement and the handler: fails when the decisions under more labels
+    than `DECISION_LABELS_BOUND` are counted over the labels a cut kept, which leaves out
+    the decisions under the rest, here those of the label the caller is served, which
+    sorts after the labels it is not, and gives a count low with no word of it; or when
+    the decisions at the bound are not all counted, the unlabelled ones and the served
+    label's. Past the bound `decided_unavailable` says `too_large` and the decision
+    counts are 0, while the section stays available with the queue's counts."""
+    _scoped(monkeypatch, _READS_SET)
+    # The labels the caller is not served: label sets of the shadow its scope does not
+    # read, besides the unlabelled group and the label it is served. Their ids begin
+    # with a 1, so each sorts before the served label, whose set is 7.
+    unread = store.DECISION_LABELS_BOUND - 2 + hidden
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_reject", 2, n=2, labels=[_LABEL]),
+        _at_once(
+            [
+                _decision(
+                    "memory.proposal_accept",
+                    3,
+                    n=10 + i,
+                    labels=[{**_LABEL, "label_set_id": 10_000 + i}],
+                )
+                for i in range(unread)
+            ]
+        ),
+    )
+    groups = await ch.query_all(
+        f"SELECT DISTINCT {audit_label.LABELS_SQL} AS l FROM loom.audit_log ORDER BY l"
+    )
+    assert len(groups) == store.DECISION_LABELS_BOUND + hidden
+    # In label order the unlabelled group comes first and the served label last: a cut of
+    # the groups in that order would leave the served label out past the bound.
+    assert groups[0]["l"] == "" and json.loads(groups[-1]["l"]) == [_LABEL]
+    real = store.proposal_decisions
+    _store(monkeypatch, queue=(4, 2), filed=3)
+
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
+        return await real(org, ns, ch=ch)
+
+    monkeypatch.setattr(store, "proposal_decisions", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    decided = (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d)
+    if hidden:
+        assert (p.decided_unavailable, decided) == ("too_large", (0, 0, 0, 0, 0))
+    else:
+        assert (p.decided_unavailable, decided) == ("", (2, 1, 1, 1, 1))
+    assert (p.unavailable, p.pending, p.oldest_days, p.filed_7d) == ("", 4, 2, 3)
+
+
+async def test_decisions_past_the_label_bound_leave_the_section_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when decisions under more labels than one count reads mark the whole
+    `proposals` section unavailable, which every reader takes for a section with no
+    figure (the dashboard's card and actions list, the CLI's line, a pass's stored
+    count), or when the decision counts are served as figures or `decided_unavailable`
+    stays empty. The queue's counts and `overridden_30d` are served, and a scheduled pass
+    still stores the pending count."""
+    _store(monkeypatch, queue=(4, 2), filed=3, passes=[_opined(DAY, (1, "fits"))])
+
+    async def past_the_bound(org: str, ns: str, **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(store, "proposal_decisions", past_the_bound)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    assert p.unavailable == ""
+    assert p.decided_unavailable == "too_large"
+    assert (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d) == (
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    assert (p.pending, p.oldest_days, p.filed_7d, p.overridden_unavailable) == (4, 2, 3, "")
+    assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "overridden"),
+    [(_READS_SET, 2), (_NO_SHADOW, 1), (_UNREAD, 1)],
+    ids=["admits the label", "no shadow set", "label state unread"],
+)
+async def test_a_decision_against_an_opinion_counts_only_for_a_reader_served_its_row(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, overridden: int
+) -> None:
+    """Over the statement and the handler: fails when a person's rejection of a proposal
+    the model said fits counts in `overridden_30d` for a reader whose label scope does
+    not admit the proposal's label, when it does not count for one whose scope does, or
+    when a decision whose labels cannot be read counts for anyone."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=1),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=2, labels=[_LABEL]),
+        _decision("memory.proposal_reject", 1, actor="human:dana", n=3, labels=_UNREADABLE[0]),
+    )
+    real = store.decisions_by_people
+    wall = int(datetime.now(UTC).timestamp())
+    _store(monkeypatch, passes=[_opined(3 * DAY, *[(n, "fits") for n in (1, 2, 3)], now=wall)])
+
+    async def over_the_table(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return await real(*args, **kwargs, ch=ch)
+
+    monkeypatch.setattr(store, "decisions_by_people", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None and out.proposals.overridden_30d == overridden
 
 
 @needs_clickhouse

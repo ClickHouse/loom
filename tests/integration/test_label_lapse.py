@@ -18,7 +18,8 @@ restricting a repository `n` the deployment configures org-readable, on a server
 with that configuration, which clears its org readability. A revoke dry run lists `t`,
 leaves no trace of a place its caller does not read and changes nothing. A revision, a
 copy and a merge with an unlabelled row keep the removal, so the change hides them too,
-and a copy carries the source's default label.
+and a copy carries the source's default label. Each org whose public reaches a place
+turns its public grants on first.
 
 Nothing here drives a failed summary read: the unit tests cover it
 (`tests/unit/test_label_lapse.py`). A summary entry written through one ClickHouse
@@ -179,10 +180,12 @@ def _world(
         ok(base, owner, "collection.create", {"org": org, "namespace": granted})
     create = {"org": org, "namespace": n, "parent": granted if parent else ""}
     ok(base, owner, "collection.create", create)
+    if collection:
+        ok(base, owner, "collection.create", {"org": org, "namespace": t})
+    acl_change_adopted()  # the owner's own grants, on every process of the server
     grant = {"org": org, "namespace": granted, "subject": "everyone", "role": "viewer"}
     ok(base, owner, "grants.create", grant)
     if collection:
-        ok(base, owner, "collection.create", {"org": org, "namespace": t})
         ok(base, owner, "grants.create", {**grant, "namespace": t, "role": "writer"})
     acl_change_adopted()
     return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, warm=warm)
@@ -241,6 +244,7 @@ def _audience_world(base: str, mint: Any, ch_client: Any) -> World:
     n, t, owner_subject = f"code-n-{tag}", f"t-{tag}", f"owner-{tag}"
     _repository(org, n, {owner_subject: "admin", f"bot-{tag}": "writer"})
     owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
+    _public_grants_on(base, owner, org)
     _set_audience(base, owner, org, n, ["public"])
     acl_change_adopted()
     return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, rule="public")
@@ -308,6 +312,7 @@ def _public_world(base: str, mint: Any, ch_client: Any) -> World:
     ok(base, owner, "collection.create", {"org": org, "namespace": n, "parent": ""})
     grant = {"org": org, "namespace": n, "subject": f"bot-{tag}", "role": "writer"}
     ok(base, owner, "grants.create", grant)
+    _public_grants_on(base, owner, org)
     _grant_public(ch_client, org, n)
     # No watermark moves: the seeded grant binds every process within a grant cache TTL.
     time.sleep(_ADOPTED_S)
@@ -337,6 +342,13 @@ def _readable_world(base: str, mint: Any, ch_client: Any) -> Iterator[World]:
         yield _written(
             served, mint, ch_client, org, tag, n, t, owner_subject, owner, rule="org_readable"
         )
+
+
+def _public_grants_on(base: str, owner: str, org: str) -> None:
+    """Turn the org's public grants on, as its org admin `owner`, once every process
+    applies the change: a grant to the public serves only while they are on."""
+    ok(base, owner, "org.set_public_grants", {"org": org, "enabled": True, "reason": "test"})
+    acl_change_adopted()
 
 
 def _grant_public(ch_client: Any, org: str, namespace: str) -> None:
@@ -534,6 +546,7 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         assert [p["namespace"] for p in preview["withheld"]] == [w.t], preview
         return _POLL_S
     if change == "public_target":
+        _public_grants_on(w.base, w.owner, w.org)
         _grant_public(ch_client, w.org, w.t)
         w.audience = "public"
         return _ADOPTED_S
@@ -584,6 +597,7 @@ def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_colle
     removal."""
     w = _world(control_plane_url, mint_test_token, ch_client, repository=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
+    _public_grants_on(w.base, w.owner, w.org)
     change = {"org": w.org, "namespace": w.t, "audience_grants": ["public"]}
     shown = ok(w.base, w.owner, "code.repo.set_access", {**change, "dry_run": True})
     preview = shown["audience_preview"]

@@ -1470,7 +1470,7 @@ async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_repla
         auth = current_auth()
         if auth is None or auth.subject != "alice":
             return {}
-        return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
+        return {e: [(pr_links.issue_address("acme/uploads", 12), ())] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
     entry = SimpleNamespace(remote_repo="acme/uploads")

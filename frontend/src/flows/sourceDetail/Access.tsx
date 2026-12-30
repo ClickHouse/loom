@@ -8,6 +8,7 @@ import { CredentialRows } from "../../components/CredentialRows";
 import { LegalHoldBadge } from "../../components/LegalHoldBadge";
 import {
   BLOCKED_LINE,
+  declaresRights,
   DELETED_FOR_GOOD_CHIP,
   deletedForGoodCount,
   effectiveRetentionLine,
@@ -92,13 +93,13 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * namespace admin sets who may publish rows drawn from a mirrored source's items
  * (`DisclosureSetting`), shown with no choice when the server answers the one stored as
  * unread. Where the source keeps an exclusion list, an excluded document is let back in
- * through `letInButton`. The place's administrator, and a platform administrator, ask
- * there why a person can or cannot read an item (`ExplainAccess`). The place's
- * administrator sets there the age past which a per-item source's copies are rechecked
- * with the source before they are shown (`RecheckAge`), the bots enrolled on a per-item
- * source with the team each answers (`AudienceAdmission`, whose list the server answers
- * them alone), and the source's environment tier with the override a namespace admin
- * recorded, whose reason the server shows them alone (`TierSetting`).
+ * through `letInButton`. The place's administrator asks there why a person can or cannot
+ * read an item (`ExplainAccess`). The place's administrator sets there the age past which a
+ * per-item source's copies are rechecked with the source before they are shown
+ * (`RecheckAge`), the bots enrolled on a per-item source with the team each answers
+ * (`AudienceAdmission`, whose list the server answers them alone), and the source's
+ * environment tier with the override a namespace admin recorded, whose reason the server
+ * shows them alone (`TierSetting`).
  */
 export function Access({
   org,
@@ -232,7 +233,7 @@ export function Access({
           name={detail.name}
           rule={detail.access_rule}
           admin={caller.admin}
-          worker={detail.credential_mode === "worker"}
+          declares={detail.credential_mode === "worker" && declaresRights(detail.reader ?? "")}
           onRenewed={onRenewed}
         />
         {/* Answered to a namespace admin alone: a person target, or one that could not be
@@ -400,7 +401,7 @@ export function Access({
           )}
         </section>
       )}
-      {/* Answered to a namespace admin alone (a platform admin for a mirrored source). */}
+      {/* Answered to a namespace admin alone, never for a mirrored source. */}
       {detail.retirements && <Retirements retirements={detail.retirements} kind={detail.kind} />}
       {/* The source's stored credential, or the sync-worker profile it is read through, as
           Users → Credentials lists it: for the namespace's admins. */}

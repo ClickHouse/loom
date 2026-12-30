@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import ast
 import functools
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -139,6 +140,13 @@ UNBOUNDED: dict[str, str] = {
         "reached; the registry's services and shards bound it"
     ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
+    "server/core/embed_controls.py::_controls": (
+        "per-org: an org's own controls, rebuilt from each override snapshot"
+    ),
+    "server/core/embed_controls.py::_unusable": (
+        "code-keyed: one per stored override row that does not parse, which the op that sets "
+        "an org's controls never writes"
+    ),
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_LAST_LOG": _CODE_KEYED,
@@ -166,7 +174,13 @@ UNBOUNDED: dict[str, str] = {
     "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
     "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
     "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
+    "server/core/public_grants.py::_unread_logged": (
+        "per-org: an org whose public-grant switch was unread, dropped at its next good read"
+    ),
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
+    "server/core/rmt_carry.py::_LOCKS": (
+        "code-keyed: one lock per kind of work the module names (a renewal, a clock reading)"
+    ),
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
@@ -223,6 +237,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
     "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/content_metering.py::_stored_failed": "code-keyed: one hour per content shard of the registry whose stored bytes read failed, dropped once one lands",
+    "server/knowledge/app/content_metering.py::_stored_read": "code-keyed: one per content shard of the registry a pass ran out of time on, the tables it read in one hour, popped at the shard's next try",
     "server/knowledge/app/content_search.py::_stage_times": "code-keyed: one per scope class and stage of the search",
     "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
@@ -234,6 +250,13 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/dependency_holds.py::_LAST": "code-keyed: one hold per shared dependency of `failures.SHARED`",
     "server/knowledge/app/dependency_holds.py::_RECOVERED_AT": "code-keyed: one time per dependency of `failures.Dependency`",
     "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
+    "server/knowledge/app/embed_drain.py::_cannot": (
+        "code-keyed: one per content model the deployment's settings gave a namespace that "
+        "this process cannot embed with"
+    ),
+    "server/knowledge/app/embed_drain.py::_fair": (
+        "code-keyed: one per content shard of the deployment that this process drains"
+    ),
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",
@@ -396,12 +419,13 @@ HAND_WRITTEN_LRU: dict[str, str] = {
 }
 
 
-def _trees() -> list[tuple[str, ast.Module]]:
-    out = []
+def _trees() -> Iterator[tuple[str, str, ast.Module]]:
+    """The modules of ROOTS with their text, parsed one at a time: their trees together take
+    gigabytes, in each worker of a test run."""
     for root in ROOTS:
         for path in sorted((ROOT / root).rglob("*.py")):
-            out.append((path.relative_to(ROOT).as_posix(), ast.parse(path.read_text(), str(path))))
-    return out
+            text = path.read_text()
+            yield path.relative_to(ROOT).as_posix(), text, ast.parse(text, str(path))
 
 
 def clear_on_full(rel: str, tree: ast.Module) -> set[str]:
@@ -538,24 +562,9 @@ def map_writers(functions: list[tuple[_Function, bool]]) -> dict[str, set[_Param
     return out
 
 
-@functools.cache
-def _root_functions() -> dict[str, list[tuple[_Function, bool]]]:
-    """The functions of TREES by name."""
-    out: dict[str, list[tuple[_Function, bool]]] = {}
-    for _, tree in TREES:
-        for fn, method in _functions(tree):
-            out.setdefault(fn.name, []).append((fn, method))
-    return out
-
-
-@functools.cache
-def _root_writes(name: str) -> frozenset[_Param]:
-    """The parameters some function of TREES named `name` writes into directly."""
-    return frozenset(map_writers(_root_functions().get(name, [])).get(name, ()))
-
-
-def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
-    # Each name of a chained binding (`_X = _Y = {}`) to the first: they name one map.
+def _empty_maps(tree: ast.Module) -> dict[str, str]:
+    """The names `tree` binds to an empty map at module level, each name of a chained
+    binding (`_X = _Y = {}`) to the first: they name one map."""
     first: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.Assign):
@@ -567,18 +576,24 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
         names = [target.id for target in targets if isinstance(target, ast.Name)]
         if names and _empty_map(value):
             first |= dict.fromkeys(names, names[0])
+    return first
+
+
+def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
+    first = _empty_maps(tree)
     maps = set(first)
     if not maps:
         return set()
     # Only a callee handed a map can write or measure it, so only functions so named are
-    # read, the module's own as well (a planted source is not in TREES).
+    # read, the module's own as well (a planted source is in no root).
     # A same-named function elsewhere may not be the callee, so only the module's own ones
     # measure.
     nodes = list(ast.walk(tree))
     handed = _handed_callees(nodes, maps)
     functions = _functions(tree)
     own = map_writers([(fn, method) for fn, method in functions if fn.name in handed])
-    writers = {name: own.get(name, set()) | _root_writes(name) for name in handed}
+    written_in_roots = _census().writers
+    writers = {name: own.get(name, set()) | written_in_roots.get(name, set()) for name in handed}
     measured = _uses(nodes, own)[1]
     # Only writes inside a function count: one at import fills the map once.
     written: set[str] = set()
@@ -682,14 +697,34 @@ def hand_written_lrus(rel: str, tree: ast.Module) -> set[str]:
     return found
 
 
-TREES = _trees()
+class _Census(NamedTuple):
+    """What one walk of ROOTS found, no tree among it."""
+
+    clears: set[str]
+    lrus: set[str]
+    calls: list[tuple[str, str | None, bool, bool]]
+    # `map_writers` of every function of ROOTS.
+    writers: dict[str, set[_Param]]
+    # The modules that bind an empty map.
+    holders: list[str]
 
 
-def _found(walk) -> set[str]:  # type: ignore[no-untyped-def]
-    out: set[str] = set()
-    for rel, tree in TREES:
-        out |= walk(rel, tree)
-    return out
+@functools.cache
+def _census() -> _Census:
+    found = _Census(set(), set(), [], {}, [])
+    for rel, text, tree in _trees():
+        # A walk is skipped for a text without a word every site it finds holds.
+        if "clear" in text:
+            found.clears.update(clear_on_full(rel, tree))
+        if "pop" in text or "del " in text:
+            found.lrus.update(hand_written_lrus(rel, tree))
+        if rel.startswith("server/") and "TtlCache" in text:
+            found.calls.extend(cache_calls(rel, tree))
+        for name, params in map_writers(_functions(tree)).items():
+            found.writers.setdefault(name, set()).update(params)
+        if _empty_maps(tree):
+            found.holders.append(rel)
+    return found
 
 
 def _check(found: set[str], allowed: dict[str, str]) -> None:
@@ -700,17 +735,20 @@ def _check(found: set[str], allowed: dict[str, str]) -> None:
 
 
 def test_no_cache_empties_itself_when_full() -> None:
-    _check(_found(clear_on_full), CLEAR_ON_FULL)
+    _check(_census().clears, CLEAR_ON_FULL)
 
 
 def test_every_unbounded_module_map_says_why_it_stays_small() -> None:
-    _check(_found(unbounded_maps), UNBOUNDED)
+    found: set[str] = set()
+    for rel in _census().holders:
+        found |= unbounded_maps(rel, ast.parse((ROOT / rel).read_text(), rel))
+    _check(found, UNBOUNDED)
     untagged = [k for k, why in UNBOUNDED.items() if not why.startswith(TAGS)]
     assert not untagged, f"a reason starts with one of {TAGS}: {untagged}"
 
 
 def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
-    calls = [c for rel, tree in TREES if rel.startswith("server/") for c in cache_calls(rel, tree)]
+    calls = _census().calls
     unnamed = [where for where, name, _, _ in calls if name is None]
     nested = [where for where, _, top, _ in calls if not top]
     names = [name for _, name, _, _ in calls if name is not None]
@@ -727,7 +765,7 @@ def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
 
 
 def test_no_hand_written_lru_outside_the_cache() -> None:
-    found = {k for k in _found(hand_written_lrus) if not k.startswith("server/core/ttl_cache.py")}
+    found = {k for k in _census().lrus if not k.startswith("server/core/ttl_cache.py")}
     _check(found, HAND_WRITTEN_LRU)
 
 

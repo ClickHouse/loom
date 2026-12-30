@@ -34,6 +34,14 @@ if TYPE_CHECKING:
     from loom.file_sources import SourceCatalog
 
 
+class PreviewEvidence(NamedTuple):
+    """Function names and one-based source lines to inspect in one preview file."""
+
+    path: str
+    names: tuple[str, ...]
+    lines: tuple[int, ...]
+
+
 class LinkedPair(NamedTuple):
     """One possible cross-file call. A unique name alone cannot establish binding."""
 
@@ -46,14 +54,18 @@ class LinkedPair(NamedTuple):
 class FileSelection:
     """One indexed definition or a search preview for the caller to judge.
 
-    Keep the original replies for inspection and outcome reporting. When path
-    is None the preview may itself be partial or abstain.
+    Keep the original replies for inspection and outcome reporting. The
+    previews tuple holds all search replies in order. Only preview is used
+    for suggestions. When path is None it may be partial or abstain.
     """
 
     path: str | None
     definition: dict[str, Any] | None
     preview: dict[str, Any] | None
     shortlist: tuple[str, ...]
+    previews: tuple[dict[str, Any], ...] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # Single-namespace replies can omit the namespace from every hit.
     _namespace: str = field(default="", kw_only=True, compare=False, repr=False)
 
@@ -70,10 +82,10 @@ class FileSelection:
         preview commit. The pair guides inspection and may reach outside
         the preview. It leaves the original shortlist and replies intact.
         """
-        from loom.file_linked_preview import suggest
+        from loom.file_linked_preview import Assessment
 
         preview = self._catalog_preview(query, sources, expected_commit)
-        return suggest(query.strip(), sources, preview) if preview else None
+        return Assessment(query.strip(), sources, preview).pair if preview else None
 
     def candidate_lines(
         self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
@@ -84,15 +96,67 @@ class FileSelection:
         candidate has up to three one-based line numbers. The set can
         include new files. Inspect them before making a selection.
         """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=False)[1]
+
+    def inspect_preview(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
+        """Try a linked pair first, then compare lines if the preview stays open.
+
+        Supply the same reader's complete catalog and source texts at the
+        preview commit. Rankings are shared only during this call. A pair
+        is a reading suggestion and takes precedence over candidate lines.
+        """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=True)
+
+    def _inspect_preview(
+        self,
+        query: str,
+        sources: SourceCatalog,
+        texts: Mapping[str, str],
+        expected_commit: str,
+        *,
+        pair_first: bool,
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
         from loom.file_candidate_lines import suggest
+        from loom.file_linked_preview import Assessment
 
         if not isinstance(texts, Mapping):
-            return ()
+            return None, ()
         preview = self._catalog_preview(query, sources, expected_commit, test_hits=True)
         if not preview or not self.preview:
-            return ()
+            return None, ()
+        request = Assessment(query.strip(), sources, preview)
+        # A test-only preview can suggest implementation lines but never a pair.
+        if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
+            return request.pair, ()
         openings = {row["path"]: dict(row) for row in self.preview["results"]}
-        return suggest(query.strip(), sources, preview, texts, openings)
+        if (
+            pair_first
+            and sources._declaration_sites
+            and not sources.catalog._links_omitted
+            and all(p.endswith(".py") and not _TEST_PATH.search(p) for p in preview)
+        ):
+            from loom import file_exception_preview, file_result_preview
+
+            if pair := file_exception_preview.suggest(request, texts, openings):
+                return pair, ()
+            if len(preview) >= 2 and (
+                pair := file_result_preview.suggest(request, texts, openings)
+            ):
+                return pair, ()
+        if (
+            pair_first
+            and len(preview) == 1
+            and next(iter(preview)).endswith(".go")
+            and sources.catalog._links
+        ):
+            from loom import file_callback_preview
+
+            if pair := file_callback_preview.suggest(request, texts, openings):
+                return pair, ()
+        result = suggest(request, texts, openings, pair_first=pair_first)
+        return (result, ()) if isinstance(result, LinkedPair) else (None, result)
 
     def _catalog_preview(
         self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False
@@ -136,6 +200,25 @@ class FileSelection:
         ):
             return {}
         return files
+
+    def preview_evidence(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[PreviewEvidence, ...]:
+        """Compare functions and lines for two questions after an observation.
+
+        Use on an open preview with the same authorized text and commit as
+        the source catalog. The original candidate order stays intact.
+        Names and lines are independent reading hints, not a call chain.
+        """
+        from loom.file_preview_evidence import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, texts, tuple(preview), openings)
 
     def preview_lines(
         self,
@@ -881,7 +964,7 @@ def source_command(query: str, owners: Collection[str]) -> str:
     return command_text(join_locations(inline_names(query, owners)))
 
 
-def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+def _locations(query: str, paths: tuple[str, ...], *, same_owner: bool = False) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
     if not paths or (len(paths) > 1 and (_EXCLUSION.search(query) or _context_only(query))):
         return ()
@@ -894,6 +977,10 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
         elif expected != "1" and len(paths) == 1:
             # A filename cannot establish that both declarations are in it.
             return ()
+    # Two independently checked operations may lead to the same file.
+    # An explicit request for a number of files still takes precedence.
+    if same_owner and len(paths) == 1:
+        return paths
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):

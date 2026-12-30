@@ -2,7 +2,7 @@
 // rested on it, and the text the rows stood behind against what replaced it.
 import { cleanup, render, screen } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryDetail } from "../api";
+import type { MemoryDetail, MemoryById } from "../api";
 import type { UpstreamChange } from "../api/upstream";
 import { listTimeTitle } from "../lib/format";
 import * as U from "../lib/upstream";
@@ -35,6 +35,17 @@ const change = (over: Partial<UpstreamChange> = {}): UpstreamChange => ({
   ...over,
 });
 const read = (value: string) => ({ found: true, value }) as MemoryDetail;
+const successor = { key: "assumption/pg2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" };
+const nextRow: MemoryById = {
+  ...successor,
+  found: true,
+  namespace: "team",
+  memory_key: successor.key,
+  value: "Postgres 16",
+  version: 1,
+  pinned: false,
+  created_at: null,
+};
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
@@ -92,14 +103,33 @@ describe("UpstreamCompare", () => {
     ]);
   });
 
+  it.each([
+    { namespace: "restored" },
+    { memory_id: "another" },
+    { memory_key: "elsewhere" },
+    { agent: "" },
+    { user_id: "other" },
+    { session_id: "s-1" },
+  ])("withholds an unrelated successor with %o", async (different) => {
+    vi.mocked(api.getMemory).mockResolvedValue(read("Postgres 15"));
+    vi.mocked(api.getMemoryById).mockResolvedValue({ ...nextRow, ...different, value: "Unrelated note" });
+    render(
+      <UpstreamCompare
+        change={change({ change: "superseded", successor, version_then: "100" })}
+        org="acme"
+        namespace="team"
+        onOpenSuccessor={() => {}}
+      />,
+    );
+    expect(await screen.findByText(U.goneSuccessor("assumption/pg"))).toBeVisible();
+    expect(screen.queryByText(/Unrelated note/)).toBeNull();
+    expect(screen.queryByRole("button", { name: U.replacedWith("assumption/pg2") })).toBeNull();
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "u-2", { omit_high_value: true });
+  });
+
   it("shows the text the rows rested on against what replaced it", async () => {
     vi.mocked(api.getMemory).mockResolvedValue(read("Postgres 15"));
-    vi.mocked(api.getMemoryById).mockResolvedValue({
-      found: true,
-      memory_key: "assumption/pg2",
-      value: "Postgres 16",
-    } as Awaited<ReturnType<typeof api.getMemoryById>>);
-    const successor = { key: "assumption/pg2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" };
+    vi.mocked(api.getMemoryById).mockResolvedValue(nextRow);
     render(
       <UpstreamCompare
         change={change({ change: "superseded", successor, version_then: "100" })}

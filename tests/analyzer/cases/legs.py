@@ -130,6 +130,23 @@ async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await bridge_rows_by_key(asked, "Ambroise Dufresnel")
 
 
+async def _ask_trust_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.ask's premise check: the pinned or verified rows of the window's keys, of
+    one agent or across agents, with and without a user and a session bound."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.ask.reader import _trusted_in_pool
+
+    asked = MemorySearchInput(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT if c["agent"] else "*",
+        query="Since the release shipped, what is left?",
+        user_id="alice" if c["user_id"] else None,
+        session_id="s1" if c["session_id"] else None,
+    )
+    await _trusted_in_pool(asked, [SimpleNamespace(memory_key="release_status")])
+
+
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import vector_search_trace
 
@@ -415,6 +432,13 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
     )
+    # The observation and the date difference of a read bounded to a user are bounded to
+    # a session and a session set here too.
+    sessions: dict[str, Any] = (
+        {"session_id": "s1", "session_ids": ["s1", "s2"]}
+        if c["user_id"]
+        else {"session_id": None, "session_ids": []}
+    )
     await fetch_current_state_observation(
         ch,
         org=ORG,
@@ -425,6 +449,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
     await fetch_temporal_diff(
         ch,
@@ -438,6 +463,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
 
 
@@ -478,8 +504,9 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ident = Identity(org=ORG, namespace=NS, agent=c["agent"], user_id=c["user_id"], session_id="-")
     as_of = _AS_OF if c["as_of"] else None
     await M.get_many_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
-    # What a write's label reads of the memories it cites.
+    # What a write's label reads of the memories it cites, and of the sets they carry.
     await M.label_heads_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
+    await M.label_rows_by_keys(ORG, f"{NS}~derived", ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
     await M.get_by_key(
         ident,
         "k1",
@@ -675,6 +702,9 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
     await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    # `memory.chain`'s ladder, each name's list apart with its label columns, and beside it
+    # the oldest version of each row the scope admits.
+    await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
@@ -1027,22 +1057,33 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
+    # memory.provenance's read of the link ends a live row inside one user's read scope holds
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await M.keys_held_in_scope(ORG, NS, ["k1", "k2"], scope=one_user, ch=ch)
     parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
     # the check of the session digests the links of an export page or of memory.backlinks
     # name: the latest digest of each session
-    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"], scope=WHOLE_NAMESPACE)
+    # and, inside its read scope, those of memory.provenance for a request bound to one user
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1"], scope=one_user)
     # memory.backlinks' links into and out of a key: a first page, and one past a cursor
     for direction in ("in", "out"):
         for after in (None, ("2026-01-01 00:00:00", "k2", "supports")):
             await operator_edges.key_links(
                 ORG, NS, "k1", direction=direction, limit=10, after=after, ch=ch
             )
+    # memory.provenance's author rows of the links touching a key: a first page, and one
+    # past a cursor
+    for row_at in (None, ("2026-01-01 00:00:00", "k1", "k2", "supports", "u")):
+        await operator_edges.touching_rows(ORG, NS, "k1", limit=10, after=row_at, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # a parked search page's label test: every head, whatever the request may read
+    await reads.judged_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await shared.guidance_heads(ORG, [(NS, "k")])
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
@@ -1133,6 +1174,7 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     # memory.proposal_decide: every pending head of its keys, then the picked rows whole
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, unambiguous_only=True, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
 
@@ -1143,6 +1185,15 @@ async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import records
 
     await records.any_decision_record(ORG, NS, ch=ch)
+
+
+async def _judged_record_labels(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The id and label columns of the record each decision key is judged by
+    (`judged_record_labels`): one row a key on the sort key's (org, namespace, schema_name,
+    memory_key) prefix, under no label condition."""
+    from server.memory.store import records
+
+    await records.judged_record_labels(ORG, NS, ["k1", "k2"], ch=ch)
 
 
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1398,6 +1449,7 @@ _LINK_ROWS = rows_by_substring(
         "loom.memory_belief_sources": [
             {
                 "name": [NS, "a", "u", "-", "k1"],
+                "namespace": NS,
                 "evidence_id": "00000000-0000-0000-0000-000000000003",
             }
         ]
@@ -1809,6 +1861,12 @@ def cases() -> list[Case]:
             {"user_id": (False, True), "tags": (False, True)},
         ),
         Case(
+            "ask_trust_read",
+            "server.memory.app.ask.reader",
+            _ask_trust_read,
+            {"agent": (False, True), "user_id": (False, True), "session_id": (False, True)},
+        ),
+        Case(
             "search_trace",
             f"{MS}.search",
             _search_trace,
@@ -2013,6 +2071,7 @@ def cases() -> list[Case]:
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
+        Case("memory_repo.judged_record_labels", MR, _judged_record_labels, {}),
         Case(
             "deep_evidence",
             DE,

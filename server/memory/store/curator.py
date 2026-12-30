@@ -15,7 +15,9 @@ stored hash of each and no value, and the text of the few it asks about, cut in 
 statement. One more is a request's: the pending proposals among the ids it names, with
 the mark and the scope that pass one over. One is the count of overridden opinions':
 the decisions people made on the proposals it names, each with the content hash the
-audit log recorded for it, which the handler compares and never serves."""
+audit log recorded for it and the labels of its audit row, which the handler compares
+and never serves. The statements that read audit rows count, or let the handler count,
+only the rows the request is served (`audit_label.served_labels`)."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import label_scope, org_registry, pg, pg_registry
+from server.core import audit_label, label_scope, org_registry, pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -61,15 +63,22 @@ _FILED_SQL = """
 # whoever made it and whatever identity the proposal was filed under, and it stands
 # unless it is a rejection whose next decision row on the same proposal is a reopen
 # (the rejection's Undo): that proposal waits again, and the rejection counts as none.
-_DECISIONS_SQL = """
-    SELECT countIf(event_type = 'memory.proposal_accept'
+# The decisions are counted by the labels their rows carry (`audit_label.LABELS_SQL`),
+# so each label is judged once. The statement reads one group more than
+# `DECISION_LABELS_BOUND`, which tells whether the bound was passed.
+_DECISIONS_SQL = (
+    """
+    SELECT labels,
+           countIf(event_type = 'memory.proposal_accept'
                    AND ts >= now64(3) - INTERVAL 7 DAY) AS accepted_7d,
            countIf(event_type = 'memory.proposal_reject' AND NOT undone
                    AND ts >= now64(3) - INTERVAL 7 DAY) AS rejected_7d,
            countIf(event_type = 'memory.proposal_accept') AS accepted_30d,
            countIf(event_type = 'memory.proposal_reject' AND NOT undone) AS rejected_30d
     FROM (
-        SELECT event_type, ts,
+        SELECT event_type, ts, """
+    + audit_label.LABELS_SQL
+    + """ AS labels,
                leadInFrame(event_type) OVER (
                    PARTITION BY JSONExtractString(subject, 'memory_id') ORDER BY ts
                    ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING
@@ -80,18 +89,32 @@ _DECISIONS_SQL = """
                              'memory.proposal_reopen')
           AND ts >= now64(3) - INTERVAL 30 DAY
     )
+    GROUP BY labels
+    LIMIT {lim:UInt32}
 """
+)
+# The labels one count of the decisions judges. With more, no decision is counted: a
+# count over the labels a cut kept would leave out the decisions under the rest, a
+# label the caller is served among them, and read low. Whether the bound is passed is
+# the number of labels the namespace's decisions carry, served or not, the same for
+# every caller: it names no label and moves with no label scope.
+# not a setting: bounds one read of the audit log; the docs state it
+DECISION_LABELS_BOUND = 1000
 
 # The decisions of the same three key ranges on the proposals named, no earlier than the
 # window of `_DECISIONS_SQL` and than `since_ms`: the acceptances and rejections a person
 # made, and every reopen, which undoes the rejection before it whoever sent it. The
-# subject is the audit row's JSON: the id and the content hash of the decided proposal
-# are read from it, and nothing else of it.
-_DECISIONS_BY_PEOPLE_SQL = """
+# subject is the audit row's JSON: the id, the content hash of the decided proposal and
+# the labels of the row are read from it, and nothing else of it.
+_DECISIONS_BY_PEOPLE_SQL = (
+    """
     SELECT event_type,
            toUnixTimestamp64Milli(ts) AS decided_ms,
            JSONExtractString(subject, 'memory_id') AS id,
-           JSONExtractString(subject, 'content_sha256') AS content_sha256
+           JSONExtractString(subject, 'content_sha256') AS content_sha256,
+           """
+    + audit_label.LABELS_SQL
+    + """ AS labels
     FROM loom.audit_log
     WHERE org = {org:String} AND namespace = {ns:String}
       AND event_type IN ('memory.proposal_accept', 'memory.proposal_reject',
@@ -101,6 +124,7 @@ _DECISIONS_BY_PEOPLE_SQL = """
       AND JSONExtractString(subject, 'memory_id') IN {ids:Array(String)}
     LIMIT {lim:UInt32}
 """
+)
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
 # Every recall, use and evidence event writes a total with no harm, which cannot change
@@ -260,7 +284,9 @@ async def proposal_queue(
     """The namespace's pending proposals: how many (`pending`) and the whole days the
     oldest has waited (`oldest_days`, 0 when none)."""
     params: dict[str, Any] = {"org": org}
-    sql = await label_scope.filled(_PENDING_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _PENDING_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     row = await (ch or _default_client()).query_one(sql, params=params)
     return {k: int((row or {}).get(k) or 0) for k in ("pending", "oldest_days")}
 
@@ -275,15 +301,23 @@ async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = No
 
 async def proposal_decisions(
     org: str, namespace: str, *, ch: _CHClient | None = None
-) -> dict[str, int]:
+) -> dict[str, int] | None:
     """The proposal decisions the audit log holds for the namespace that stand: those
     accepted and those rejected in the last 7 days (`accepted_7d`, `rejected_7d`) and in
-    the last 30 (`accepted_30d`, `rejected_30d`). A rejection a reopen undid is in none."""
-    row = await (ch or _default_client()).query_one(
-        _DECISIONS_SQL, params={"org": org, "ns": namespace}
+    the last 30 (`accepted_30d`, `rejected_30d`). A rejection a reopen undid is in none.
+    A decision counts only when the request is served its audit row, as `audit.list`
+    serves it (`audit_label.served_labels`): one on a proposal stored with a label counts
+    for a reader whose label scope admits the label. None when the decisions carry more
+    than `DECISION_LABELS_BOUND` labels: they are not counted, and no label is judged."""
+    groups = await (ch or _default_client()).query_all(
+        _DECISIONS_SQL, params={"org": org, "ns": namespace, "lim": DECISION_LABELS_BOUND + 1}
     )
+    if len(groups) > DECISION_LABELS_BOUND:
+        return None
+    shown = await audit_label.served_labels(org, (str(g["labels"]) for g in groups))
+    counted = [g for g in groups if str(g["labels"]) in shown]
     return {
-        k: int((row or {}).get(k) or 0)
+        k: sum(int(g[k] or 0) for g in counted)
         for k in ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d")
     }
 
@@ -300,8 +334,10 @@ async def decisions_by_people(
     """The decisions of the last 30 days, none before `since_s` (epoch seconds), that a
     person made on the proposals `ids`, and the reopens of those days on them, whoever
     sent them: each with its `event_type`, the millisecond it was made (`decided_ms`),
-    the proposal's `id` and the `content_sha256` the decision recorded. An acceptance or
-    a rejection whose actor does not begin with the person prefix is not read.
+    the proposal's `id`, the `content_sha256` the decision recorded and the `labels` its
+    audit row carries (`audit_label.LABELS_SQL`), which the caller judges once it knows
+    the read was not cut. An acceptance or a rejection whose actor does not begin with
+    the person prefix is not read.
     The ids are bound a slice at a time, and the read stops once it holds more than
     `limit` rows: an answer of more than `limit` was cut."""
     client = ch or _default_client()
@@ -326,6 +362,7 @@ async def decisions_by_people(
             "decided_ms": int(r["decided_ms"]),
             "id": str(r["id"]),
             "content_sha256": str(r["content_sha256"]),
+            "labels": str(r["labels"]),
         }
         for r in rows
     ]
@@ -377,6 +414,8 @@ async def rows_by_key(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     return await query_all_sliced(ch or _default_client(), sql, params, "keys")
 
@@ -409,6 +448,8 @@ async def rows_by_identity(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     return await query_all_sliced(ch or _default_client(), sql, params, "identities")
 
@@ -431,6 +472,8 @@ async def rows_tagged(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -452,6 +495,8 @@ async def pinned_rows(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -470,7 +515,9 @@ async def shown_chars(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "lim": len(pairs)}
-    sql = await label_scope.filled(_SHOWN_CHARS_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _SHOWN_CHARS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): int(r["chars"]) for r in found}
 
@@ -489,7 +536,9 @@ async def citing_rows(
     each with its `id`, live `version`, `grounding`, `memory_type` and
     `source_resource_id`."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = await label_scope.filled(_CITING_ROWS_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _CITING_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -515,7 +564,14 @@ async def cited_evidence(
         "max_bytes": MAX_STORED_BYTES,
         "lim": len(pairs),
     }
-    sql = await label_scope.filled(_CITED_EVIDENCE_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _CITED_EVIDENCE_SQL,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
+    )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {
         str(r["id"]): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
@@ -547,6 +603,8 @@ async def unpinned_ids(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]) for r in rows}
@@ -655,16 +713,21 @@ _PASS_MODE_SQL = f"""
 
 
 async def opted_in(
-    *, limit: int, refused: Collection[str], ch: _CHClient | None = None
+    *,
+    limit: int,
+    refused: Collection[str],
+    findings_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, str]]:
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
     holds. It is the worker's selection, the one statement here that names no org. The
     `refused` orgs' namespaces wait and take no slot, nor under Postgres a deleted org's."""
+    eligible = _OPTED_IN + (" AND curator_mode = 'findings'" if findings_only else "")
     if pg.enabled():
         rows = await pg_registry.select(
             ("org", "namespace", "curator_mode"),
-            f"{_OPTED_IN} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
+            f"{eligible} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
             sorted(refused),
             order=("org", "namespace"),
             limit=limit,
@@ -679,7 +742,7 @@ async def opted_in(
         f"""
         SELECT org, namespace, toString(curator_mode) AS mode
         FROM loom.namespaces FINAL
-        WHERE {_OPTED_IN}{left_out}
+        WHERE {eligible}{left_out}
         ORDER BY org, namespace
         LIMIT {{lim:UInt32}}
         """,
@@ -775,7 +838,9 @@ async def chosen_rows(
     if not ids:
         return []
     params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
-    sql = await label_scope.filled(_CHOSEN_ROWS_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _CHOSEN_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -788,6 +853,56 @@ async def chosen_rows(
         }
         for r in rows
     ]
+
+
+async def publication_keys(
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    limit: int,
+    offset: int,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, int], int]:
+    """Return each first key's reservation in the page and the next group offset."""
+    params: dict[str, Any] = {
+        "org": org,
+        "prefix": prefix,
+        "tags": tags,
+        "lim": limit,
+        "offset": offset,
+    }
+    sql = await label_scope.filled(
+        """
+        SELECT min(memory_key) AS first_key, count() AS members
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND /*label*/
+          AND tombstoned_at IS NULL AND status = 'proposed'
+          AND agent = '-' AND user_id = '-' AND session_id = '-'
+          AND sensitivity = '' AND redacted_at IS NULL
+          AND startsWith(memory_key, {prefix:String}) AND hasAll(tags, {tags:Array(String)})
+        GROUP BY content_sha256
+        HAVING count() <= {lim:UInt32}
+        ORDER BY max(created_at) DESC, first_key DESC, content_sha256
+        LIMIT {lim:UInt32} + 1 OFFSET {offset:UInt64}
+        """,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
+    )
+    rows = await (ch or _default_client()).query_all(sql, params=params)
+    page: dict[str, int] = {}
+    remaining = limit
+    for index, row in enumerate(rows):
+        size = int(row["members"])
+        if size > remaining:
+            return page, offset + index
+        remaining -= size
+        page[str(row["first_key"])] = size
+    return page, 0
 
 
 async def opinion_rows(
@@ -806,7 +921,9 @@ async def opinion_rows(
     sql = _OPINION_ROWS_SQL
     if ids is not None:
         sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -834,6 +951,13 @@ async def opinion_texts(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "chars": int(chars), "lim": len(pairs)}
-    sql = await label_scope.filled(_OPINION_TEXTS_SQL, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _OPINION_TEXTS_SQL,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
+    )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): str(r["text"]) for r in found}

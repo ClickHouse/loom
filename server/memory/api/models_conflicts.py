@@ -18,6 +18,7 @@ write and is listed as no exception.
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -52,8 +53,9 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     # can share a key. Use a memory's own status to check that record.
     keys_only: bool = False
     # The output fields the caller reads (a whitelist resolved against the row model; an
-    # unknown name is a 422); unset, every field. Every row keeps `memory_key` and
-    # `sensitivity`. Every list operation is projectable.
+    # unknown name is a 422); unset, every field. Every row keeps `memory_id`,
+    # `memory_key` and `sensitivity`, and a copied row its `source_class`. Every list
+    # operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
@@ -93,10 +95,19 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # writes the others flagged against the row.
     conflict_with_hidden: bool = False
     content_sha256: str = ""  # "" for a high row
-    # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
+    # Sensitivity tier ('' | low | medium | high); a high row comes without its value, and
+    # a high decision without its people and check flags.
     sensitivity: str = ""
     # Server-stamped capture provenance; blank means caller-written or legacy/unknown.
     capture_origin: str = ""
+    # The class the row's text is read by when its memory was copied from outside Loom
+    # (`imported`, `external`), as a `memory.list` entry names it: `imported` for a memory
+    # that stores no class or one this build does not know (`provenance.copied_of`),
+    # joined on a decision's row with its record's (`decision_trust.class_with_people`)
+    # unless the row is high, which carries no people of its record. Left out for a row
+    # written in Loom. The prompt fence tells the row's value and type by it, under every
+    # projection.
+    source_class: str = Field(default="", exclude_if=operator.not_)
 
 
 class ConflictSourceCounts(BaseModel):

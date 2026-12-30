@@ -560,9 +560,9 @@ class MemorySearchFields(BaseModel):
     # `asserted`.
     _query_class: str = ""
     # Internal: a composed query (`_query_class` set) whose text the trace row and the
-    # query node may store, its composer having read its records as no copy that may be
-    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
-    # captured.
+    # query node may store, its composer having read its records as no rolling source's
+    # copy (`rolling.marked`, or the source's window it read); any other composed query is
+    # stored as not captured.
     _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
@@ -1189,8 +1189,12 @@ class _MemorySearchHit(
     # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
     # search.query with `include_scoped`, only when true.
     fact_scope_ended: bool = False
-    # For a digest hit (source="summary"): the memory keys it compressed;
-    # empty for every other row.
+    # The keys of the memories the hit quotes under its own key: for a digest hit
+    # (source="summary") the memory keys it compressed, for a current-state observation
+    # (source="observation") the key of the memory row it repeats, as stored, and for a
+    # derived aggregate (source="derived") the keys of the memories whose derived facts
+    # its excerpt lists or reads a sum's unit from. Empty for every other row. A cached
+    # model response of memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)
@@ -1484,7 +1488,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # temporal_diff) over per-occurrence rows — what the vector planes structurally
     # can't produce. None otherwise / on no match. Shape:
     #   {op, count, sum, avg, first_at, last_at, span_days, subject, predicate,
-    #    category, items: [...]}
+    #    category, items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
+    # An item names the memory its derived fact was read from (`memory_key`).
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold

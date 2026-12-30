@@ -37,6 +37,44 @@ def _parse(*argv: str) -> argparse.Namespace:
     return p.parse_args(["instance", "merge", *argv])
 
 
+def test_memory_history_is_an_export_choice_bound_to_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = tmp_path / "source.env"
+    settings.touch()
+    args = ("--from-env", str(settings), "--org", "acme")
+    source = merge.source_of(_parse(*args, "--with-memory-history"))
+    plain = merge.source_of(_parse(*args))
+    saved = {
+        "source": f"env:{settings.resolve()}",
+        "orgs": ["acme"],
+        "namespaces": [],
+        "map_sha256": hashlib.sha256(b"").hexdigest(),
+    }
+    (tmp_path / merge.STATE).write_text(json.dumps(saved))
+    assert merge._prepared(plain, tmp_path, "") == tmp_path / merge.BUNDLE
+    with pytest.raises(merge.MergeRefused, match="run the dry run again"):
+        merge._prepared(source, tmp_path, "")
+    assert source.state("") == {**saved, "with_memory_history": True}
+    activity = merge.source_of(_parse(*args, "--with-activity"))
+    assert activity.state("") == {**saved, "with_activity": True}
+    with pytest.raises(merge.MergeRefused, match="run the dry run again"):
+        merge._prepared(activity, tmp_path, "")
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    merge.fetch(source, tmp_path / "bundle", None)
+    assert "--with-memory-history" in calls[0]
+    merge.fetch(activity, tmp_path / "activity", None)
+    assert "--with-activity" in calls[1] and "--with-memory-history" not in calls[1]
+    with pytest.raises(merge.MergeRefused, match="--from-env"):
+        merge.source_of(_parse("--from-bundle", "bundle", "--with-memory-history"))
+
+
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
@@ -193,7 +231,15 @@ class _Imports:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    def __call__(self, bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str) -> int:
+    def __call__(
+        self,
+        bundle: Path,
+        map_file: Path,
+        *,
+        dry_run: bool,
+        expect_plan: str,
+        defer_wider_access: bool,
+    ) -> int:
         self.calls.append(
             {"bundle": bundle, "map": map_file.read_text(), "dry_run": dry_run, "plan": expect_plan}
         )
@@ -227,6 +273,20 @@ def test_the_apply_writes_the_plan_of_the_bundle_the_dry_run_fetched(
     assert applied == {**dry, "dry_run": False, "plan": "0123456789abcdef"}
     assert not work.exists()  # the apply clears what the merge wrote
     assert bundle.is_dir()  # and leaves the operator's bundle where it was
+
+
+def test_a_partial_import_keeps_its_map_and_work_directory(tmp_path, imports, monkeypatch):
+    work = tmp_path / "work"
+    flags = ["--from-bundle", str(tmp_path), "--work", str(work), "--defer-wider-access"]
+    assert merge.run_merge(_parse(*flags)) == 0
+
+    def partial(bundle, map_file, **kwargs):
+        assert kwargs["defer_wider_access"] and not kwargs["dry_run"]
+        return 3
+
+    monkeypatch.setattr(merge, "_import", partial)
+    assert merge.run_merge(_parse(*flags, "--apply", "--expect-plan", "digest")) == 3
+    assert (work / merge.STATE).exists() and (work / merge.MAP).exists()
 
 
 def test_an_apply_without_its_dry_run_is_refused(tmp_path: Path, imports: _Imports) -> None:
@@ -673,3 +733,133 @@ def test_a_token_file_must_hold_a_token(tmp_path: Path) -> None:
         merge._token(empty)
     empty.write_text(" tok \n")
     assert merge._token(empty) == "tok"
+
+
+def test_erasure_wait_reaches_only_the_source_export(tmp_path, monkeypatch):
+    env = tmp_path / "source.env"
+    env.touch()
+    args = ("--from-env", str(env), "--org", "acme")
+    waiting = merge.source_of(_parse(*args, "--wait-for-erasures", "30"))
+    assert waiting.state("") == merge.source_of(_parse(*args)).state("")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    merge.fetch(waiting, tmp_path / "bundle", None)
+    assert calls[0][calls[0].index("--wait-for-erasures") + 1] == "30"
+    with pytest.raises(merge.MergeRefused, match="--from-env"):
+        merge.source_of(_parse("--from-bundle", str(tmp_path), "--wait-for-erasures", "1"))
+    with pytest.raises(SystemExit):
+        _parse(*args, "--wait-for-erasures", "-1")
+
+
+@pytest.mark.asyncio
+async def test_a_selective_export_checks_erasures_against_its_actual_accounts(monkeypatch):
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [dict(id="one", org="acme", scope_type="namespace", scope="west", state="queued")]
+
+    async def read(ch, orgs):
+        return rows
+
+    monkeypatch.setattr(export, "_erasures", read)
+    selected = {"acme": ["east"]}
+    seen = await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+    await export.refuse_new_erasures(None, ["acme"], seen, selected=selected)
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen, selected={"acme": ["east", "west"]})
+    for scope, value in [
+        ("namespace", "east"),
+        ("namespace", "east~derived"),
+        ("user_id", "other"),
+        ("namespace_list", '["east", "west"]'),
+        ("namespace_list", "[]"),
+        ("namespace_list", "unreadable"),
+        ("session", "{}"),
+        ("speaker", "{}"),
+        ("future", "west"),
+    ]:
+        rows[0].update(scope_type=scope, scope=value)
+        with pytest.raises(TransferRefused):
+            await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+    for scope, value in [
+        ("namespace_list", '{"namespaces":["west"]}'),
+        ("session", '{"namespace":"west","session_id":"s"}'),
+    ]:
+        rows[0].update(scope_type=scope, scope=value)
+        await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+        with pytest.raises(TransferRefused):
+            await export.refuse_unfinished_erasures(None, ["acme"])
+    rows.append(dict(id="two", org="acme", scope_type="namespace", scope="east", state="completed"))
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen, selected=selected)
+
+
+@pytest.mark.asyncio
+async def test_export_waits_for_completion_then_rechecks_for_new_requests(monkeypatch):
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [{"id": "first", "state": "in_progress", "org": "acme", "scope_type": "user_id"}]
+
+    async def read(ch, orgs):
+        return rows
+
+    async def pause(delay):
+        assert 0 < delay <= 1
+        rows[0]["state"] = "completed"
+
+    monkeypatch.setattr(export, "_erasures", read)
+    monkeypatch.setattr(export, "asyncio", SimpleNamespace(sleep=pause))
+    with pytest.raises(TransferRefused, match="not completed"):
+        await export.refuse_unfinished_erasures(None, ["acme"])
+    seen = await export.refuse_unfinished_erasures(None, ["acme"], wait=10)
+    assert set(seen) == {"first"}
+    rows.append({**rows[0], "id": "second"})
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen)
+
+
+@pytest.mark.asyncio
+async def test_an_indirect_erasure_uses_the_remaining_wait_then_restarts_the_export(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [dict(id="one", org="acme", scope_type="namespace", scope="account", state="queued")]
+    clock = [0.0]
+    copies = []
+
+    async def read(ch, orgs):
+        return [r.copy() for r in rows]
+
+    async def pause(delay):
+        assert delay == 0.5
+        clock[0] += delay
+        rows[0]["state"] = "completed"
+
+    async def copy(ch, *, fenced, erasures, **kwargs):
+        copies.append(rows[0]["state"])
+        clock[0] += 1.5
+        fenced["acme"].add("account")
+        await export.refuse_new_erasures(ch, ["acme"], erasures, selected=fenced)
+        return {"ok": True}
+
+    monkeypatch.setattr(export, "_erasures", read)
+    monkeypatch.setattr(export, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(export, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(export, "_export", copy)
+    args = dict(orgs=["acme"], namespaces=["team"], out=tmp_path)
+    with pytest.raises(TransferRefused, match="additional"):
+        await export.export(None, **args)
+    assert await export.export(None, **args, wait_for_erasures=2) == {"ok": True}
+    assert copies == ["queued", "queued", "completed"]

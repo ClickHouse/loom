@@ -16,6 +16,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.domain.step_claims import StepClaimBusy
@@ -32,8 +33,6 @@ A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 # Every tag of saga e1's mutations, as a read of system.mutations matches it.
 E1_COMMANDS = "%erasure:e1:%"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 
 
 def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:
@@ -455,9 +454,26 @@ async def test_the_line_names_the_leading_namespaces_and_counts_the_rest(
     names, _, more = listed.rpartition(" and ")
     shown = names.split(", ")
     assert shown == [f"'acme/team-{i:03d}'" for i in range(len(shown))]
-    assert more == f"{300 - len(shown)} more namespaces"
+    assert more == f"{300 - len(shown)} more"
     following = f"'acme/team-{len(shown):03d}'"
     assert len(names.encode()) <= LISTED_BYTES < len(f"{names}, {following}".encode())
+
+
+async def test_the_line_counts_one_namespace_past_the_bound_as_one_more(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line of a step whose namespaces are one more than it lists ends
+    in another count than ` and 1 more`, the words the other erasure step lines end a
+    cut list with, or names the namespace it counts."""
+    stores = _Stores(monkeypatch)
+    # 120 names of 15 bytes with the 2 between them are 2,038 bytes: one more is past.
+    spread = [(f"team-{i:03d}", "kb://a.md") for i in range(121)]
+    assert len(", ".join(f"'acme/{ns}'" for ns, _ in spread[:120]).encode()) == 2_038
+    stores.found = [[A]] * saga_steps._PEOPLE_PASSES + [spread]
+    line = await _line_of_a_failed_run(stores, caplog)
+    assert line.startswith("erasure e1: 121 document addresses still name the user after 3 ")
+    assert line.endswith(", 'acme/team-118', 'acme/team-119' and 1 more")
+    assert "team-120" not in line
 
 
 async def test_each_page_of_claims_is_done_at_its_own_free_read(

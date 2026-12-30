@@ -430,6 +430,12 @@ async def _card_mail(src: KnowledgeSource) -> str:
     return raw.get((src.name, src.source_id), "")
 
 
+async def config_of(src: KnowledgeSource) -> MailConfig | None:
+    """`src`'s mail fields as its card stores them, None for a source that is no mail
+    source; a card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+    return stored_config(await _card_mail(src))
+
+
 async def claim_mailboxes(
     src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceWorkerMailbox] | None:
@@ -557,8 +563,9 @@ MEMBER_KEYS: Final[tuple[str, ...]] = ("members_sha256", "members_n", "complete"
 
 
 def _members_of(report: KnowledgeSourceWorkerMailboxMembers | None, now: str) -> dict[str, Any]:
-    """A mailbox's member keys from its member report; a mailbox the report leaves out
-    reads as not complete."""
+    """A mailbox's member keys from a last commit's member report, in place of those an
+    earlier report stored: a mailbox the report leaves out, or lists incompletely, keeps
+    no hash, so no earlier report stands for it."""
     if report is None:
         return {"members_sha256": "", "members_n": 0, "complete": False, "reported_at": now}
     complete = report.complete and bool(report.members_sha256)

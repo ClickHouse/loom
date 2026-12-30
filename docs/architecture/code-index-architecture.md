@@ -664,7 +664,7 @@ graded:
 | Confidence | Rule                                                                    |
 | ---------- | ----------------------------------------------------------------------- |
 | 1.0        | Unique definition in the same file                                      |
-| 0.9        | Typed receiver or verified static call on an imported Java class        |
+| 0.9        | Typed receiver, verified Java static call or verified Rust module call  |
 | 0.8        | Method of the enclosing class                                           |
 | 0.6        | Unique match in the repository-wide symbol name table                   |
 | none       | Ambiguous or unknown: no edge; recorded in `code_call_sites_unresolved` |
@@ -709,6 +709,22 @@ The check probes up to nine exact paths per class in the pinned Git tree. A comp
 Java, Kotlin or Scala file or an incomplete probe leaves the original grade in place.
 The cache holds method ids by revision.
 
+For Rust, ingest can raise a 0.6 call to 0.9 in two cases. In `src/lib.rs`,
+`mod checks;` can bind `checks::valid(x)`. In a direct child module,
+`use crate::checks::valid;` can bind `valid(x)`. A grouped import can name
+the same function. The check requires one call site, plain module declarations
+in the library root and a matching public free function in `src/checks.rs`.
+The function's argument count, symbol id, path and span must agree with
+the syntax and the live parser row. A possible shadow, conditional declaration,
+inner attribute on the caller, implementation or target, competing module layout
+or missing Git revision leaves the call at 0.6.
+Pull request overlays lack this pinned sibling proof.
+
+Each caller up to 128 KiB checks at most 64 candidate sites and three target
+modules. One Git probe checks up to ten paths. Ingest reads up to four sibling
+files of at most 64 KiB each and checks owners in one indexed lookup.
+The Rust lane uses the targeted backfill above.
+
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
@@ -732,12 +748,18 @@ Loom follows live `includes` edges back to importers of each changed file. This 
 an importer after a body-only edit. A changed JVM source also triggers one lookup for
 the Java file of the same name in the corresponding source root. Java calls keep their
 original grade when the possible owners would require different reverse lookups.
-With dependent repair on, an unresolved Java call whose name gains a definition goes
-through the parser so it can check the import and overloads.
+A Rust call checked through a named `crate::` import records an `includes` edge
+to `src/lib.rs` when the pinned tree contains the caller and the indexed root.
+That dependency survives a failed binding check so a later module edit can
+restore the call's grade.
+A change to `src/checks/mod.rs` checks importers of both `src/checks.rs` and the
+library root. A change to `src/main.rs` also checks importers of the library root.
+With dependent repair on, unresolved calls in Java and eligible Rust files go
+through the parser when a definition appears so it can check the import.
 
 Reverse lookups cannot find an import that never resolved to a file. If the first pass
 or the cached path list missed the owner, run `loom code backfill --paths-file` on the
-Java callers after the owner is indexed.
+Java or Rust callers after the owner is indexed.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
 targets at a time. The ambiguous targets, every definition of a name the commit adds that
@@ -1077,14 +1099,32 @@ tombstoned. A round reads the live contract rows of those files, one statement p
 round, whose files reconcile no contract fact, reads only the latter. A file that is not
 parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted at the
 head, the old path of a rename (git reports a rename as a delete and an add), one the
-denylist now refuses, and one whose new content no parser reads. It tombstones every live
-contract row of the path before the file row. Unlike the caller-guard and declined-site
-steps, that step is not best effort: a row left live names a caller at a path that no longer
-exists, so a failed read or insert fails the delete, and the next pass deletes the file
-again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
-buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
-file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
-missing, and the backfill's ingest retires what is left.
+denylist now refuses, one whose new content no parser reads, and one grown past
+`code_ingest_max_file_bytes`, whose file row is then rewritten with the reason instead of
+tombstoned. It tombstones every live test facet and contract row of the path before the file
+row. Unlike the caller-guard and declined-site steps, that step is not best effort: a row
+left live names a test or a caller for content the path no longer holds, so a failed read or
+insert fails the delete, and the next pass deletes the file again. Each flush of a batched
+round writes a table's rows in one INSERT, in the order its buffer first took them. The
+commit pass does not prefetch a deleted path or an oversize blob, which the reconcile, the
+first index and the backfill record outside any round, so each read `tombstone_file` makes
+of them first writes the rows the round holds for the path, and their test facet and
+contract tombstones land before the file row is buffered. A refused path, or one no parser
+reads, is prefetched, so a failed INSERT can drop its test facet or contract tombstones
+while its file-row tombstone lands.
+
+A step that logs its own failure and goes on, such as the caller-guard tombstones or one
+file's ingest in a round, also swallows a flush it started, and that flush can hold rows of
+any file of the round. So the commit pass, a first-index slice, a shipped batch and a
+dependents batch call `RoundReads.check_landed` once the round's last flush is done, and a
+dropped INSERT fails the round as a failed write outside such a step does: the commit pass
+resumes at the round, a first-index slice keeps its cursor, a shipped batch waits or fails
+before it writes its file-row tombstones, and a dependents batch raises before its caller
+settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
+reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
+as an error and the backfill stops at it. A refused path, or one no parser reads, whose
+file-row tombstone landed is then found missing by the reconcile, and the backfill's ingest
+retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -2204,7 +2244,8 @@ so one spelling names the same scope in both ops.
   file, the generated files after that one. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
-  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  read stops at the first blob past that cap, so the plan gives such a file its outline when
+  it has declarations, and leaves it out as `unreadable` when it has none.
   A notebook is not read either: its lines in the index are those of its code cells, not
   of its bytes. Nor is a generated file the index declares without its text
   (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the

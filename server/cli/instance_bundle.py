@@ -40,6 +40,36 @@ FORMAT = "loom-instance-bundle"
 # `labels` names each namespace an entry names at its incarnation; a build that reads 3
 # would land them unlabelled.
 VERSION = 4
+# An older reader would accept the heads while ignoring their revisions.
+HISTORY_VERSION = 5
+PLAIN_ACTIVITY_VERSION = 6
+# A reader of plain activity would drop the user and make claimed work runnable.
+ACTIVITY_VERSION = 7
+EXACT_MIRRORED_VERSION = 8
+# A subset proof needs a reader that checks every grant on the destination.
+MIRRORED_VERSION = 9
+MIRRORED_VERSIONS = (EXACT_MIRRORED_VERSION, MIRRORED_VERSION)
+ACTIVITY_SECTIONS = frozenset({"turns", "todos", "review_tasks"})
+
+
+def carries_activity(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("version") in (PLAIN_ACTIVITY_VERSION, ACTIVITY_VERSION, *MIRRORED_VERSIONS)
+
+
+def carries_history(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("version") == HISTORY_VERSION or (
+        carries_activity(manifest) and manifest.get("with_memory_history") is True
+    )
+
+
+def sections(version: int) -> frozenset[str]:
+    if version in MIRRORED_VERSIONS:
+        return SECTIONS | ACTIVITY_SECTIONS | {"mirrored_turns"}
+    if version == PLAIN_ACTIVITY_VERSION:
+        return SECTIONS | {"turns", "todos"}
+    return SECTIONS | ACTIVITY_SECTIONS if version == ACTIVITY_VERSION else SECTIONS
+
+
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20
@@ -96,6 +126,9 @@ class BundleWriter:
     hashes and `high` memories, and no manifest a reader would accept."""
 
     out: Path
+    with_memory_history: bool = False
+    with_activity: bool = False
+    with_mirrored_turns: bool = False
     _sections: dict[str, _Section] = field(default_factory=dict)
     _originals: int = 0
 
@@ -150,17 +183,24 @@ class BundleWriter:
 
     def finish(self, meta: Mapping[str, Any]) -> dict[str, Any]:
         """Write the manifest, which marks the bundle complete, and return it."""
-        if missing := sorted(SECTIONS - set(self._sections)):
+        version = HISTORY_VERSION if self.with_memory_history else VERSION
+        if self.with_mirrored_turns:
+            version = MIRRORED_VERSION
+        elif self.with_activity:
+            version = ACTIVITY_VERSION
+        required = sections(version)
+        if missing := sorted(required - set(self._sections)):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
-        sections = {}
+        files = {}
         for name, s in sorted(self._sections.items()):
             sha, size = _sha256_file(self.out / s.file)
-            sections[name] = {"file": s.file, "rows": s.rows, "bytes": size, "sha256": sha}
+            files[name] = {"file": s.file, "rows": s.rows, "bytes": size, "sha256": sha}
         manifest = {
             "format": FORMAT,
-            "version": VERSION,
+            "version": version,
+            **({"with_memory_history": self.with_memory_history} if "turns" in required else {}),
             **meta,
-            "sections": sections,
+            "sections": files,
             "originals": self._originals,
         }
         write_private(self.out / MANIFEST, json.dumps(manifest, indent=2, default=_default) + "\n")
@@ -235,7 +275,7 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
     """Unpack a bundle's tar (`pack`'s, or `tar -C <bundle> -cf <file> .`) into `dest`, an
     absent or empty directory, writing only a bundle's own files, each once and 0600: a
     member of another name or kind refuses the tar. `Bundle.open` then checks them."""
-    files = {MANIFEST} | {f"{s}.jsonl.gz" for s in SECTIONS}
+    files = {MANIFEST} | {f"{s}.jsonl.gz" for s in sections(MIRRORED_VERSION)}
     BundleWriter(dest)  # `dest` absent or empty, 0700, with its originals directory
     try:
         with tarfile.open(fileobj=stream, mode="r|") as tar:
@@ -293,6 +333,21 @@ def _shaped(m: dict[str, Any]) -> bool:
     """Whether a manifest holds, in the types an export writes, every field a reader of the
     bundle reads: one a reader would fail on part way is refused when it opens instead. Its
     namespaces are of its orgs, as every export writes them."""
+    if carries_activity(m) and not isinstance(m.get("with_memory_history"), bool):
+        return False
+    if carries_history(m):
+        counts = m.get("counts")
+        if not isinstance(counts, dict) or not all(
+            isinstance(names, dict)
+            and all(
+                isinstance(values, dict)
+                and isinstance(values.get("revisions", 0), int)
+                and values.get("revisions", 0) >= 0
+                for values in names.values()
+            )
+            for names in counts.values()
+        ):
+            return False
     return (
         _names(m.get("orgs"))
         and _by_org(m.get("namespaces"))
@@ -339,9 +394,13 @@ class Bundle:
             raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
-        if manifest.get("version") != VERSION:
+        if manifest.get("version") not in (VERSION, HISTORY_VERSION) and not carries_activity(
+            manifest
+        ):
             raise BundleError(
-                f"the bundle is version {manifest.get('version')}; this build reads {VERSION}"
+                f"the bundle is version {manifest.get('version')}; this build reads {VERSION}, "
+                f"{HISTORY_VERSION}, {PLAIN_ACTIVITY_VERSION}, {ACTIVITY_VERSION}, "
+                f"{EXACT_MIRRORED_VERSION} and {MIRRORED_VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
@@ -351,9 +410,10 @@ class Bundle:
         for org in manifest["orgs"]:  # which an erasure read takes as a parameter
             if reason := org_refusal(org):
                 raise BundleError(f"the bundle's {MANIFEST} names {quoted(org)}: {reason}")
-        if missing := sorted(SECTIONS - set(manifest["sections"])):
+        required = sections(manifest["version"])
+        if missing := sorted(required - set(manifest["sections"])):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
-        if other := sorted(set(manifest["sections"]) - SECTIONS):
+        if other := sorted(set(manifest["sections"]) - required):
             raise BundleError(f"the bundle holds sections no export writes: {', '.join(other)}")
         for name, s in manifest["sections"].items():
             file = f"{name}.jsonl.gz"
@@ -374,6 +434,7 @@ class Bundle:
         """The section's records in written order; one past `_RECORD_MAX`, which reading
         would hold whole in memory, one that is not UTF-8 or not a JSON object, or one
         holding a lone surrogate refuses the bundle."""
+        remaining = self.rows(name)
         with gzip.open(self.path / self.manifest["sections"][name]["file"], "rb") as fh:
             while line := fh.readline(_RECORD_MAX + 1):
                 if len(line) > _RECORD_MAX:
@@ -388,11 +449,25 @@ class Bundle:
                     record = None
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+                if name == "memories":
+                    if carries_history(self.manifest):
+                        revisions = record.get("revisions")
+                        if not isinstance(revisions, list) or not all(
+                            isinstance(r, dict) for r in revisions
+                        ):
+                            raise BundleError("a memory lacks its list of earlier revisions")
+                    elif "revisions" in record:
+                        raise BundleError("a bundle of current memories holds unexpected revisions")
                 # Decoded as UTF-8, only a `\u` escape gives a lone surrogate: an export writes
                 # none, so only a line holding one is read again.
                 if (b"\\ud" in line or b"\\uD" in line) and not _text(record):
                     raise BundleError(f"section {name!r} holds a record with a lone surrogate")
+                if remaining <= 0:
+                    raise BundleError(f"section {name!r} exceeds its row count")
+                remaining -= 1
                 yield record
+        if remaining:
+            raise BundleError(f"section {name!r} falls short of its row count")
 
     async def arecords(self, name: str) -> AsyncIterator[dict[str, Any]]:
         """`records` for a coroutine: the event loop runs at least every `_SLICE_S` of the

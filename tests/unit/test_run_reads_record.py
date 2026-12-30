@@ -30,9 +30,10 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeT
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_common import MemorySetPeer, OlderNote
 from server.memory.api.models_conflicts import ConflictsListOutput
 from server.memory.api.models_context import ContextPackOutput
-from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput, MemorySetOutput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
 from server.memory.api.models_for_file import MemoryForFileOutput
 from server.memory.api.models_profile import ProfileRenderOutput
@@ -135,13 +136,12 @@ def recording_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
     monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
     monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
-    monkeypatch.setattr(
-        run_reads.metrics, "count_run_reads_label_fallback", lambda kind: FALLBACKS.append(kind)
-    )
+    monkeypatch.setattr(run_reads.metrics, "count_run_reads_label_fallback", _count_fallback)
     FACTS.clear()
     SUMMARY.clear()
     SETS.clear()
     FALLBACKS.clear()
+    COUNTED.clear()
     yield client
     run_reads._seen.clear()
     run_reads._families.clear()
@@ -152,8 +152,14 @@ FACTS: dict[str, NamespaceLabelFacts] = {}
 SUMMARY: dict[str, set[tuple[str, int]]] = {}
 # Each shadow's label sets, `(label_set_id, entries)`.
 SETS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {}
-# The fallbacks a record counted, by kind.
+# The fallbacks a record counted, by kind, and by kind and op.
 FALLBACKS: list[str] = []
+COUNTED: list[tuple[str, str]] = []
+
+
+def _count_fallback(kind: str, op: str) -> None:
+    FALLBACKS.append(kind)
+    COUNTED.append((kind, op))
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, at: bool | None) -> None:
@@ -1520,6 +1526,115 @@ async def test_a_reader_postgres_cannot_index_is_refused_before_the_handler(
     assert written == [] and store.inserts == []
 
 
+@pytest.mark.usefixtures("transport")
+async def test_a_replayed_write_records_the_namespace_of_a_document_its_check_noted_aside(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close whose citation check (`citations.check_citations`, run whole over an
+    unlabelled document of `docs`, a namespace the call does not address) notes the rows
+    it serves beside the reply's own (`Served.aside`), so its record names `docs`. Its
+    stored answer keeps the namespaces its handler noted as its own alone; a resend under
+    another token, replayed from it, records `docs` through the check that admitted the
+    handler there: the citation gate's `authz.check_authorized` keeps it for the stored
+    answer (`authz.note_admitted`, `handler_checks`). Fails when that check is not kept."""
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.core import idempotency, label_scope
+    from server.identity.app import restricted_access
+    from server.knowledge.api.models_citations import Citation
+    from server.knowledge.app import citations
+    from server.transport import gates, post_rows
+    from tests.unit import test_citation_check as cc
+
+    docs = cc.Documents()
+    docs.put("doc", namespace="docs")
+    held_docs = docs.install(monkeypatch)
+
+    class _Both:
+        """The record's store, and the documents for the check's two reads."""
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            if cc.HEADS_SQL in sql or cc.TEXT_SQL in sql:
+                return await held_docs.query_all(sql, params, **kw)
+            return await store.query_all(sql, params, **kw)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(store, name)
+
+    both = _Both()
+    monkeypatch.setattr(ch, "get_client", lambda: both)
+
+    async def unlabelled(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", unlabelled)
+
+    async def every_step_admits(*_a: Any, **_k: Any) -> bool:
+        return False  # admitted, and by no platform grant
+
+    async def no_row(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", every_step_admits)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", no_row)
+
+    async def handler(input: Any) -> dict[str, Any]:
+        # The plan's quote check of a citation of `docs`, then the target memory.get_by_id
+        # reads, a row of `team`.
+        ref = {"namespace": "docs", "key": "doc", "version": 1}
+        cited = [Citation.model_validate({"ref": ref, "quote": cc.QUOTE})]
+        out = await citations.check_citations(ORG, "team", cited, passages=True)
+        assert [c.verdict for c in out.citations] == ["found"]
+        request_work.note_served_row("team", label_set_id=0, reach_removed=[])
+        return {"correction": {}}
+
+    close = dataclasses.replace(OPERATIONS_BY_NAME["knowledge.corrections.close"], handler=handler)
+    target = gates.Target(
+        org=ORG, namespace="team", named_namespace="team", register_namespace="team"
+    )
+    body = close.input_model(
+        org=ORG,
+        namespace="team",
+        correction_id=f"cor-{'0' * 20}-01",
+        result="no_correction_needed",
+        reason="checked",
+    )
+    bot = _bot()
+    request_work.begin()
+    set_current_auth(bot)
+    try:
+        answer = await gates.handled(close, bot, target, body, transport="http")
+    finally:
+        set_current_auth(None)
+    assert "docs" in {r["namespace"] for r in store.rows()}
+    hit = idempotency.CacheHit(
+        status_code=200,
+        body=answer,
+        headers={},
+        handler_checks=post_rows._recorded_checks(close, ORG, "") or {},
+        served_namespaces=tuple(request_work.served_namespaces()),
+    )
+    assert hit.served_namespaces == ("team",)
+
+    async def cached(key: str, body_hash: str) -> idempotency.CacheResult:
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def held(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(idempotency, "check", cached)
+    monkeypatch.setattr(authz, "row_in_scope", held)
+    store.inserts.clear()
+    run_reads._seen.clear()
+    resent = dataclasses.replace(bot, token_id="jti-2")
+    request_work.begin()
+    replay = await gates.idempotency_check(close, resent, target, "k", body, transport="http")
+    assert replay.hit is hit
+    rows = store.rows()
+    assert {r["run_key"] for r in rows} == {"tok:jti-2::"}
+    assert {"docs", "team"} <= {r["namespace"] for r in rows}
+
+
 async def test_a_replayed_answer_is_recorded_under_the_resend_s_run_and_token(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1648,6 +1763,23 @@ async def test_a_reply_whose_handler_noted_no_row_records_each_admitted_shadows_
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
 
 
+@pytest.mark.parametrize("noted", [False, True], ids=["nothing_noted", "a_row_noted"])
+async def test_a_citation_check_records_the_namespace_of_a_document_it_served_aside(
+    store: _CH, noted: bool
+) -> None:
+    # A check addressed to `team` serves an unlabelled document of `docs`, noted beside
+    # the reply's own rows (`Served.aside`): no shadow its scope admitted and no removal
+    # names `docs`, so the record takes it from that note alone, whether the reply noted
+    # no row or a row of `team` before it.
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    with request_work.collect_served() as served:
+        if noted:
+            request_work.note_served_row("team", label_set_id=0, reach_removed=[])
+        request_work.note_served_aside("docs", label_set_id=None, reach_removed=[])
+    await _record(_bot(), served, op=check)
+    assert _recorded(store) == [("docs", 0), ("team", 0)] and FALLBACKS == []
+
+
 async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: _CH) -> None:
     # A keyed read that found nothing and a search with no hit served no row of the shadow
     # their label scopes admitted: each records the namespace it read alone.
@@ -1710,6 +1842,7 @@ _MISSED_AT = MemoryBulkGetOutput(
         ("conflicts.list", ConflictsListOutput(rows=[], total=3, open_conflicts=2)),
         ("conflicts.list", ConflictsListOutput(rows=[], keys=["held"])),
         ("memory.suggestions", MemorySuggestionsOutput(total=1, hidden=1)),
+        ("memory.set", MemorySetOutput(version=1, conflict_verdict="clear")),
     ],
     ids=[
         "list",
@@ -1728,6 +1861,7 @@ _MISSED_AT = MemoryBulkGetOutput(
         "conflicts_count",
         "conflicts_keys",
         "suggestions",
+        "set",
     ],
 )
 async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
@@ -1737,14 +1871,40 @@ async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
     another time too), an empty export page, or an empty answer of a read a coding agent
     makes on its own (a file's read, a brief or the brief list, a pack, a profile, what
     points at a key, the proposals, conflicts or link suggestions page, or their counts or
-    keys alone) records the sets its label scope admits: under `own` and the bulk default
-    those include the per-item sets read on the caller's own rows, so the run's next write
-    would carry items it was served no row of."""
+    keys alone), or a write whose answer names no other row, records the sets its label scope
+    admits: under `own` and the bulk default those include the per-item sets read on the caller's
+    own rows, so the run's next write would carry items it was served no row of."""
     SETS["team~derived"] = ((41, ("r1#0",)),)
     await _record(
         _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer
     )
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+_PEER = MemorySetPeer(memory_key="held", excerpt="x")
+_OLDER = OlderNote(memory_key="held", excerpt="x", stated="2026-01-01")
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"peers": [_PEER]},
+        {"older": [_OLDER]},
+        {"merged_into_key": "held"},
+        {"duplicate_of": "held"},
+    ],
+    ids=["peers", "older", "merged_into_key", "duplicate_of"],
+)
+async def test_a_set_whose_answer_names_another_row_records_the_shadows_sets(
+    store: _CH, named: dict[str, Any]
+) -> None:
+    """A conflicting row, an earlier note, or the row a write merged into or duplicates,
+    which its handler did not note, may be the shadow's: every set read there is recorded."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    answer = MemorySetOutput(version=1, **named)
+    noted = _noted(admitted={"team~derived": (41,)})
+    await _record(_bot(), noted, op=OPERATIONS_BY_NAME["memory.set"], answer=answer)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
 async def test_a_bulk_read_for_another_time_that_serves_a_key_records_the_shadows_sets(
@@ -1802,6 +1962,22 @@ async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_
     # A row whose set the loader did not read records those entries, and is not refused.
     await _record(_bot(), _noted(("team~derived", 77, []), capped=capped))
     assert _recorded(store) == [("r1", 0), ("r2", 5), ("team", 0)] and FALLBACKS == []
+
+
+async def test_each_fallback_is_counted_under_the_op_that_served_the_reply(store: _CH) -> None:
+    listed = OPERATIONS_BY_NAME["memory.list"]
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    await _record(_bot(), _noted(admitted={"team~derived": (41,)}), op=listed)
+    assert COUNTED == [("shadow", "memory.list")]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    COUNTED.clear()
+    # A replayed answer keeps no label columns: each namespace it names records its target's
+    # removals, counted under the op replayed.
+    rec = await run_reads.recording(OP, _bot(), ORG, SimpleNamespace(org=ORG), "team")
+    assert rec is not None
+    await run_reads.record_replay(rec, OP, "team", None, [], ["team"], [])
+    assert COUNTED == [("target", "memory.search")]
 
 
 async def test_a_target_row_without_its_removals_records_its_summary(store: _CH) -> None:

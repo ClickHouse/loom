@@ -250,8 +250,10 @@ test("a plan that names no namespace is sent for the checkout's repository, the 
 test("a changed path the op would refuse runs the plan as sent", async (t) => {
   const { dir, sha } = repository(t);
   await session(t, dir, sha, {}, async () => {
-    // Untracked files git lists that the op refuses as not repository-relative.
-    for (const name of ["c:notes.txt", "C:\\Users\\x\\out.txt", " ", "\x1c"]) {
+    // Untracked files git lists that the op refuses as not repository-relative. Windows
+    // allows none of these names: `c:notes.txt` there is a stream of the file `c`.
+    const names = process.platform === "win32" ? [] : ["c:notes.txt", "C:\\Users\\x\\out.txt", " ", "\x1c"];
+    for (const name of names) {
       const file = path.join(dir, name);
       fs.writeFileSync(file, "x\n");
       assert.equal(await plan(dir, { name: "a", new_name: "b" }), ALLOW, JSON.stringify(name));

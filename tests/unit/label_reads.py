@@ -18,10 +18,10 @@ keyword; a field given by a name or by position, or a parameter annotated otherw
 of each statement builder it calls (a function `analyse` is told builds a statement around
 the condition its caller hands it), so a caller that hands a builder the plain namespace
 term is a read without the condition. A function is guarded when it calls a `label_scope`
-condition (`where`, `where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`,
-`pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled org scope
-(`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a guarded
-function that reads no labelled table itself (a condition builder, in its module or
+condition (`where`, `where_stored`, `where_pg`, `terms`, `fill`, `filled`,
+`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled
+org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
+guarded function that reads no labelled table itself (a condition builder, in its module or
 imported), or is nested in a guarded function. A `fill` or `filled` whose statements, as
 far as the function's own strings and the module strings they name show them, hold the
 `/*key*/` place and no `/*label*/` or `/*newest_label*/` one renders the names alone, as
@@ -67,6 +67,7 @@ _FILLS = frozenset({"fill", "filled"})
 _CONDITIONS = _FILLS | frozenset(
     {
         "where",
+        "where_stored",
         "where_pg",
         "terms",
         "namespaces_sql",
@@ -302,7 +303,7 @@ def _tables_of(text: str, named: dict[str, str]) -> set[str]:
     return found & TABLES
 
 
-def _callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
+def callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
     """The functions `fn` calls: a module's own, or one nested in `fn` or in a function
     that encloses it. A call never names a method, or a function nested in another
     one, which a builtin, a parameter or a local of the same name would otherwise
@@ -363,12 +364,12 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
         for fn in m.functions:
             by_key.setdefault((m.name, fn.name), []).append(fn)
     functions = [fn for m in index.values() for fn in m.functions]
-    callees = {id(fn): _callees(fn, by_key) for fn in functions}
+    called = {id(fn): callees(fn, by_key) for fn in functions}
     changed = True
     while changed:
         changed = False
         for fn in functions:
-            for g in callees[id(fn)]:
+            for g in called[id(fn)]:
                 if g.key in builders and not g.tables <= fn.tables:
                     fn.tables |= g.tables
                     changed = True
@@ -381,7 +382,7 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
                 or (fn.parent is not None and fn.parent.guarded)
                 or any(
                     g.guarded and not g.tables
-                    for g in callees[id(fn)]
+                    for g in called[id(fn)]
                     if (g.module, g.name) not in ROW_FILTERS
                 )
             ):

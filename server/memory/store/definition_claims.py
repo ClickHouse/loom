@@ -1,7 +1,9 @@
 """The locate of memory.definitions.disputes: a namespace's live namespace-wide
 definitions (`definition_heads`) and the names each one writes, with no other part of a
-value (`definition_claims`). Both take the whole label condition (`label_scope`): the
-heads after FINAL, the located versions on each row."""
+value (`definition_claims`). Both take the whole label condition on `loom.memory`
+(`label_scope`): the heads after FINAL, the located versions on each row. The table names
+the writer, so the caller's own definition of a set read on its own rows is located, as
+`definition_disputes._claim_heads` serves it."""
 
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ async def definition_heads(
         "type": DEFINITION,
         "lim": limit,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     return await ch.query_all(
         f"""
         SELECT memory_key, memory_id, version, redacted_at IS NOT NULL AS redacted
@@ -83,7 +85,7 @@ async def definition_claims(
         "heads": [(str(memory_id), int(version)) for memory_id, version in heads],
         "names_max": names_max,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     return await ch.query_all(
         f"""
         WITH

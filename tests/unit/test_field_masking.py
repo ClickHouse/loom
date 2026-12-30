@@ -47,6 +47,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSynthesizeInput,
     _CitedChunk,
     _KnowledgeListEntry,
+    _OutlineEntry,
     _SearchHit,
 )
 from server.knowledge.api.models_links import Graph, GraphEdge, GraphNode
@@ -64,6 +65,7 @@ from server.knowledge.app import (
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import DeclaredField
@@ -1278,6 +1280,42 @@ async def test_an_outline_masks_its_title_and_section_text(world: ClassedWorld) 
     assert (out.title, out.section_content) == (f"{MASKED} runbook", f"Call {MASKED} first.")
 
 
+async def test_an_outline_masks_a_value_as_a_heading_and_a_compared_text_spell_it(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the title, the path or the address of an outline's section holds a value
+    of a class the caller lacks with each run of whitespace one space, as a heading is
+    cleaned, or in the form quotes are compared in, or when the outline is not counted
+    once."""
+    stored = "\uff21\uff23\uff2d\uff25\u00a0Corp"
+    spaced, compared = " ".join(stored.split()), compared_text(stored)
+    assert len({stored, spaced, compared}) == 3
+    world.value("t/1", stored)
+
+    def section(heading: str) -> _OutlineEntry:
+        return _OutlineEntry(
+            path=["Plans", heading],
+            title=heading,
+            depth=2,
+            chunk_idxs=[0],
+            chars=40,
+            address=heading,
+        )
+
+    out = KnowledgeOutlineOutput(
+        found=True,
+        source_uri="t/1",
+        sections=[section(f"{spaced} renewal"), section(f"{compared} terms")],
+    )
+    await field_masking.mask_outline(ORG, out, ("support", "t/1"))
+    assert [(s.title, s.path, s.address) for s in out.sections] == [
+        (f"{MASKED} renewal", ["Plans", f"{MASKED} renewal"], f"{MASKED} renewal"),
+        (f"{MASKED} terms", ["Plans", f"{MASKED} terms"], f"{MASKED} terms"),
+    ]
+    # One count for the answer, of the three texts of each section.
+    assert world.counted == [("customer_id", "outline", 6)]
+
+
 async def test_a_download_masks_the_text_and_refuses_an_original_with_a_value(
     world: ClassedWorld,
 ) -> None:
@@ -1333,45 +1371,27 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
     assert kept is empty
 
 
-# Every knowledge op a viewer or a writer calls that returns content either masks, refuses
-# where a class is hidden from the caller, or is named in the limits; so does each op of
-# another plane that serves knowledge items: the analysis of the documents table and of
-# document sets, a file read's documents part, the titles of the documents the labelled
-# lists and a declassification's dry run name, the knowledge entries of a stack and of a
-# context pack's, the passages of a run's reliance record, and the documents a decision's
-# answers name: those that rest on it and the one it was mined from.
-KNOWLEDGE_READS_ELSEWHERE = {
-    "insights.query",
-    "memory.for_file",
-    "governance.labelled_list",
-    "governance.declassify",
-    "memory.stack",
-    "context.pack",
-    "run.reliance",
-    "decision.record",
-    "decision.outcome",
-    "memory.backlinks",
-    "decision.review_queue",
-    "search.query",
-    "memory.history",
-    "memory.get",
-    "memory.get_by_id",
-}
+# Every op a viewer or a writer calls that answers content is in exactly one of the four sets
+# below, by what it does where a field class is hidden from the request: it masks the
+# documents' titles and text it answers (`MASKING_OPS`), it refuses (`REFUSING_READS`), it
+# serves no item (`WITHHOLDING_READS`), or its answer holds no document's title or text
+# (`NO_DOCUMENT_TEXT`). A knowledge op may be named in the limits of the sharing page
+# instead. An op that masks one part of its answer and reads a tracker binding for another
+# is named once, among those that mask.
+# The ops of another plane that mask: the documents part of a file read, the titles of the
+# documents the labelled lists and a declassification's dry run name, the knowledge entries
+# of a stack and of a context pack's, the passages of a run's reliance record, the
+# documents a decision's answers name (those that rest on it and the one it was mined
+# from), the passages an answer synthesizes from (`memory.ask`, and `memory.brief` over
+# it), the rows of a live call, the repository docs a code context pack lists, the
+# passages and the citations of an assistant's answer, and the headings a worklist's stale
+# sections spell, with the notes and cleared sections of their documents' open drafts.
 MASKING_OPS = {
-    "memory.for_file",
-    "governance.labelled_list",
-    "governance.declassify",
-    "memory.stack",
-    "context.pack",
-    "run.reliance",
-    "decision.record",
-    "decision.outcome",
-    "memory.backlinks",
-    "decision.review_queue",
-    "search.query",
-    "memory.history",
-    "memory.get",
-    "memory.get_by_id",
+    "memory.for_file", "governance.labelled_list", "governance.declassify", "memory.stack",
+    "context.pack", "run.reliance", "decision.record", "decision.outcome", "memory.backlinks",
+    "decision.review_queue", "search.query", "memory.history", "memory.get", "memory.get_by_id",
+    "memory.ask", "memory.brief", "live.query", "code.context_pack", "assistant.ask",
+    "namespace.worklist",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1387,9 +1407,10 @@ MASKING_OPS = {
     "knowledge.update_metadata",
     "knowledge.draft_decide",
     *(f"knowledge.corrections.{verb}" for verb in ("open", "get", "cancel", "checkpoint", "close")),
-}
+}  # fmt: skip
 # Each read that refuses, with the arguments its input needs beside org and namespace.
-# `knowledge.query` first reads which of its items the caller reads (`_live_items`).
+# `knowledge.query` first reads which of its items the caller reads (`_live_items`). The
+# preview of an erasure names its namespaces in a list (`_refusing_input`).
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
     "knowledge.dedup_list": {},
@@ -1398,28 +1419,107 @@ REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
     "insights.query": {"sql": "SELECT title FROM documents"},
+    "erasure.speaker_preview": {
+        "namespaces": ["support"],
+        "identifiers": {"emails": ["u1@example.com"]},
+    },
 }
+# Each read whose answer names the items of a tracker binding, read through the binding's
+# gate: over Loom's store the gate serves no item where a class is hidden from the request
+# in a read namespace it views (`loom_gate.read_scope`), and the list of backport gaps
+# stores no row of such a binding.
+WITHHOLDING_READS = frozenset({
+    "tracker.answer", "tracker.component", "tracker.duplicate_check", "tracker.flaky",
+    "tracker.item", "tracker.links", "tracker.release", "tracker.similar",
+    "tracker.test_signal", "code.ask", "code.backport_gap", "code.backport_gaps",
+    "code.bisect_candidates", "code.blame_range", "code.edit_context", "code.first_build",
+    "code.grep", "code.history", "code.review_brief", "code.search", "code.symbol",
+    "code.symbol_history", "code.why",
+})  # fmt: skip
+# Each op whose answer holds no document's title or text: its content is the text of its
+# own plane (a memory, a decision's record, a task, a run, a skill, a conversation, a code
+# index row, a namespace's card), an address, a count or a rule.
+NO_DOCUMENT_TEXT = frozenset({
+    "blacklist.list", "code.agent_use", "code.branch.diff", "code.callees", "code.callers",
+    "code.catch_up", "code.changed_paths", "code.context_packs", "code.conventions",
+    "code.coverage.watch", "code.coverage_claim", "code.diagram", "code.draft_doc",
+    "code.draft_targets", "code.enclosing", "code.examples", "code.files", "code.impact",
+    "code.index_errors", "code.index_status", "code.map", "code.outline", "code.path_guards",
+    "code.pr_check", "code.read", "code.recent_commits", "code.rename_plan",
+    "code.repo_group.list", "code.repo_group.set", "code.repos", "code.session_timeline",
+    "code.setting_facts", "code.test_gate", "code.test_home", "code.tests_for", "code.trace",
+    "code.verify", "code.verify_citations", "collection.list", "conflicts.allowlist_list",
+    "conflicts.list", "conflicts.propose_revision", "context.fetch", "context.offload",
+    "conversation.get", "conversation.list", "conversation.list_saved_messages",
+    "conversation.search", "conversation.search_saved_messages", "conversation.threads",
+    "decision.pr_block", "decision.precedents", "decision.review", "entity.history",
+    "experiment.record", "facts.list", "facts.path", "facts.related", "facts.traverse",
+    "hypothesis.record", "inbox.list", "learnings.list", "live.source.list", "memory.aggregate",
+    "memory.append_batch", "memory.auto_retirements", "memory.bulk_get", "memory.bulk_set",
+    "memory.chain", "memory.change_requests", "memory.changes", "memory.clean_up",
+    "memory.consolidate", "memory.definitions.disputes", "memory.demonstrate", "memory.digests",
+    "memory.evidence", "memory.export_evidence", "memory.health", "memory.import_curated",
+    "memory.inspect", "memory.instructions_plan", "memory.lineage", "memory.list",
+    "memory.move", "memory.outline", "memory.pin", "memory.proposals", "memory.provenance",
+    "memory.recall", "memory.record.conflicts", "memory.record.history", "memory.record.query",
+    "memory.record.write", "memory.related", "memory.search", "memory.search_trace",
+    "memory.search_trace_log", "memory.set", "memory.set_aside", "memory.set_from_messages",
+    "memory.suggestions", "memory.timeline", "memory.user_corrections.list",
+    "memory_schema.list", "namespace.browse", "namespace.export_ontology", "namespace.get",
+    "namespace.guide_get", "namespace.guide_history", "namespace.guide_set",
+    "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
+    "namespace.ontology_verbs", "namespace.plan_ontology", "namespace.search_categories",
+    "namespace.summary", "namespace.taxonomy", "namespace.try_ontology", "namespace.tune",
+    "namespace.validate", "observe.record", "policy.list",
+    "procedure.evolve", "procedure.fork", "procedure.list", "procedure.locate",
+    "procedure.match", "procedure.revise", "profile.render", "profile.structured",
+    "question.answer", "question.ask", "requirement.record", "run.active", "run.get",
+    "run.intent", "run.list", "session.brief_get", "session.brief_list", "session.brief_save",
+    "session.receipt", "skill.check", "skill.fork", "skill.get", "skill.list", "skill.save",
+    "stewardship.get", "stewardship.list", "stewardship.review", "task.accept", "task.block",
+    "task.cancel", "task.claim", "task.complete", "task.create", "task.defer", "task.fail",
+    "task.get", "task.heartbeat", "task.history", "task.list", "task.progress", "task.pull",
+    "task.reassign", "task.reopen", "task.resume", "task.unblock", "task.update",
+    "task.updates", "task.wont_do", "tracker.contract", "working_memory.get",
+    "working_memory.render",
+})  # fmt: skip
 
 
-def test_every_knowledge_op_below_admin_masks_refuses_or_is_named_as_a_limit() -> None:
-    """Every knowledge op a viewer or a writer calls that returns content, a read or a
-    write, audited or not, and each op of another plane that serves knowledge items,
-    masks, refuses (`test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden`) or is
-    named in the limits operators restrict a namespace by: a namespace admin reads every
-    class."""
+def _refusing_input(op: str) -> dict[str, Any]:
+    """The input of a refusing read of `support`: its arguments beside org and namespace,
+    with no `namespace` for a read that names its namespaces in a list."""
+    arguments = REFUSING_READS[op]
+    place = {} if "namespaces" in arguments else {"namespace": "support"}
+    return {"org": ORG, **place, **arguments}
+
+
+def test_every_op_below_admin_that_answers_content_masks_refuses_withholds_or_holds_no_document() -> (
+    None
+):
+    """Every op a viewer or a writer calls that returns content, a read or a write, audited
+    or not, is in exactly one set: it masks, it refuses
+    (`test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden`), it serves no item, or
+    its answer holds no document's title or text. A knowledge op may instead be named in
+    the limits operators restrict a namespace by, and none holds no document: a namespace
+    admin reads every class. Fails by name for an op in no set, a name the registry lacks
+    and a name in two sets."""
     doc = (Path(__file__).resolve().parents[2] / "docs/architecture/sharing.md").read_text()
     limits = doc[doc.index("Limits, each served as it stands:") :]
     limits = limits[: limits.index("\n#")]
-    unnamed = [
-        op.name
-        for op in ALL_OPERATIONS
-        if (op.name.startswith("knowledge.") or op.name in KNOWLEDGE_READS_ELSEWHERE)
-        and op.required_role <= Role.WRITER
-        and op.returns_content
-        and op.name not in MASKING_OPS | REFUSING_READS.keys()
-        and f"`{op.name}`" not in limits
-    ]
-    assert unnamed == []
+    sets = [MASKING_OPS, set(REFUSING_READS), WITHHOLDING_READS, NO_DOCUMENT_TEXT]
+    placed = [name for names in sets for name in names]
+    below = {
+        op.name for op in ALL_OPERATIONS if op.required_role <= Role.WRITER and op.returns_content
+    }
+    in_no_set = sorted(
+        name
+        for name in below - set(placed)
+        if not (name.startswith("knowledge.") and f"`{name}`" in limits)
+    )
+    assert in_no_set == []
+    assert sorted(set(placed) - {op.name for op in ALL_OPERATIONS}) == []
+    assert sorted(name for name in set(placed) if placed.count(name) > 1) == []
+    assert sorted(name for name in NO_DOCUMENT_TEXT if name.startswith("knowledge.")) == []
 
 
 def _live_items(
@@ -1457,9 +1557,7 @@ async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
-    body = declared.input_model.model_validate(
-        {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
-    )
+    body = declared.input_model.model_validate(_refusing_input(op))
     person = principal(
         "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
     )
@@ -1529,9 +1627,7 @@ async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_no
     world.value("t/1", VALUE)
     world.unverified.add("support")
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
-    body = declared.input_model.model_validate(
-        {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
-    )
+    body = declared.input_model.model_validate(_refusing_input(op))
     person = principal(
         "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
     )

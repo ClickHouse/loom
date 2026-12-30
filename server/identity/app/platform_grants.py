@@ -18,14 +18,14 @@ from server.identity.store import grants as repo
 
 async def handle_org_platform_grants(input: OrgPlatformGrantsInput) -> OrgPlatformGrantsOutput:
     """List the org's live platform grants. Only an org admin's own token of the org reads
-    them (`authz.holds_org_admin`): a platform admin, of another org or holding the org's
-    token on its host, is the operator the list is about, not one of its readers."""
-    from server.auth.authz import holds_org_admin
+    them (`authz.org_reach`): a platform admin is the operator the list is about, not one
+    of its readers."""
+    from server.auth.authz import org_reach
     from server.auth.context import current_auth
 
     one_org(input.org)
     auth = current_auth()
-    if auth is not None and not holds_org_admin(auth, input.org):
+    if auth is not None and not org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"the platform grants of org {quoted_name(input.org)} are listed by its own org "
             "admins, on their own tokens"

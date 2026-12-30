@@ -721,6 +721,104 @@ async def test_a_record_drawn_from_items_is_refused_with_its_own_text(
     assert e.value.to_detail()["message"] == records.RECORD_FROM_ITEMS_TEXT
 
 
+async def test_a_decisions_text_dry_run_refuses_uncounted(world: World, person_read: Any) -> None:
+    """Fails when a dry run of decision review text drawn from items passes, or is counted
+    as a refused write: it stores nothing."""
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.refuse_drawn_from_items(_ctx(PERSON, "decision.review", dry_run=True))
+    assert world.counted == []
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.refuse_drawn_from_items(_ctx(PERSON, "decision.review"))
+    assert world.counted == [("refused", "person")]
+
+
+# The item a decision stored in the mirror is read through.
+READ_THROUGH = _item(1)
+
+
+class _Own:
+    """The item a decision stored in the mirror is read through, as its active record names
+    it (`own`; None for none), and how often it was asked."""
+
+    def __init__(self, own: ItemRef | None = READ_THROUGH) -> None:
+        self.own, self.asked = own, 0
+
+    async def __call__(self) -> ItemRef | None:
+        self.asked += 1
+        return self.own
+
+
+async def _refuse_other(own: _Own | None = None, **kw: Any) -> None:
+    ctx = _ctx(PERSON, "decision.review", **kw)
+    await labels.refuse_drawn_from_other_items(ctx, own or _Own())
+
+
+async def test_review_text_drawn_from_the_decisions_own_item_alone_passes_unchecked(
+    world: World, person_read: Any
+) -> None:
+    """Fails when review text of a decision stored in a mirror, drawn only from the item
+    the decision is read through, is refused or has any list checked, or when that item is
+    read for a writer with no per-item read: every read of the decision checks the item's
+    list."""
+    own = _Own()
+    await _refuse_other(own)
+    assert own.asked == 0
+    person_read(1)
+    await _refuse_other(own)
+    assert own.asked == 1 and world.checks == [] and world.counted == []
+
+
+async def test_review_text_drawn_from_another_item_is_refused_whatever_its_list_admits(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when review text drawn from an item other than the one the decision is read
+    through passes, even with every reader of the decision on that item's list: the
+    decision keeps no record of that item, so no later read checks its list. Fails too
+    when the refusal is in another text, names or counts the items to a caller one of
+    their lists leaves out, names more of them than `write_label_max_items` or counts
+    fewer than all, or is counted on a dry run."""
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    person_read(1, 2, 3)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await _refuse_other()
+    detail = e.value.to_detail()
+    assert detail["message"] == labels.DECISION_FROM_OTHER_ITEMS_TEXT
+    assert detail["items"] == [f"knowledge:{MIRROR}/https://docs.example.com/2"]
+    assert detail["items_total"] == 2
+    assert world.checks == [] and world.counted == [("refused", "person")]
+    world.caller_admitted = False
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await _refuse_other(dry_run=True)
+    detail = e.value.to_detail()
+    assert "items" not in detail and "items_total" not in detail
+    assert world.counted == [("refused", "person")]
+
+
+async def test_review_text_of_a_decision_read_through_no_item_is_refused_for_any_read(
+    world: World, person_read: Any
+) -> None:
+    """Fails when review text drawn from an item passes for a decision whose active record
+    names no item it is read through: every item read is then another."""
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError):
+        await _refuse_other(_Own(None))
+
+
+async def test_review_text_whose_item_reads_were_lost_is_held_before_its_item_is_read(
+    world: World,
+) -> None:
+    """Fails when review text of a decision stored in a mirror passes while the writer's
+    item reads it may draw on were lost, its own item's read alone recorded, or when the
+    decision's own item is read first: it is held as a memory write is."""
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
+    own = _Own()
+    with pytest.raises(DerivationPendingError):
+        await _refuse_other(own)
+    assert own.asked == 0 and world.counted == []
+
+
 async def test_a_restore_labels_a_row_it_writes_as_content_as_a_write_of_its_text(
     world: World,
 ) -> None:
@@ -1605,7 +1703,7 @@ async def test_a_document_delete_removes_the_served_side_alone(
     async def document_pair(*_: Any) -> Pair[Any]:
         return pair
 
-    async def delete(input: Any, route: str, namespace: str) -> Any:
+    async def delete(input: Any, route: str, namespace: str, **_: Any) -> Any:
         deleted.append(namespace)
         return SimpleNamespace(outcome="deleted")
 

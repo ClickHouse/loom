@@ -152,7 +152,7 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(machines, "get", get_bot)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(sharing, "granted_role", granted_role)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
     monkeypatch.setattr(label_settings.grants_repo, "lineage_grants", lineage_grants)
@@ -668,8 +668,8 @@ async def test_the_counts_share_one_label_scope_built_before_they_start(
         await asyncio.sleep(0)  # a build reads the store
         return label_scope.LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[Removal, ...]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def no_shadows(org: str, scope: label_scope.LabelScope) -> label_scope.LabelScope:
         return scope

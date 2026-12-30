@@ -27,8 +27,9 @@ from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
-from server.memory.app.decision_trust import CallerIds
+from server.memory.app.decision_trust import ActiveRecord, CallerIds
 from server.memory.domain import event_refs, trust
+from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import upgrade_review_id
@@ -174,9 +175,13 @@ class _Op:
         async def no_item_reads(ctx: Any) -> None:
             return None
 
+        async def no_per_item(org: str, memory_id: str) -> None:
+            return None  # no collection reads this id through a mirror
+
         # The reviewer read no per-item document; `test_per_item_write` holds the refusal.
         monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", no_item_reads)
         monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
+        monkeypatch.setattr(dr.decision_mirror, "collection_of_id", no_per_item)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
         monkeypatch.setattr(dr.discussion_reads, "item_facts", item_facts)
         monkeypatch.setattr(dr, "caller_ids", caller_ids)
@@ -749,6 +754,31 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_refuses(
     assert op.world.records == [] and op.writes == []
 
 
+@pytest.mark.parametrize("admin", [True, False])
+async def test_a_confirmer_past_the_spellings_read_refuses_the_review_by_the_callers_role(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """Fails when decision.review of a decision whose earlier confirmer is past the
+    spellings read answers a caller with the admin role on its namespace anything but 409
+    `too_many_spellings`, or a writer without it anything but the retryable 503, or
+    stores a record or writes the attestation."""
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return admin if role >= Role.ADMIN else True
+
+    monkeypatch.setattr(dr, "row_reach", row_reach)
+    op.world.heads[MID] = _attested_before_records()
+    op.world.erasure = "past_bound"
+    with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
+        await _review(BEN)
+    detail = e.value.to_detail()
+    if admin:
+        assert detail["reason"] == "too_many_spellings" and "retry_after_s" not in detail
+    else:
+        assert detail["retry_after_s"] == 2 and "reason" not in detail
+    assert op.world.records == [] and op.writes == []
+
+
 async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdraw(
     op: _Op,
 ) -> None:
@@ -841,7 +871,124 @@ async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
     for labels in ([label], None):
         removed[0] = labels is not None
         with request_work.bind(request_work.RequestWork()):
-            row = await dr._reviewed_row("o", MID)
+            row, _ = await dr._reviewed_row("o", MID)
             subject = {"memory_id": str(row.memory_id), "action": "confirm"}
             stored = json.loads(audit_row("decision.review", "o", "ns", "x", subject)["subject"])
         assert stored.get("row_labels") == labels, stored
+
+
+# Per-item decisions
+
+PER_ITEM_MIRROR = "acl-" + "c" * 24
+GOVERNING = "https://chat.example.com/plan"
+
+
+class _PerItem:
+    """MID as a per-item decision of the collection `ns`, read in its mirror and governing
+    from `GOVERNING`: whether the caller's own list admits them, who took part in the
+    governing item, and the roles the review asked of the collection."""
+
+    def __init__(self, op: _Op, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.admitted = True
+        self.participants: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        self.roles: list[Any] = []
+        self.judged: list[Any] = []
+        op.held.clear()
+        op.world.heads[MID] = _decision(namespace=PER_ITEM_MIRROR)
+        item = self
+        reach = dr.row_reach
+
+        async def collection_of_id(org: str, mid: str) -> tuple[str, str] | None:
+            return ("ns", PER_ITEM_MIRROR) if mid == MID else None
+
+        async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
+            assert (collection, mirror) == ("ns", PER_ITEM_MIRROR)
+            return set(keys) if item.admitted else set()
+
+        async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+            item.roles.append((ns, role))
+            return await reach(org, ns, role)
+
+        async def active_record(head: MemoryRow) -> Any:
+            record = {"scope": "item", "origin_item": GOVERNING}
+            return ActiveRecord("r1", record, People(), head.agent, 1, "")
+
+        async def participants_of(org: str, ns: str, uris: Any) -> dict[str, Any]:
+            assert ns == PER_ITEM_MIRROR
+            return {u: item.participants[u] for u in uris if u in item.participants}
+
+        async def unreviewed(org: str, mirror: str, items: Any, **kw: Any) -> frozenset[str]:
+            item.judged.append(dict(items))
+            return frozenset()
+
+        monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
+        monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)
+        monkeypatch.setattr(dr, "row_reach", row_reach)
+        monkeypatch.setattr(dr, "_active_record", active_record)
+        monkeypatch.setattr(
+            dr.decision_review_rights.discussion_reads, "participants_of", participants_of
+        )
+        monkeypatch.setattr(dr.decision_review_rights, "unreviewed", unreviewed)
+
+
+@pytest.fixture
+def per_item(op: _Op, monkeypatch: pytest.MonkeyPatch) -> _PerItem:
+    return _PerItem(op, monkeypatch)
+
+
+async def test_a_per_item_decision_the_list_refuses_answers_as_missing_before_any_role(
+    op: _Op, per_item: _PerItem
+) -> None:
+    """Fails when a writer of the collection the decision's list refuses is told anything
+    but that the id is missing, or when a role is asked of them first."""
+    per_item.admitted = False
+    with pytest.raises(NotFoundError) as refused:
+        await _review(BEN)
+    op.world.heads.pop(MID)
+    with pytest.raises(NotFoundError) as missing:
+        await _review(BEN)
+    assert refused.value.to_detail() == missing.value.to_detail()
+    assert per_item.roles == [] and op.world.records == [] and op.writes == []
+
+
+async def test_a_writer_reviews_a_per_item_decision_under_its_collection_and_says_why(
+    op: _Op, per_item: _PerItem
+) -> None:
+    """Fails when an admitted writer's review of a per-item decision is not answered under
+    the collection with `review_rule: writer`, when the roles are read on the mirror, or
+    when the audit row does not record the rule."""
+    out = await _review(BEN)
+    assert (out.namespace, out.review_rule, out.changed) == ("ns", "writer", True)
+    assert {ns for ns, _ in per_item.roles} == {"ns"}
+    inp = DecisionReviewInput(
+        org="o", namespace="ns", memory_id=MID, action="confirm", if_match_sha256=SHA
+    )
+    subject = dr.review_audit_subject(inp, out.model_dump(mode="json"))
+    assert subject["review_rule"] == "writer"
+
+
+async def test_a_participant_of_the_governing_item_reviews_as_a_writer_does(
+    op: _Op, per_item: _PerItem
+) -> None:
+    """Fails when a reader who took part in the item a per-item decision governs from is
+    not offered a writer's actions, or is offered them for a later item only."""
+    op.writers.clear()
+    op.facts = _facts()  # the quoted item records nobody: only the governing item counts
+    per_item.participants = {GOVERNING: (frozenset({"ana@acme.com"}), frozenset())}
+    out = await _review(ANA)
+    assert (out.review_rule, out.namespace) == ("participant", "ns")
+    assert per_item.judged == []  # a reviewer needs no no-reviewer check
+
+
+async def test_a_participant_of_a_later_item_only_takes_no_writers_action(
+    op: _Op, per_item: _PerItem
+) -> None:
+    """Fails when a person who took part only in the item a later version quotes reviews
+    a per-item decision as a writer: they confirm as any participant of that item, and the
+    decision's reviewers are judged on its governing item."""
+    op.writers.clear()
+    op.facts = _facts("ana@acme.com")
+    per_item.participants = {GOVERNING: (frozenset({"dan@acme.com"}), frozenset())}
+    out = await _review(ANA)
+    assert (out.review_rule, out.participant) == ("", True)
+    assert per_item.judged == [{"": GOVERNING}]

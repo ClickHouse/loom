@@ -12,9 +12,9 @@ import {
 } from "../api";
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
-import { accessRefused, PartialWorklist, type ReviewWork } from "../api/reviewWork";
+import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
-import { forgetShared, invalidateReviewWork, sharedReviewWork } from "./sharedReads";
+import { invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -204,18 +204,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
-    "passage_from",
-    "passage_to",
-    "passage_tags",
-    "passage_mode",
-    "passage_order",
-    "passage_match",
-    "passage_text",
-    "passage_whole",
-    "passage_folder",
-    "passage_source",
-    "passage_date",
-    "passage_facets",
+    // The passage search's keys, built from one prefix to keep the index chunk small.
+    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
+      (k) => `passage_${k}`,
+    ),
     "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
@@ -242,6 +234,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Users carries its open tab (`?tab=bots`).
+  "admin:users": ["tab"],
   // Namespaces in your org carries the page namespace's open settings and their tab
   // (`?settings=open&settings_tab=vector_search`).
   browse: ["settings", "settings_tab"],
@@ -561,14 +555,22 @@ function linkedSessionHandoff(v: View) {
     : null;
 }
 
+const closedInspector = {
+  inspectedMemoryKey: null,
+  inspectedAgent: "",
+  inspectedOwner: null,
+  inspectedScope: null,
+  inspectedFrom: undefined,
+  inspectedCompare: null,
+};
+
 /** What the URL opens on view `v`: the memory, document or thread its query names. */
 function openedByUrl(v: View): Partial<AppState> {
   const memory = v === "memories" ? urlParam("memory") : null;
   const doc = v === "knowledge" ? urlParam("doc") : null;
   const thread = v === "sessions" ? urlParam("thread") : null;
   return {
-    inspectedMemoryKey: memory,
-    ...(memory ? readInspect(memory) : { inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+    ...(memory !== null ? { inspectedMemoryKey: memory, ...readInspect(memory) } : closedInspector),
     ...(doc ? { pendingDocSourceUri: doc } : {}),
     ...(thread ? { pendingConversationThread: { threadId: thread } } : {}),
   };
@@ -662,13 +664,13 @@ export interface AppState {
   /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
   taskCountsSeq: number;
   /** Namespaces no claim or active grant names that the server admits the token to past
-   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim), opened by link, saved
+   *  them (`readsOrg`: an org admin's reach, a `*` claim), opened by link, saved
    *  pick or a pick from `orgNamespaces` (`lib/ownReach.ts`). Every view and the picker read
    *  a namespace's kind from its row, so each is a token row with the kind the server gave:
    *  merged into `myNamespaces` where its rows do not name them (a pending request's row
    *  stays), and removed from it when whoami loses that reach. */
   reachedNamespaces: MyNamespaceEntry[];
-  /** An org or platform admin's org namespaces (`namespace.list`, `reachOrg`), which the
+  /** An org admin's org namespaces (`namespace.list`, `reachOrg`), which the
    *  picker lists in a group of their own. Never merged into `myNamespaces`, which every
    *  surface of the person's own reads: a pick moves the one picked to `reachedNamespaces`. */
   orgNamespaces: MyNamespaceEntry[];
@@ -806,6 +808,7 @@ export interface AppState {
       namespace?: string;
       exact?: boolean;
       memoryId?: string;
+      listedOriginal?: InspectedScope["listedOriginal"];
       versions?: [string, string];
       from?: "session";
     },
@@ -874,11 +877,7 @@ export const useStore = create<AppState>((set, get) => ({
   pastTimeSeq: 0,
   navNote: null,
   arriveFocus: null,
-  inspectedMemoryKey: null,
-  inspectedAgent: "",
-  inspectedOwner: null,
-  inspectedScope: null,
-  inspectedCompare: null,
+  ...closedInspector,
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
@@ -942,7 +941,7 @@ export const useStore = create<AppState>((set, get) => ({
         identity,
         deniedNamespace: null,
         linkOpened: null,
-        inspectedMemoryKey: null,
+        ...closedInspector,
         pendingConversationThread: null,
         sessionHandoff: null,
         pendingDocSourceUri: null,
@@ -969,7 +968,7 @@ export const useStore = create<AppState>((set, get) => ({
     set((s) => ({
       view,
       pageMissing: false,
-      inspectedMemoryKey: null,
+      ...closedInspector,
       navSeq: s.navSeq + 1,
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
@@ -990,9 +989,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       view,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      ...(here
-        ? openedByUrl(view)
-        : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+      ...(here ? openedByUrl(view) : closedInspector),
     });
   },
   arriveFromHistory: (view, place) => {
@@ -1008,16 +1005,21 @@ export const useStore = create<AppState>((set, get) => ({
         : thread
           ? { pendingConversationThread: thread }
           : {};
-    const inspected = here ? (place?.inspected ?? null) : null;
+    const saved = here && place && place.inspected !== null;
     set({
       view,
+      ...closedInspector,
       ...opened,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      inspectedMemoryKey: inspected ?? opened.inspectedMemoryKey ?? null,
-      inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
-      inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
-      inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
-      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
+      ...(saved
+        ? {
+            inspectedMemoryKey: place.inspected,
+            inspectedAgent: place.inspectedAgent,
+            inspectedOwner: place.inspectedOwner,
+            inspectedScope: place.inspectedScope ?? null,
+            inspectedFrom: place.inspectedFrom,
+          }
+        : {}),
     });
     addressPageNamespace();
   },
@@ -1034,30 +1036,43 @@ export const useStore = create<AppState>((set, get) => ({
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
     // link's unreadable namespace is left first, as Continue leaves it.
-    if (inspectedMemoryKey && deniedNamespace && identity) get().setIdentity(identity);
+    if ((inspectedMemoryKey || opts?.memoryId) && deniedNamespace && identity) get().setIdentity(identity);
     const agent = opts?.agent || "";
     const owner =
-      opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
+      opts?.userId !== undefined || opts?.sessionId !== undefined
+        ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" }
+        : null;
     const scope =
       opts?.namespace || opts?.exact || opts?.memoryId
-        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        ? {
+            namespace: opts.namespace,
+            exact: !!opts.exact,
+            memoryId: opts.memoryId,
+            listedOriginal: opts.listedOriginal,
+          }
         : null;
-    set({
-      inspectedMemoryKey,
+    const writer = {
       inspectedAgent: agent,
       inspectedOwner: owner,
       inspectedScope: scope,
-      inspectedCompare:
-        inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
       inspectedFrom: opts?.from,
+    };
+    set({
+      inspectedMemoryKey,
+      ...writer,
+      inspectedCompare:
+        inspectedMemoryKey !== null && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
     });
-    // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
-    // session it was read as and its namespace in the entry's state for a reload.
+    // Back can leave a saved drawer on this entry. A second visit must see the
+    // latest selection or close, with the same scroll position and focus.
+    const place = readPlace(entryState());
+    const saved = place && { loomPlace: { ...place, inspected: inspectedMemoryKey, ...writer } };
     if (get().view === "memories") {
       setViewParam("memory", inspectedMemoryKey, {
-        loomInspect: inspectedMemoryKey ? { key: inspectedMemoryKey, agent, owner, scope } : null,
+        ...saved,
+        loomInspect: inspectedMemoryKey !== null ? { key: inspectedMemoryKey, agent, owner, scope } : null,
       });
-    }
+    } else if (saved) patchEntry(saved);
   },
   searchByTag: (tag) => {
     get().navigate("memories");
@@ -1115,86 +1130,8 @@ export function reviewDecided(): void {
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
 }
 
-let reviewRead = 0;
-export function nextReviewRead() {
-  return ++reviewRead;
-}
-
-// A sidebar read can join a poll already in flight. Only the request has a start order.
-const pollOrder = new WeakMap<Promise<ReviewWork>, { poll: number; pending?: number }>();
-
-export function suggestionCountKey(scope: string, entityAdmin: boolean) {
-  return `review_work:suggestions:${entityAdmin}:${scope}`;
-}
-
-/** A worklist refusal also invalidates both suggestion reads on this namespace.
- * The queue uses the same order to withhold counts already on the page. */
-export function saveWorklist(
-  scope: string,
-  order: number,
-  work: ReviewWork | "failed",
-  check?: EarlierCheck,
-  refusedAt = 0,
-) {
-  const prior = useStore.getState().reviewPolls[scope]?.refusal ?? 0;
-  if (refusedAt > prior) {
-    forgetShared(suggestionCountKey(scope, true));
-    forgetShared(suggestionCountKey(scope, false));
-  }
-  useStore.setState((s) => ({
-    reviewWork: { ...s.reviewWork, [scope]: work },
-    reviewPolls: { ...s.reviewPolls, [scope]: { order, check, refusal: Math.max(prior, refusedAt) } },
-  }));
-}
-
-/** The sidebar and queue share each namespace's worklist. An older full read may
- * refresh other counts while a reviewer rechecks earlier decisions. */
-export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  const { reviewDecisions: asked, reviewWork, reviewPolls } = useStore.getState();
-  const scope = `${id.org}/${id.namespace}`;
-  const current = reviewWork[scope];
-  const checkAtStart = current ? reviewPolls[scope]?.check : undefined;
-  let request = sharedReviewWork(id);
-  const cached = pollOrder.get(request);
-  // A refused manual check can leave an earlier successful read in the cache.
-  // A newer poll already in flight is safe for the next visitor to join.
-  if (current === "failed" && cached && cached.poll <= (reviewPolls[scope]?.order ?? 0)) {
-    forgetShared(`review_work:${scope}`);
-    request = sharedReviewWork(id);
-  }
-  const timing = pollOrder.get(request) ?? {
-    poll: nextReviewRead(),
-    pending: checkAtStart?.pending ? checkAtStart.order : undefined,
-  };
-  pollOrder.set(request, timing);
-  const { poll, pending } = timing;
-  const keep = (work: ReviewWork | "failed", refused = false) => {
-    const state = useStore.getState();
-    const latest = state.reviewPolls[scope]?.order ?? 0;
-    if (state.reviewDecisions !== asked || latest === poll) return;
-    const check = state.reviewPolls[scope]?.check;
-    if (
-      check?.decisions === asked &&
-      (poll < check.order || check.order === pending || check.phase === "incomplete") &&
-      check.afterPoll(poll, work, refused)
-    )
-      return;
-    if (poll > latest) saveWorklist(scope, poll, work, undefined, refused ? poll : 0);
-  };
-  return request.then(
-    (work) => {
-      keep(work);
-      return work;
-    },
-    (e: unknown) => {
-      keep(e instanceof PartialWorklist ? e.partial : "failed", accessRefused(e));
-      throw e;
-    },
-  );
-}
-
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. An org or platform admin's pick becomes that
+ *  person's agent calls that name no namespace. An org admin's pick becomes that
  *  default only once a fresh list_mine has an active row for it, while it is still the pick,
  *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
  *  row, so a claim that outlived its grant does not count. A namespace the person has just

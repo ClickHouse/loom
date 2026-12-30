@@ -284,7 +284,7 @@ def _pg_reads() -> list[Any]:
             lambda: pg_memory.chunk_heads(ORG, [(SHADOW, "a", "u1", "k")]), id="chunk_heads"
         ),
         pytest.param(
-            lambda: pg_memory.parent_heads(ORG, NS, [("a", "u1", "s1", "k")], ["k"]),
+            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"]),
             id="parent_heads",
         ),
         pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"]), id="usage_rows"),
@@ -486,9 +486,9 @@ async def test_a_set_chunks_postgres_row_is_the_readers_own(
     earlier: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the private fold, under the Postgres authority, reads no head in the
-    shadow the scope reads, so none of the caller's own set chunks of a set that carries
-    items folds; keys a shadow head by the shadow, where the fold looks it up by the
-    namespace; or keeps another writer's head of the set."""
+    shadow a served row is stored in, so none of the caller's own set chunks of a set that
+    carries items folds; keys a shadow head by another namespace than its row's, where the
+    fold looks it up by the row's; or keeps another writer's head of the set."""
     from server.core import pg
     from server.memory.app.retrieval import pool
     from server.memory.domain.search_types import RowKey
@@ -519,10 +519,10 @@ async def test_a_set_chunks_postgres_row_is_the_readers_own(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     q = SimpleNamespace(scope="private", org=ORG, namespace=NS, label=SCOPE)
-    # The served rows of the embeddings name no namespace.
+    # The served rows of the embeddings name the shadow they are stored in.
     rows = [
-        {"agent": "a", "user_id": "u1", "session_id": "s1", "memory_key": k}
+        {"namespace": SHADOW, "agent": "a", "user_id": "u1", "session_id": "s1", "memory_key": k}
         for k in ("mine", "theirs")
     ]
     values = await pool._row_values(None, q, rows)  # type: ignore[arg-type]
-    assert values == {RowKey(NS, "a", "u1", "s1", "mine"): (f"mine of {ME}", "semantic")}
+    assert values == {RowKey(SHADOW, "a", "u1", "s1", "mine"): (f"mine of {ME}", "semantic")}

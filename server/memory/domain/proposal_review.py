@@ -14,6 +14,23 @@ from server.core.naming import key_names, target_of
 _permits: ContextVar[frozenset[tuple[Any, ...]]] = ContextVar(
     "proposal_review_permits", default=frozenset()
 )
+_automatic: ContextVar[bool] = ContextVar("automatic_promotion", default=False)
+
+
+@contextmanager
+def automatic() -> Iterator[None]:
+    """An automatic decision cannot use a grader's identity or override a review rule."""
+    token = _automatic.set(True)
+    try:
+        yield
+    finally:
+        _automatic.reset(token)
+
+
+def is_automatic() -> bool:
+    return _automatic.get()
+
+
 _PENDING = frozenset({"proposed"})
 _Key = tuple[str, str, str, str, str, str]  # `rows.IdentityKey`
 _SERVED = frozenset({"active", "conflicted"})

@@ -1,24 +1,28 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the routing to a warehouse's writer and search
-services, and the censuses that keep the directory's tables classified and written by one
-module and pin the role each caller of a shard resolves.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import content_directory, content_placement, grant_cache, naming
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
     Entry,
@@ -33,6 +37,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
+from server.knowledge.app import content_cutover
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -398,6 +403,19 @@ SHARDS = (
     _shard(3, "dedicated", "acme", "w2"),
     _shard(4, "dedicated", "globex", "w3"),
 )
+
+
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {n: Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30) for n, s in states.items()}
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await content_directory.serving_shards() == [1, 3]
 
 
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
@@ -802,14 +820,175 @@ def test_the_target_check() -> None:
             content_placement.check_target(entry, found, cell=0)
 
 
+# -- the name a refusal gives a namespace --------------------------------------------------
+
+
+class _LockedRow:
+    """A transaction's connection that answers the locked read of a namespace's row."""
+
+    def __init__(self, row: Mapping[str, Any] | None) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql: str, *_args: Any) -> Mapping[str, Any] | None:
+        assert "FOR UPDATE" in sql
+        return self.row
+
+
+# A namespace's org and the name a refusal gives the namespace: a pair that is listed, and
+# the longest org name a cell records, whose pair is past the bound on a listed name.
+_EACH_NAME = pytest.mark.parametrize(
+    ("org", "named"),
+    [
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ],
+    ids=["listed", "not-listed"],
+)
+
+
+@_EACH_NAME
+async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_ids(
+    org: str, named: str
+) -> None:
+    """A restore refuses a namespace a move or a drop runs on, and one deleted while it was
+    restored. Each text names it as one quoted name or, where the pair cannot be listed,
+    by its directory row's ids, which tell it from every other namespace."""
+    entry = _entry(org, state="restoring")
+    dropping = content_directory.Writing(_LockedRow({"state": "dropping"}))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.start_restore(dropping, entry)
+    assert str(refused.value) == f"namespace {named} is dropping: retry after it"
+    deleted = content_directory.Writing(_LockedRow(None))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.end_restore(deleted, entry, 2)
+    assert str(refused.value) == (
+        f"namespace {named} was deleted while it was restored: run the restore again"
+    )
+
+
+@_EACH_NAME
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does(
+    org: str, named: str
+) -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        content_cutover._models(_entry(org, models=("no-cut",)))
+    assert str(refused.value) == f"{named}: no-cut is no cut of a model"
+
+
+def _head(uri: str) -> content_cutover.store.PageHead:
+    """A live head at its first version, with no chunks, as the cutover pages it."""
+    return content_cutover.store.PageHead(uri, 1, 1, False, datetime(2026, 3, 4), None, {}, False)
+
+
+@_EACH_NAME
+async def test_a_cutover_that_left_heads_out_names_their_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch that ends a copy which left heads out, their chunks not
+    holding their text, counts and lists them without the namespace that holds them."""
+
+    async def sources(_org: str, _namespace: str) -> content_cutover.cc.Sources:
+        return content_cutover.cc.Sources()
+
+    async def head_page(
+        _org: str, _namespace: str, after: str, _limit: int
+    ) -> list[content_cutover.store.PageHead]:
+        return [] if after else [_head("doc://a")]
+
+    async def copy_page(*_: Any) -> list[str]:
+        return ["doc://a"]
+
+    monkeypatch.setattr(content_cutover.store, "sources", sources)
+    monkeypatch.setattr(content_cutover.store, "head_page", head_page)
+    monkeypatch.setattr(content_cutover, "_copy_page", copy_page)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_documents(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == (
+        f"{named}: heads whose chunks under the served model do not hold their text, "
+        "1 in all: 'doc://a'"
+    )
+
+
+@_EACH_NAME
+async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch for a document whose source has no sealing key names the
+    source alone: a key belongs to one (namespace, source id) address, and the direct
+    writes' source has one id in every namespace."""
+
+    async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    # Main holds no text, chunk or vector of the document, and its source has no key.
+    monkeypatch.setattr(content_cutover.document_text, "text_at", nothing)
+    monkeypatch.setattr(content_cutover.store, "chunks", nothing)
+    monkeypatch.setattr(content_cutover.store, "vectors", nothing)
+    monkeypatch.setattr(content_cutover.pg, "transaction", transaction)
+    monkeypatch.setattr(content_cutover.source_keys, "writer_keys", nothing)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_page(
+            object(),  # type: ignore[arg-type]
+            _entry(org, models=("prefix:4:served",)),
+            [_head("doc://a")],
+            content_cutover.cc.Sources(),
+            content_cutover._Groups(),
+            content_cutover.Expected(),
+        )
+    # A document that names no source is sealed under the direct writes' source.
+    direct = content_cutover.content_seal.DIRECT
+    assert str(refused.value) == f"{named}: no sealing key for source {direct}"
+
+
+@_EACH_NAME
+async def test_a_cutover_that_does_not_verify_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch of a namespace whose shard holds other rows than main holds
+    gives what differs without the namespace."""
+    held = {
+        "heads": {},
+        "checksum": 0,
+        "documents": 1,
+        "segments": 0,
+        "vectors": {},
+        "vector_codes": {},
+        "sync_entries": 0,
+    }
+
+    async def counts(_c: object, org_id: int, ns_id: int) -> dict[str, Any]:
+        assert (org_id, ns_id) == (7, 11)
+        return held
+
+    monkeypatch.setattr(content_cutover.store, "counts", counts)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.verify(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == f"{named} did not verify: (main, shard) {{'documents': (0, 1)}}"
+
+
 # -- the censuses -------------------------------------------------------------------------
 
 
 def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     for table in TABLES:
         assert len(PG_NO_MEMORY_CONTENT[table]) >= 20, table
-    # Org deletion keeps the org-keyed ones while the org's shard rows remain.
-    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
+    # Org deletion deletes the org-keyed ones by `forget_org`, once its shard rows are gone.
+    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_CONTENT)
+    assert not set(TABLES) & {b.table for b in org_scope.PG_ORG_BATCHES}
 
 
 _WRITE = re.compile(
@@ -842,11 +1021,33 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
+    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
-    ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
+    ("server/knowledge/app/content_holds.py", "write_held_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
+    ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
+    ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
+    ("server/knowledge/app/content_search.py", "held_on"): "search",
+    ("server/knowledge/store/shard_segments.py", "_held"): "search",
+    ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
+    ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
+    ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
+    ("server/knowledge/app/content_metering.py", "_search_cpu"): "search",
+    ("server/knowledge/app/content_quotas.py", "on_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_bring_back"): "writer",
+    ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
+    ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
     ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
@@ -854,6 +1055,15 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_writer.py", "_shard"): "writer",
     ("server/knowledge/app/model_switch.py", "_covered"): "writer",
     ("server/knowledge/app/model_switch.py", "_retire"): "writer",
+    ("server/knowledge/app/org_lists.py", "_code_rows"): "writer",
+    ("server/knowledge/app/org_lists.py", "_count"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
+    ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    ("server/knowledge/app/org_lists.py", "relist"): "writer",
+    ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
+    ("server/knowledge/app/org_lists.py", "train"): "writer",
+    ("server/knowledge/app/permission_feeds.py", "_live_heads"): "writer",
     ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
     ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
     ("server/knowledge/app/recall_check.py", "_count"): "writer",
@@ -865,6 +1075,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
+    ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }
 _RESOLVERS = {
     "writer_client": "writer",
@@ -881,6 +1093,12 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "_refuse_held"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
+    # A warehouse's writer service, before a restore names a shard on it.
+    ("server/core/content_directory.py", "warehouse_client"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
@@ -938,12 +1156,13 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_no_server_module_applies_the_shard_schema_yet() -> None:
-    """Nothing in the server imports the shard schema's runner, so no boot makes a content
-    database; the switch to content shards adds its caller."""
+def test_only_a_restore_applies_the_shard_schema() -> None:
+    """Of the server, only a shard's restore imports the shard schema's runner, for the
+    database it restored from a backup an older build may have taken; no boot makes a
+    content database, and the switch to content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == set()
+    assert importers == {"server/knowledge/app/content_restore.py"}

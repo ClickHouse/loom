@@ -53,8 +53,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refused default's own refusal instead, and where the deployment sets no default, its
   code call that names no namespace is told which code namespaces it reads; over MCP, so
   is an unnamed code read of a client that names no checkout, where its caller cannot read
-  the default (`_default_not_read`); a refusal of a caller that reads the namespace ends
-  with the op's `refused_instead`).
+  the default (`_default_not_read`); a refusal of a caller that reads the namespace, or
+  of an op checked on no namespace, ends with the op's `refused_instead`).
 - `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
   whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
   refuses gets its 403 first.
@@ -155,6 +155,7 @@ from server.core.naming import (
     present,
 )
 from server.identity.app.namespace_membership import kept_from
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
@@ -179,6 +180,18 @@ END_USER_ORG_OPS = frozenset(
         "help.get",
     }
 )
+
+# The ops a platform admin of another org may call naming no namespace, each with the gate
+# call its handler makes for every namespace it reads or writes: there a platform grant
+# decides each, so the op gate asks the org step alone (`_admits_other_org`). In another org
+# every other check that names no namespace asks for platform_admin or is refused
+# (`authz._check_other_org`): an org-level op acts on the org, which no grant consents to.
+OTHER_ORG_OPS: Final = {
+    "memory.get_by_id": "id_namespace.namespace_for_id: authz.row_reach on the row's namespace",
+    "memory.update_by_id": "id_namespace.namespace_for_id: authz.row_reach at writer",
+    "namespace.list_accessible": "context.resolve_my_namespaces: authz.CachedGate on each",
+    "search.query": "context.resolve_my_namespaces: authz.CachedGate on each",
+}
 
 # The code a role / namespace refusal carries on both transports: the one the
 # SDKs map (`AuthInsufficient`) and docs/reference/errors.md lists.
@@ -626,6 +639,9 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
+    if _admits_other_org(op, auth, target) or _admits_own_org_admin(op, auth, target):
+        _note_admitted(target)
+        return
     # A handler that splits the call's namespaces by the audience checks each one itself.
     cut = reach.caller_only(reach.current()) if target.caller_only else nullcontext()
     try:
@@ -659,6 +675,35 @@ async def authorize(
     _note_admitted(target)
 
 
+def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
+    """Whether the op gate admits a call of an op in `OTHER_ORG_OPS` naming no namespace,
+    from a token of another org that acts for no subject, at the org step alone, which
+    `authorize` ran before this (`tenancy.acted_for_and_held`: it may act in the org, and
+    SCIM has not refused it). Its handler asks the gate for every namespace it reads or
+    writes."""
+    return (
+        op.name in OTHER_ORG_OPS
+        and target.namespace is None
+        and target.org not in (None, auth.org)
+        and not auth.impersonated_by
+    )
+
+
+def _admits_own_org_admin(op: Operation, auth: AuthInfo, target: Target) -> bool:
+    """Whether the op gate admits an org admin of its own org, on a token its principal
+    uses itself (`authz.org_reach`), to an op that declares platform_admin and
+    `own_org_admin` and names no namespace. Its handler refuses any org but the token's."""
+    from server.auth.authz import org_reach
+
+    # org_reach admits a token of the target org alone.
+    return (
+        op.own_org_admin
+        and target.namespace is None
+        and target.org is not None
+        and org_reach(auth, target.org)
+    )
+
+
 def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:
     """A grants-only bot's answer, before anything is read or provisioned for the call
     (`bot_flags.refusal`): the grant ops pass to their own checks, the person erasure's
@@ -676,14 +721,17 @@ async def _end_with_instead(
     op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target
 ) -> None:
     """End the role gate's `refusal` of `op` with who makes the call and where
-    (`Operation.refused_instead`) when the caller reads the namespace. A caller the gate
-    keeps out of the namespace gets the refusal as it was, which tells it nothing about
-    the namespace. Changed in place, so the refusal keeps its class and `unverified`."""
+    (`Operation.refused_instead`) when the caller reads the namespace, or always when the
+    gate checks no namespace. A caller the gate keeps out of the namespace gets the
+    refusal as it was, which tells it nothing about the namespace. Changed in place, so the
+    refusal keeps its class and `unverified`."""
     from server.auth.authz import reads_for_wording
 
-    if not (op.refused_instead and target.org and target.namespace):
+    if not op.refused_instead:
         return
-    if not await reads_for_wording(auth, target.org, target.namespace):
+    if target.namespace is not None and not (
+        target.org and await reads_for_wording(auth, target.org, target.namespace)
+    ):
         return
     said = str(refusal)
     refusal.args = (f"{said}{'' if said.endswith('.') else '.'} {op.refused_instead}",)
@@ -909,7 +957,12 @@ def _with_per_item_entry(result: Any) -> Any:
     held = getattr(result, "applied", None)
     if not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
-    return result.model_copy(update={"applied": [*held, entry]})
+    out = result.model_copy(update={"applied": [*held, entry]})
+    if isinstance(out, HoldsPrivateNotes) and out._team_part is not None:
+        # The part the ledger row counts carries the entry the answer carries.
+        team = out._team_part
+        out._team_part = team.model_copy(update={"applied": [*team.applied, entry]})
+    return out
 
 
 def echoed(op: Operation, result: Any) -> Any:

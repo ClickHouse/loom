@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -34,23 +33,26 @@ from server.core import (
     org_registry,
     pg,
 )
-from server.core.content_directory import Entry, ShardRange
+from server.core.content_directory import Entry, Shard, ShardRange
 from server.core.content_placement import Placed
 from server.erasure.app import content_compaction as cc
 from server.erasure.app import content_masking as cm
-from server.erasure.app import storage_clear
-from server.erasure.store import census
+from server.erasure.app import hold_waits, storage_clear
+from server.erasure.store import census, org_deletions
 from server.erasure.store import content_passes as store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import content_compaction as compaction_worker
 from server.knowledge.app import (
-    content_erasure,
+    content_holds,
     content_writer,
+    org_lists,
     vector_codes_merge,
     vector_training,
 )
 from server.knowledge.domain import content_batch
-from server.knowledge.store import access_groups, vector_codes
+from server.knowledge.domain.org_lists import SummedVersion
+from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
+from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.registry import pass_deadline_seconds, worker_spec
@@ -151,6 +153,8 @@ def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_res
                 "                  WHERE run = {run:UInt64} AND kind = 'deleted')\n"
                 "              AND ins_time > {marker_cutoff:DateTime64(3)}))"
             ) in sql
+    # A deleted version keeps its org list rows: the org lists' sums lose a version's
+    # members before the delete that takes its rows, and a restore can land between them.
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
         "vector_codes",
         "chunk_terms",
@@ -227,10 +231,12 @@ class _Shard:
         ]
         self.marks: dict[tuple[int, int, str], store.Mark] = {}
         self.kinds = {"erased": 2, "head": 1, "dropping": 1}
-        self.held: set[str] = set()
         self.live: set[int] = set()
         self.fail_on: str | None = None
         self.below: list[tuple[int, int]] = []
+        self.kind = "pooled"
+        # Orgs being deleted, whose `dropping` rows a pooled shard's run drops.
+        self.retiring: list[str] = []
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -252,8 +258,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def every(_c: Any) -> list[Placed]:
         return s.placed
 
-    async def held_namespaces(_org: str, names: Any) -> set[str]:
-        return {n for n in names if n in s.held}
+    async def active_rows_in(*_a: Any) -> Any:
+        raise AssertionError("a pass reads no legal holds")
 
     async def marks(_c: Any, passes: Any) -> dict[tuple[int, int, str], store.Mark]:
         return {k: m for k, m in s.marks.items() if k[2] in passes}
@@ -287,21 +293,41 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
-    async def take(*_a: Any) -> None:
+    async def forget_org_lists(orgs: Any, shard: int, pairs: Any) -> None:
+        calls.append(("forget_org_lists", (sorted(orgs), shard, sorted(pairs)), {}))
+
+    async def summed_versions(_c: Any, *args: Any, **kw: Any) -> list[Any]:
+        return []
+
+    async def take(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("a masking run stops no writer")
 
+    async def holders(org_ids: Any) -> set[int]:
+        return set()
+
+    async def get_shard(shard_id: int) -> Shard:
+        return Shard(shard_id, s.kind, "" if s.kind == "pooled" else "acme", "w", "db", "", 0)
+
+    async def retired_orgs(orgs: list[str]) -> list[str]:
+        return [o for o in orgs if o in s.retiring]
+
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
+    monkeypatch.setattr(org_deletions, "retired_orgs", retired_orgs)
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(content_directory, "writing", writing)
     monkeypatch.setattr(content_directory, "forget_leases", forget_leases)
     monkeypatch.setattr(content_placement, "every", every)
     monkeypatch.setattr(content_placement, "insert", recorder("placement"))
-    monkeypatch.setattr(content_erasure, "held_namespaces", held_namespaces)
+    monkeypatch.setattr(pg_legal_holds, "active_rows_in", active_rows_in)
     monkeypatch.setattr(vector_training, "live_training", live_training)
     monkeypatch.setattr(store, "marks", marks)
     monkeypatch.setattr(store, "now", now)
     monkeypatch.setattr(store, "dropped_below", dropped_below)
     monkeypatch.setattr(store, "forget_cell_rows", forget_cell_rows)
+    monkeypatch.setattr(store, "forget_org_lists", forget_org_lists)
+    monkeypatch.setattr(store, "summed_versions", summed_versions)
+    monkeypatch.setattr(org_lists_store, "holders", holders)
     for name in ("stage", "mask", "drop_run", "write_marks", "forget_placements"):
         monkeypatch.setattr(store, name, recorder(name))
     monkeypatch.setattr(store, "forget_restores", recorder("forget_restores"))
@@ -342,12 +368,13 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)
     assert masks["term_df"] == ([], True)
-    # The dropped namespace's restore markers, logs, leases and `dropped` row, the run's
-    # partition, then the watermarks, last.
+    # The dropped namespace's restore markers, logs, org lists' records on the shard, leases
+    # and `dropped` row, the run's partition, then the watermarks, last.
     after = names[names.index("mask") + len(masks) :]
     assert after == [
         "forget_restores",
         "forget_cell_rows",
+        "forget_org_lists",
         "forget_leases",
         "placement",
         "forget_placements",
@@ -356,6 +383,8 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     ]
     [forgotten] = _named(shard.calls, "forget_restores")
     assert forgotten[1] == ({(7, 10)},)
+    [records] = _named(shard.calls, "forget_org_lists")
+    assert records[1] == (["acme"], 5, [(7, 10)])
     [placed] = _named(shard.calls, "placement")
     assert placed[1][0] == [Placed(7, 10, 3, "dropped", 0, "", "")]
     [written] = _named(shard.calls, "write_marks")
@@ -370,7 +399,9 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "deletes": len(store.DROPPED),
         "dropped": 1,
         "training": 0,
-        "held": 0,
+        "subtracted": 0,
+        "retired": 0,
+        "summed": 0,
     }
 
 
@@ -392,6 +423,66 @@ async def test_deleted_versions_go_in_each_tables_one_delete_and_stop_no_writer(
     assert result.deletes == len(masks)
     [written] = _named(shard.calls, "write_marks")
     assert [r["ns_id"] for r in written[1][0]] == [11] and result.training == 1
+
+
+async def test_an_orgs_lists_lose_erased_members_before_the_deletes_and_gain_relisted_after(
+    shard: _Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full = [SummedVersion(7, "m", 11, b"a", 1, 2), SummedVersion(7, "m", 11, b"b", 1, 1)]
+    last = [SummedVersion(7, "m", 12, b"c", 1, 3)]
+    pages = [full, last]
+
+    async def summed_versions(_c: Any, *args: Any, **kw: Any) -> list[Any]:
+        shard.calls.append(("summed_versions", args, kw))
+        return pages.pop(0)
+
+    async def subtract(_c: Any, *args: Any, **kw: Any) -> int:
+        shard.calls.append(("subtract", args, kw))
+        return len(args[2])
+
+    async def retire(_c: Any, *args: Any) -> int:
+        shard.calls.append(("retire", args, {}))
+        return 1
+
+    async def sum_relisted(_c: Any, *args: Any) -> int:
+        shard.calls.append(("sum_relisted", args, {}))
+        return 4
+
+    monkeypatch.setattr(store, "summed_versions", summed_versions)
+    monkeypatch.setattr(org_lists, "subtract", subtract)
+    monkeypatch.setattr(org_lists, "retire", retire)
+    monkeypatch.setattr(org_lists, "sum_relisted", sum_relisted)
+    monkeypatch.setattr(settings, "content_relist_page_rows", 2)
+    result = cm.Result()
+    await cm.mask_shard(5, result)
+    names = [c[0] for c in shard.calls]
+    # The erased members leave the sums a page at a time while their rows can be read, then
+    # the deletes; a model a namespace no longer serves leaves them, and the re-listed
+    # members join them, once the deletes are in.
+    assert names[:6] == [
+        *("stage", "staged"),
+        *("summed_versions", "subtract"),
+        *("summed_versions", "subtract"),
+    ]
+    last_mask = max(i for i, n in enumerate(names) if n == "mask")
+    assert last_mask < names.index("retire") < names.index("sum_relisted")
+    assert names.index("sum_relisted") < names.index("drop_run")
+    states = [s for s in store.MASKED["vector_codes_org"] if s in shard.kinds]
+    reads = _named(shard.calls, "summed_versions")
+    assert [c[1] for c in reads] == [(42, states, True)] * 2
+    assert [c[2] for c in reads] == [
+        {"limit": 2, "after": None},
+        {"limit": 2, "after": full[-1]},
+    ]
+    assert [(c[1], c[2]) for c in _named(shard.calls, "subtract")] == [
+        ((5, {7: "acme"}, full), {"run": 42, "step": "ended", "batch": 0}),
+        ((5, {7: "acme"}, last), {"run": 42, "step": "ended", "batch": 1}),
+    ]
+    [retired] = _named(shard.calls, "retire")
+    assert retired[1] == (5, [TEAM, OPS])
+    [summed] = _named(shard.calls, "sum_relisted")
+    assert summed[1] == (5, {7: "acme"})
+    assert (result.subtracted, result.retired, result.summed) == (3, 1, 4)
 
 
 async def test_a_failed_delete_drops_nothing_and_advances_no_watermark(shard: _Shard) -> None:
@@ -441,12 +532,15 @@ async def test_a_live_training_holds_the_watermark_and_the_run_after_starts_wher
     assert [w.since for w in _named(shard.calls, "stage")[0][1][1]] == [own]
 
 
-async def test_a_held_namespace_is_left_as_it_is(shard: _Shard) -> None:
-    shard.held = {"ops"}
+async def test_a_run_reads_no_holds_and_masks_every_active_namespace(shard: _Shard) -> None:
+    """A hold never keeps an erased or withdrawn version, and of a superseded or deleted
+    one a run deletes only its index rows: a held namespace, or one whose holds cannot be
+    read, is staged as the rest (the fixture fails a hold read through `content_holds`)."""
     result = cm.Result()
     await cm.mask_shard(5, result)
     [stage] = _named(shard.calls, "stage")
-    assert [w.ns_id for w in stage[1][1]] == [11] and result.held == 1
+    assert [w.ns_id for w in stage[1][1]] == [11, 12] and "held" not in stage[2]
+    assert result.namespaces == 2
 
 
 async def test_a_dropping_id_a_directory_row_still_names_is_not_dropped(
@@ -456,6 +550,21 @@ async def test_a_dropping_id_a_directory_row_still_names_is_not_dropped(
     await cm.mask_shard(5, cm.Result())
     [stage] = _named(shard.calls, "stage")
     assert stage[2]["dropping"] == []
+
+
+@pytest.mark.parametrize("kind", ["pooled", "dedicated"])
+async def test_a_pooled_shard_drops_the_dropping_namespaces_of_an_org_being_deleted(
+    shard: _Shard, kind: str
+) -> None:
+    """Fails when a deleting org's `dropping` namespace stays on a pooled shard while its
+    directory row still names it, or when a dedicated shard, whose database the deletion
+    drops whole, drops it namespace by namespace."""
+    shard.kind = kind
+    shard.retiring = ["acme"]
+    shard.placed = [shard.placed[1], Placed(7, 11, 2, "dropping", 0, "acme", "team")]
+    await cm.mask_shard(5, cm.Result())
+    [stage] = _named(shard.calls, "stage")
+    assert stage[2]["dropping"] == ([(7, 11)] if kind == "pooled" else [])
 
 
 async def test_rows_a_cut_run_left_below_a_dropped_row_go_first(shard: _Shard) -> None:
@@ -509,6 +618,9 @@ class _Compaction:
             store.Masked("vector_codes", masked=False, patched=True),
         ]
         self.parts = [f"p{i}" for i in range(5)]
+        # `segments` partitions with masked parts, and each org's stored bytes on the shard.
+        self.shares: list[store.Share] = []
+        self.stored: dict[int, int] = {7: 0}
 
 
 @pytest.fixture
@@ -535,8 +647,14 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def unreferenced(_c: Any, *_key: Any, **_kw: Any) -> list[bytes]:
         return k.unreferenced.pop(0) if k.unreferenced else []
 
-    async def take(_org: str, _ns: str, bucket: int) -> None:
+    async def take(
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
+    ) -> None:
         calls.append(("take", bucket))
+
+    async def forget_done_waits(_c: Any, before: datetime) -> int:
+        calls.append(("forget_done_waits", before))
+        return 1
 
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:
         calls.append(("hand_back", bucket))
@@ -546,6 +664,8 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(store, "erased_in", recorder("erased_in", lambda: k.erased))
     monkeypatch.setattr(store, "masked_tables", recorder("masked_tables", lambda: k.tables))
     monkeypatch.setattr(store, "patched_parts", recorder("patched_parts", lambda: k.parts))
+    monkeypatch.setattr(store, "space_shares", recorder("space_shares", lambda: k.shares))
+    monkeypatch.setattr(store, "org_stored", recorder("org_stored", lambda: k.stored))
     monkeypatch.setattr(access_groups, "records", recorder("group_records", lambda: k.records))
     monkeypatch.setattr(access_groups, "indexes_of", recorder("group_indexes", lambda: {4}))
     monkeypatch.setattr(access_groups, "insert_record", recorder("record_groups"))
@@ -555,6 +675,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
         "drop_run",
         "write_marks",
         "apply_mask",
+        "apply_partition_mask",
         "rewrite_patched",
     ):
         monkeypatch.setattr(store, name, recorder(name))
@@ -565,6 +686,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(vector_codes, "rebuild_bitmaps", recorder("rebuild_bitmaps", 1))
     monkeypatch.setattr(content_writer, "take_for_operation", take)
     monkeypatch.setattr(content_writer, "hand_back", hand_back)
+    monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     monkeypatch.setattr(settings, "content_compaction_part_batch", 2)
     return k
 
@@ -591,7 +713,7 @@ async def test_centres_are_recomputed_then_erased_heads_leave_below_what_both_pa
     left = NOW - timedelta(days=3)
     compaction.left = {(7, 12): left}
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     names = [c[0] for c in compaction.calls]
     # The centres first: step 2 deletes erased heads, through which alone step 1 finds them.
     assert names[:8] == [
@@ -604,7 +726,7 @@ async def test_centres_are_recomputed_then_erased_heads_leave_below_what_both_pa
         "drop_run",
         "write_marks",
     ]
-    centres, evidence = (c[1][0] for c in _of(compaction.calls, "write_marks"))
+    centres, evidence, *_shard_marks = (c[1][0] for c in _of(compaction.calls, "write_marks"))
     assert [(r["ns_id"], r["pass"], r["watermark"]) for r in centres] == [
         (11, store.COMPACTION, masked)
     ]
@@ -637,7 +759,7 @@ async def test_a_training_no_masking_run_used_bounds_the_centres_and_the_erased_
     )
     compaction.erased = {(7, 12)}
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     [erased] = _of(compaction.calls, "erased_in")
     assert [(s.ns_id, s.upto) for s in erased[1][0]] == [(12, began)]
     centres = _of(compaction.calls, "write_marks")[0][1][0]
@@ -655,7 +777,7 @@ async def test_a_training_no_masking_run_used_bounds_the_centres_and_the_erased_
     compaction.erased = {(7, 11)}
     compaction.recomputed = False
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     assert _of(compaction.calls, "write_marks")[0][1][0] == [] and result.training == 1
     [stage] = _of(compaction.calls, "stage_erased_heads")
     assert [(s.ns_id, s.upto) for s in stage[1][1]] == [(11, held)]
@@ -663,7 +785,7 @@ async def test_a_training_no_masking_run_used_bounds_the_centres_and_the_erased_
     # No masking run has passed either namespace: no erased head leaves.
     shard.marks.clear()
     compaction.calls.clear()
-    await cc.compact_shard(5, cc.Result())
+    await cc.compact_shard(5, cc.Result(), 24)
     assert not _of(compaction.calls, "stage_erased_heads")
 
 
@@ -675,7 +797,7 @@ async def test_centres_are_recomputed_for_slices_with_an_erased_version_below_th
     shard.marks[(7, 12, store.MASKING)] = mark(OPS, store.MASKING, masked)
     shard.marks[(7, 12, store.COMPACTION)] = mark(OPS, store.COMPACTION, masked)
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     # Only `team` has a span to read: `ops` compacted up to its masking watermark.
     [erased] = _of(compaction.calls, "erased_in")
     assert [(s.ns_id, s.since, s.upto) for s in erased[1][0]] == [(11, cm.EPOCH, masked)]
@@ -690,7 +812,7 @@ async def test_centres_are_recomputed_for_slices_with_an_erased_version_below_th
     compaction.calls.clear()
     compaction.recomputed = False
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     assert _of(compaction.calls, "write_marks")[0][1][0] == [] and result.training == 1
 
 
@@ -702,7 +824,7 @@ async def test_a_group_unreferenced_at_two_runs_goes_under_the_shards_writer_lea
     group = b"\x01" * 16
     compaction.unreferenced = [[group], [group]]
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     names = [c[0] for c in compaction.calls]
     start = names.index("take")
     # Buckets 0 and 1 are on shard 5; the rebuild comes before the leases go back.
@@ -726,7 +848,7 @@ async def test_a_run_records_at_most_a_page_of_unreferenced_groups_a_namespace(
     shard: _Shard, compaction: _Compaction, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "content_compaction_group_page", 3)
-    await cc.compact_shard(5, cc.Result())
+    await cc.compact_shard(5, cc.Result(), 24)
     reads = _of(compaction.calls, "unreferenced_now")
     assert reads and all(kw == {"limit": 3} for _, _, kw in reads)
 
@@ -738,7 +860,7 @@ async def test_a_group_a_batch_referenced_before_the_take_stays(
     compaction.records = {(7, 11): 99}
     compaction.unreferenced = [[b"\x01" * 16], []]
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     names = [c[0] for c in compaction.calls]
     assert "delete_groups" not in names and names.count("hand_back") == 2
     assert result.groups == 0
@@ -748,7 +870,7 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     shard: _Shard, compaction: _Compaction
 ) -> None:
     result = cc.Result()
-    await cc.compact_shard(5, result)
+    await cc.compact_shard(5, result, 24)
     rewrites = [c[1] for c in _of(compaction.calls, "rewrite_patched")]
     assert rewrites == [("heads", ("p0", "p1")), ("heads", ("p2", "p3")), ("heads", ("p4",))]
     assert [c[1] for c in _of(compaction.calls, "apply_mask")] == [("postings",)]
@@ -756,21 +878,128 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     assert compaction.calls[-1] == ("forced_merge", 5, [11, 12])
 
 
+def _shard_marks(shard: _Shard, **at: datetime) -> None:
+    for pass_, when in at.items():
+        shard.marks[(0, 0, pass_)] = mark(replace(TEAM, org_id=0, ns_id=0), pass_, when)
+
+
+@pytest.mark.parametrize(
+    ("bound", "since_h", "rewrites"),
+    [(24, 1, True), (48, 23, False), (48, 24, True), (720, 695, False), (720, 696, True)],
+)
+async def test_the_rewrite_waits_for_the_shards_bound_less_one_interval(
+    shard: _Shard, compaction: _Compaction, bound: int, since_h: int, rewrites: bool
+) -> None:
+    """Fails when a shard rewrites before its bound is due, when a masked row could wait
+    past the bound (a pass starts every interval), or when the rewrite leaves no mark."""
+    _shard_marks(shard, rewrite=NOW - timedelta(hours=since_h), space=NOW)
+    result = cc.Result()
+    await cc.compact_shard(5, result, bound)
+    names = [c[0] for c in compaction.calls]
+    assert ("masked_tables" in names) is rewrites and result.waiting == (not rewrites)
+    written = [r for c in _of(compaction.calls, "write_marks") for r in c[1][0]]
+    assert [r["pass"] for r in written if r["ns_id"] == 0] == (["rewrite"] if rewrites else [])
+    # Every other step runs at each pass whatever the bound.
+    assert "forget_done_waits" in names and names[-1] == "forced_merge"
+
+
+@pytest.mark.parametrize(
+    ("since_days", "share", "past"),
+    [(29, 0.2, []), (30, 0.2, ["3", "5", "6"]), (30, 0.5, ["5"])],
+)
+async def test_the_space_pass_rewrites_only_the_partitions_past_the_masked_share(
+    shard: _Shard,
+    compaction: _Compaction,
+    monkeypatch: pytest.MonkeyPatch,
+    since_days: int,
+    share: float,
+    past: list[str],
+) -> None:
+    """Fails when the space pass runs within `content_space_pass_days` of its last run,
+    rewrites a partition whose masked share is at or below
+    `content_space_pass_masked_share`, leaves one past it, at either value of the setting,
+    or leaves no mark."""
+    monkeypatch.setattr(settings, "content_space_pass_masked_share", share)
+    _shard_marks(shard, space=NOW - timedelta(days=since_days))
+    compaction.shares = [
+        store.Share("3", masked=21, total=100),
+        store.Share("4", masked=20, total=100),
+        store.Share("5", masked=51, total=100),
+        store.Share("6", masked=50, total=100),
+        store.Share("9", masked=0, total=0),
+    ]
+    result = cc.Result()
+    await cc.compact_shard(5, result, 24)
+    applied = [c[1] for c in _of(compaction.calls, "apply_partition_mask")]
+    written = [r for c in _of(compaction.calls, "write_marks") for r in c[1][0]]
+    if since_days < settings.content_space_pass_days:
+        assert not _of(compaction.calls, "space_shares") and not applied
+        assert "space" not in [r["pass"] for r in written]
+    else:
+        assert applied == [(p,) for p in past] and result.partitions == len(past)
+        [space] = [r for r in written if r["pass"] == "space"]
+        assert (space["org_id"], space["ns_id"], space["watermark"]) == (0, 0, NOW)
+
+
+async def test_each_shard_takes_the_shortest_bound_of_its_orgs_from_their_bytes_on_every_shard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org's size is read from one shard rather than all of them, a shard takes
+    a longer bound than one of its orgs, or a shard whose read fails takes more than the
+    interval."""
+    pb = settings.content_source_pb_bytes
+    stored = {
+        5: {7: 39 * pb},  # a dedicated shard of org 7, 50 PB over its three shards
+        6: {7: 10 * pb},
+        8: {7: 1 * pb, 9: 0},  # a pooled shard it shares with a small org
+        10: {9: 0},
+    }
+
+    async def writer_client(shard_id: int) -> int:
+        return shard_id
+
+    async def org_stored(c: int) -> dict[int, int]:
+        if c == 10:
+            raise RuntimeError("unreachable")
+        return stored[c]
+
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "org_stored", org_stored)
+    bounds = await cc._bounds([5, 6, 8, 10])
+    assert bounds == {5: 100, 6: 100, 8: 24, 10: 24}
+
+
+async def test_finished_hold_waits_leave_past_the_cells_window_before_the_rewrite(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    result = cc.Result()
+    await cc.compact_shard(5, result, 24)
+    names = [c[0] for c in compaction.calls]
+    # Before the rewrite, so the masks the delete leaves are rewritten in the same run.
+    assert names.index("forget_done_waits") < names.index("rewrite_patched")
+    [(_, before)] = _of(compaction.calls, "forget_done_waits")
+    assert before == NOW - timedelta(days=hold_waits.DONE_KEPT_DAYS) and result.waits == 1
+
+
 async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[int] = []
 
-    async def registry() -> Any:
-        return SimpleNamespace(shards={5: None, 6: None, 8: None})
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8]
 
-    async def compact_shard(shard_id: int, result: cc.Result) -> None:
+    async def compact_shard(shard_id: int, result: cc.Result, bound_hours: int) -> None:
         seen.append(shard_id)
         if shard_id == 6:
             raise RuntimeError("unreachable")
 
-    monkeypatch.setattr(content_directory, "registry", registry)
+    async def bounds(shards: Any) -> dict[int, int]:
+        return dict.fromkeys(shards, 24)
+
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(cc, "compact_shard", compact_shard)
+    monkeypatch.setattr(cc, "_bounds", bounds)
     result = await cc.run()
     assert seen == [5, 6, 8] and result.shards == 2 and result.failed == [6]
     # A run of named shards runs those still registered.
@@ -803,7 +1032,7 @@ async def test_the_compaction_worker_runs_once_an_interval_and_a_failed_shard_at
     assert ran == [None, [6], [6]]
     # The interval since the last pass's start has passed: every shard again.
     left = json.loads(cursor["value"])
-    left["started"] -= settings.erasure_compaction_interval_hours * 3600
+    left["started"] -= settings.content_compaction_interval_hours * 3600
     cursor["value"] = json.dumps(left)
     await compaction_worker.run_pass()
     assert ran == [None, [6], [6], None]

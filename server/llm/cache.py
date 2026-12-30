@@ -55,13 +55,17 @@ _TASKS = TaskSet()
 PUT_QUERY_TAG = "llm_response_cache.put"
 
 
-# The memory keys of the window a cached call rendered ride the
+# The memory keys a cached call's prompt was written from ride the
 # row (`window_keys`) so a `user_id` erasure and `memory.redact`
-# can delete cached text by key. `ask()` publishes the synthesis pool once it
-# is final; `_synthesize` narrows it to the rows it renders (the block plus the
-# memories opened past it) for the duration of its provider call; the judge and
-# the selector run under the pool. Empty outside an ask — a row written with
-# no window has no key axis and leaves with the TTL.
+# can delete cached text by key. `ask()` publishes them once, when its window
+# is settled: the keys of the synthesis pool and of every ranked row outside it
+# (`ask.synthesis._publish_window_keys`). Every model call of the ask that
+# follows (the premise check, each synthesis, the deep pass's selector, the
+# judge) stores that list, in the ask's context or in a task started from it.
+# An ask empties the list when it starts (`ask.handler._handle_ask`), and a model call
+# of the ask that prints memory rows while it is empty skips the cache
+# (`ask.synthesis._holds_unkeyed_text`): a row written with no window has no key axis
+# and leaves with the TTL.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
 
@@ -83,16 +87,6 @@ def bypass() -> Iterator[None]:
 def set_window_keys(keys: Iterable[Any]) -> None:
     """Publish the window for every cached call that follows in this task."""
     _WINDOW.set(_dedup(keys))
-
-
-@contextlib.contextmanager
-def window_keys_scope(keys: Iterable[Any]) -> Iterator[None]:
-    """Narrow the window for one call; the enclosing value returns afterwards."""
-    token = _WINDOW.set(_dedup(keys))
-    try:
-        yield
-    finally:
-        _WINDOW.reset(token)
 
 
 def current_window_keys() -> tuple[str, ...]:

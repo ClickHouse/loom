@@ -888,6 +888,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
+    # A citation check's identifier read: the served head with its text's size.
+    await D.head_reach(ORG, NS, ["doc://a"], sized=True, ch=ch)
+    # Whether a row every reader of a namespace reads may cite a document.
+    await D.share_heads(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The addresses of the documents at a list of address hashes: the words-kept-out
     # list's count of the documents an entry keeps out whole.
@@ -1882,8 +1886,9 @@ async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A citation check's identifier read. Under the Postgres authority it reads deleted
-    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    """A document read of revisions without text (a report's references, a decision
+    stratum, a read at a past time). Under the Postgres authority it reads deleted rows
+    too and then asks Postgres for the heads, which this drive answers with none."""
     from server.knowledge.store import documents as D
     from server.knowledge.store import pg_documents
 
@@ -1944,9 +1949,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
-    the sync states' copies are read from Postgres, which this drive answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
+    one document's purges in a namespace's mirrors, the ids of the sources whose copies
+    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
+    the source rows and the sync states' copies are read from Postgres, which this drive
+    answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1957,13 +1964,25 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
-    await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
+    document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
+    await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    mirrors = {
+        "scope_where": " AND namespace IN {mirrors:Array(String)}",
+        "scope_params": {"mirrors": ["acl-" + "a" * 24]},
+    }
+    purged = "knowledge.document.purged"
+    await A.list_page(ORG, **mirrors, event_type=purged, purged=document, limit=101, ch=ch)
     real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
     pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
+    real_ids = pg_sources.registered_source_ids
+    pg_sources.registered_source_ids = _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
+        for kind in ("gdrive", ""):
+            await S.registered_source_ids(ORG, NS, kind, limit=1001, ch=ch)
     finally:
         pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
+        pg_sources.registered_source_ids = real_ids  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2079,8 +2098,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # marks before retrieval: by memory key, and by id for a record that names no key.
     await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
-    await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
-    await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
+    await R.delete_llm_response_cache_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_ask_precedents_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_code_answers_by_key(ORG, "k1", namespace=NS, ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
     await R.redact_versions(
@@ -2106,9 +2126,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted kind version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count. The
+    # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
     await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    await R.kind_records(key, ["decision"], current=True, ch=ch)
     record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
@@ -2793,12 +2815,18 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """The open decisions of each owner who left, in one namespace and across the org, each
-    with the class its oldest decision's row stores (`count_by_owner`)."""
+    with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
+    open owned decisions, of those owners and of any owner, from the first and from a
+    cursor (`open_owned_rows`)."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
     await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
     await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    after = (_DT, "decision:a", "m-1")
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3148,7 +3176,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
-    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], public=False, ch=ch)
     # The people a grant to everyone admits, which a collection-wide source's
     # acknowledgement counts: their number, and which of those the grants name are among
     # them.
@@ -3710,7 +3738,17 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
+    await store.opted_in(limit=20, refused=["x"], findings_only=True, ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    await store.publication_keys(
+        ORG,
+        NS,
+        prefix="tips/",
+        tags=["share-with-team", "auto-publish", "lesson"],
+        limit=20,
+        offset=0,
+        ch=ch,
+    )
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     # A request's read of the proposals it names.
@@ -3756,6 +3794,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.edges_of_decisions(ORG, [key], ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    # A source's edges, a mirrored one's by the suffix its copies' addresses end in.
+    await store.edges_of_source(ORG, NS, "drive", limit=500, uri_suffix="#s1", ch=ch)
     await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
     await store.set_edge_state(
         [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
@@ -3823,6 +3863,30 @@ _DECISION_EDGE_ROWS = rows_by_substring(
         ]
     }
 )
+
+
+async def _decision_sample_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements a decision sample's precision stratum draws and scores by
+    (`server.memory.store.decision_sample`): the candidates of the namespace and of its
+    live mirror, with and without the withhold term a draw passes (`withheld`), and the
+    edges on the labelled documents."""
+    from server.memory.store import decision_sample as store
+
+    await store.mined_candidates(
+        ORG,
+        NS,
+        [_ACL_MIRROR],
+        item_mirror=_ACL_MIRROR,
+        origins=["meeting", "chat"],
+        per_origin=5,
+        seed=7,
+        since=_dt.datetime(2027, 1, 1),
+        until=_dt.datetime(2027, 3, 31),
+        sources=["wiki"],
+        exclude=_WITHHELD.sql if c["withheld"] else None,
+        ch=ch,
+    )
+    await store.edges_on_items(ORG, [NS, _ACL_MIRROR], [(NS, "a.md", 3)], ch=ch)
 
 
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3921,8 +3985,9 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     hold edges to, the read of the keys whose copy landed, the reads of what the move
     copies through a writer's own path, every keyed copy and the edges' copy with the
     count each is checked against (each count answers a row, so each insert is rendered),
-    and the read of the record ids the extractor holds at the key
-    (`records.writer_record_ids`)."""
+    a narrowing's read of the key's versions and its copy of the review records onto
+    another decision, with its count, and the read of the record ids the extractor holds at
+    the key (`records.writer_record_ids`)."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import decision_moves as store
@@ -3930,12 +3995,23 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.key_history(ORG, NS, "k1", ch=ch)
     await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
     await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_reviews(
+        ORG,
+        _UUID,
+        from_namespace=NS,
+        to_namespace="ns2",
+        to_memory_id=_UUID,
+        to_key="k1~0123456789abcdef",
+        hashes={"0" * 64},
+        ch=ch,
+    )
     await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 
@@ -4027,8 +4103,9 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
-    its counts alone, and the open decisions of departed owners; then S-Q2's marked keys,
-    with and without a key and a cursor."""
+    its counts alone, the open decisions of departed owners and those whose owner their
+    item's list does not admit; then S-Q2's marked keys, with and without a key and a
+    cursor."""
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4057,6 +4134,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     owned = replace(bare, since=None, kinds=("owner_inactive",))
     await store.queue_keys(
         ORG, NS, owned, aliases=(), after=None, limit=25, owner_tags=("decision:owner:k1",), ch=ch
+    )
+    unadmitted = replace(bare, since=None, kinds=("owner_unadmitted",))
+    await store.queue_keys(
+        ORG, NS, unadmitted, aliases=(), after=None, limit=25, unadmitted=("m1",), ch=ch
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
@@ -4523,6 +4604,8 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             ORG,
             NS,
             CopyRuleConditions.model_validate(conditions),
+            team="team",
+            rule_id="runbooks",
             now=_DT,
             scope=scope,
             limit=1001,
@@ -4589,6 +4672,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.promotion_groups(ch, ORG, NS, ["ab" * 32])
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
@@ -5104,7 +5188,7 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         if f:
             await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
         uris = ["policies/refunds.md"]
-        page = VectorPage(uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
+        page = VectorPage(namespaces=(NS,), uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
         dim = len(SMALL_VEC)
         for copy in (False, True):
             await nd_store.section_vectors_page(
@@ -5115,8 +5199,8 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 NS,
                 model=MODEL,
                 dim=dim,
-                sections=[(uris[0], 0, "")],
-                versions={uris[0]: 2},
+                sections=[(NS, uris[0], 0, "")],
+                versions={(NS, uris[0]): 2},
                 copy=copy,
                 ch=ch,
             )
@@ -5604,6 +5688,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("decision_orphans", "server.memory.store.decision_orphans", _decision_orphans, {})
+    )
+    out.append(
+        Case(
+            "decision_sample_reads",
+            "server.memory.store.decision_sample",
+            _decision_sample_reads,
+            {"withheld": (False, True)},
+        )
     )
     out.append(
         Case(

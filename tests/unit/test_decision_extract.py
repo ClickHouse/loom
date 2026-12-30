@@ -27,7 +27,7 @@ from server.knowledge.domain import mining
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.rolling import ATTESTATION_KEY, Recorded
+from server.knowledge.domain.rolling import ATTESTATION_KEY, Recorded, Rolling, rolling_of
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -50,6 +50,7 @@ from server.memory.domain.labels import LabelSet
 from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
+from server.observability.audit import audit_row
 
 DOC = (
     "# Spilling\n\n"
@@ -1488,6 +1489,28 @@ async def test_a_per_item_document_mines_into_the_mirror_under_its_list_origin(m
     c = _candidate()
     assert key == item_key(c["category"], c["scenario"], _ITEM_COPY)
     assert item == _ITEM_COPY
+
+
+@pytest.mark.asyncio
+async def test_a_per_item_decisions_audit_row_keeps_no_citation_of_its_item(monkeypatch) -> None:
+    """Fails when the audit row of a decision mined from a per-item document is stored
+    with its citation, which names the item by its address in the mirror: an address can
+    end in an upstream title's words, a person's name among them, and `loom.audit_log`
+    outlives the item and every erasure. The miner's row is stored as the transport's
+    (`audit_label.stored_subject`), which keeps no document citation at all."""
+    world = _per_item_copy(monkeypatch)
+    report = await de.extract_document("o", _MIRROR, _ITEM_COPY, dry_run=False)
+    assert report.error == "", report.error
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    stored = audit_row("decision.record", "o", _MIRROR, "process:cli:decisions", subject)
+    assert "source_resource_id" not in json.loads(stored["subject"])
+    assert _COPY_SOURCE not in stored["subject"]
+    ordinary = _World(monkeypatch, [_candidate()])
+    await _run()
+    (subject,) = [s for e, _, s in ordinary.audits if e == "decision.record"]
+    assert subject["source_resource_id"].startswith(lineage.citation_prefix("ns", "doc.md"))
+    stored = audit_row("decision.record", "o", "ns", "process:cli:decisions", subject)
+    assert "source_resource_id" not in json.loads(stored["subject"])
 
 
 @pytest.mark.asyncio
@@ -3316,29 +3339,42 @@ async def test_the_restatement_search_names_the_class_of_the_decision_it_restate
     assert sent._query_class == stored
 
 
+# A worker-fed source's copy, at its addresses, with no stamp: one written before the
+# source's terms bound its copies, or by an earlier build.
+_WORKER_COPY = "source-doc:7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f:conv-1"
+_WORKER_META = {"source_kind": "mcp", "source_name": "threads"}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("metadata", "kept"),
+    ("uri", "metadata", "copy", "kept"),
     [
-        ({"source_kind": "notion", "source_name": "notes"}, True),
-        ({"source_kind": "gdrive", "source_name": "plans"}, False),
-        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, False),
+        ("doc.md", {"source_kind": "notion", "source_name": "notes"}, None, True),
+        ("doc.md", {"source_kind": "gdrive", "source_name": "plans"}, None, False),
+        ("doc.md", _ROLLING_META, None, False),
+        (_WORKER_COPY, _WORKER_META, None, True),
+        (_WORKER_COPY, _WORKER_META, _COPY, False),
     ],
+    ids=["notion", "drive", "stamped", "worker-fed", "worker-fed-under-window"],
 )
 async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_copy(
-    monkeypatch, metadata, kept
+    monkeypatch, uri, metadata, copy, kept
 ) -> None:
     """The restatement search's query is the mined decision's text, which the trace log
     and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
     its source keeps no window, may be one later, so its search's trace row stores no
-    statement even where the namespace captures text; a Notion copy's row stores it.
-    Fails when the mark is not read from the mined document's metadata."""
+    statement even where the namespace captures text; a Notion copy's row stores it. A
+    worker-fed copy with no stamp is judged by the window its run read: one the decision
+    mining worker recorded under its source's window stores none, and one mined while its
+    source's terms bound nothing stores it. Fails when the mark is not read from the
+    mined document's metadata and the run's window."""
     from server.knowledge.app import document_reads
     from server.memory.app import search
     from server.memory.app.search.telemetry import _build_trace_row
     from server.observability import genai
 
     world = _World(monkeypatch, [_candidate()])
+    world.docs = {uri}
     world.metadata = metadata
     queries: list[tuple[str, str]] = []
 
@@ -3349,18 +3385,75 @@ async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_cop
         return SimpleNamespace(results=[])
 
     async def no_window(*_a: Any) -> None:
-        return None  # as for an attested Drive source that sets no window: it is mined
+        return None  # as for a source that keeps no window now: it is mined
 
     monkeypatch.setattr(document_reads, "rolling_window", no_window)
     monkeypatch.setattr(search, "handle_memory_search", mem_search)
     genai.set_identity(org="o", namespace="ns", capture_level="all")
     try:
-        await _run()
+        await _run(uri=uri, rolling_copy=copy)
     finally:
         genai.set_identity()
     assert len(world.recorded) == 1
     ((statement, stored),) = queries
     assert statement and stored == (statement if kept else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("uri", "metadata", "window", "mined"),
+    [
+        (_WORKER_COPY, _WORKER_META, None, True),
+        (_WORKER_COPY, {**_WORKER_META, "source_terms": "rolling"}, None, True),
+        ("doc.md", _ROLLING_META, None, True),
+        (_WORKER_COPY, _WORKER_META, Rolling(7, True, worker_fed=True), False),
+    ],
+    ids=["unbounded", "stamped-unbounded", "stamped-drive-unbounded", "bounded"],
+)
+async def test_a_mining_run_judges_its_copy_by_the_window_its_turn_read(
+    monkeypatch, uri, metadata, window, mined
+) -> None:
+    """Fails when the decision mining worker's run of a copy reads the source's registry
+    row, sync state and card again, which its turn read already: the run judges the copy
+    by the source and window it is handed, with no read, and a copy under a window that
+    the worker recorded no range for is refused. Fails too when the copy's stamp decides
+    in place of that window: a copy stamped while its source's terms bound its copies, or
+    a stamped Drive copy of a source an attestation leaves with no window, is mined."""
+    from server.knowledge.app import document_reads
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    threads = KnowledgeSource(
+        "o",
+        "ns",
+        "threads",
+        "mcp",
+        "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f",
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    plans = KnowledgeSource(
+        "o",
+        "ns",
+        "plans",
+        "gdrive",
+        "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        kind_options={ATTESTATION_KEY: {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}},
+    )
+    assert rolling_of(plans) is None  # an attestation with no `rolling_days` keeps no window
+
+    async def read_again(*_a: Any) -> None:
+        raise AssertionError("the run read the window again")
+
+    world = _World(monkeypatch, [_candidate()])
+    world.docs = {uri}
+    world.metadata = metadata
+    monkeypatch.setattr(document_reads, "rolling_window", read_again)
+    src = threads if uri == _WORKER_COPY else plans
+    report = await _run(uri=uri, mined_for=(src, window))
+    if mined:
+        assert len(world.recorded) == 1 and not report.error
+    else:
+        assert world.recorded == [] and "copy of the rolling source 'threads'" in report.error
 
 
 def _cut(cap: int) -> str:

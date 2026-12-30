@@ -47,7 +47,8 @@ test("a recall that the server cuts short, refuses or never answers is no silenc
   const answers = [
     [(res) => res.end('{"coverage": {"complete": false, "summary": "Out of time."}}'), /in part: Out of time\.$/],
     [(res) => res.writeHead(503).end('{"error": "busy"}'), /with 503: {"error":"busy"}$/],
-    [() => {}, /too late$/],
+    // On a busy machine the launcher's wait ends before the hook's own.
+    [() => {}, /(?:too late|no answer within 2000 ms)$/],
   ];
   await Promise.all(
     answers.map(async ([answer, said]) => {

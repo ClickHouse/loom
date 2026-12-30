@@ -26,10 +26,12 @@ registration, no credential and no feed job.
   extractor version that the
   [links audit](../../architecture/links.md#extractor-audits) serves as a lead, nor a row
   stored under the name of a derived rule that a read namespace registers, since a rule's
-  links are computed at read. The reads that follow one item's links, such as
-  `tracker.item`'s record, take no link of an item stored in a derived shadow, because
-  Loom's link reads admit no shadow row. A list read that joins the whole `edges` table
-  takes such a link when the caller's label scope reads the shadow.
+  links are computed at read. A link of an item stored in a derived shadow is an edge
+  for a caller whose label scope reads the item's label set, as Loom's link reads serve
+  it: the reads that follow one item's links, such as `tracker.item`'s record, reach the
+  item through its target, and a list read that joins the whole `edges` table takes the
+  link when the caller's label scope reads the shadow. For any other caller the link is
+  no edge, from either end.
 - **Derived tables.** A table of `tables` is built from one family's items: one row per
   item, one per value of its `explode` facet, or one per strong link of its
   `explode_links` relation from the item to one of its `targets`. Its columns read facets
@@ -242,7 +244,8 @@ Background workers never read a binding on Loom's store: it has no caller. So th
 candidates and the embedding workers skip it, and the nightly backport report and the
 weekly risk fit leave out a code namespace bound to it. `code.backport_gaps` reads no
 row of the report for such a trunk and answers none, with `stale: true`, and a review
-brief's `risk` section reads no fit and answers `no_fit`.
+brief's `risk` section reads no fit and answers `no_fit`. `code.index_status` answers
+the state rows of such a code namespace without the risk fit's row.
 
 A read serves no item to a request a
 [field class](../../architecture/sharing.md#field-classes) is hidden from in a read
@@ -421,8 +424,9 @@ a code namespace is bound to. Until a read of them lands, a `code.review_brief` 
 there reads no stored brief and builds, a pull request's context pack leaves its tracker
 section out, the ingest builds no brief and the nightly backport report leaves the code
 namespace out; a brief's `risk` section answers `no_fit` there, `code.context_pack`
-serves a stored pack without its tracker section and `code.backport_gaps` answers no row.
-While the repository registry is unread, a `code.review_brief` call reads no stored brief
+serves a stored pack without its tracker section, `code.backport_gaps` answers no row and
+`code.index_status` answers a code namespace's state rows without the risk fit's. While
+the repository registry is unread, a `code.review_brief` call reads no stored brief
 either, and its build answers the registry's retryable 503. The binding keeps no copy of
 the documents, facets or links it reads; its registry row holds namespace names, kinds,
 facet fields, relation names, link attribute names and the targets of its link tables

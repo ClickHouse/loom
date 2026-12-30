@@ -10,7 +10,9 @@ request that reads below it (a token pinned to a user, an `own_user` or `own_ses
 scope, a scope that does not resolve) is answered with `app`, `handler` and `provider`
 alone, and its ledger row keeps every figure. A request marked as one that touched a
 mirror is answered with `app`, `handler` and `provider` alone, and its ledger row keeps
-every figure."""
+every figure. A request that holds its store parts back (it asked for rows its caller may
+not be admitted to, or answered an id as missing) is answered with them alone, and its
+ledger row keeps none of the figures the two parts would carry."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
+from server.core.event_source import ARGS_WITHHELD
 from server.identity.domain import read_scope
 from server.operations.base import Role
 from server.settings import settings
@@ -142,6 +145,26 @@ def test_a_request_whose_http_owner_is_marked_has_no_store_part() -> None:
         request_work.note_pg_statement(_PG_MS)
         assert not request_work.mirror_marked() and request_work.http_mirror_marked()
         assert server_timing_header(5, narrowed=False) == "app;dur=5"
+
+
+@pytest.mark.parametrize("in_a_leg", [False, True])
+def test_a_request_that_holds_its_store_parts_back_has_none(in_a_leg: bool) -> None:
+    """Fails when an answer names what its statements read after the request looked for
+    per-item decisions, in the call itself or in a leg with a bag of its own, or after it
+    answered an id as missing: the bytes read tell a refused row from no row."""
+    for hold in (request_work.withhold_store_parts, request_work.drop_row_namespace):
+        with request_work.http_owner({}):
+            request_work.begin()
+            request_work.note_ch_summary(dict(_SUMMARY))
+            request_work.note_pg_statement(_PG_MS)
+            assert "ch;dur" in server_timing_header(5, narrowed=False)
+            hold()
+            if in_a_leg:
+                request_work.begin()
+                request_work.note_ch_summary(dict(_SUMMARY))
+            assert server_timing_header(5, narrowed=False) == "app;dur=5"
+            assert not request_work.mirror_marked()
+        request_work._current.set(None)
 
 
 def test_the_stamp_of_a_request_that_touched_a_mirror_sets_no_store_part() -> None:
@@ -371,6 +394,11 @@ def test_a_request_with_no_token_is_stamped_by_the_scope_its_body_asks(
     )
 
 
+def _figures(row: Any) -> dict[str, str]:
+    """The store figures of a ledger row's `args`."""
+    return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
+
+
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
 def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     served: tuple[Callable[..., Any], list[Any]], bearer: str
@@ -380,5 +408,83 @@ def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     send, rows = served
     assert send(bearer).status_code == 200
     (row,) = [r for r in rows if r.operation == "test.timing_scoped"]
-    kept = {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
-    assert kept == _STORE_FIGURES
+    assert _figures(row) == _STORE_FIGURES
+
+
+def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:
+    """A handler that runs `_two_stores`' statements, waits for a pooled connection and
+    has a statement refused OVERLOADED, then holds the store parts back."""
+
+    async def handler(inp: Any) -> _Out:
+        out = await _two_stores(inp)
+        request_work.note_pg_wait(_PG_MS)
+        request_work.note_ch_refused()
+        hold()
+        return out
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [request_work.withhold_store_parts, request_work.drop_row_namespace],
+    ids=["withheld", "id-answered-missing"],
+)
+def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
+    monkeypatch: pytest.MonkeyPatch, hold: Callable[[], None]
+) -> None:
+    """A request that asked for rows its caller may not be admitted to, or answered an id
+    as missing, writes its row with none of the figures its header leaves out, nor its
+    wait for a pooled connection or its refused statements, which grow with the
+    statements, over either transport: a namespace's admin reads the row
+    (`erasure.export`) and may not be admitted to the rows those bytes count. A request
+    that holds nothing back keeps every figure, beside a held one in the same MCP batch
+    too. A row built from the bag whatever it held back fails the first."""
+    rows: list[Any] = []
+    held = probe("test.timing_held", _Plain, _Out, _held(hold), writes=False)
+    plain = probe("test.timing_plain", _Plain, _Out, _two_stores, writes=False)
+    wired = wire(monkeypatch, [held, plain], rows)
+
+    def figures(name: str) -> dict[str, str]:
+        (row,) = [r for r in rows if r.operation == name]
+        rows.remove(row)
+        return _figures(row)
+
+    answer = wired.post(held, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
+    assert figures(held.name) == {}
+    answer = wired.post(plain, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler", "ch", "pg"]
+    assert figures(plain.name) == _STORE_FIGURES
+    assert wired.call(held, IDENT)["isError"] is False
+    assert figures(held.name) == {}
+    batch = wired.frames(held, IDENT, batch=True, beside=(plain, IDENT))
+    assert batch.status_code == 200, batch.text
+    assert figures(held.name) == {}
+    assert figures(plain.name) == _STORE_FIGURES
+
+
+def test_the_payload_free_row_of_a_held_request_has_no_store_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held request that also acted on a labelled row writes the payload-free row, which
+    keeps the numeric work of a request (`private_work_columns`): its arguments are
+    withheld, and it keeps none of the store figures either. A payload-free row that keeps
+    the bag's figures whatever it held back fails this."""
+    rows: list[Any] = []
+    hold = _held(request_work.withhold_store_parts)
+
+    async def labelled(inp: Any) -> _Out:
+        request_work.note_labelled_row()
+        return await hold(inp)
+
+    held = probe("test.timing_held_labelled", _Plain, _Out, labelled, writes=False)
+    wired = wire(monkeypatch, [held], rows)
+    answer = wired.post(held, IDENT)
+    assert answer.status_code == 200, answer.text
+    assert _metrics(answer.headers["Server-Timing"]) == ["app", "handler"]
+    (row,) = [r for r in rows if r.operation == held.name]
+    assert row.args[ARGS_WITHHELD] == "true"
+    assert _figures(row) == {}

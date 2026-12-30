@@ -185,12 +185,22 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
   const last = w.counts;
   const reading = w.counts_28d;
   if (!last && !reading) return <span className="block mt-0.5">No counts recorded</span>;
+  // What a narrowed source's split left, shown only when there is some: most deployments
+  // never narrow a source.
+  const kept = last?.narrowed_for_a_person ?? 0;
+  const unasked = last?.narrowed_unasked ?? 0;
   return (
     <>
       {last && (
         <span className="block mt-0.5">
           Last pass: {last.expired_silent ?? 0} expired (worker stopped), {last.expired_waiting ?? 0} expired (waiting
           for a person), {last.silent_over_day ?? 0} not verified for over a day
+        </span>
+      )}
+      {(kept > 0 || unasked > 0) && (
+        <span className="block mt-0.5">
+          Last pass, narrowed sources: {kept} kept {kept === 1 ? "decision" : "decisions"} left for a person, {unasked}{" "}
+          {unasked === 1 ? "document" : "documents"} left unasked to be mined again
         </span>
       )}
       {reading && (
@@ -280,10 +290,10 @@ export function Health() {
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOrg = hasOrgAdminClaim(whoami);
-  // Sources lists every source of the org for an org or platform admin, and those of the
+  // Sources lists every source of the org for an org admin, and those of the
   // namespaces they administer for a namespace admin; it is hidden from anyone else.
   const mine = useStore((s) => s.myNamespaces);
-  const seesSources = seesOrg || seesWorkers || administered(whoami, mine, identity.org).length > 0;
+  const seesSources = seesOrg || administered(whoami, mine, identity.org).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,

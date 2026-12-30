@@ -28,6 +28,10 @@ vi.mock("../lib/collectionPlaces", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/collectionPlaces")>()),
   invalidateSharedCollections: vi.fn(),
 }));
+vi.mock("../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
+  listKnowledgeSources: vi.fn(),
+}));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
@@ -41,11 +45,14 @@ import {
   listKnowledge,
   uploadKnowledgeFile,
 } from "../api";
+import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
+import { axeViolations } from "../test/axe";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { type BatchRow, MAX_BATCH_FILES, REPEAT } from "../lib/batchIngest";
 import { ApiError } from "../lib/errors";
 import { ingestClock } from "../lib/fileIngest";
+import { useStore } from "../lib/state";
 import { BatchUpload, progressLine } from "./BatchUpload";
 
 const FORMATS: KnowledgeFormats = {
@@ -1864,5 +1871,144 @@ describe("BatchUpload", () => {
       await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(201), { timeout: 10_000 });
       expect(new Set(vi.mocked(ingestKnowledge).mock.calls.map(([id]) => id.namespace))).toEqual(new Set(["col-q3"]));
     }, 30_000);
+  });
+
+  describe("mail files", () => {
+    afterEach(() => useStore.setState({ whoami: null }));
+    const MAIL_FORMATS: KnowledgeFormats = {
+      ...FORMATS,
+      formats: [
+        ...FORMATS.formats,
+        {
+          format: "mail",
+          extensions: ["eml", "mbox"],
+          media_types: ["application/mbox", "message/rfc822"],
+          available: true,
+        },
+      ],
+    };
+    const mailEntries = () => [
+      { file: new File(["From a@example.com"], "help.mbox"), path: "" },
+      { file: new File(["x"], "notes.md"), path: "" },
+    ];
+
+    it("sends the mail file for the mailbox picked, and every other file without it", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({
+        sources: [{ name: "help-mail", mailboxes: [{ address: "help@example.com" }] }, { name: "notes" }],
+        enabled: true,
+      } as never);
+      // In a landmark, as the dialog holds it.
+      render(
+        <main>
+          <BatchUpload
+            formatsRead
+            identity={{ org: "o", namespace: "n" }}
+            place="Support"
+            entries={mailEntries()}
+            formats={MAIL_FORMATS}
+            onAdded={() => {}}
+            onClose={() => {}}
+          />
+        </main>,
+      );
+      const user = userEvent.setup();
+      expect(
+        screen.getByText("This place's other readers do not see a thread uploaded as your own"),
+      ).toBeInTheDocument();
+      await user.click(await screen.findByRole("radio", { name: "For mailbox" }));
+      expect(screen.getAllByText("help@example.com (help-mail)").length).toBeGreaterThan(0);
+      expect(await axeViolations(document.body)).toEqual([]);
+      await user.click(await screen.findByRole("button", { name: "Upload 2 files to Support" }));
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(2));
+      const sent = new Map(vi.mocked(ingestKnowledge).mock.calls.map(([, o]) => [o.source_uri, o]));
+      // A mail file's threads take their subjects, and a mail job reads no partial box.
+      expect(sent.get("help.mbox")).toMatchObject({
+        mailbox: "help@example.com",
+        mail_source: "help-mail",
+        title: "",
+        allow_partial: false,
+      });
+      expect(sent.get("notes.md")?.mailbox).toBeUndefined();
+      expect(sent.get("notes.md")?.own_mail).toBeUndefined();
+    });
+
+    it("holds a mailbox pick for a mail file a folder takes to its collection, and sends it as the uploader's own", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({
+        sources: [{ name: "help-mail", mailboxes: [{ address: "help@example.com" }] }],
+        enabled: true,
+      } as never);
+      vi.mocked(createCollection).mockResolvedValue({
+        namespace: "col-archive",
+        parent: "col-team",
+        created: true,
+        title: "Archive",
+      });
+      const team = { namespace: "col-team", parent: "", personal: false, role: "admin", title: "Team" } as const;
+      render(
+        <BatchUpload
+          formatsRead
+          forMailbox
+          identity={{ org: "o", namespace: "col-team" }}
+          place="Team"
+          entries={[{ file: new File(["From a@example.com"], "help.mbox"), path: "Archive/help.mbox" }]}
+          formats={MAIL_FORMATS}
+          onAdded={() => {}}
+          onClose={() => {}}
+          tree={{ rows: [team], shown: team }}
+        />,
+      );
+      // The mailbox is this namespace's; the folder's collection has no such source.
+      expect(
+        await screen.findByText(
+          "The mailbox applies only to mail files added to Team, and the mail files in folders go to the folders' collections. Pick Your own thread, or upload those files without their folders.",
+        ),
+      ).toBeInTheDocument();
+      const upload = screen.getByRole("button", { name: "Upload 1 file to Team" });
+      expect(upload).toHaveAccessibleDescription("Pick who the mail threads are for: see above.");
+      const user = userEvent.setup();
+      await user.click(upload);
+      expect(createCollection).not.toHaveBeenCalled();
+      expect(ingestKnowledge).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("radio", { name: "Your own thread" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(upload);
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(1));
+      const [where, sent] = vi.mocked(ingestKnowledge).mock.calls[0];
+      expect(where.namespace).toBe("col-archive");
+      expect(sent).toMatchObject({ own_mail: true, allow_partial: false });
+      expect(sent.mailbox).toBeUndefined();
+    });
+
+    it("offers an admin with no mail source only their own thread and how to add one", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [{ name: "notes" }], enabled: true } as never);
+      // With auth off the operator is admin everywhere.
+      useStore.setState({ whoami: { authenticated: false } as never });
+      // In a landmark, as the dialog holds it.
+      render(
+        <main>
+          <BatchUpload
+            formatsRead
+            identity={{ org: "o", namespace: "n" }}
+            place="Support"
+            entries={mailEntries()}
+            formats={MAIL_FORMATS}
+            onAdded={() => {}}
+            onClose={() => {}}
+          />
+        </main>,
+      );
+      expect(
+        await screen.findByText(
+          "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("radio", { name: "For mailbox" })).not.toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Your own thread" })).toBeChecked();
+      expect(await axeViolations(document.body)).toEqual([]);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Upload 2 files to Support" }));
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(ingestKnowledge).mock.calls.every(([, o]) => o.mailbox === undefined)).toBe(true);
+    });
   });
 });

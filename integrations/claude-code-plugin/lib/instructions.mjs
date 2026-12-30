@@ -39,6 +39,7 @@ import {
   resolveScope,
   writeConfigMerged,
 } from "./loom-client.mjs";
+import { armSendGate } from "./off-record-gate.mjs";
 import { lastLookup } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -905,7 +906,7 @@ export function offerLine(n, slug, target) {
 }
 
 /** Start `loom-instructions offer-refresh` detached, with `job` ({root,
- *  client}) in its job file. True when it started. */
+ *  client, session_id}) in its job file. True when it started. */
 function startOfferRefresh(job, spawnImpl) {
   return spawnDetached([INSTRUCTIONS_BIN, "offer-refresh"], JSON.stringify(job), {
     kind: "instructions-offer",
@@ -926,6 +927,7 @@ export async function instructionsOfferProvider({
   scope,
   root = "",
   client = "claude-code",
+  payload = {},
   now = Date.now(),
   spawnImpl,
 } = {}) {
@@ -944,7 +946,7 @@ export async function instructionsOfferProvider({
     if (root && ageOf(state.refreshing_at, now) >= DAY_MS) {
       // Stamped first: a config that cannot be written starts no refresh at every session.
       setOfferState(repoId, { refreshing_at: now });
-      startOfferRefresh({ root, client }, spawnImpl);
+      startOfferRefresh({ root, client, session_id: payload.session_id }, spawnImpl);
     }
     return [];
   } catch {
@@ -977,7 +979,7 @@ export function noteOfferPrinted(repoId, printed, job, { sessionId, now = Date.n
     markQuestionAsked(sessionId);
     const unanswered = (Number(offerState(repoId).unanswered) || 0) + 1;
     setOfferState(repoId, { last: now, shown_at: Math.floor(now / 1000), unanswered, pending: null });
-    startOfferRefresh(job, spawnImpl);
+    startOfferRefresh({ ...job, session_id: sessionId }, spawnImpl);
   } catch {
     /* the offer is a courtesy: a session never fails on it */
   }
@@ -1003,10 +1005,12 @@ async function rulesBranchExists(root, remote) {
  *  with the memory plane off (before any git call), without a remote that is
  *  the repository, while the repository has a rules branch (a rules PR is
  *  open; a count saved before is dropped), for a target outside the checkout,
- *  not loaded or too large to send, and for a private key block. The files go
- *  through redactedRootFiles, as a plan's do. Resolves to the saved count, or
- *  null. */
-export async function maybeRefreshOffer({ root, client = "claude-code" } = {}) {
+ *  not loaded or too large to send, for a private key block, and once the
+ *  session that started it (`sessionId`) is off the record, as its record
+ *  says when the plan is ready to send: the person may have switched since.
+ *  The files go through redactedRootFiles, as a plan's do. Resolves to the
+ *  saved count, or null. */
+export async function maybeRefreshOffer({ root, client = "claude-code", sessionId = "" } = {}) {
   if (!planeEnabled("memory") || !root) return null;
   const scope = resolveScope(root);
   if (!scope.repo) return null;
@@ -1032,6 +1036,7 @@ export async function maybeRefreshOffer({ root, client = "claude-code" } = {}) {
     count_only: true,
     offer_shown_at: offerShownAt(repoId),
   };
+  if (sessionId) armSendGate({ session_id: sessionId });
   const res = await postBoundedResult("memory.instructions_plan", body, { timeoutMs: REFRESH_TIMEOUT_MS });
   if (res.status !== 200 || !res.body || typeof res.body !== "object") return null;
   const pending = { n: Number(res.body.scanned?.addable) || 0, target, at: Date.now() };

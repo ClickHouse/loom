@@ -38,9 +38,10 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.auth.authz import row_in_scope, scope_refusal
+from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
 from server.core import label_scope, leases, naming, org_quota
 from server.core.ch import get_client
@@ -57,7 +58,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.core.principals import subject_in
-from server.identity.app.namespace import refuse_unwritable_name
+from server.identity.app.namespace import namespace_is_own, refuse_unwritable_name
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import named_namespaces, note_restricted_access
 from server.identity.app.reviewers import person
@@ -81,6 +82,7 @@ from server.memory.app.copy_ops import copy_one
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
+from server.memory.domain import team_contribution
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.copy_rules import (
     MAX_CANDIDATES,
@@ -93,6 +95,7 @@ from server.memory.domain.copy_rules import (
     counted_run,
     matches,
     next_due,
+    rules_claim,
     schedule_live,
     scoped_run_subject,
     served_since,
@@ -116,10 +119,8 @@ COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the fi
 # The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
 # step for a run row, so a writer of the table checks `fleet_at` with it first.
 COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
-
-
-def _claim(org: str, namespace: str) -> str:
-    return "copy-rules:" + json.dumps([org, namespace])
+# Earlier workers can send a project lesson through another team's generic rule.
+PROJECT_ROUTING_MIGRATION = 531
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
@@ -217,25 +218,28 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     owner = _rule_person(input.org)
     if not owner:
         raise AuthInsufficientError("a person saves a copy rule")
-    if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
+    project = input.enabled and any(
+        tag.startswith("project-team:") for tag in input.conditions.tags_all
+    )
+    floor = PROJECT_ROUTING_MIGRATION if project else COPY_RULES_MIGRATION
+    if not await fleet_at(get_client(), floor):
         raise OverloadedError(
             "not every replica serves copy rules yet; retry once the rollout is done",
             retry_after_s=30,
         )
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
-        raise await scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(owner)} cannot read "
-            f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it",
-            Role.VIEWER,
-            input.org,
-            input.from_namespace,
+            f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it"
         )
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
     # the namespace's live rules; a consent adds the reads of the owner's standing. The
     # TTL is margin for a slow insert.
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
@@ -417,13 +421,51 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
         if source not in named:
             rule.from_namespace = ""
         rules.append(rule)
-    return MemoryCopyRuleListOutput(rules=rules, unattended_runs_enabled=enabled)
+    project = ""
+    if enabled and input.rule_id is None and settings.auth_actually_required():
+        project = await _project_rule_id(input.org, input.namespace, rules)
+    return MemoryCopyRuleListOutput(
+        rules=rules, unattended_runs_enabled=enabled, project_rule_id=project
+    )
+
+
+async def _project_rule_id(org: str, team: str, rules: list[CopyRule]) -> str:
+    """A team's other rules, even those reading the same source, confer no consent."""
+    active = [
+        rule
+        for rule in rules
+        if rule.readable
+        and rule.enabled
+        and rule.schedule
+        and rule.schedule.live
+        and team_contribution.project_rule(team, rule.rule_id, rule.conditions)
+    ]
+    if not active:
+        return ""
+    owner = person_behind(current_auth(), org)
+    mine = [rule for rule in active if owner and rule.owner == owner]
+    if len(mine) != 1 or not await fleet_at(get_client(), PROJECT_ROUTING_MIGRATION):
+        return ""
+    rule = mine[0]
+    if (
+        not rule.from_namespace
+        or not rule.schedule
+        or not await row_in_scope(org, team, Role.WRITER)
+        or not await row_in_scope(org, rule.from_namespace, Role.WRITER)
+        or not await namespace_is_own(org, rule.from_namespace)
+        or await standing(org, rule.owner, rule.from_namespace, team, rule.schedule.consented_at)
+        != "ok"
+    ):
+        return ""
+    return rule.rule_id
 
 
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
     """Tombstone the rule: its owner may, and so may an administrator of the namespace,
     a service account included, since stopping a feed needs no person."""
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
@@ -434,11 +476,8 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         caller = current_auth()
         owns = caller is not None and subject_in(caller, input.org) == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-            raise await scope_refusal(
-                "a copy rule is deleted by its owner or an administrator of the namespace",
-                Role.ADMIN,
-                input.org,
-                input.namespace,
+            raise AuthInsufficientError(
+                "a copy rule is deleted by its owner or an administrator of the namespace"
             )
         version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
         await repo.insert(repo.tombstoned(stored, at=naive_utc_now(), version=version))
@@ -474,11 +513,8 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
         # The source is named only to a reader of it.
-        raise await scope_refusal(
-            f"the caller cannot read the source of copy rule {input.rule_id!r}",
-            Role.VIEWER,
-            input.org,
-            source,
+        raise AuthInsufficientError(
+            f"the caller cannot read the source of copy rule {input.rule_id!r}"
         )
     await note_restricted_access(
         caller, op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
@@ -640,7 +676,10 @@ async def evaluated(
                 outcome,
                 namespace=namespace,
                 origin=origin,
-                selects=lambda src: matches(conditions, src, now),
+                selects=lambda src: (
+                    matches(conditions, src, now)
+                    and team_contribution.routed_to(src, namespace, rule_id)
+                ),
                 scope=scope,
                 actor=actor,
                 audit_actor=audit_actor,
@@ -756,6 +795,8 @@ async def _evaluate(
             org,
             source,
             conditions,
+            team=namespace,
+            rule_id=rule_id,
             now=now,
             scope=scope,
             limit=MAX_CANDIDATES + 1,
@@ -769,6 +810,7 @@ async def _evaluate(
                 "narrow its conditions",
                 reason="rule_too_wide",
             )
+        rows = [r for r in rows if team_contribution.routed_to(r, namespace, rule_id)]
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]

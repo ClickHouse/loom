@@ -289,8 +289,10 @@ corrects it: size `minReplicas` for the load a rollback must carry.
 
 The workers lease moves when its holder stops: within seconds on a graceful stop, and
 within the 30 s lease TTL when a pod or node dies. Every pod is labelled
-`deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is overdue rather
-than waiting out their interval again.
+`deploy:k8s:<pod>`, so a new leader takes each worker's due time from its last pass,
+whichever pod ran it, rather than starting that wait again; a sharded worker on a workers
+pod counts from that pod's own last pass when it has one ([first pass after a
+restart](../reference/workers.md#how-workers-run)).
 
 A pod that dies without stopping leaves its provider participant row. A missing
 or replaced pod object, a Failed/Succeeded API phase and a completed rollout do
@@ -1212,7 +1214,9 @@ With the block on, the chart refuses to render when `faultProxy.clickhousePort` 
 does. The cell's embedding base URL names the gate's Service, so the gate can take the
 embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
 `app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
-`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791. The gate refuses a cell
+that runs fewer than two web pods or whose autoscaler can leave fewer
+(`autoscaling.minReplicas` below 2).
 
 ## Checks
 

@@ -63,6 +63,37 @@ def test_the_refusal_of_a_proposal_names_the_namespace_as_one_quoted_name(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        pytest.param("deploy", "'deploy'", id="ordinary"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param('the "deploy" log', r"'the \x22deploy\x22 log'", id="double-quote"),
+        # A variation selector renders as nothing: the name is written with its escape.
+        pytest.param("deploy\ufe0f", r"'deploy\ufe0f'", id="variation-selector"),
+        # A name past the bound on a listed name is not written, whole or cut.
+        pytest.param("d" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_the_refusal_of_a_proposal_names_the_schema_as_one_quoted_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, written: str
+) -> None:
+    """Fails when the refusal of a proposal over an active schema writes the schema's
+    name outside `quoted_name`: the message holds it whole between single quotes with
+    each quote mark and each character that renders as nothing written as its escape, or
+    says the name is not shown, so its length does not follow the name's."""
+    from fastapi import HTTPException
+
+    active = {"schema_id": "s1", "name": name, "status": "active"}
+    RecordingCH().on("FROM loom.memory_schemas FINAL", [active]).install(monkeypatch)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_memory_schema_propose(_PROPOSAL.model_copy(update={"name": name})))
+    assert e.value.detail["message"] == (
+        f"record schema {written} is active in 'n'; propose under another name, or ask an "
+        "admin to register the change"
+    )
+
+
 def test_a_proposal_over_an_active_schema_is_refused_before_its_fields_are_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -76,6 +107,33 @@ def test_a_proposal_over_an_active_schema_is_refused_before_its_fields_are_check
     with pytest.raises(HTTPException) as e:
         asyncio.run(h.handle_memory_schema_propose(_PROPOSAL.model_copy(update={"fields": fields})))
     assert e.value.status_code == 409 and e.value.detail["code"] == "SCHEMA_ACTIVE"
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        pytest.param("bad-name!", "'bad-name!'", id="ordinary"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("amount\ufe0f", r"'amount\ufe0f'", id="variation-selector"),
+        pytest.param("f" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_a_proposal_writes_a_field_name_it_refuses_as_one_quoted_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, written: str
+) -> None:
+    """Fails when `memory_schema.propose` writes a field name it refuses outside
+    `quoted_name`: the message holds it whole between single quotes with a quote mark and
+    a character that renders as nothing written as its escape, or says the name is not
+    shown, so its length does not follow the name's. Nothing is stored."""
+    from fastapi import HTTPException
+
+    ch = RecordingCH(strict=False).install(monkeypatch)
+    proposal = _PROPOSAL.model_copy(update={"fields": [SchemaFieldInput(name=name)]})
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_memory_schema_propose(proposal))
+    assert e.value.status_code == 400
+    assert e.value.detail == {"code": "BAD_FIELD_NAME", "message": f"invalid field name {written}"}
+    assert not [s for s in ch.calls if s.kind == "insert"], "nothing is written"
 
 
 def test_a_proposal_leaves_no_compiled_pattern_in_the_process(

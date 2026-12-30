@@ -1,9 +1,9 @@
 """A worker whose table is empty runs at boot.
 
 `WorkerSpec.first_pass_due` lets a worker say its output is missing so it
-runs at boot instead of after the boot stagger — `crc32(name) % interval`,
-which for a daily worker is hours on a deployment whose processes live hours,
-so a worker with a long interval might otherwise never run.
+runs at boot instead of after the boot wait: until the due time its last pass
+sets, or `crc32(name) % interval` with no pass recorded, up to a day for a
+daily worker.
 
 The rule here is the generic form of that hook: a worker declares the tables it
 fills (`WorkerSpec.owned_tables`) and the namespaces it fills them for

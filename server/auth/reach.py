@@ -62,6 +62,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
+from server.auth import fail_closed
 from server.core import instances
 from server.core.ch import query_tag
 from server.core.errors import (
@@ -465,7 +466,8 @@ class _Bound:
 
     reach: Reach
     delegation: str | None = None
-    namespaces: asyncio.Future[frozenset[str]] | None = None
+    # What the audience reads, and whether a read it needed failed (`audience_namespaces`).
+    namespaces: asyncio.Future[tuple[frozenset[str], bool]] | None = None
     # Each namespace cut, with the withheld count it is noted under.
     withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
@@ -512,17 +514,22 @@ def note_served() -> None:
 
 
 @contextmanager
-def noted_apart() -> Iterator[None]:
+def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     """The block reads under the bound request's reach, but what it notes there (the
     namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
     nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
-    It shares the request's read of what the audience reads. Nothing changes outside a
-    bound request."""
+    It shares the request's read of what the audience reads, one it starts staying in the
+    block. With `reads_apart`, the login handles it reads first (`login_handle`) stay in
+    the block too, which takes those the request read: for work whose reads the rows a
+    caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
+    read of the request reads what it would have had the block not run. Nothing changes
+    outside a bound request."""
     held = _BOUND.get()
     if held is None:
         yield
         return
-    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=held.login_handles)
+    handles = dict(held.login_handles) if reads_apart else held.login_handles
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
     token = _BOUND.set(apart)
     quiet = _METERED.set(False)
     try:
@@ -628,17 +635,22 @@ async def login_handle(org: str, subject: str) -> str:
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     """Every namespace `audience` reads in `org` (the module's table), each inheriting
     branch of a repository it reads included. Read once per bound request; a read that
-    fails raises, and the request refuses."""
+    fails raises, and the request refuses. A read it needed that failed and was noted
+    (`fail_closed.note_unreadable`, as an unread public-grant switch is) is noted for each
+    check that awaits it, though the shared read runs in a task of its own."""
     held = _BOUND.get()
     if held is None or held.reach.org != org or held.reach.audience != audience:
         return await _namespaces(org, audience)
     if held.namespaces is None:
-        read = asyncio.ensure_future(_namespaces(org, audience))
+        read = asyncio.ensure_future(fail_closed.noting_failures(_namespaces(org, audience)))
         # The read runs on when every awaiter is cancelled, as a sibling task may still
         # await it; its failure is retrieved here, so the loop never logs it unretrieved.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
         held.namespaces = read
-    return await asyncio.shield(held.namespaces)
+    names, noted = await asyncio.shield(held.namespaces)
+    if noted:
+        fail_closed.note_unreadable()
+    return names
 
 
 async def audience_role(org: str, namespace: str, audience: Audience) -> Role | None:

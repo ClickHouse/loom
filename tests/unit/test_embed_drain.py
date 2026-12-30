@@ -5,15 +5,20 @@ weight's share of the tokens within a quantum, however small its weight and howe
 its chunks a read holds; a turn takes each org's newest chunks first, each read starting
 below its last pick, picks an org that queues chunks while another's backlog drains in the
 next batch, and unwraps a batch's keys in one statement; a batch reads only the segments its
-chunks' windows reach; a version that ended after it was queued is neither opened nor sent;
+chunks' windows reach; a version that ended after it was queued is neither opened nor sent,
+and a live one whose source key is gone opens through a document hold's row or ends;
 each chunk is sent once and lands under every model in one call, and its namespace's rows
 are settled before the next namespace's call; each call's tokens are metered as it returns;
 an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
 chunk queued under a model or an id its cached row does not name is decided on a fresh read,
-and one of an id a namespace erasure retired is deleted unsent; a model this process cannot
-embed with, a writer's batch still landing, an org whose model calls are held and an org
-past its daily budget or whose spend cannot be read hold no other chunk back; an embedder
-that fails leaves every unsent row queued.
+and one of an id a namespace erasure retired is deleted unsent; the settled rows metered are
+the org's backlog, the writer's rows under the serving model or, while this process cannot
+embed that model, under the model a switch moves to; a model this process cannot embed with,
+a writer's batch still landing, an org whose model calls are held and an org past its daily
+budget or whose spend cannot be read hold no other chunk back; an org's spend is read again
+once `content_embed_budget_read_seconds` passed; an embedder that fails leaves every unsent
+row queued; a pass leaves out a shard a restore replaced and holds each other shard's lease
+with `content_embed_drain_lease_ttl_seconds` to live.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -24,11 +29,12 @@ import itertools
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
+from datetime import datetime, tzinfo
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, embed_controls, leases, org_registry, pg
+from server.core import content_directory, embed_controls, leases, org_registry, pg, ttl_cache
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
 from server.embedding import EmbedderInputTooLarge
@@ -39,21 +45,22 @@ from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.embed_drain import Fair
-from server.knowledge.store import content_metering, source_keys
+from server.knowledge.store import content_metering, shard_holds, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import Cursor, VersionKey
+from server.knowledge.store.embed_queue import Cursor, QueueRow, VersionKey
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
+from tests.unit.clock_fake import ManualClock
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
 CANNOT = "prefix:4:other"
 ACME, GLOBEX, INITECH = ("acme", 7), ("globex", 8), ("initech", 9)
-# A queue row's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
-# chunk, model).
-QueueRow = tuple[int, int, int, bytes, int, int, str]
+# The fake queue's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
+# chunk, model): a store `QueueRow` with its org and namespace added.
+FakeQueueKey = tuple[int, int, int, bytes, int, int, str]
 
 
 # -- the round-robin ----------------------------------------------------------------------
@@ -203,7 +210,7 @@ class _World:
     """One shard's queue, heads and segments, the orgs' keys, and what the writer landed."""
 
     def __init__(self) -> None:
-        self.queue: dict[QueueRow, tuple[str, str]] = {}
+        self.queue: dict[FakeQueueKey, tuple[str, str]] = {}
         self.heads: dict[VersionKey, str] = {}
         self.sealed: dict[VersionKey, list[dict[str, Any]]] = {}
         self.metering: list[dict[str, Any]] = []
@@ -217,9 +224,13 @@ class _World:
         self.reads: list[dict[str, Any]] = []
         self.segment_reads: list[dict[VersionKey, set[int]]] = []
         self.key_reads: list[set[tuple[str, str, uuid.UUID, int]]] = []
+        # The document keys the shard's `held_keys` rows keep, and each namespace's read of
+        # them: the versions it asked for.
+        self.held: dict[VersionKey, cs.DocumentKey] = {}
+        self.held_reads: list[tuple[str, set[tuple[bytes, int]]]] = []
         self.submitted: list[tuple[str, list[Embedded]]] = []
         # The queue as each writer call found it.
-        self.queued_at_submit: list[set[QueueRow]] = []
+        self.queued_at_submit: list[set[FakeQueueKey]] = []
         self.places: list[str] = []
         self.unplaced: set[str] = set()
         # Versions the writer finds ended when the vectors reach it.
@@ -289,7 +300,7 @@ class _World:
                 self.queue[(entry.org_id, at, *version[1:], chunk, model)] = (org, namespace)
         return version
 
-    def cursor(self, row: QueueRow) -> Cursor:
+    def cursor(self, row: FakeQueueKey) -> Cursor:
         return (row[1], *row[2:])
 
     # store
@@ -363,7 +374,7 @@ class _World:
         _client: Any,
         org_id: int,
         ns_id: int,
-        rows: Sequence[tuple[int, bytes, int, int, str]],
+        rows: Sequence[QueueRow],
     ) -> None:
         for at, doc_key, content_version, chunk, model in rows:
             self.queue.pop((org_id, at, ns_id, doc_key, content_version, chunk, model), None)
@@ -373,13 +384,23 @@ class _World:
         _client: Any,
         org_id: int,
         ns_id: int,
-        rows: Sequence[tuple[int, bytes, int, int, str]],
+        rows: Sequence[QueueRow],
     ) -> None:
         for at, doc_key, content_version, chunk, model in rows:
             key = (org_id, at, ns_id, doc_key, content_version, chunk, model)
             self.queue[(org_id, 0, *key[2:])] = self.queue.pop(key)
 
-    def parked(self) -> list[QueueRow]:
+    async def count_beside(
+        self,
+        _client: Any,
+        org_id: int,
+        ns_id: int,
+        rows: Sequence[QueueRow],
+        model: str,
+    ) -> int:
+        return len({r[:4] for r in rows if (org_id, r[0], ns_id, *r[1:4], model) in self.queue})
+
+    def parked(self) -> list[FakeQueueKey]:
         return [r for r in self.queue if r[1] == 0]
 
     async def meter(self, _client: Any, rows: Sequence[dict[str, Any]]) -> None:
@@ -410,6 +431,13 @@ class _World:
         wanted = set(refs)
         self.key_reads.append(wanted)
         return {r: self.keys[r] for r in wanted if r in self.keys}
+
+    async def held_document_keys(
+        self, entry: Entry, _client: Any, versions: Collection[tuple[bytes, int]]
+    ) -> dict[tuple[bytes, int], cs.DocumentKey]:
+        self.held_reads.append((entry.namespace, set(versions)))
+        ids = (entry.org_id, entry.ns_id)
+        return {v: self.held[(*ids, *v)] for v in versions if (*ids, *v) in self.held}
 
     async def resolve(self, org: str, names: Sequence[str]) -> Resolution:
         return Resolution(
@@ -451,9 +479,16 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     w = _World()
-    for name in ("next_org", "segments", "settle", "park", "meter", "spent"):
+    for name in ("next_org", "segments", "settle", "park", "meter", "spent", "count_beside"):
         monkeypatch.setattr(store, name, getattr(w, name))
+    # The served model is `_Base`'s, so the settings refuse CANNOT alone, as `embedder`
+    # does.
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "m")
+    monkeypatch.setattr(settings, "embedding_dim", 8)
+    monkeypatch.setattr(settings, "content_embedding_provider", "")
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
+    monkeypatch.setattr(shard_holds, "held_document_keys", w.held_document_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
     monkeypatch.setattr(content_directory, "org_places", w.org_places)
@@ -493,9 +528,18 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
         embed_controls.clear_controls(org)
 
 
+class _At(datetime):
+    """A clock that reads 10:17:42 UTC."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> _At:
+        return cls(2026, 1, 2, 10, 17, 42, 123456, tzinfo=tz)
+
+
 async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_in_one_call(
-    world: _World, base: _Base
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(content_metering, "datetime", _At)
     world.place(ACME, "team", 11, SERVING, NEW)
     version = world.write("acme", "team", "doc://a", ["one two three", "four five"])
     result = await embed_drain.drain([1])
@@ -515,16 +559,37 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
         assert v.input_hmac == cs.input_digest(world.documents[version], text)
         assert len(v.values) == (4 if v.model == SERVING else 2)
     assert world.queue == {}
-    # The tokens it sent, by namespace and provider model, in the hour it sent them; a
-    # landed vector's count is the writer's.
-    [tokens] = world.metering
+    # The tokens it sent, by namespace and provider model, in the hour it sent them, and the
+    # queue rows it settled under the serving model, its org's share of the drain, in the
+    # minute it settled them; a landed vector's count is the writer's.
+    tokens, settled = world.metering
     assert (tokens["metric"], tokens["value"], tokens["ns_id"], tokens["namespace"]) == (
         store.tokens_metric("m"),
         9,
         11,
         "team",
     )
-    assert tokens["hour"] != content_metering.COUNT_HOUR
+    assert (settled["metric"], settled["value"], settled["ns_id"], settled["org"]) == (
+        store.SETTLED_METRIC,
+        2,
+        11,
+        "acme",
+    )
+    assert tokens["hour"] == datetime(2026, 1, 2, 10)
+    assert settled["hour"] == datetime(2026, 1, 2, 10, 17)
+
+
+async def test_a_switchs_backfill_lands_and_meters_no_settled_row(world: _World) -> None:
+    """A chunk queued under the new model alone, as a switch's backfill queues one, is
+    embedded and lands, and the org's backlog share counts only the writer's row under the
+    serving model."""
+    world.place(ACME, "team", 11, SERVING, NEW)
+    world.write("acme", "team", "doc://old", ["served before the switch"], models=[NEW])
+    world.write("acme", "team", "doc://new", ["written during it"])
+    result = await embed_drain.drain([1])
+    assert result.landed == 3 and world.queue == {}
+    settled = [r["value"] for r in world.metering if r["metric"] == store.SETTLED_METRIC]
+    assert settled == [1]
 
 
 async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_sent(
@@ -540,6 +605,26 @@ async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_se
     assert sent == world.texts[kept]
     # Its key was not even read, and its queue row is gone with its count.
     assert all(len(refs) == 1 for refs in world.key_reads)
+    assert world.queue == {}
+    assert world.counted(unembedded_metric(SERVING)) == -1
+
+
+async def test_a_live_version_whose_source_key_is_gone_opens_through_a_document_holds_row(
+    world: _World, base: _Base
+) -> None:
+    """A namespace erasure under a hold keeps a held version `live` and deletes its source
+    key: the drain opens it through the `held_keys` row a document hold keeps of it and
+    sends its chunk, and ends a version neither opens."""
+    world.place(ACME, "team", 11, SERVING)
+    held = world.write("acme", "team", "doc://held", ["held words"])
+    gone = world.write("acme", "team", "doc://gone", ["gone words"])
+    world.keys.clear()
+    world.held[held] = world.documents[held]
+    result = await embed_drain.drain([1])
+    assert (result.landed, result.ended) == (1, 1)
+    assert [t for call in base.calls for t in call] == world.texts[held]
+    # The shard's rows are read once, for the versions no source key opened.
+    assert world.held_reads == [("team", {held[2:], gone[2:]})]
     assert world.queue == {}
     assert world.counted(unembedded_metric(SERVING)) == -1
 
@@ -579,7 +664,7 @@ async def test_a_batch_takes_each_orgs_newest_chunks_and_reads_its_keys_in_one_s
 
 
 async def test_a_read_takes_an_even_share_of_the_windows_orgs_from_below_their_last_pick(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 2)
     monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 4)
@@ -667,7 +752,7 @@ def _batches(monkeypatch: pytest.MonkeyPatch) -> list[Counter[int]]:
 
 @pytest.mark.parametrize("weight", [1.0, 2.0])
 async def test_orgs_take_turns_at_the_default_quantum_however_small_their_chunks(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch, weight: float
+    world: _World, monkeypatch: pytest.MonkeyPatch, weight: float
 ) -> None:
     """At the default quantum, 8,192 tokens, two orgs of 100-token chunks take turns of
     about 82 chunks, acme's turns as long again under a weight of 2: the whole quantum the
@@ -697,7 +782,7 @@ async def test_orgs_take_turns_at_the_default_quantum_however_small_their_chunks
 
 
 async def test_an_org_that_drains_leaves_the_window_to_the_next_org_with_queued_chunks(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Batch 10, read 100: a window of 10 orgs, heavy and nine orgs of a chunk each; late,
     with as many chunks as heavy, is the 11th. Late takes the place of the small orgs as
@@ -852,7 +937,7 @@ async def test_a_live_version_missing_a_segment_its_window_reaches_is_not_sent(
 
 
 async def test_each_namespaces_rows_are_settled_before_the_next_namespaces_call(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.place(ACME, "wiki", 12, SERVING)
@@ -896,14 +981,16 @@ async def test_each_calls_tokens_are_metered_and_charged_as_it_returns(
     tokens = len(world.texts[acme][0].split())
     assert (result.landed, result.tokens) == (1, tokens)
     assert [k[0] for k in world.queue] == [8]
-    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens)]
+    # Acme's tokens, then its one settled queue row; globex's queued chunk meters neither.
+    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens), (7, 1)]
+    assert world.metering[1]["metric"] == store.SETTLED_METRIC
     spend = embed_drain._spend.get(("acme", embed_drain._today()))
     assert spend is not None and spend.sent == tokens
     assert failures == ["content embedder"]
 
 
 async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING, CANNOT)
     world.write("acme", "team", "doc://a", ["words"])
@@ -917,6 +1004,23 @@ async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
     assert len(world.submitted) == 1
 
 
+async def test_a_switch_from_a_model_this_process_cannot_embed_meters_the_writes_it_lands(
+    world: _World,
+) -> None:
+    """The serving model's rows wait for the switch's flip. The writer's rows under the new
+    model, each beside one under the serving model, are the org's backlog, so the settled
+    rows metered are theirs; a backfill row under the new model alone is not."""
+    world.place(ACME, "team", 11, CANNOT, NEW)
+    world.write("acme", "team", "doc://old", ["served before the switch"], models=[NEW])
+    world.write("acme", "team", "doc://new", ["written during it", "and after"])
+    result = await embed_drain.drain([1])
+    assert result.landed == 3
+    assert [v.model for _, vs in world.submitted for v in vs] == [NEW] * 3
+    assert sorted(k[6] for k in world.queue) == [CANNOT, CANNOT]
+    settled = [r["value"] for r in world.metering if r["metric"] == store.SETTLED_METRIC]
+    assert settled == [2]
+
+
 async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_unsent(
     world: _World, base: _Base
 ) -> None:
@@ -924,13 +1028,15 @@ async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_uns
     world.write("acme", "team", "doc://a", ["words"], models=["prefix:4:retired"])
     result = await embed_drain.drain([1])
     assert result.embedded == 0 and base.calls == [] and world.queue == {}
+    # No tokens, and no settled row: a row under a model the namespace does not serve is no
+    # backlog's.
     assert world.metering == []
     # Decided on the org's rows read again, not on this process's cache.
     assert world.forgotten == ["acme"]
 
 
 async def test_a_model_a_cached_row_does_not_name_is_checked_against_a_fresh_read(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING, NEW)
     world.write("acme", "team", "doc://a", ["words"])
@@ -963,7 +1069,7 @@ async def test_the_rows_of_an_id_a_namespace_erasure_retired_are_deleted_unsent(
 
 
 async def test_a_chunk_whose_writers_batch_is_still_landing_waits_and_ends_the_turn(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.write("acme", "team", "doc://a", ["words"], head=None)
@@ -991,8 +1097,31 @@ async def test_an_embedder_that_fails_ends_the_pass_with_every_row_queued(
     assert (await embed_drain.drain([1])).landed == 1 and world.queue == {}
 
 
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {
+        n: content_directory.Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30)
+        for n, s in states.items()
+    }
+    turns: list[int] = []
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    async def turn(shard: int, *_args: Any) -> bool:
+        turns.append(shard)
+        return False
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(embed_drain, "_turn", turn)
+    await embed_drain.drain()
+    assert sorted(turns) == [1, 3]
+
+
 async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.place(ACME, "team", 11, SERVING, NEW)
     world.place(GLOBEX, "wiki", 12, SERVING)
@@ -1016,9 +1145,7 @@ async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
     assert [r["org"] for r in world.reads if r["above"] is None] == [7, 8]
 
 
-async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
-    world: _World, base: _Base
-) -> None:
+async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(world: _World) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.place(GLOBEX, "wiki", 12, SERVING)
     world.write("acme", "team", "doc://a", ["one two"])
@@ -1036,7 +1163,7 @@ async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
 
 
 async def test_an_org_whose_spend_cannot_be_read_waits_alone(
-    world: _World, base: _Base, failures: list[str]
+    world: _World, failures: list[str]
 ) -> None:
     """Only the orgs with queued chunks have their spend read; one whose read fails counts
     as past its budget, and the others drain."""
@@ -1054,8 +1181,32 @@ async def test_an_org_whose_spend_cannot_be_read_waits_alone(
     assert failures and set(failures) == {"content embedding budget"}
 
 
+@pytest.mark.parametrize("seconds", [5.0, 300.0])
+async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
+    seconds: float, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of an org's spend answers its budget check for
+    `content_embed_budget_read_seconds`, here below and above the default: tokens another
+    process sent after that read are counted from the next read on."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(embed_drain, "datetime", _At)
+    monkeypatch.setattr(settings, "content_embed_budget_read_seconds", seconds)
+    world.place(ACME, "team", 11, SERVING)
+    embed_controls.set_controls("acme", embed_controls.Controls(daily_tokens=10))
+    assert not await embed_drain.budget_spent("acme")
+    # Another process's call: its tokens are on the shard and not in this process's count.
+    world.metering.append(
+        {"org_id": 7, "ns_id": 11, "metric": store.tokens_metric("m"), "value": 10}
+    )
+    clock.advance(seconds - 1)
+    assert not await embed_drain.budget_spent("acme") and world.places == ["acme"]
+    clock.advance(1)
+    assert await embed_drain.budget_spent("acme") and world.places == ["acme", "acme"]
+
+
 async def test_a_shard_another_process_drains_is_passed_over(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.write("acme", "team", "doc://a", ["words"])
@@ -1067,3 +1218,23 @@ async def test_a_shard_another_process_drains_is_passed_over(
 
     monkeypatch.setattr(leases, "cluster_lease", busy)
     assert (await embed_drain.drain([1])).batches == 0 and len(world.queue) == 1
+
+
+async def test_each_shards_drain_lease_lives_the_configured_seconds(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass holds each shard's lease with `content_embed_drain_lease_ttl_seconds` as its
+    time to live, and drains under it."""
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://a", ["words"])
+    taken: list[tuple[str, float]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[object]:
+        taken.append((name, ttl_s))
+        yield object()
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(settings, "content_embed_drain_lease_ttl_seconds", 45)
+    assert (await embed_drain.drain([1, 2])).landed == 1 and world.queue == {}
+    assert sorted(taken) == [(f"{embed_drain.LEASE}:1", 45), (f"{embed_drain.LEASE}:2", 45)]

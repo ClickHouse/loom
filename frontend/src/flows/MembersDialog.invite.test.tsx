@@ -36,8 +36,17 @@ const invited = {
   url: "https://loom.example.com/spaces#invite=s3cret&org=dev&namespace=team",
   expires_at: "2026-12-11T12:00:00Z",
   emailed: true,
+  signs_up: true,
 };
-const granted = { ...invited, outcome: "granted" as const, invite_id: "", link_path: "", url: "", emailed: false };
+const granted = {
+  ...invited,
+  outcome: "granted" as const,
+  invite_id: "",
+  link_path: "",
+  url: "",
+  emailed: false,
+  signs_up: false,
+};
 
 beforeEach(() => {
   vi.mocked(api.createGrant).mockClear();

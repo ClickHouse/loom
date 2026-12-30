@@ -70,6 +70,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "machine_identities": ("builder", "test_machines.py"),
     "delegation_consents": ("builder", "test_consent.py"),
     "org_model_calls": ("builder", "test_model_calls_switch.py"),
+    "org_public_grants": ("builder", "test_org_public_grants.py"),
     "org_directory": ("builder", "test_repository_column_sets_match_schema.py"),
     "org_admins": ("builder", "test_repository_column_sets_match_schema.py"),
     "org_deletions": ("builder", "test_repository_column_sets_match_schema.py"),

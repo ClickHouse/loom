@@ -10,8 +10,10 @@ from dataclasses import dataclass, field
 from math import log1p
 from typing import TYPE_CHECKING
 
+from loom.file_intent import class_subject
 from loom.file_selection import (
     _EXCLUSION,
+    _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _context_only,
@@ -192,13 +194,190 @@ def _limited(context: str) -> bool:
     return _LIMITED.search(_REPORTED_LACK.sub(r"\1", context)) is not None
 
 
+_OMISSION = re.compile(
+    # Quoted names, paths and lists can all occur before the particle.
+    r"\b(?:leav(?:e[sd]?|ing)|keep(?:s|ing)?|kept|rul(?:e[sd]?|ing))\b"
+    r"[^?!;]{0,256}?\s(?:out|aside)\b|\b(?:set|put)(?:s|ting)?\b[^?!;]{0,256}?\saside\b",
+    re.I,
+)
+_REQUEST_PREFIX = re.compile(
+    r"^(?:please|kindly|(?:can|could|would|will) you|(?:i|we) (?:need|want|request)|"
+    r"review|inspect|search|locate|fix|explain|look (?:for|at|into))\b",
+    re.I,
+)
+_MISSING_INPUT = re.compile(
+    r"^leaving out (?:[\w-]+ ){1,6}(?:causes|changes|displays|makes|prints|produces|"
+    r"raises|returns|shows|stops|triggers|yields)\b",
+    re.I,
+)
+_MISSING_OPTION = re.compile(
+    r"(?<=\w) (?:after|when) leaving out (?=an? (?!module|file|path|directory|folder)[a-z-]+\. )|"
+    r"\b(?:if|when) (?:i|we) leave out (?:[\w-]+ ){0,4}"
+    r"(?:flag|argument|option|parameter|field|value)\?$",
+    re.I,
+)
+
+
+def _omits_scope(query: str) -> bool:
+    # An introductory request can state the task without limiting the search.
+    if _REQUEST_PREFIX.match(query.lstrip()) and _SCOPE.search(query.partition(". ")[0]):
+        return True
+    # A missing input can be the subject of a reported outcome.
+    result = _MISSING_INPUT.match(query)
+    return (
+        _OMISSION.search(_MISSING_OPTION.sub(" ", query), result.end() if result else 0) is not None
+    )
+
+
+# A missing search result is a symptom. A restriction names the reader's
+# search or qualifies a specific location.
+_REPORT_TARGET = re.compile(
+    r"\b(?:(?:your|this|(?:from|of) the) (?:[\w-]+ ){0,3}"
+    r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)"
+    r"(?! (?:results?|outputs?)\b)|"
+    r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
+    r"out of (?:bounds|scope|consideration)|(?:anywhere|everywhere|anything) but)\b",
+    re.I,
+)
+_SOURCE_LOCATION = re.compile(
+    r"\b(?:modules?|packages?|files?|(?:sub)?folders?|(?:sub)?director(?:ies|y)|"
+    r"(?:sub)?dirs?|subtrees?|sources?|paths?|repo(?:s|sitor(?:y|ies))?)\b",
+    re.I,
+)
+_QUALIFIED_SOURCE = re.compile(
+    r"\b(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|removed|skipped|avoided|"
+    r"disregarded|off the (?:list|table))\b|^(?:remove|drop) ",
+    re.I,
+)
+_CIRCUMSTANCE = re.compile(
+    r"^(?:after|before|if|when|whenever|while|once|during|since|as|with|"
+    r"in (?:my|our|the (?:current|latest|new|previous))|"
+    r"(?:the|an?|my|our) [\w-]+ (?:was|is|were|are|[\w-]+ed))\b",
+    re.I,
+)
+_INPUT_CHANGED = re.compile(
+    r"^with (?:an?|the|my|our) (?:[\w-]+ ){0,2}"
+    r"(?:code|flag|input|field|value|option|parameter|argument) \w+ed$",
+    re.I,
+)
+_JOIN = r"(?:and|but|or|yet|then|so|though|while|whereas|however)"
+_CONTINUATION = re.compile(rf"^{_JOIN}\b", re.I)
+_CLAUSES = re.compile(rf"(?:,\s*(?:{_JOIN} )?| {_JOIN} )", re.I)
+_OBSERVATION = re.compile(
+    r"^(?:an?|the|our|my|its|their|i|we|it|they|this|that|some|nothing|everything|"
+    r"after|before|once|when|if|on|in|above|below|not when|[\w-]+(?:ing|ed|(?<!s)s))\b",
+    re.I,
+)
+_PROGRESSIVE_SKIP = re.compile(
+    rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
+    re.I,
+)
+_SKIPPING_RESULTS = re.compile(
+    rf"\b(?:the|your|this) (?:{_NOT_A_SYMPTOM}) (?:skipping|omitting|ignoring)\b",
+    re.I,
+)
+
+
+def _limited_questions(query: str) -> bool:
+    # "Why is the importer skipping a row?" describes the program's action.
+    return _omits_scope(query) or bool(_QUESTION_LIMITS.search(_PROGRESSIVE_SKIP.sub("", query)))
+
+
+def _continued_observation(context: str) -> bool:
+    # A conjunction can introduce an instruction. Require a subject or
+    # a reported action. "When I edit and retry" shares one subject.
+    for join in _CLAUSES.finditer(context):
+        rest = context[join.end() :]
+        if _OBSERVATION.match(rest):
+            continue
+        if (
+            join[0].lower() != " and "
+            or _SOURCE_LOCATION.search(rest)
+            or _QUALIFIED_SOURCE.search(rest)
+            or not re.search(
+                r"\b(?:after|before|when|whenever|while|once|if) (?:i|we) [^,;.!?]+$",
+                context[: join.start()],
+                re.I,
+            )
+        ):
+            return False
+    return True
+
+
+def _qualifies_location(query: str, context: str) -> bool:
+    # Ambiguous qualifications rule out introducing a new candidate.
+    # They do not cancel an independently established declaration match.
+    if _REPORT_TARGET.search(query) or not _continued_observation(context):
+        return True
+    # A passive qualification can restrict either question using just a
+    # filename stem. Keep runtime symptoms such as missing search results.
+    for phrase in re.findall(r"\bwith [^?.!]+", query[len(context) :], re.I):
+        if _QUALIFIED_SOURCE.search(phrase):
+            return True
+    # A separate prefix may name a file by its stem alone. Accept a
+    # circumstance or a continuation of the observation.
+    prefix, comma, rest = context.partition(",")
+    if _REQUEST_PREFIX.match(context) and re.search(r"\b(?:only|just)\b", context, re.I):
+        return True
+    if comma and (
+        _REQUEST_PREFIX.match(prefix)
+        or (_QUALIFIED_SOURCE.search(prefix) and not _INPUT_CHANGED.match(prefix))
+        or not (_CIRCUMSTANCE.match(prefix) or _CONTINUATION.match(rest.lstrip()))
+    ):
+        return True
+    return bool(
+        _SOURCE_LOCATION.search(context)
+        and (_QUALIFIED_SOURCE.search(context) or _REQUEST_PREFIX.match(context))
+    )
+
+
+def _location_request(question: str, observation: str) -> bool:
+    # A bare name can specify a subtree. A number or noun phrase after
+    # "just under" can instead describe a threshold.
+    if re.search(
+        r"\b(?:only|just|solely|exclusively|strictly|entirely) "
+        r"(?:under|within|inside|outside|from|in|on|at|to|beneath|below) "
+        r"""(?:['"‘“]|[^\W\d][\w.-]*$)""",
+        question,
+        re.I,
+    ):
+        return True
+    # A named location needs a path check. An input already introduced in
+    # the report ("a folder", then "the folder contents") need not name one.
+    for noun in _SOURCE_LOCATION.finditer(question):
+        if (
+            not question[: noun.start()].endswith("the ")
+            or not re.search(rf"\ban? {noun[0]}\b", observation, re.I)
+            or not re.match(
+                r" (?!(?:named|called|for|of|under|within|in|at|on|by|near|from|inside|"
+                r"above|below|with|containing|where|that|which)\b)[a-z]+\b",
+                question[noun.end() :],
+            )
+        ):
+            return True
+    return False
+
+
 def restricted_report(query: str) -> bool:
     """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
     if not asks:
         return False
     context = query[: asks[0].start(1)].strip()
-    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _limited(context)))
+    if _SEARCH_SCOPE.search(context):
+        return True
+    if len(asks) != 2:
+        return False
+    if _SKIPPING_RESULTS.search(query, asks[0].start(1)):
+        return True
+    # Before an indexed handoff, require an introductory exclusion on
+    # a source location. "Keeps timing out" describes a runtime failure.
+    prefix, comma, _ = context.partition(",")
+    return _limited(context) or bool(
+        comma
+        and _SOURCE_LOCATION.search(prefix)
+        and (_QUESTION_LIMITS.match(prefix) or _OMISSION.match(prefix))
+    )
 
 
 def _observed(context: str) -> bool:
@@ -229,6 +408,170 @@ def _observed(context: str) -> bool:
     return not _SCOPE.search(text)
 
 
+_REPORT_LIMITS = (
+    r"(?:limited|restricted|confined) to|apart from|"
+    r"skipping|ignoring|avoiding|omitting|excluding"
+)
+_LIMITED_REPORT = re.compile(rf"\b(?:{_REPORT_LIMITS}|outside)\b", re.I)
+_QUESTION_LIMITS = re.compile(
+    rf"\b(?:{_REPORT_LIMITS}|outside(?=\s+\S)|disregarding|bypassing|excepting|barring)\b",
+    re.I,
+)
+# A second clause can limit the search using just a filename stem.
+_ASIDE = re.compile(r"[;—–]|:\s|\s-\s|[(\[{](?=[^)\]}]*\s+\w)")
+
+
+_OUTPUT_SCOPE = re.compile(
+    r"\b(?:hide|suppress|redact|conceal|withhold|exclude|omit|"
+    r"reveal|line numbers?|snippets?|symbols?|"
+    r"(?:function|method) names?|(?:just|only) (?:the )?(?:lines?|names?|locations?)|"
+    r"(?:lines?|names?|locations?) only)\b",
+    re.I,
+)
+_OUTPUT_REQUEST = re.compile(r"\b(?:please|kindly|output|display|print)\b", re.I)
+_OUTPUT_COMMAND = re.compile(
+    r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:please|kindly) )?(?:display|output|print)\b"
+    r"(?! (?:is|was|has|had)\b)",
+    re.I,
+)
+
+
+def _scope_words(part: str) -> str:
+    """Keep an omission made by the subject distinct from a request to omit code."""
+    if not re.search(r"\byou\b", part, re.I) and (verb := _SKIP_ACTION.search(part + " ")):
+        if not re.search(r"\bskip [a-z]+ing\b", part, re.I):
+            part = part[: verb.start("action")] + part[verb.end("action") :]
+    # A modifier on a noun describes the input. Leave directives such
+    # as "without reading ..." and named paths for the scope checks.
+    return re.sub(r"\b((?:in|on|for) an? [a-z]+) without ([a-z]+s)$", r"\1 \2", part, flags=re.I)
+
+
+def action_text(part: str) -> str:
+    """A condition gives context but cannot supply the requested action."""
+    action = part.partition(",")[2].strip() if part.lower().startswith("if ") else part
+    return re.split(
+        r"\s+(?:if|when|whenever|while|once|provided that|after|before|as soon as)(?=\s+\w)",
+        action,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+
+
+_ACTOR_NAME = r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)"
+_REPORT_ACTOR = re.compile(
+    rf"(?:{AUXILIARY}|\b(?:by|has|have|had))\s+{_ACTOR_NAME}",
+    re.I,
+)
+# In "is Ledger applying" the name acts. In "is the Account limit
+# applied" the same position holds the object.
+_ONGOING_ACTOR = re.compile(
+    rf"\b(?:is|am|are|was|were)\s+{_ACTOR_NAME}"
+    r"[^\w\s]*(?:\s+(?:\w+ly|still|now|not|just|even|always|never)){0,3}\s+\w+ing\b",
+    re.I,
+)
+_DECLARATION_NAME = re.compile(
+    r"(?i:\b(?:class|struct|type|interface|trait|enum|function|method|constructor|"
+    r"field|property|variable|constant|parameter|attribute)\s+)"
+    r"(?:(?i:named|called)\s+\S|[^\w\s]*[A-Z]\w*)|"
+    r"(?i:\b(?:named|called)\s+)[^\w\s]*[A-Z]\w*"
+)
+_EXTRA_CLAUSE = re.compile(
+    r"\b(?:and|but|also|then|or|plus|yet)\s+(?!(?:an?|the|our|my|their|its)\b)", re.I
+)
+
+
+def _named_actor(part: str) -> bool:
+    # Active subjects and passive agents can both specify a required owner.
+    if _DECLARATION_NAME.search(part):
+        return True
+    action = action_text(part)
+    if any(
+        name[0].isupper() and not name.isupper()
+        for pattern in (_REPORT_ACTOR, _ONGOING_ACTOR)
+        for name in pattern.findall(action)
+    ):
+        return True
+    role = class_subject(action)
+    return bool(role and not role.name.isupper())
+
+
+def _ask(part: str) -> bool:
+    if len(list(_ASK.finditer(part))) != 1:
+        return False
+    if _ASK.match(part):
+        return True
+    condition, comma, ask = part.partition(",")
+    return bool(
+        comma
+        and condition.lower().startswith("if ")
+        and len(condition.split()) >= 3
+        and _ASK.match(ask.strip())
+        and len(ask.split()) >= 3
+    )
+
+
+def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str] | None:
+    """Split a report and two questions while preserving the subject of each action."""
+    if not 1 <= len(query) <= 256 or not query.isprintable():
+        return None
+    if not preview_only:
+        # Extra spaces cannot change which parts of a request restrict the search.
+        query = re.sub(" +", " ", query)
+    # The source command joins two location questions before checking the catalog.
+    if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
+        query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
+    if (
+        query.count("?") != 2
+        or not query.endswith("?")
+        or (not preview_only and any(c in query for c in ("/", "\\", "=", "\x60")))
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _ONE_LOCATION.search(query)
+        or _requested_count(query)
+        or (not preview_only and _ASIDE.search(query))
+        or _SEARCH_SCOPE.search(query)
+        or _limited(query)
+        # A circumstance such as "outside Europe" can describe the
+        # symptom in a supplied preview. It cannot justify a new read.
+        or (not preview_only and _limited_questions(query))
+        or _context_only(query)
+    ):
+        return None
+    before, after = query[:-1].split("?")
+    context, _, first = before.rpartition(". ")
+    first, second = first.strip(), after.strip()
+    report = re.sub(r"\b(does|did)n['’]t\b", r"\1", context, flags=re.I)
+    if (
+        not context
+        or re.search(r"[.;!](?=\s|$)", context)
+        or not _observed(report)
+        or (not preview_only and _qualifies_location(query, context))
+        # A named operand can guide excerpts inside an existing preview.
+        # It cannot choose another file without an exact declaration check.
+        or _OUTPUT_SCOPE.search(query)
+        or _OUTPUT_COMMAND.search(context)
+        or any(
+            not _ask(part)
+            or len(part.split()) < 3
+            or (not preview_only and part.count(",") > int(part.lower().startswith("if ")))
+            or (not preview_only and _EXTRA_CLAUSE.search(part))
+            or (
+                not preview_only
+                and (
+                    _location_request(part, context) or _named_actor(part) or _ordered_anchors(part)
+                )
+            )
+            or _OUTPUT_REQUEST.search(part)
+            or _DIRECTIVE.search(part)
+            or _SCOPE.search(_scope_words(part))
+            or _DIFFERENT_REQUEST.search(part)
+            for part in (first, second)
+        )
+    ):
+        return None
+    return context, first, second
+
+
 def aligned_report(query: str, question: str) -> bool:
     """Apply the same scope limits before fetching and before ranking."""
     context = query[: -(len(question) + 1)].strip(" ,.;")
@@ -245,12 +588,7 @@ def aligned_report(query: str, question: str) -> bool:
         _SCOPE.search(intent)
         or _DIRECTIVE.search(question)
         or _LIMITED.search(question)
-        or re.search(
-            r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
-            r"skipping|ignoring|avoiding|omitting|excluding)\b",
-            query,
-            re.I,
-        )
+        or _LIMITED_REPORT.search(query)
     )
 
 
@@ -282,6 +620,45 @@ def actors(question: str) -> list[str]:
     return result
 
 
+# In a report, "show" can connect a plural subject to a measured value.
+# Only mask the verb during the request check. Rank the original observation.
+_MEASUREMENT = re.compile(
+    r"(?:(?P<article>our|my|these|the) (?:[a-z][\w-]* )?|[a-z][\w-]* )"
+    r"[a-z][\w-]+s (?P<verb>show) "
+    r"(?P<value>\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) (?P<unit>[a-z][\w-]*)"
+    r" (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4}",
+    re.I,
+)
+_INSTRUCTION = re.compile(
+    r"^(?:\w+ing|besides|beyond|except|in|at|on|by|for|to|from|about|with|as|under|"
+    r"after|before|when|if|only|just|first|then)\b|"
+    rf"\b(?:{_NOT_A_SYMPTOM}|please|kindly|always|could|may|should|would|must|"
+    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?|"
+    r"locations?|functions?|alternatives?|candidates?)\b",
+    re.I,
+)
+
+
+def _request_context(query: str, context: str) -> str:
+    m = _MEASUREMENT.fullmatch(context)
+    if (
+        not m
+        or _INSTRUCTION.search(context)
+        or _LIMITED_REPORT.search(query)
+        or _SEARCH_SCOPE.search(query)
+    ):
+        return context
+    # Without a determiner a leading phrase can modify an imperative.
+    # A zero value with a singular unit cannot ask for a count of results.
+    if not m["article"] and (
+        m["value"].lower() not in ("0", "zero")
+        or m["unit"].lower().endswith("s")
+        and not m["unit"].lower().endswith("ss")
+    ):
+        return context
+    return context[: m.start("verb")] + context[m.end("verb") :]
+
+
 def actions(query: str) -> tuple[str, str, str] | None:
     """Split a report and two questions without reinterpreting owner or scope requests."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
@@ -294,7 +671,6 @@ def actions(query: str) -> tuple[str, str, str] | None:
         or "=" in query
         # Identifying a specific callee needs the verified handoff.
         or re.search(r"\bwhich (?:helper|lookup|method|function|module)\b", query, re.I)
-        or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)
         or _requested_count(query)
@@ -310,6 +686,11 @@ def actions(query: str) -> tuple[str, str, str] | None:
     left = query[first.start(1) : second.start()].strip(" ,;?")
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
+        return None
+    context_check = _request_context(query, context)
+    if _DIFFERENT_REQUEST.search(context_check) or _DIFFERENT_REQUEST.search(
+        query[first.start(1) :]
+    ):
         return None
     if not re.search(
         r"\b(?:and|plus|also|then)\b|[?;]", query[second.start() : second.start(1)], re.I
@@ -395,12 +776,15 @@ class Match:
     windows: Mapping[int, float] = field(default_factory=dict, repr=False, compare=False)
 
     literals: int = 0
+    # Windows containing all the winning passage's code terms.
+    supported: frozenset[int] = field(default_factory=frozenset, repr=False, compare=False)
+    code_terms: frozenset[bytes] = field(default_factory=frozenset, repr=False, compare=False)
+
+    def peak(self, ranges: tuple[tuple[int, int], ...]) -> float:
+        return max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
 
     def near(self, ranges: tuple[tuple[int, int], ...]) -> float:
-        if self.score <= 0:
-            return 0.0
-        peak = max((self.windows.get(i, 0.0) for a, b in ranges for i in range(a, b)), default=0.0)
-        return min(1.0, peak / self.score)
+        return min(1.0, self.peak(ranges) / self.score) if self.score > 0 else 0.0
 
 
 def _eligible(path: str) -> bool:
@@ -434,6 +818,7 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float], *, code_on
     best, local, literals = 0.0, 0, 0
     peaks: dict[bytes, float] = {}
     windows = {}
+    winner = -1
     average = doc.layout.average
     for start, words in counts.items():
         left = ends[start - 1] if start else 0
@@ -448,13 +833,20 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float], *, code_on
             score += value
         windows[start] = score
         if score > best:
+            winner = start
             best, local = score, len(evidence[start])
             literals = len(body[start]) - local
     title = 0.0 if code_only else sum(w for k, w in weights.items() if k in doc.layout.title)
     # A coherent passage carries most of the weight. Give a repeated term
     # elsewhere in the file no more credit than its strongest occurrence.
     value = 0.85 * best + 0.15 * (sum(peaks.values()) + title)
-    return Match(doc.path, value * doc.layout.factor, local, windows, literals)
+    code_terms = frozenset(evidence[winner]) if local else frozenset()
+    supported = (
+        frozenset(k for k, v in evidence.items() if code_terms <= v) if local else frozenset()
+    )
+    return Match(
+        doc.path, value * doc.layout.factor, local, windows, literals, supported, code_terms
+    )
 
 
 def ranked(documents: tuple[_Document, ...], words: set[bytes], literal: set[bytes]) -> list[Match]:

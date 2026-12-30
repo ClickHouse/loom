@@ -14,9 +14,10 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.memory.app import decision_mirror
 from server.memory.app.decision_mirror import fold
-from server.memory.domain.record_identity import KEY_HEX
 
 T0 = datetime(2026, 12, 1)
 # The read plan a leg was checked under: only such a leg reads on.
@@ -201,17 +202,6 @@ def test_a_caller_admitted_to_none_pages_as_through_a_collection_without_them(
     assert _pages(collection, mirror, limit, size) == _pages(collection, [], limit, size)
 
 
-def test_a_per_item_key_carries_its_list_origin() -> None:
-    """Fails when a namespace decision's key, or a disambiguated one, reads as a per-item
-    decision's."""
-    base = "decision:" + "a" * KEY_HEX
-    assert decision_mirror.is_item_key(f"{base}~{'b' * 16}")
-    assert decision_mirror.is_item_key(f"{base}~{'b' * 16}~s{'c' * 8}")
-    assert not decision_mirror.is_item_key(base)
-    assert not decision_mirror.is_item_key(f"{base}~s{'c' * 8}")
-    assert not decision_mirror.is_item_key(f"note:{'b' * 16}~{'b' * 16}")
-
-
 def test_the_leg_is_bounded() -> None:
     """Fails when a page reads more than twice its limit, or past the cap, of the mirror."""
     assert decision_mirror.leg_size(50) == 100
@@ -235,3 +225,40 @@ def test_a_page_reads_on_three_times_at_most_and_only_under_a_plan() -> None:
         decision_mirror.Leg(refused[:2], True, frozenset(), _PLAN), page
     )
     assert not decision_mirror.reads_on(decision_mirror.Leg(refused[:2], True, frozenset()), page)
+
+
+@pytest.mark.parametrize("mirror", ["", "acl-0123456789abcdef01234567"])
+async def test_a_read_that_finds_a_mirror_holds_its_store_parts_back(
+    monkeypatch: pytest.MonkeyPatch, mirror: str
+) -> None:
+    """Fails when a read that looks for per-item decisions in a live mirror leaves its
+    store parts in the answer, or when one of a collection with no mirror loses them."""
+
+    async def ready() -> bool:
+        return True
+
+    async def one(org: str, collection: str) -> str:
+        return mirror
+
+    async def several(org: str, collections: list[str]) -> dict[str, str]:
+        return dict.fromkeys(collections, mirror) if mirror else {}
+
+    monkeypatch.setattr(decision_mirror.decision_gates, "per_item_ready", ready)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirror", one)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirrors", several)
+    try:
+        request_work.begin()
+        with private_work():
+            await decision_mirror.item_mirror("o", "eng")
+            await decision_mirror.item_mirrors("o", ["eng"])
+        assert not request_work.store_parts_withheld()
+        request_work.begin()
+        assert await decision_mirror.item_mirror("o", "eng") == mirror
+        assert request_work.store_parts_withheld() == bool(mirror)
+        request_work.begin()
+        assert await decision_mirror.item_mirrors("o", ["eng"]) == (
+            {"eng": mirror} if mirror else {}
+        )
+        assert request_work.store_parts_withheld() == bool(mirror)
+    finally:
+        request_work._current.set(None)

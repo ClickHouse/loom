@@ -668,7 +668,9 @@ class MemorySearchHit:
     fact_scope_label: str = field(default="", kw_only=True)
     fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
-    # Digest hits: the keys the digest compressed.
+    # Digest hits: the keys the digest compressed. Current-state observation hits: the
+    # key of the memory row the observation repeats. Derived aggregate hits: the keys of
+    # the memories whose derived facts the excerpt lists or reads a sum's unit from.
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
@@ -2379,6 +2381,7 @@ class MemoryClient:
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
         with_entity_types: bool = False,
+        include_review_text: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2389,9 +2392,12 @@ class MemoryClient:
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
         never None, with its `verdict` and `coverage`. `with_entity_types=True`
-        also returns `entity_types`, as on `get`.
+        also returns `entity_types`, as on `get`. Set `include_review_text` to read
+        the current text of a decision you may correct.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
+        if include_review_text:
+            payload["include_review_text"] = True
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if with_entity_types:
             payload["with_entity_types"] = True

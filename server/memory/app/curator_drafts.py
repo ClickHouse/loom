@@ -482,10 +482,13 @@ async def _to_ask(at: _Pass, walked: questions.Walk) -> list[_Asked]:
 
 async def _no_rolling(at: _Pass, walked: questions.Walk, asked: list[_Asked]) -> list[_Asked]:
     """Step 6's first check, before any gate or call, in one read of every material's
-    document row (`hit_documents.rolling_rows`): those of `asked` whose material is no
-    copy that may be a rolling source's. Material that may be one, or whose row is not
-    read, ends its question as `rolling_source`, remembered with the material; a failed
-    read ends each as `store_busy`, for this pass only."""
+    document row and of the windows of the sources behind its worker-fed copies that only
+    those windows decide (`hit_documents.rolling_rows`): those of `asked` whose material
+    is no rolling source's copy. Material that is one, or whose row is not read, ends its
+    question as `rolling_source`, remembered with the material only when the row's own
+    mark decided it: a window that binds the copy now may bind it no longer, and a row not
+    read may be read, with the material unchanged, so the next pass checks it again. A
+    failed read, of a row or of a window, ends each as `store_busy`, for this pass only."""
     if not asked:
         return asked
     try:
@@ -499,10 +502,12 @@ async def _no_rolling(at: _Pass, walked: questions.Walk, asked: list[_Asked]) ->
         return []
     kept: list[_Asked] = []
     for question, material, shown in asked:
-        if found.get((at.namespace, material.key)) is False:
+        read = found.get((at.namespace, material.key))
+        if read == "no":
             kept.append((question, material, shown))
         else:
-            walked.record(question.hash, codes.QUESTION_ROLLING_SOURCE, shown)
+            remembered = shown if read == "marked" else ""
+            walked.record(question.hash, codes.QUESTION_ROLLING_SOURCE, remembered)
     return kept
 
 

@@ -17,14 +17,17 @@ import json
 from datetime import datetime
 from typing import Any
 
-from server.core import election_fence, org_admins, pg, pg_mirrors
-from server.core.ch import get_client, sequential_reads
+from server.core import election_fence, org_admins, pg, pg_code_repos, pg_mirrors
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.listed_names import quoted_name
 
-# A deletion's steps, in order; STUCK, DONE and CANCELLED end it.
+# A deletion's steps, in order; STUCK, DONE and CANCELLED end it. A cell runs the content
+# key step before its Postgres batches and the content shard step after them.
 WAIT = "wait"
+CONTENT_KEYS = "content_keys"
 PG_BATCHES = "pg"
+CONTENT_SHARDS = "content_shards"
 ERASE = "erase"
 DELETE = "delete"
 COUNT = "count"
@@ -48,7 +51,23 @@ class Deletion:
     rounds: int = 0
     final_sums: dict[str, Any] | None = None
     completed_at: datetime | None = None
+    # The receipt the count step stores once it found nothing left: each store it counted,
+    # at 0, and when.
+    counts: dict[str, int] | None = None
+    verified_at: datetime | None = None
     version: int = 1  # ClickHouse's row version
+    # On a cell, the org's content ids and dedicated warehouses (`org_delete_content`), and
+    # when its sealed content became unreadable, its shards' rows dropped and its backups
+    # expire.
+    content: dict[str, Any] | None = None
+    unreadable_at: datetime | None = None
+    dropped_at: datetime | None = None
+    backups_expire_at: datetime | None = None
+
+
+def _json(value: Any) -> Any:
+    """A jsonb column as asyncpg answers it: text, or already decoded."""
+    return json.loads(value) if isinstance(value, str) else value
 
 
 def _pg_row(r: Any) -> Deletion:
@@ -57,13 +76,17 @@ def _pg_row(r: Any) -> Deletion:
         stop_from=r["stop_from"],
         d_s=float(r["d_s"]),
         step=r["step"],
-        cursor=json.loads(r["cursor"]) if isinstance(r["cursor"], str) else r["cursor"],
+        cursor=_json(r["cursor"]),
         quiet_at=r["quiet_at"],
         rounds=int(r["rounds"]),
-        final_sums=(
-            json.loads(r["final_sums"]) if isinstance(r["final_sums"], str) else r["final_sums"]
-        ),
+        final_sums=_json(r["final_sums"]),
         completed_at=r["completed_at"],
+        counts=_json(r["counts"]),
+        verified_at=r["verified_at"],
+        content=_json(r["content"]),
+        unreadable_at=r["unreadable_at"],
+        dropped_at=r["dropped_at"],
+        backups_expire_at=r["backups_expire_at"],
     )
 
 
@@ -78,12 +101,18 @@ def _ch_row(r: dict[str, Any]) -> Deletion:
         rounds=int(r["rounds"]),
         final_sums=json.loads(r["final_sums"]) if r["final_sums"] else None,
         completed_at=as_aware_utc(r["completed_at"]),
+        counts=json.loads(r["counts"]) if r["counts"] else None,
+        verified_at=as_aware_utc(r["verified_at"]),
         version=int(r["version"]),
     )
 
 
-_PG_COLUMNS = "org, stop_from, d_s, step, cursor, quiet_at, rounds, final_sums, completed_at"
-_CH_COLUMNS = (*_PG_COLUMNS.split(", "), "version")
+_COLUMNS = (
+    "org, stop_from, d_s, step, cursor, quiet_at, rounds, final_sums, completed_at, counts, "
+    "verified_at"
+)
+_CH_COLUMNS = (*_COLUMNS.split(", "), "version")
+_PG_COLUMNS = f"{_COLUMNS}, content, unreadable_at, dropped_at, backups_expire_at"
 
 
 async def clock() -> datetime:
@@ -150,7 +179,7 @@ async def past_batches() -> frozenset[str]:
     it round again from its count. Read by a one-time step of the first boot."""
     rows = await pg.fetch(
         "SELECT org FROM loom.org_deletions WHERE completed_at IS NULL AND step = ANY($1::text[])",
-        [ERASE, DELETE, COUNT, CLOSE],
+        [CONTENT_SHARDS, ERASE, DELETE, COUNT, CLOSE],
     )
     return frozenset(str(r["org"]) for r in rows)
 
@@ -174,8 +203,9 @@ async def start(org: str, d_s: float) -> Deletion:
         f"SELECT $1, clock_timestamp(), $2, $3 WHERE {election_fence.fence(5, 6)} "
         "ON CONFLICT (org) DO UPDATE SET "
         "stop_from = excluded.stop_from, d_s = excluded.d_s, step = excluded.step, "
-        "cursor = NULL, quiet_at = NULL, rounds = 0, final_sums = NULL, completed_at = NULL "
-        "WHERE loom.org_deletions.step = $4",
+        "cursor = NULL, quiet_at = NULL, rounds = 0, final_sums = NULL, completed_at = NULL, "
+        "counts = NULL, verified_at = NULL, content = NULL, unreadable_at = NULL, "
+        "dropped_at = NULL, backups_expire_at = NULL WHERE loom.org_deletions.step = $4",
         org,
         d_s,
         WAIT,
@@ -190,10 +220,11 @@ async def start(org: str, d_s: float) -> Deletion:
 
 _PG_SAVE = (
     "UPDATE loom.org_deletions SET d_s = $2, step = $3, cursor = $4::jsonb, quiet_at = $5, "
-    "rounds = $6, final_sums = coalesce(final_sums, $7::jsonb), completed_at = $8 "
-    "WHERE org = $1"
+    "rounds = $6, final_sums = coalesce(final_sums, $7::jsonb), completed_at = $8, "
+    "counts = $9::jsonb, verified_at = $10, content = $11::jsonb, unreadable_at = $12, "
+    "dropped_at = $13, backups_expire_at = $14 WHERE org = $1"
 )
-_PG_SAVE_FENCED = f"{_PG_SAVE} AND {election_fence.fence(9, 10)}"
+_PG_SAVE_FENCED = f"{_PG_SAVE} AND {election_fence.fence(15, 16)}"
 
 
 async def save(record: Deletion, conn: Any = None) -> None:
@@ -203,10 +234,11 @@ async def save(record: Deletion, conn: Any = None) -> None:
     if org_admins.local():
         record.version += 1
         row = {c: getattr(record, c) for c in _CH_COLUMNS}
-        for k in ("stop_from", "quiet_at", "completed_at"):
+        for k in ("stop_from", "quiet_at", "completed_at", "verified_at"):
             row[k] = to_naive_utc(row[k]) if row[k] is not None else None
         row["cursor"] = json.dumps(row["cursor"]) if row["cursor"] is not None else ""
         row["final_sums"] = json.dumps(row["final_sums"]) if row["final_sums"] else ""
+        row["counts"] = json.dumps(row["counts"]) if row["counts"] is not None else ""
         await get_client().insert("loom.org_deletions", [row])
         return
     args = (
@@ -218,6 +250,12 @@ async def save(record: Deletion, conn: Any = None) -> None:
         record.rounds,
         json.dumps(record.final_sums) if record.final_sums is not None else None,
         record.completed_at,
+        json.dumps(record.counts) if record.counts is not None else None,
+        record.verified_at,
+        record.content,  # the pool's codec encodes it: the steps read into it as an object
+        record.unreadable_at,
+        record.dropped_at,
+        record.backups_expire_at,
     )
     if conn is not None:
         await conn.execute(_PG_SAVE, *args)
@@ -240,10 +278,14 @@ async def raise_quiet(conn: Any, org: str, left_s: float | None) -> datetime:
     return value
 
 
-async def reopen(org: str, step: str) -> bool:
-    """Run org `org`'s deletion again from `step`, its stop wait already passed: completed
-    or stuck, its rounds back to 0. False when it has no record, or a cancelled one, which
-    the job's next pass replaces with a new deletion."""
+async def reopen(org: str, step: str) -> str | None:
+    """Run org `org`'s deletion again from `step`, the first step after its stop wait:
+    completed or stuck, its rounds back to 0 and its receipt's count cleared until the
+    count runs again. Its step afterwards: `step`, or WAIT for a deletion still in its stop
+    wait, which is left to it, since the steps after the wait count on it. None when it has
+    no record, or a cancelled one, which the job's next pass replaces with a new
+    deletion."""
+    found: str | None
     if org_admins.local():
         with sequential_reads():
             row = await get_client().query_one(
@@ -251,21 +293,28 @@ async def reopen(org: str, step: str) -> bool:
                 "WHERE org = {org:String}",
                 params={"org": org},
             )
-        if row is None or row["step"] == CANCELLED:
-            return False
-        record = _ch_row(row)
-        record.step, record.cursor, record.rounds = step, None, 0
-        record.quiet_at = record.completed_at = None
-        await save(record)
-        return True
-    done = await pg.fetchval(
-        "UPDATE loom.org_deletions SET step = $2, cursor = NULL, quiet_at = NULL, rounds = 0, "
-        "completed_at = NULL WHERE org = $1 AND step <> $3 RETURNING org",
-        org,
-        step,
-        CANCELLED,
-    )
-    return done is not None
+        found = None if row is None else str(row["step"])
+        if row is not None and found not in (CANCELLED, WAIT):
+            record = _ch_row(row)
+            record.step, record.cursor, record.rounds = step, None, 0
+            record.quiet_at = record.completed_at = record.verified_at = record.counts = None
+            await save(record)
+    else:
+        async with pg.transaction() as conn:
+            found = await conn.fetchval(
+                "SELECT step FROM loom.org_deletions WHERE org = $1 FOR UPDATE", org
+            )
+            if found not in (None, CANCELLED, WAIT):
+                await conn.execute(
+                    "UPDATE loom.org_deletions SET step = $2, cursor = NULL, quiet_at = NULL, "
+                    "rounds = 0, completed_at = NULL, counts = NULL, verified_at = NULL "
+                    "WHERE org = $1",
+                    org,
+                    step,
+                )
+    if found in (None, CANCELLED):
+        return None
+    return WAIT if found == WAIT else step
 
 
 async def reopen_completed_since(point: datetime) -> list[str]:
@@ -273,12 +322,42 @@ async def reopen_completed_since(point: datetime) -> list[str]:
     it runs its ClickHouse delete again. The orgs reopened."""
     rows = await pg.fetch(
         "UPDATE loom.org_deletions SET step = $2, cursor = NULL, quiet_at = NULL, rounds = 0, "
-        "completed_at = NULL WHERE completed_at > $1 AND step <> $3 RETURNING org",
+        "completed_at = NULL, counts = NULL, verified_at = NULL "
+        "WHERE completed_at > $1 AND step <> $3 RETURNING org",
         point,
         ERASE,
         CANCELLED,
     )
     return sorted(str(r["org"]) for r in rows)
+
+
+async def record(org: str) -> Deletion | None:
+    """`org`'s deletion record in this deployment, as the job last saved it; None for
+    none."""
+    if org_admins.local():
+        with sequential_reads():
+            row = await get_client().query_one(
+                f"SELECT {', '.join(_CH_COLUMNS)} FROM loom.org_deletions FINAL "
+                "WHERE org = {org:String}",
+                params={"org": org},
+            )
+        return None if row is None else _ch_row(row)
+    found = await pg.fetchrow(f"SELECT {_PG_COLUMNS} FROM loom.org_deletions WHERE org = $1", org)
+    return None if found is None else _pg_row(found)
+
+
+async def held_repository(org: str) -> bool:
+    """Whether `org` holds a repository registry row, active or removed: a removal keeps
+    the row, and a code pass that read it before then still writes until its deadline. The
+    Postgres head under the Postgres authority."""
+    if pg.enabled():
+        return await pg_code_repos.held_by(org)
+    with sequential_reads(), decision_reads():
+        row = await get_client().query_one(
+            "SELECT 1 AS held FROM loom.code_repos WHERE org = {org:String} LIMIT 1",
+            params={"org": org},
+        )
+    return row is not None
 
 
 async def org_state(org: str) -> str | None:
@@ -347,3 +426,36 @@ async def org_namespaces(org: str) -> list[str]:
             params={"org": org},
         )
     return [str(r["namespace"]) for r in rows]
+
+
+async def dropped_warehouses() -> list[tuple[str, datetime, list[dict[str, Any]]]]:
+    """Each org deletion on this cell whose backups have expired, with the dedicated
+    warehouses its content shard step dropped: (org, when its backups expired, each
+    warehouse's name, services and ClickHouse Cloud service)."""
+    rows = await pg.fetch(
+        "SELECT org, backups_expire_at, content->'warehouses' AS warehouses "
+        "FROM loom.org_deletions WHERE backups_expire_at <= clock_timestamp() "
+        "AND jsonb_typeof(content->'warehouses') = 'array' ORDER BY org"
+    )
+    found = []
+    for r in rows:
+        named = r["warehouses"]
+        named = json.loads(named) if isinstance(named, str) else named
+        if named:
+            found.append((str(r["org"]), r["backups_expire_at"], list(named)))
+    return found
+
+
+async def content_ids(orgs: list[str]) -> dict[int, str]:
+    """Each of `orgs` whose deletion's content key step kept its content id, by that id:
+    only they have rows on content shards or in the batch logs, and the id outlives the
+    directory rows the shard step deletes. None outside the Postgres authority, which alone
+    places a content namespace."""
+    if not orgs or not pg.enabled():
+        return {}
+    rows = await pg.fetch(
+        "SELECT org, (content->>'org_id')::bigint AS org_id FROM loom.org_deletions "
+        "WHERE org = ANY($1::text[]) AND content ? 'org_id'",
+        orgs,
+    )
+    return {int(r["org_id"]): str(r["org"]) for r in rows}

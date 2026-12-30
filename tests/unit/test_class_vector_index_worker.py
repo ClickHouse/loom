@@ -47,9 +47,8 @@ async def test_a_class_row_builds_its_own_class_under_its_own_name(
     returned or is recorded under another worker's name, when a pass that found no work is
     not marked idle or one with work is, or when the row's name is not the worker the
     class's index spec names."""
-    (row,) = [w for w in registry._WORKERS if w.name == worker]
     assert classes.CLASS_INDEXES[cls].worker == worker
-    spec = registry._spec_for(row)
+    spec = registry.worker_spec(worker)
     asked: list[str] = []
     outcomes = iter([{"ready": 1}, {}])
 

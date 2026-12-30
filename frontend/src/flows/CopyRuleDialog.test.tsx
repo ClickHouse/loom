@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, listMine, type MyNamespaceEntry } from "../api";
+import { ApiError, getNamespace, listMine, type MyNamespaceEntry } from "../api";
 import { setCopyRule, type CopyRule } from "../api/copyRules";
 import { ToastViewport } from "../components/Toast";
 import { useStore } from "../lib/state";
@@ -18,6 +18,7 @@ vi.mock("../api/copyRules", async (importOriginal) => ({
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(),
+  getNamespace: vi.fn(),
 }));
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
@@ -88,6 +89,7 @@ describe("CopyRuleDialog", () => {
       whoami: { authenticated: true, subject: "olga@example.com", org: "acme", roles: ["USER"] },
       identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     });
+    vi.mocked(getNamespace).mockResolvedValue(null);
     vi.mocked(listMine).mockResolvedValue([
       entry("team", { role: "writer" }),
       entry("ops"),
@@ -106,6 +108,56 @@ describe("CopyRuleDialog", () => {
     vi.clearAllMocks();
   });
 
+  it("uses the team topic without consenting to publication and copies the scoped instructions", async () => {
+    vi.mocked(getNamespace).mockResolvedValue({
+      proposal_policy: {
+        promotion: { topic: "capacity", key_prefix: "data/limits/", min_passes: 3, min_contributors: 2 },
+      },
+    } as NonNullable<Awaited<ReturnType<typeof getNamespace>>>);
+    const user = userEvent.setup();
+    render(<CopyRuleDialog rule={null} rules={[]} guided onClose={onClose} onSaved={onSaved} />);
+    await pick(user, "From", "ops");
+    const optIn = screen.getByRole("checkbox", { name: /Only contribute lessons/ });
+    await user.click(optIn);
+    await user.click(await screen.findByRole("button", { name: "Use team topic" }));
+    expect(optIn).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Copy agent instructions" }));
+    const instructions = await navigator.clipboard.readText();
+    expect(instructions).toContain('"namespace":"team"');
+    expect(instructions).toContain('"namespace":"ops"');
+    expect(instructions).toContain("data/limits/");
+    expect(instructions).toContain('"share-with-team","capacity"');
+    expect(instructions).not.toContain("auto-publish");
+  });
+
+  it("explains a member’s home selection and suggests a nonidentifying name", async () => {
+    vi.mocked(listMine).mockResolvedValue([entry("u-member-1234abcd", { kind: "memory" })]);
+    const user = userEvent.setup();
+    render(<CopyRuleDialog rule={null} rules={[]} guided onClose={onClose} onSaved={onSaved} />);
+    await pick(user, "From", "u-member-1234abcd");
+    expect(screen.getByText(/reads your home/)).toBeVisible();
+    expect(screen.getByLabelText("Name")).toHaveValue("lessons-investigation");
+  });
+
+  it.each([false, true])("saves a member's explicit contribution rule paused, publication %s", async (publish) => {
+    const user = userEvent.setup();
+    render(<CopyRuleDialog rule={null} rules={[]} guided onClose={onClose} onSaved={onSaved} />);
+    await user.type(screen.getByLabelText("Name"), "my-investigations");
+    await pick(user, "From", "ops");
+    if (publish) await user.click(screen.getByRole("checkbox", { name: /Only contribute lessons/ }));
+    await save(user, "Save paused and preview");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toEqual({
+      rule_id: "my-investigations",
+      from_namespace: "ops",
+      enabled: false,
+      conditions: {
+        memory_type: "semantic",
+        key_prefix: "alerts/howto/",
+        tags_all: ["share-with-team", "investigation", ...(publish ? ["auto-publish"] : [])],
+      },
+    });
+  });
   // Fails if an agent or an update window alone can be saved: the rule would select
   // everything one agent wrote, or a whole namespace.
   it("save needs a selecting condition", async () => {

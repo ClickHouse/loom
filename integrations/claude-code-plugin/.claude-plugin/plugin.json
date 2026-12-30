@@ -1,8 +1,8 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.843",
-  "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
+  "version": "1.2.850",
+  "description": "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
   },
@@ -19,7 +19,18 @@
     "knowledge-base",
     "session-capture",
     "clickhouse",
-    "self-hosted"
+    "self-hosted",
+    "context-plane",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "code-index",
+    "code-graph",
+    "stale-memory",
+    "decision-records",
+    "ontology",
+    "docs-search"
   ],
   "icon": "./assets/icon.png",
   "documentationUrl": "https://loom.clickhouse.com/docs/features/integrations/claude-code/",

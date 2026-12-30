@@ -1530,7 +1530,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
-| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
+| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}, without the risk fit of a namespace whose tracker reads Loom's store; in Postgres mode also without the document sources' sync rows, which `knowledge.source.*` serve. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
 | `ops` | `list[str]` | Every served `code.*` operation, sorted; empty in the brief answer. |
@@ -1802,7 +1802,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read path:start-end or path + [[start,end]].
+Read a line range of an indexed file.
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -2283,7 +2283,7 @@ Change what a repository added from the page (a registry entry) says about itsel
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
 | `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
-| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only an org admin of `org` may set it, and a restricted index is never org-readable. |
 | `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |

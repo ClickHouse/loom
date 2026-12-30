@@ -16,7 +16,7 @@ import {
 } from "../../api";
 import { DecisionHost, type Decided } from "../../components/entityDecisions";
 import { BackLink } from "../../components/BackLink";
-import { MemoryInspector } from "../../components/MemoryInspector";
+import { MemoryInspector, type RedirectTarget } from "../../components/MemoryInspector";
 import { toast, toastErrorLine } from "../../components/Toast";
 import { Loading } from "../../components/ui";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -301,7 +301,19 @@ export function Explorer() {
   const [expanding, setExpanding] = useState<string | null>(null);
   const [notice, setNotice] = useState<ExpandNotice | null>(null);
   const [trail, setTrail] = useState<string[]>([]);
-  const [inspectKey, setInspectKey] = useState<string | null>(null);
+  // A search result can identify the writer without carrying a memory ID.
+  type Target = Omit<RedirectTarget, "memoryId"> & { memoryId?: string };
+  const [inspection, setInspection] = useState<{ scope: string; key: string; target?: Target } | null>(null);
+  const openMemory = useCallback(
+    (key: string, target?: Target) => {
+      // A redirect can identify a blank key. A search result or fact alone cannot.
+      if (key || target?.memoryId) setInspection({ scope, key, target });
+    },
+    [scope],
+  );
+  useEffect(() => {
+    if (inspection && inspection.scope !== scope) setInspection(null);
+  }, [scope, inspection]);
   const [walkedAs, setWalkedAs] = useState<string | null>(null);
   // The walk's identity block, its decisions' count, the canvas read again after a decision
   // and what the decision asks that read to select.
@@ -1094,7 +1106,7 @@ export function Explorer() {
             onExpand={expand}
             onPin={togglePin}
             onCollapse={setCollapse}
-            onOpenMemory={setInspectKey}
+            onOpenMemory={openMemory}
             identityVersion={identityVersion}
             focusDecision={focusDecision}
             onDecisionFocused={() => setFocusDecision(null)}
@@ -1104,23 +1116,25 @@ export function Explorer() {
         </div>
       )}
 
-      {inspectKey && (
+      {inspection?.scope === scope && (
         <MemoryInspector
-          // Search hits and fact sources carry no writer agent; "*" reads the
-          // row whichever agent wrote it (memory.get treats it as namespace-wide).
-          identity={inspectIdentity}
-          memoryKey={inspectKey}
-          onClose={() => setInspectKey(null)}
+          // Fact sources and some results carry only the key.
+          identity={inspection.target?.identity ?? inspectIdentity}
+          memoryKey={inspection.key}
+          expectedId={inspection.target?.memoryId}
+          compareVersions={inspection.target?.versions}
+          verifyWriter={!!inspection.target && inspection.target.identity.agent !== "*"}
+          onClose={() => setInspection(null)}
           onChanged={() => {
             /* the graph is a projection of the rows; a re-walk picks changes up */
           }}
           // Already on the Graph: an entity's "Open in Graph" walks from it here.
           onWalkEntity={(entity) => {
-            setInspectKey(null);
+            setInspection(null);
             walkFrom(entity);
           }}
           // Another memory opens in this drawer, not in a second one over it.
-          onInspectMemory={setInspectKey}
+          onInspectMemory={openMemory}
         />
       )}
     </div>

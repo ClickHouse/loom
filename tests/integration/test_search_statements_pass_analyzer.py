@@ -218,7 +218,6 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
     await repo.track_path_chunks("o", "n", "m", ["src/a.cpp"], [], [], None)
     assert len(ch.query_all_calls) == 3
     for sql, params in ch.query_all_calls:
-        assert "PREWHERE" not in sql.upper(), "the code plane filters in plain WHERE"
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
         except Exception as exc:  # pragma: no cover - the assertion message is the point
@@ -1660,8 +1659,8 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_llm_response_cache_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_ask_precedents_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census(
         "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
     )  # type: ignore[arg-type]

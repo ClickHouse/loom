@@ -264,7 +264,8 @@ async def test_a_page_answers_each_row_its_own_hash_and_pages_by_the_stored_rows
         return None
 
     async def list_page(org: str, **kw: Any) -> list[AuditRow]:
-        return rows[: kw["limit"]]
+        before = kw.get("before")
+        return [r for r in rows if before is None or (r.ts, r.request_id) < before][: kw["limit"]]
 
     caller["reads"].add(NS)  # the namespace the call names, and no name of a subject
     monkeypatch.setattr(handler, "gate_row", gate_row)
@@ -274,6 +275,7 @@ async def test_a_page_answers_each_row_its_own_hash_and_pages_by_the_stored_rows
     out = await handler.handle_audit_list(asked)
     assert [(r.request_id, r.row_hash) for r in out.rows] == [("r3", ""), ("r2", rows[1].row_hash)]
     assert out.next_cursor is not None
-    assert handler._decode_page_cursor(out.next_cursor) == (rows[1].ts, "r2", None)
+    opened = handler.audit_pages.opened(handler.list_scope(asked, "audit.list"), out.next_cursor)
+    assert opened == (rows[1].ts, "r2")
     hashes = await handler.handle_audit_list(asked.model_copy(update={"fields": ["row_hash"]}))
     assert [r.row_hash for r in hashes.rows] == ["", rows[1].row_hash]

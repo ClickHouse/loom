@@ -1,9 +1,10 @@
-"""Making and removing org admins. A platform admin does it in any org with `org.update`
-(`add_org_admin`, `remove_org_admin`); an org admin does it in its own org with
-`org.admin.add` and `org.admin.remove`, which never remove the org's last org admin. An
-org admin row (`server.core.org_admins`) puts org_admin in the account's tokens from its
-next sign-in; a removal also ends the tokens carrying org_admin in the org that were issued
-to it before (docs/architecture/security.md, "Org admins")."""
+"""Making and removing org admins. A platform admin adds one with `org.update`
+(`add_org_admin`) only in an org open to it (`orgs._refuse_unless_open`), and removes one in
+any org (`remove_org_admin`); an org admin does both in its own org with `org.admin.add` and
+`org.admin.remove`. No removal takes the org's last org admin. An org admin row
+(`server.core.org_admins`) puts org_admin in the account's tokens from its next sign-in; a
+removal also ends the tokens carrying org_admin in the org that were issued to it before
+(docs/architecture/security.md, "Org admins")."""
 
 from __future__ import annotations
 
@@ -115,8 +116,8 @@ async def _removal(org: str, subject: str, actor: str, *, keep_one: bool) -> boo
 
 async def end_tokens(org: str, subject: str, actor: str) -> None:
     """Write the cutoff that ends the tokens carrying org_admin in `org` that were issued to
-    `subject` so far. Sign-in writes org_admin into the token, and a password sign-in's token
-    lives a year and never refreshes. One subject name in another org is another account.
+    `subject` so far. Sign-in writes org_admin into the token, which keeps it until it
+    expires. One subject name in another org is another account.
 
     Taken from the clock once the revoke returned, when every later read sees it: a token
     whose role was read before that was issued before it (`login.roles_at_issue`). The
@@ -148,11 +149,12 @@ async def org_here(org: str, *, asked: str = "the change") -> dict[str, Any]:
 
 
 def _changer(org: str) -> str:
-    """The caller's actor, where it may change the org admins of `org`: a platform admin, or
-    an org admin of `org` itself on a token its principal uses itself (`authz.org_reach`),
-    never one of another org, a `*` token, a scoped or delegated token, or a third-party
-    client's session. Refused with auth off, and on a Postgres deployment with no router,
-    which keeps no org admins."""
+    """The caller's actor, where it may change the org admins of `org` (`own_authority`): an
+    org admin of `org` itself on a token its principal uses itself, never a platform admin,
+    one of another org, a `*` token, a scoped or delegated token, or a third-party client's
+    session. Refused with auth off, and on a Postgres deployment with no router, which keeps
+    no org admins. Asked before `org_here`, so a refused caller learns nothing of where the
+    org is placed."""
     one_org(org)
     auth = current_auth()
     if not settings.auth_actually_required() or auth is None:

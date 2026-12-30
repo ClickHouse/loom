@@ -151,7 +151,9 @@ async def test_the_share_guard_holds_a_full_sessions_loss_until_it_is_accepted(
     loss does not retire exactly those copies."""
     base = control_plane_url
     org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-held")
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     pages = [f"page-{n:02d}" for n in range(30)]
     kept = pages[:20]
@@ -309,7 +311,9 @@ def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
     base = control_plane_url
     org, _ = _owner(base, mint_test_token, ch_client, worker_source_org, "push-hook")
     _assign_notes(base, mint_test_token, ch_client, org, "sa:fleet:other", OTHER, **PUSH)
-    host = mint_test_token(org=org, namespaces=[HOME, OTHER], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME, OTHER], roles=["admin"], subject=HOST, is_service_account=False
+    )
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
 
     def register(namespace: str) -> str:
@@ -336,6 +340,7 @@ def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
         "org": org,
         **SOURCE,
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "ref": "notes-1",
         "generation": 1,
         **PUSH,
@@ -428,9 +433,17 @@ async def test_a_namespace_erasure_tells_the_push_sources_owner_webhook(
     notice is counted as residue of the erased namespace."""
     base = control_plane_url
     org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-notice")
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     hook = _register_owner_hook(base, host, org)
-    assignment = {"org": org, **SOURCE, "worker_subject": WORKER, "ref": "notes-1"}
+    assignment = {
+        "org": org,
+        **SOURCE,
+        "worker_subject": WORKER,
+        "upstream_rights": "none",
+        "ref": "notes-1",
+    }
     named = _post(
         base,
         host,
@@ -464,7 +477,9 @@ async def test_a_notice_with_no_way_to_its_owner_is_recorded_failed(
     `no_channel`."""
     base = control_plane_url
     org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-unheard")
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     await _push_pages(base, org, token, "page-a")
 
     (notice,) = _erase_home(base, host, org)["owner_notices"]
@@ -490,9 +505,17 @@ async def test_a_notice_the_owner_webhook_takes_reads_delivered_once_settled(
     try:
         base = control_plane_url
         org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-told")
-        host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+        host = mint_test_token(
+            org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+        )
         hook = _register_owner_hook(base, host, org, receiver.url)
-        assignment = {"org": org, **SOURCE, "worker_subject": WORKER, "ref": "notes-1"}
+        assignment = {
+            "org": org,
+            **SOURCE,
+            "worker_subject": WORKER,
+            "upstream_rights": "none",
+            "ref": "notes-1",
+        }
         named = _post(
             base,
             host,

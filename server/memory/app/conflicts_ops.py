@@ -47,6 +47,7 @@ from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.proposal_review import pending_review, row_field
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store import protection_gate
@@ -59,6 +60,11 @@ log = logging.getLogger(__name__)
 
 # The statuses of a row whose text an allow can bind: served, or on trial.
 _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
+# The fields every projection of a conflict row keeps: the id a resolve names, which is
+# never empty, so a lean answer that drops an empty `memory_key` still tells the prompt
+# fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
+# a null value; and a copied row's class, by which the fence reads its text.
+_ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -315,21 +321,23 @@ async def handle_conflicts_list(
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),
+            source_class=copied_of(str(r["source_class"])),
         )
         for r in served
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms.
+    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
+    # joins its record's class to the row's (`decision_trust.class_with_people`). A high
+    # row, listed without its value, takes no people, no check flag and no class of its
+    # record: the listing writes no audit row.
     await apply_page_trust(
         input.org,
         [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
         want=wanted_trust_fields(input.fields),
         timeout_s=0.04,
     )
-    project_rows(
-        out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
-    )
+    project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(
         rows=out_rows,
         next_before_version=next_before,

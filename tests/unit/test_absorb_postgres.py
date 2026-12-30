@@ -44,7 +44,7 @@ def _pg_org_tables() -> dict[str, str]:
 def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     classes = [set(cp.CARRIED), set(cp.DRAINED), set(cp.LEFT_BEHIND), set(cp.REBUILT)]
     erased = {t.table for t in org_scope.PG_ORG_BATCHES} | set(org_scope.PG_ORG_KEPT)
-    erased |= {org_scope.PG_ORG_PUBLISHED}
+    erased |= {org_scope.PG_ORG_PUBLISHED, *org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT}
     assert set().union(*classes) == {t.removeprefix("loom.") for t in erased}
     assert set().union(*classes) == set(_pg_org_tables())
     assert sum(len(c) for c in classes) == len(set().union(*classes)), "a table has two classes"
@@ -560,7 +560,11 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     if not postgres:
         from server.cli import absorb_revocations
 
-        monkeypatch.setattr(absorb_revocations, "carry_ch", lambda *args: 2)
+        monkeypatch.setattr(
+            absorb_revocations,
+            "carry_ch",
+            lambda *args, new_org: 2 if not new_org else pytest.fail("unexpected rename"),
+        )
         a.commit()
         assert lines[-1] == "  ✓ revoked_tokens: 2 revocation(s) of the orgs and their bots"
 

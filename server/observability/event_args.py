@@ -1420,21 +1420,29 @@ def request_work_columns(work: Any) -> dict[str, str]:
     its quality trail among them on its row however the request ends once its checks ran;
     and, when the handler marked stages of its own and the result carries no
     `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
-    bag's partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
-    nothing."""
+    bag's partition. A bag that holds its store parts back
+    (`request_work.withhold_store_parts`) yields none of its statements' figures, as its
+    `Server-Timing` carries none: no `out_ch_statements`, `out_ch_read_rows`,
+    `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+    `out_pg_elapsed_ms` or `out_pg_wait_ms`. The refusals and the wait grow with the
+    statements: each statement refused adds to the first, each checkout to the second. A
+    namespace's admin reads the row (`erasure.export`), and the bytes read count rows the
+    caller may not be admitted to. The share's longest wait and peak stay. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
     try:
+        held = getattr(work, "store_parts_withheld", False) is True
         n = int(getattr(work, "ch_statements", 0) or 0)
-        if n > 0:
+        if n > 0 and not held:
             out[RESULT_PREFIX + "ch_statements"] = str(n)
             out[RESULT_PREFIX + "ch_read_rows"] = str(int(getattr(work, "ch_read_rows", 0) or 0))
             out[RESULT_PREFIX + "ch_read_bytes"] = str(int(getattr(work, "ch_read_bytes", 0) or 0))
             elapsed = float(getattr(work, "ch_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "ch_elapsed_ms"] = f"{elapsed:.1f}"
         refused = int(getattr(work, "ch_refused", 0) or 0)
-        if refused > 0:
+        if refused > 0 and not held:
             out[RESULT_PREFIX + "ch_refused"] = str(refused)
         share_wait = float(getattr(work, "ch_share_wait_ms", 0.0) or 0.0)
         if share_wait > 0:
@@ -1444,7 +1452,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
             out[RESULT_PREFIX + "ch_share_peak"] = str(share_peak)
         pg_statements = int(getattr(work, "pg_statements", 0) or 0)
         pg_wait_ms = float(getattr(work, "pg_wait_ms", 0.0) or 0.0)
-        if pg_statements > 0 or pg_wait_ms > 0:
+        if not held and (pg_statements > 0 or pg_wait_ms > 0):
             out[RESULT_PREFIX + "pg_statements"] = str(pg_statements)
             pg_elapsed_ms = float(getattr(work, "pg_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "pg_elapsed_ms"] = f"{pg_elapsed_ms:.1f}"
@@ -2171,6 +2179,47 @@ _ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = Mapp
 )
 
 
+def _copied_result_field(key: Any, value: Any, names: bool) -> bool:
+    """Whether `project_result` copies the answer's top-level field `key`, valued `value`,
+    into the row: a field of `IDENTIFIER_KEYS` that is no identity key, and with `names`
+    False only one of `UNPLACED_ROW_KEYS` that holds no list."""
+    if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
+        return False
+    return names or (key in UNPLACED_ROW_KEYS and not isinstance(value, (list, tuple)))
+
+
+# The answer fields `project_result` may copy, as `model_dump` takes a selection.
+_COPIED_RESULT_FIELDS: Final[set[str]] = set(IDENTIFIER_KEYS - IDENTITY_KEYS)
+
+
+def result_identifier_texts(result: Any, *, names: bool = True) -> list[str]:
+    """The texts of a handler's `result` its row's answer entries hold (`project_result`
+    with `names`): of each top-level field the row copies (`_copied_result_field`), a
+    string, the strings among as many of a list's first items as the row keeps, and the
+    keys of a map of numbers (`_numeric_map`), each read whole, even where the row cuts a
+    long one or its entry cap drops the field. A nested field, or a top-level field of
+    another name, leaves the row a count at most. The other entries `project_result` writes
+    hold counts, flags, timings, closed words and a reranker's or a document set's name,
+    whose forms take no `~` and no `%`, so no per-item decision's key
+    (`server.transport._common.ledger_withholds_arguments`). Raises what dumping a model
+    raises: the caller decides what an answer it cannot read means."""
+    if hasattr(result, "model_dump"):
+        result = result.model_dump(include=_COPIED_RESULT_FIELDS)
+    if not isinstance(result, dict):
+        return []
+    texts: list[str] = []
+    for key, value in result.items():
+        if not _copied_result_field(key, value, names) or _identifier_of(key, value) is None:
+            continue
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, (list, tuple)):
+            texts.extend(v for v in list(value)[:_MAX_LIST_ITEMS] if isinstance(v, str))
+        elif isinstance(value, dict):
+            texts.extend(str(k) for k in value)
+    return texts
+
+
 def project_result(
     result: Any,
     *,
@@ -2243,11 +2292,7 @@ def project_result(
                 }
             )
         for key in sorted(result):
-            if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
-                continue
-            if not names and (
-                key not in UNPLACED_ROW_KEYS or isinstance(result[key], (list, tuple))
-            ):
+            if not _copied_result_field(key, result[key], names):
                 continue
             rendered = _identifier_of(key, result[key])
             if rendered is not None:
@@ -2397,6 +2442,7 @@ __all__ = [
     "read_args",
     "request_work_columns",
     "request_work_stage_columns",
+    "result_identifier_texts",
     "stored_identifier",
     "withholds_text",
 ]

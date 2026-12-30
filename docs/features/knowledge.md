@@ -375,8 +375,8 @@ operation.
   through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
-  shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
-  a source's details → Access → **Explain access**; with
+  shared sources: in the dashboard, Library → Sources → a source's details → Access →
+  **Explain access**; with
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
   ([explaining access](../architecture/access-lists.md#explaining-access)). An item that
@@ -778,21 +778,35 @@ account. Choose **Connect**, complete the provider's consent screen, and return 
 dashboard to see its status. An account email appears only when the provider supplies
 one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
 sources that use that connection and retire their imported copies, so add the sources
-again after reconnecting. A connection that is stored but cannot be used now shows as Not
-usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+again after reconnecting. A connection that is stored but cannot be used now shows as
+Not usable and offers Disconnect, and Reconnect where the provider is configured, since
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider did not
+accept the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. When the provider failed (`server_error` or `temporarily_unavailable`), the
+row says `<Provider> could not finish the sign-in: <reason>` and to try again later. The
+reason shows once, on that return, until you leave the page or a refresh finds the
+provider newly connected (a refused reconnect keeps it beside the Connected status): Loom
+does not store it, so a reload no longer shows it. Connections belong to your signed-in
+account in the current organization, independently of the namespace selected in the
+dashboard. The deployment must have that provider's OAuth application configured.
+Connecting an account needs your own sign-in session, since a connection holds a
+credential to another service: signing in to the dashboard starts one, with a password
+or with [single sign-on](../operations/sso.md), and so does `loom login`. A minted
+token, a token opened from a link and a sign-in a proxy supplies hold none; with one of
+those, the page says to sign out and sign in again. An org that signs in through its
+identity provider refuses a password sign-in, so its people connect from their single
+sign-on session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;
@@ -895,28 +909,35 @@ no extension, so they take the extensions the Drive desktop client shows for the
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, each type has an extractor, and audio and video go to the deployment's transcriber.
-The field names any other extension it holds
-("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
-(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
-Check and Add stay off until it names only these. Under the field, a chip per type adds
-its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. Once the field names an audio or video pattern, a line
-under it says that every file of that kind is pulled, whatever its extension, and
-transcribed. The form sends the same `include` keys in the server's order, whatever
-order the patterns were typed in. A source's details list its `include` under **File
-types**, and a filter item's `kinds`, as these patterns.
+type, each type has an extractor, and audio and video go to the deployment's
+transcriber. The field names any other extension it holds ("Loom can't read .zip files
+from Drive"), refuses a file name, a path or a wildcard (`report.pdf`, `**/*.pdf`, `*`)
+and an empty field, and lists the patterns it takes; Check and Add stay off until it
+names only these. **All file types** writes the pattern of each type in the table by
+name, audio and video included, in the server's order, so a type a later server reads is
+pulled only once an admin names it; unticked, it puts back what the field held before it
+was ticked, or the four default patterns. Under the field, a chip per type adds its
+pattern and hands the focus to the field, and **Use the default file types** puts the
+four default patterns back. Once the field names an audio or video pattern, a line under
+it says that every file of that kind is pulled, whatever its extension, and transcribed
+where the deployment has a speech-to-text service it can run or pay for and a daily
+quota above 0 for the namespace, and that Check warns when it has none, for a source of
+a shared credential or a connected account alike. While a server does not yet read every
+type the field names, the add is refused until it does. The form sends the same
+`include` keys in the server's order, whatever order the patterns were typed in. A
+source's details list its `include` under **File types**, and a filter item's `kinds`,
+as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                                              | Items                                                                                                                                   |
-| ------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                     |
-| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire    |
-| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                                |
-| A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
-| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
+| Worker source                         | Caller                                                              | Items                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                  |
+| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                             |
+| A source assigned to a worker subject | An org admin of the org                                             | Retire                                                                                                                               |
+| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or an org admin can choose; anyone else sees it listed with the reason  |
 
 A namespace admin also gets **Privacy and retention…** before Retire on every worker
 source, which opens on a source assigned to a worker subject whose copies live in the
@@ -1209,14 +1230,14 @@ MCP refuses `delete_documents`. A worker source's owner, with the writer role, o
 namespace's administrator removes it the same way; it keeps its stored registration, and
 its copies are queued for retirement either way, uncounted, as for any mirrored source,
 restorably without `delete_documents`. A source assigned to a worker subject is removed only by the
-subject that assigned it or a platform admin, and its answer counts the copies still to
-retire ([removing an assigned source](#removing-an-assigned-source)). Removing a repository
-(`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
-purge of the repository's code index that follows deletes their sync state (it lives in
-`loom.code_index_state`) and the namespace's documents, and leaves the inactive source
-rows. An `add` that probed while the repository was being removed answers
-`NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with
-it.
+subject that assigned it or an org admin of the org, and its answer counts the copies still
+to retire ([removing an assigned source](#removing-an-assigned-source)). Removing a
+repository (`code.repo.remove`) retires the sources registered on its namespace the same way
+and names them in `sources_deactivated`; the purge of the repository's code index that
+follows deletes their sync state (it lives in `loom.code_index_state`) and the namespace's
+documents, and leaves the inactive source rows. An `add` that probed while the repository
+was being removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is
+deleted, is retired with it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;
@@ -1794,10 +1815,44 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, which the switch keeps, and `retire` the unreviewed
-  ones. `loom knowledge source assign --dry-run` prints who loses reach and the `move`
-  count as `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows
-  them before the save.
+  or whose outcome was recorded, and `retire` the unreviewed ones.
+  `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
+  `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
+  the save. Once the switch is stored, the unreviewed ones are removed and mined again
+  from the mirror's copies. An unreviewed decision another source also supports is
+  removed too when it holds words only this source's documents gave (a version no other
+  source supports, or one this source's document wrote), and the other source's
+  documents are mined again, within its budget, to state it from their own words; the
+  answer's `degraded` counts those the switch could not ask (`documents_unasked`), whose
+  decision comes back at their next change. Each kept
+  decision is split by version: a version only the source's documents support moves to
+  a decision only each document's readers see, and one another source
+  also supports stays, stated again from that source's words when the source's document
+  gave its text; a version that cannot be stated again (no person of that source was told
+  a model reads it, or the switch reached its cap) moves too. `decisions.affected` lists
+  at most 100 of the kept decisions with a version that moves or is stated again, each
+  with the record ids of its versions that move (`moving`), stay (`staying`) and are
+  stated again (`rederive`), and `affected_total` counts them all. A decision the split
+  leaves because it changed while its copies were made or the store was busy is split
+  again before the copies the switch retires are removed; meanwhile the source sends
+  nothing to the mirror and another switch of it answers `SOURCE_RETIRING`. One a rerun
+  cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
+  its copy's key holds another decision or the extractor holds no record of its
+  versions, does not hold the copies: the answer's `decisions_left` note names it, by
+  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
+  split is left, or after a day, the copies go. A split still owed
+  then is run again by the worker that retires copies until it leaves nothing, once an
+  hour while all it leaves waits for a person, and a decision left for a person stays
+  readable to the whole collection until a run splits it: that worker's status counts
+  those its passes leave (`narrowed_for_a_person` in the `counts` of
+  `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show). The Review queue lists a decision whose
+  kept version was stated again as `returned` until a person confirms it, naming who had
+  confirmed that version
+  ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
+  `loom knowledge source assign --access mirrored` previews first: when the switch would
+  move or state again versions of kept decisions it lists them, changes nothing and exits
+  2, and `--move-decisions` applies it.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
   source holds, of those the `access_stale` ones, the people who then read them through
@@ -1872,7 +1927,7 @@ subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace Sync now, the subject
-that assigned it Edit assignment, Pause or Resume and Retire, and a platform admin Retire
+that assigned it Edit assignment, Pause or Resume and Retire, and an org admin Retire
 ([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
 request, and the worker subject's next turn runs at once. The subject that assigned the
 source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
@@ -2440,11 +2495,9 @@ copies to the bound within the last seven days.
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a token that
-wields `platform_admin`
-([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
-removes it; anyone else, the namespace's administrator
-included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
+its copies out of the namespace. Only the subject that assigned it, or an org admin of the
+org, removes it; anyone else, the namespace's administrator included, is answered
+`SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
 loom knowledge source remove --namespace fleet-scout --name notes --confirm notes
@@ -3063,8 +3116,8 @@ it to choose where to search.
   `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
-  those rows follow items a namespace admin may not be admitted to, so only a platform
-  admin's figure counts them. Anyone else's card holds null for both, as does a card
+  those rows follow items a namespace admin may not be admitted to, so no card counts
+  them. Anyone else's card holds null for both, as does a card
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
@@ -3091,8 +3144,8 @@ it to choose where to search.
   `pending_notice`, never among its items, with `pending_since`, when it began to wait,
   and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
   to each of them, unless the source reads private channels; one of a mirrored source,
-  or of a source that reads private channels (`private`), shows to a platform admin, and
-  to a namespace admin only where it is shown the source's items by name (below).
+  or of a source that reads private channels (`private`), shows only to a namespace admin
+  where it is shown the source's items by name (below).
   It leaves the list at the first catalogue refresh after its notice is confirmed.
 - A follow-mode chat source lists its own channel items and the followed channels a
   description names, and counts every channel it follows that the reader may see, listed
@@ -3165,17 +3218,16 @@ An item of a mirrored source shows as its copies' access lists allow:
 | Reader                                   | What it sees of the item                                    |
 | ---------------------------------------- | ----------------------------------------------------------- |
 | One a copy's access list admits          | the item, counted from the copies that reader may read      |
-| A platform admin                         | the item, every copy counted                                |
 | A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
 | Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
 
 A reader is admitted to a mirrored item through the copies counted under it, so an item
-whose copies no address names, such as a folder, admits no reader: it shows in full to a
-platform admin and by name to a namespace admin, and to nobody else, while the copies a
-reader may read still count toward the source's `documents`. A namespace admin's view by
-name holds codes of the source's listing, so for a connected source, whose codes are its
-owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
-every caller on a deployment that does not require sign-in.
+whose copies no address names, such as a folder, admits no reader: it shows by name to a
+namespace admin and to nobody else, while the copies a reader may read still count toward
+the source's `documents`. A namespace admin's view by name holds codes of the source's
+listing, so for a connected source, whose codes are its owner's, and for a worker's source,
+a namespace admin sees what any reader sees. So does every caller on a deployment that does
+not require sign-in.
 
 | Clock             | Its evidence                                                                                                                                                                                                                                                                                      | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -3189,8 +3241,8 @@ a worker source's copy withhold bound when that is lower. A source shown to ever
 of its namespace, not a worker's, with no complete listing within twice its deletion bound
 is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
 source is judged from when it was added. A mirrored source's clocks go to its admins as
-codes, with their times to a platform admin alone; anyone else sees its content clock,
-from the last sync its entry shows, or, for a source with channels, projects,
+codes, with no time; anyone else sees its content clock, from the last sync its entry
+shows, or, for a source with channels, projects,
 repositories or boards, its earliest live container's time when earlier
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
@@ -3448,16 +3500,12 @@ reader of the namespace, and each pending version to its admins with **Approve**
 **Discard this version**; an approved one has **Remove**. The pending versions and these
 actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
 own answer (it did not name `include_pending` in `applied`) took the caller as the
-namespace's admin. The two differ for a platform admin who lacks the admin role on the
-namespace, such as a restricted namespace without their admin grant: the Catalogue counts
-every platform admin as the namespace's admin, while the list serves pending versions, and
-the composite ops act, only for a caller with the admin role there. The section then says
-"Changing composite reads needs the admin role on this namespace, which this read did not
-find for you.", and shows even when the list is empty. When the Catalogue's read ignored
-`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
-an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
-source's card, it says that lint findings show only to an admin. Each of these lines says
-"collection" in a collection, and the section's never shows beside the tab's.
+namespace's admin. The list serves pending versions, and the composite ops act, only for a
+caller with the admin role there: where the Catalogue's read took the caller as admin and
+the list's did not, the section says "Changing composite reads needs the admin role on this
+namespace, which this read did not find for you." ("collection" in a collection) and shows
+even when the list is empty. When the Catalogue's own read ignored `lint`, the tab shows
+its notice in place of this line ([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -3588,15 +3636,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   that answered does not have, the leg keeps the call's status, which the summary names
   under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
-  at least 2,000 characters. The entry then fits the call's share: while it is longer,
-  the result of the last part that still holds one is left out (`result` null,
-  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
-  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
-  longer with every result left out is refused `reply_budget_too_small`, with
-  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
-  share answer with no `next`. Only a part whose result the entry keeps records its read
-  receipts.
+  at least 2,000 characters. The entry then fits the call's share, measured with every
+  time it names at its widest (six digits before any fraction), so the same entry is cut
+  alike whatever time its parts took: while it is longer, the result of the last part
+  that still holds one is left out (`result` null, `truncated` true), and the entry's
+  `cut` names the reason and `dropped` the parts left out, with no `next`; a call with a
+  larger `reply_chars` reads them. An entry still longer with every result left out is
+  refused `reply_budget_too_small`, with `rewrite.min_reply_chars`, the `reply_chars`
+  that serves it sent alone, and `rewrite.bound_by`. A `live` part stores no handle:
+  rows past its share answer with no `next`. Only a part whose result the entry keeps
+  records its read receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 
@@ -3934,7 +3983,7 @@ which names it, and nothing is written.
   reason `rollout_incomplete`). A source worker's registration answers
   `SOURCE_WORKER_OWNED`.
 - **Who.** Whoever may remove the source: for an assigned source the subject that
-  assigned it or a token that wields `platform_admin`, anyone else being answered
+  assigned it or an org admin of the org, anyone else being answered
   `SOURCE_MANAGED_BY_REGISTRANT` (403); for a connected source its owner or a namespace
   administrator; for a crawl source a current operator; for a source added with a shared
   credential a namespace administrator.
@@ -4234,6 +4283,15 @@ store, can still be read by every reader of its collection. A person adds it tha
 after confirming what it exposes and how many people read it, and a grant that adds
 readers later renews that confirmation.
 
+Read collection-wide, these sources take the acknowledgement: a shared drive or page
+store, a code host source that reads private repositories
+(`private_repositories_attested`), a mail source on any engine, a worker source that runs
+a mapped spec, and a worker, push or table source that declares `upstream_rights:
+per_item` or whose table profile reads none of the table's access columns (`acl_columns:
+ignore`). A chat source of public channels, a sitemap, a code host source of public
+repositories alone, and a worker, push or table source that declares `upstream_rights:
+none` take none.
+
 A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
 reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
 "Collection-wide"), `mirrored` ("Per item") where the kind keeps each item's permission
@@ -4255,19 +4313,73 @@ dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_require
 (`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
-that adds the mailboxes. A person's assignment without a declaration is refused 422
-`upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
-stored due and withheld at once, until a person acknowledges or declares it (`applied`
-names `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-`declaration_due`), though a shared `notion` add from any caller still names its path
-([a shared page store's paths](#a-shared-page-stores-paths)). Until every live process
-runs the build that keeps acknowledgements, an add or assignment without a valid hash or
-declaration is stored due with no deadline ([the grace
-period](#the-grace-period-of-a-due-source)), and refused for nobody, except that a shared
-`notion` add that names no path is still refused 422 `permission_path_missing`. While the
-versions the live processes run cannot be read, an add or assignment without them, from
-any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
-nothing is written; a person's with the valid hash and the declaration it needs is not.
+that adds the mailboxes. A worker source that runs a mapped spec (reader `mcp_mapped` or
+`http_mapped`) needs it whatever its upstream keeps and declares nothing: an assignment
+that sends `upstream_rights` stores none and names it in `applied` with reason
+`mapped_spec`, and an update that sends it is refused 422 `upstream_rights`. A person's
+assignment without a declaration is refused 422 `upstream_rights_missing`. An agent's, a
+service account's or a bot's add or assignment is stored due and withheld at once,
+until a person acknowledges or declares it (`applied` names `collection_wide_ack` with
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
+`notion` add from any caller still names its path ([a shared page store's
+paths](#a-shared-page-stores-paths)). Until every live process runs the build that keeps
+acknowledgements, an add or assignment without a valid hash or declaration is stored due
+with no deadline ([the grace period](#the-grace-period-of-a-due-source)), and refused for
+nobody, except that a shared `notion` add that names no path is still refused 422
+`permission_path_missing`. While the versions the live processes run cannot be read, an
+add or assignment without them, from any caller, is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is written; a person's with the valid
+hash and the declaration it needs is not.
+
+A table source's worker reports with each commit of a turn what its profile does with the
+table's access columns ([the table
+profile](../guides/document-worker-as-a-service.md#the-table-profile)), and the server
+keeps it on the source's card. A turn whose profile reads none of them says so in a commit
+before its first upload, and from that commit a collection-wide source no person
+acknowledged is withheld, with no grace period, whatever it declared, until a person
+acknowledges it, so none of the turn's copies reaches every reader first; a value the
+server does not know counts as reading none, and an empty one reports nothing. A later
+turn whose profile reads them again leaves the source withheld until a person acknowledges
+it or, where it declares `none` and reads no mail, declares `none` again. Until every live
+process runs the build that keeps acknowledgements, the source is due with no deadline
+instead; after that the stamp pass gives it the grace period's deadline from its card, and
+its worker's next such commit withholds it. While the versions the live processes run
+cannot be read, that commit is refused with a retryable 503 `BACKEND_UNAVAILABLE`
+(`fleet_unread`) and nothing is written. A card that cannot be read refuses the commit
+that would record it, and the registrations and declarations that read it, so no decision
+is made without it. A turn from a worker that reports nothing, such as one of an older
+build, leaves the card as it is: the card keeps what a worker last recorded there, and a
+source whose card records nothing is decided by its declaration. A source withheld for
+ignored access columns that declares `none` and reads no mail takes no acknowledgement
+once a later turn reads them again: its `access_rule.acknowledgement_needed` is false, and
+its update's dry run, and so its card's **Renew**, answers 422 `nothing_to_preview`, which
+the card words as nothing to acknowledge. Only a person ends that withhold: a person with
+the admin role declares `none` again, as the card's banner then says,
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
+the person who assigned it sends its assignment again over HTTP (anyone else's assignment
+is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). That assignment's preview then answers
+`changed: true`, so the source's **Edit assignment** saves `none` declared again. The same
+assignment sent again by a bot, a service account or an agent over MCP is applied, changes
+nothing, as its preview answers, and leaves the source withheld.
+
+No acknowledgement can be given ahead of that first report to a table source that declares
+`none`, since until then it takes none: its update's dry run answers 422
+`nothing_to_preview`, a hash sent answers 422 `nothing_to_acknowledge`, and its card
+offers no **Renew**. So once its worker runs a build that reports the access columns, such
+a source whose profile reads none of them is withheld from that worker's first commit
+until a person with the admin role acknowledges it with **Renew** on its card.
+`loom worklist --namespace <ns> --kind acknowledgement_due` lists it, as does the
+dashboard's Worklist card, and its card's banner says it is withheld. A source whose table
+holds access columns can instead be declared `per_item` beforehand, which stores the
+acknowledgement with the declaration, so the first report withholds nothing: a person with
+the admin role runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
+hash (a service account's token is refused 403 `person_only`). A person who assigned the
+source can instead declare it in its **Edit assignment**, whose review asks for the
+acknowledgement and whose save stores it; an assignment by a bot or a service account
+stores none, so one that declares `per_item` leaves the source withheld until a person
+acknowledges it.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4276,31 +4388,49 @@ collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_
 held, or a grant widened it since), `declaration_due` (a worker source without
 `upstream_rights`) or `withheld` (past the deadline of either); it is absent for a source
 that takes none. `acknowledgement_due_at` carries the deadline of a source that is not
-`ok`, and for a worker source `upstream_rights` and `upstream_rights_at` carry its
-declaration and when it was made. List and inspect also say who made it, in
-`upstream_rights_by`, as the audit row of the update or assignment that stored it names
-the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
-ages it out; a read of the audit log that fails also names `declarers_unread` in
-`degraded`), and the card shows the declaration with who made it and when. They say,
-in `public_grant`, whether a `public` grant on the source's own collection opens it, and
-the column and the card then name that grant in place of the count. A `public` grant on a
-collection above opens only that collection, so it changes nothing here. The source card's
-Access section shows the row for a source that takes an acknowledgement and, to an admin,
-**Renew**: a dry run of `knowledge.source.update` answers the source's `exposure`,
-`reader_count` and `ack_hash` now, and an update that sends `collection_wide_ack` stores
-the acknowledgement at that count. Only a person over HTTP acknowledges (403 `person_only`
-otherwise). An update takes no `access`, so it never widens a source. The hash binds the
-roots the source exposes, so an assignment that adds an item to an acknowledged source asks
-again, as the first one did (a person's call without the preview's `ack_hash` is refused
-422 `acknowledgement_required`, a bot's is stored withheld), and an update that adds an
-item naming a new root withholds the source until the card's Renew. Until every live
-process runs the build that keeps acknowledgements, both store the source due with no
-deadline instead and drop the acknowledgement it outgrew ([the grace
-period](#the-grace-period-of-a-due-source)). Removing items keeps the
-acknowledgement. `upstream_rights`
-sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's
-too. A declaration of `none` that leaves the source needing no acknowledgement drops the
-one it held, and so does an assignment that removes its mail or narrows it to `mirrored`.
+`ok`, `acknowledgement_needed` whether it needs the acknowledgement as it stands (false
+only for a worker source that needs it for none of its declaration, a mapped spec or its
+card's mail or ignored access columns: one that lacks nothing but a declaration, and one
+whose due stamp nothing needs now, which only a declaration of `none` or a person's
+assignment ends; absent for a worker source whose card could not be read, with
+`cards_unread` in `degraded`), and for a worker source `upstream_rights` and
+`upstream_rights_at` carry its declaration and when it was made.
+List and inspect also say who made it, in `upstream_rights_by`, as the audit row of the
+update or assignment that stored it names the caller (absent when that row cannot be read,
+as after `LOOM_RETENTION_AUDIT_LOG_DAYS` ages it out; a read of the audit log that fails
+also names `declarers_unread` in `degraded`), and the card shows the declaration with who
+made it and when. They say, in `public_grant`, whether a `public` grant on the source's
+own collection opens it, and the column and the card then name that grant in place of the
+count. A `public` grant on a collection above opens only that collection, so it changes
+nothing here. The source card's Access section shows the row for a source that takes an
+acknowledgement and, to an admin, **Renew**: a dry run of `knowledge.source.update`
+answers the source's `exposure`, `reader_count` and `ack_hash` now, and an update that
+sends `collection_wide_ack` stores the acknowledgement at that count. Only a person over
+HTTP acknowledges (403 `person_only` otherwise). An update takes no `access`, so it never
+widens a source. The hash binds the roots the source exposes, so an assignment that adds
+an item to an acknowledged source asks again, as the first one did (a person's call
+without the preview's `ack_hash` is refused 422 `acknowledgement_required`, a bot's is
+stored withheld), and an update that adds an item naming a new root withholds the source
+until the card's Renew. An update of a code host source that stores
+`private_repositories_attested` takes the acknowledgement too, since every reader of the
+collection then reads the private repositories: its dry run, sent with the attestation and
+the items, answers `exposure`, `reader_count` and `ack_hash`, and the update that sends
+them with `collection_wide_ack` stores both. Such a call changes nothing but the source's
+items and kind options (422 `collection_wide_ack_alone` otherwise). A person's update
+without the hash is refused 422 `acknowledgement_required`, and one from a bot or a
+service token is stored withheld at once, with no grace period, its `applied` naming
+`collection_wide_ack` with `acknowledgement_due`. A hash sent with an update that makes no
+such change is refused 422 `nothing_to_acknowledge`. Until every live process runs the
+build that keeps acknowledgements, both store the source due with no deadline instead and
+drop the acknowledgement it outgrew ([the grace
+period](#the-grace-period-of-a-due-source)). Removing items keeps the acknowledgement.
+`upstream_rights` sent to a source not assigned to a worker is refused 422
+`upstream_rights`, a dry run's too. A declaration of `none` that leaves the source needing
+no acknowledgement drops the one it held and its due stamp, a person's act; an assignment
+that removes its mail, or narrows it to `mirrored`, drops both on a person's call, and the
+acknowledgement alone on a bot's, a service account's or an agent's, which keeps the due
+stamp. The stamp withholds nothing while the source is mirrored, and a later switch back
+to `namespace` finds it, so the source is withheld again until a person acts.
 
 A grant that adds a reader to a source and would raise its readers past the count its
 acknowledgement names renews it in the same call. The readers of an `everyone` grant and
@@ -4333,15 +4463,20 @@ In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print t
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
 declares the upstream (`per_item` or `none`). On a stored source,
 `loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
-and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who
-reads after **Check**, with the acknowledgement for a pick that needs it. Its
-worker-subject form, and Edit the assignment on a switch to everyone in the namespace, ask
-for the upstream's rights, and after the review for the acknowledgement when the
-declaration or the source's mail needs one. A member add, a grant or an approval that
-needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
-**Renew and approve**). A recording source's Who reads is in its form and sets its
-audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
-`namespace`.
+and `--collection-wide-ack <hash>` renews it; beside `--private-repositories-attested` and
+the items, the two flags preview and send the acknowledgement that statement takes. In
+the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for
+a pick that needs it, a code host source's when its check found private repositories.
+Its worker-subject form, and Edit the assignment on a switch to everyone in the
+namespace, ask for the upstream's rights, except of a source that runs a mapped spec,
+and after the review for the acknowledgement when the declaration, the source's mail or
+its mapped spec needs one. The source card offers **Renew** to a withheld source that
+runs a mapped spec, which declares nothing. Edit items of a code host source asks, after
+the statement for private repositories, for the acknowledgement they take (**Acknowledge
+and save**). A member add, a grant or an approval that needs a renewal asks for it in its
+own confirm (**Renew and add**, **Renew and grant**, **Renew and approve**). A recording
+source's Who reads is in its form and sets its audience: Per item reads "Only attendees"
+and sets `participants`, Collection-wide sets `namespace`.
 
 #### The grace period of a due source
 
@@ -4519,10 +4654,9 @@ person confirmed.
 An observed source stores no copy of an item that a source of the same workspace holds
 in the same collection with a shared credential, read by every reader of the
 collection: each presenter reads that collection, so they read the item there. The pass
-counts such items, retires a copy it stored before, and `knowledge.source.inspect`
-answers the count as `covered`, and the source's `overlaps`, to a platform admin alone, as
-for any source whose copies are read per item: both come from the presenters' own
-listings.
+counts such items and retires a copy it stored before. `knowledge.source.inspect` answers
+neither the count (`covered`) nor the source's `overlaps`, as for any source whose copies
+are read per item: both come from the presenters' own listings.
 
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
@@ -4708,7 +4842,7 @@ checks no other registration: the add stores the source and `degraded` names
 `tenant_unread`. Inspect's `overlaps` counts the items the source and each other
 registration of its workspace both hold, as its last pass counted them. A count of copies
 read per item, such as those of a chat source that reads private channels for their
-members, goes only to a platform admin, as a mirrored source's other counts do. A chat
+members, goes to no caller, as a mirrored source's other counts do. A chat
 source's add does not warn, since sources of one chat workspace each read the channels
 they name, but its overlaps are counted all the same.
 
@@ -4739,10 +4873,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
   namespace reads, in the namespaces you read, and their item counts, those retiring left
-  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
-  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
-  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
-  after it lists no one;
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
+  of a namespace whose grant cannot be verified are left out, and the answer says so in
+  `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
+  more sources than listed. Each offer is confirmed on its own, with **Grant** in the
+  dialog after a prompt that says what it opens, or with `grants.create`, which renews
+  and records it as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -4832,8 +4968,8 @@ loom call knowledge.source.update --namespace team-docs name=drive discover_org_
 `worker_assign` keeps the held value when a call leaves it out. An update sends it with
 no other change (`reason` `discovery_alone`), and a value the source holds writes
 nothing. A writer is refused 403 `AUTH_INSUFFICIENT` with "discover_org_wide is set by a
-namespace administrator", a crawl source changes only for an admin who also holds
-`org_admin` or `platform_admin`, as every change of one does (`CREDENTIAL_REFUSED`), a
+namespace administrator", a crawl source changes only for an admin who is also an org
+admin of the org, as every change of one does (`CREDENTIAL_REFUSED`), a
 source assigned to a worker changes only for the subject that assigned it
 (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
 `SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
@@ -5275,7 +5411,11 @@ periodic one, or `sync_now` with `full`). The count is of the new files the turn
 try, so it includes any that might never be written (a format no extractor reads), and
 only a turn that lists them notes it, so a clean status between full listings does not
 mean every file is in. The turn reads the stored copies in pages by address, so a source
-over the bound (a lowered setting) still compares every file and retires as usual.
+over the bound (a lowered setting) still compares every file and retires as usual. In a
+content namespace a source's documents have no such bound, its org's quotas holding them
+([content shards](../architecture/content-shards.md#quotas)), though a Notion workspace
+source still records at most that many page ids in its sync state, and a Slack source keeps
+at most that many of the bot threads it left out.
 
 Trouble with one file is that file's:
 
@@ -5578,8 +5718,8 @@ legal hold keeps back, as `listing` with no count or digest.
 `retirements`: the source's documents removed, purged or held back by a legal hold over
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
-digest, how many documents it retired). For a source whose copies live in a mirror, only
-a platform admin is answered them. `loom knowledge source inspect` prints them as a
+digest, how many documents it retired). For a source whose copies live in a mirror, no
+caller is answered them. `loom knowledge source inspect` prints them as a
 block, each digest cut to its first 8 characters, and the dashboard's source details show
 them under **Retirements**:
 
@@ -5720,7 +5860,7 @@ not end `ok` leaves the listing as it was. `knowledge.source.list` and
 | Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                   |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                                                                                                        |
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -5784,20 +5924,20 @@ rows expired, 30 days after the listing. A worker source records its counts only
 address.
 
 The items of a mirrored source and of a Slack source that reads private channels are
-private entries: a platform admin sees them summed with the rest, and for such a source
-every other admin gets `private_only: true` and no counts, never a record that reads as
-nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
-repository listings span many turns, and their counts of items kept out one by one
-(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
-listing kept out; when that Slack turn could not list every channel of the follow item,
-`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
-`degraded`. `loom knowledge source list --unread` prints one row a source:
+private entries: for such a source an admin gets `private_only: true` and no counts,
+never a record that reads as nothing missed. A Slack listing, a `notion` workspace's reading
+and a `github` source's repository listings span many turns, and their counts of items kept
+out one by one (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn
+that ended the listing kept out; when that Slack turn could not list every channel of the
+follow item, `excluded` is in `uncounted`. A summary that could not be read answers `null`
+and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
+row a source:
 
 ```text
 SOURCE       LISTING                    NOT READ
 design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
 orders       —                          —
-shares       —                          platform admins only: every item of the source is private
+shares       —                          not shown: every item of the source is private
 ```
 
 `loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
@@ -6017,10 +6157,12 @@ namespace admin turns it on or off with `mine_decisions` sent alone or with `min
 (`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
 source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
 person's connected account and for a mirrored or observed rolling Drive source
-(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
-rolling Drive source, and the update also refuses `false` named alone there
-(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
-again.
+(`BAD_CONFIG`); the decisions such a source mined into the mirror before a window bounded
+its copies, while an org admin's terms attestation held, say, are purged with the window
+as a rolling source's are ([rolling Drive sources](#rolling-drive-sources)). A source of
+the `crawl` credential mode takes no kind options, so it is a rolling Drive source, and
+the update also refuses `false` named alone there (`BAD_CONFIG`): the switch changes
+nothing, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -6081,13 +6223,13 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
-namespace's mirror, where the window's purge removes none of them. Decisions it mined
-there before a window bounded its copies stay: once a copy is purged, the decision cascade
-hands each to an item of the list that still cites it, or keeps it with no governing item.
-The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+(`BAD_CONFIG`), at an assignment and its preview too. The decisions it mined into the
+namespace's mirror before a window bounded its copies are purged with the window: the
+rolling sweep stamps each, and the decision cascade purges it rather than hand it to
+another item of the list
+([rolling sources](../architecture/source-governance.md#rolling-sources)). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -6772,7 +6914,7 @@ of an outage again at its next pass on the interval.
 
 ### Every source's health
 
-An org or platform admin reads the state of every source of the org in one place:
+An org admin reads the state of every source of the org in one place:
 `knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
 of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
 the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
@@ -6809,9 +6951,8 @@ A document source's row holds:
   ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
   times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
   not show the caller; a source whose counts not every reader of its namespace sees
-  answers `progress` scope `admitted` to anyone but a platform admin whose request is not
-  narrowed to an audience. A page reads the pass records of the rows it keeps, once for
-  each of their namespaces.
+  answers `progress` scope `admitted`. A page reads the pass records of the rows it keeps,
+  once for each of their namespaces.
 - `lagging_container`: the channel, project, repository or board past `lag_bound_s`
   longest, as the source's `knowledge.source.list` entry names it in
   `sync.lagging_container` (a Linear project by its id, a GitHub board by
@@ -7278,21 +7419,37 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   Drive source or of a recording source's first backfill over its `backfill_days`
   (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
   a quota of 0), and on a priced remote route their cost at
-  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
-  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
-  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
-  or `unread` (the route's capabilities, or the deployment's processes, could not be
-  read). The count runs within what is left of the probe's time bound and starts from
-  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
-  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
-  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
-  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
-  `max_media_seconds` (the setting alone when the route was not read), which no job
-  transcribes. A recording source read by scope counts each meeting without a finished
-  transcript in the newest month of up to 20 people of its scope, the first of them as
-  the probe listed it, and scales their hours to every person it reads; one with an id
-  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
+  a source whose audio goes to a local route and whose video to a priced remote one pays
+  for its video alone, and answers `partly_local: true`, so the cost line says it covers
+  the hours the remote transcriber takes. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price takes some of it, and the files it
+  takes are not transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or
+  not every Loom process transcribes a source's media yet) or `unread` (the route's
+  capabilities, or the deployment's processes, could not be read). The count runs within
+  what is left of the probe's time bound and starts from what the probe read. Only the
+  media a local or priced remote route takes counts: a file or meeting no route takes, or
+  that goes to a remote route with no price, counts nothing, so a source whose audio goes
+  to a local route and whose video to an unpriced remote one answers `unpriced` and counts
+  its audio alone (every file counts when the route was not read). `untranscribed` names
+  each media kind the source includes no file of which is transcribed, with why:
+  `no_route` (no route takes it; a turn counts each item `no_extractor`) or `unpriced` (a
+  remote route with no price takes it). A source whose audio goes to a local route and
+  whose video to none answers `local` and names `video`; a kind some of whose media types
+  a route transcribes is not named, and no kind is named when the route was not read, nor
+  on `none` before every Loom process transcribes a source's media, when no route is read:
+  a turn then counts an item a route takes `skipped`, and one no route takes
+  `no_extractor`. A source none of whose files is transcribed reads no listing. A Drive
+  file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
+  source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
+  run of the add judges by the retention and rules it sets), and so does a file or
+  meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or longer than the lower of
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's `max_media_seconds` (the setting
+  alone when the route was not read), which no job transcribes. A recording source read
+  by scope counts each meeting without a finished transcript in the newest month of up to
+  20 people of its scope, the first of them as the probe listed it, and scales their
+  hours to every person it reads; one with an id list counts each instance its probe
+  listed, read one at a time. A rolling Drive source
   transcribes each file each time its copy is derived again:
   `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
   half of the window less 24 hours. A 28-day window at the default 48 hours counts each
@@ -7321,14 +7478,27 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
   would without it. A connected source's probe lists as its owner and answers no count
   of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
-  so its media are never counted: its dry run and its owner's check answer `transcription`
-  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
-  remote route with no price takes are not transcribed), with no file counted and 0
-  hours, and none on any other route. An administrator's check of another person's connected source
-  answers none.
+  so its media are never counted: its dry run and its owner's check answer
+  `transcription` only when some of its media is not transcribed: `untranscribed` names a
+  kind, `route` is `none` or `route` is `unpriced` (the files a remote route with no price
+  takes are not transcribed); or when the daily quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) is 0, which transcribes none of them
+  (`backfill_days_at_quota` null, and `fits` false for a source whose copies are derived
+  again), with no file counted, 0 hours and no cost, and none when all of its media is
+  transcribed. An administrator's check of another person's connected source answers
+  none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
-  check's result, a quota the window passes as a warning.
+  check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
+  warning stands in place of the hours: that no transcriber serves audio or video or,
+  when no kind is named, that not every Loom process transcribes a source's media yet, so
+  nothing is transcribed for now and a later dry run or check names any kind no
+  transcriber takes. Otherwise there is one warning for each reason `untranscribed` gives
+  ("Video files are not transcribed: no transcriber on this deployment takes them, ..."),
+  and on `unpriced` with no kind named `unpriced` one that the files the remote route
+  takes are not transcribed; these come before the hours of the rest, or stand alone when
+  no file was counted. With no file counted at a daily quota of 0, a warning that the
+  namespace transcribes nothing until the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a
@@ -7396,11 +7566,11 @@ asks Zoom about each stored transcript and removes those Zoom deleted
 ([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
 listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
-back every new recording until the setting is raised or some of its documents are
-deleted. A recording source's [retention](#retention-of-a-source) counts from each
-meeting's start: a transcript past it is deleted for good, and a listing that still has
-the recording never fetches it again.
+full listing writes it again. Outside a content namespace, at
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds back every new recording until the
+setting is raised or some of its documents are deleted. A recording source's
+[retention](#retention-of-a-source) counts from each meeting's start: a transcript past it
+is deleted for good, and a listing that still has the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a
@@ -7700,7 +7870,6 @@ copies allow ([a private container in listings](../architecture/document-sources
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | A member one of the channel's copies admits | The channel and its item in full, with `documents`, the copies that admit it                                                               |
 | A namespace admin no copy admits            | Its `id`, `name`, `status`, `follow`, `pending_since`, `confirmed_at` and `listing_state`, and the item's type and id; `documents` is null |
-| A platform admin                            | Everything, with every copy counted                                                                                                        |
 | Anyone else                                 | Nothing: neither the channel nor its id                                                                                                    |
 
 A source with member access (`members`) shows each channel this way; one whose copies
@@ -7958,8 +8127,7 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members and to a platform admin, by its name and state to a
-  namespace admin.
+  were read, to its members, by its name and state to a namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -9987,28 +10155,29 @@ Search finds a passage; three other reads cover the rest of the work with a long
   (`text_owner`), one line on how to write it (`write_note`) and the document's open
   marks (`stale_sections`): see
   [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
-- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
-  live chunk is read in order in windows of `window_chars` that respect section
-  boundaries, each window is noted by the LLM, and the notes are folded into one
-  answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. The windows are noted together, and so are the batches
-  of each fold round. A synthesis ends within 240 seconds: the model calls still running
-  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
-  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
-  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
-  set no timeout. A citation names chunks the passes read (`[source#idx]`,
-  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
-  else (a chunk past `max_windows`, an index that does not exist, another document) is
+- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents, an address
+  named twice read once: every live chunk is read in order in windows of `window_chars`
+  that respect section boundaries, each window is noted by the LLM, and the notes are
+  folded into one answer with `citations`. `max_windows` (default 64) caps the model
+  calls; a corpus needing more sets `truncated`. The windows are noted together, and so
+  are the batches of each fold round. A synthesis ends within 240 seconds: the model
+  calls still running then are cancelled and it abstains with
+  `abstain_reason="timed_out"`, and the answer's `degraded` names `timed_out`; name
+  fewer documents or a lower `max_windows` and ask again. The Python and TypeScript SDKs
+  wait 300 seconds for the op while their caller set no timeout. A citation names chunks
+  the passes read (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or
+  `;`); a citation of anything else (a chunk past `max_windows`, an index that does not
+  exist, a range that holds an index the call did not serve, another document) is
   removed from `answer` and listed in `unsupported_citations`, since following it would
-  read something the answer did not come from.
-  Of a list, the items that name chunks read stay, and each other item is removed and
-  listed, so a kept list can be narrower than the one the model wrote; a list none of
-  whose items names a chunk read is removed and listed whole. A window holds documents
-  whose citations are kept or documents whose citations are not, never both, so the list
-  a window is cited by is kept whole or removed whole. Which documents those are is
-  decided over every document of the call, whether or not `max_windows` cuts the read. A
-  chunk's text is data in its window's prompt: it stands between markers that carry the
-  chunk's label, and each note is data in the prompt that folds it
+  read something the answer did not come from. Of a list, the items that name chunks
+  read stay, and each other item is removed and listed, so a kept list can be narrower
+  than the one the model wrote; a list none of whose items names a chunk read is removed
+  and listed whole. A window holds documents whose citations are kept or documents whose
+  citations are not, never both, so the list a window is cited by is kept whole or
+  removed whole. Which documents those are is decided over every document of the call,
+  whether or not `max_windows` cuts the read. A chunk's text is data in its window's
+  prompt: it stands between markers that carry the chunk's label, and each note is data
+  in the prompt that folds it
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
@@ -10020,28 +10189,58 @@ Search finds a passage; three other reads cover the rest of the work with a long
   chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
   cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
   a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
-  compatibility form holds one of them (a full-width comma or bracket, or a spacing
-  accent such as `´`, whose form holds a blank), or a character a reader does not see
-  (such as a control or format character, the zero-width joiners among them, a variation
-  selector or a letter that renders as a blank). No citation of its chunks is kept: each
-  is removed from `answer` and listed in `unsupported_citations`, so a citation an
-  answer keeps holds the stored address of a document the call read. A document that
-  should be cited takes an address without those characters, such as a URL with each of
-  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
-  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
-  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
-  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
-  the document `revision` the chunk was written as and, for an ingested file, its
-  `locator`. Two documents of one call whose addresses read alike reach the model under
-  one label, so a citation of that form names neither: it is removed from `answer` and
-  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
-  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
-  prose and stays as written (of nested brackets, the innermost is read). An answer that
-  is empty (no letter or digit) as written or once those citations are removed, or that
-  still changes on the eighth pass that grounds its brackets, abstains with
-  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
-  again and answers from the documents its caller may read at that time.
-  With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
+  compatibility form (NFKC) holds one of them (a full-width comma or bracket, or a
+  spacing accent such as `´`, whose form holds a blank), or a character a reader does
+  not see (such as a control or format character, the zero-width joiners among them, a
+  variation selector, a letter that renders as a blank or a mark that only asks for two
+  signs to be drawn as one, as the format joiners do: the Tifinagh consonant joiner and
+  the Brahmi number joiner). No citation of its chunks is kept: each is removed from
+  `answer` and listed in `unsupported_citations`, so a citation an answer keeps holds
+  the stored address of a document the call read. A document that should be cited takes
+  an address without those characters, such as a URL with each of them percent-encoded,
+  a blank as `%20`. A mark that puts the next consonant under the one before it is seen
+  and stands in a citation, as every other combining mark a reader sees does: a virama,
+  the Zanabazar Square and Soyombo subjoiners, the Kawi conjoiner. An address that holds
+  `#` is cited as stored, and a citation's index or range is its last `#` field:
+  `[guide#3#0]` cites chunk 0 of `guide#3`. `unsupported_citations` holds each removed
+  citation as the model wrote it. `cited_chunks` lists each chunk the kept citations
+  name by its address as stored, with the document `revision` the chunk was written as
+  and, for an ingested file, its `locator`. Two documents of one call whose addresses
+  read alike reach the model under one label, so a citation of that form names neither:
+  it is removed from `answer` and listed in `unsupported_citations`, as a citation of a
+  chunk that was not read is. So is a citation of either of two documents of one call
+  whose addresses, as stored or as the model reads them, are equal once text is
+  normalized (NFKC), such as `café` spelled with a composed letter and with a combining
+  accent, or `doc` in full-width letters beside `doc`. A call that names one of them
+  alone cites it by its own address. A bracket holding anything else, or naming a source
+  with a blank, comma or semicolon, is prose and stays as written (of nested brackets,
+  the innermost is read), unless it reads as a citation in one of three readings: with
+  its compatibility forms folded (such as full-width or vertical brackets, or a
+  full-width `#`, `-`, digit, comma or semicolon; a superscript or subscript character
+  stays as written, so such a digit is no index), without the characters a reader does
+  not see, and, where an item names a document of the call or the calculation, without
+  the blanks between the item's parts (`[guide #3]`). Such a bracket is judged as the
+  citation it reads as, and so is an item of a citation as written that names no chunk
+  read by the label the model was shown, such as one that names its document by the
+  address as stored. An item whose source reads as one document of the call, by its
+  address as stored or as the model reads it, and whose chunks were read is written as
+  that document's citation (`source#idx` or `source#a-b`), so the bracket is served as a
+  citation of those chunks and counts in `citations` and `cited_chunks`; every other
+  item is removed and listed as the model wrote it, and the text of the bracket whole
+  when it keeps no item. So a served answer holds no bracket that reads as a citation
+  other than a citation of chunks the call read: a citation as written keeps its
+  padding, and its separators too where every item stays as written, and a bracket that
+  only reads as one is written in the canonical form, `[`, its items joined by `, `, and
+  `]`. Any other bracket is prose: a range written with an en dash or a minus sign, an
+  item with no source (`[guide#3, #4]`, `[guide#3,4]`), an index that holds a
+  superscript or subscript digit or digits of another script, a bracket of another
+  shape; and `[PR #42]` stays unless a document of the call is `PR`. An address in
+  `source_uris` is at most 2,048 characters, and a call that names a longer one is
+  refused (422). An answer that is empty (no letter or digit) as written or once those
+  citations are removed, or that still changes on the eighth pass that grounds its
+  brackets, abstains with `abstain_reason="empty_answer"`. A call sent again with the
+  same idempotency key runs again and answers from the documents its caller may read at
+  that time. With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
   plan, which the server checks and runs over every row; the result is a note the answer
@@ -10162,8 +10361,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -10644,8 +10843,11 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   removal the governance journal records first. A later copy of the same value in the
   same document is masked. A purge of a document a legal hold covers is refused before
   its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
-  not refused, since it deletes nothing.
+  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
+  the holds again after it rewrote the head and before it deletes: it answers the same
+  codes there, the decision and the rewritten head stand, no version of the document is
+  deleted, and the same call sent again after the release, or once the holds can be
+  read, deletes them. A release makes neither read, since it deletes nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -10655,9 +10857,9 @@ A release or a purge without `confirm` equal to `item_id` changes nothing and an
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
 otherwise prints the command that confirms. On a mirrored source that refusal names the
-document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
-each is checked against the admin's access to the document before it is sent, as the
-list is. When another write took the document since
+document's title and address, and a `LEGAL_HOLD` refusal of a purge or a release names
+its address, so each is checked against the admin's access to the document before it is
+sent, as the list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
@@ -11843,9 +12045,13 @@ object is compared as its JSON text.
 **Live.** A live citation always reads `unresolved` with `live_not_retained`.
 
 The draft check reads the request's namespace alone, since a marker names no namespace,
-and a citation of an address only another namespace holds answers `missing`. So does a
-document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
-out, whether it is cited or carries the cited link. The lookup by source link scans the
+and a citation of an address only another namespace holds answers `missing`. A cited
+address is read as `knowledge.get` reads it, under the namespace and, when the caller's
+labels may read a row there, its derived shadow, but a link is looked up among the
+namespace's own documents alone, so a link that only a document stored in the shadow
+carries answers `missing`. So does a document the caller's
+[labels](../architecture/labels.md#reading-labelled-rows) leave out, whether it is cited
+or carries the cited link. The lookup by source link scans the
 namespace's document rows, because a source link is not part of the table's key; a
 bloom filter index on the source link skips the blocks that hold none of the links, and
 `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
@@ -11985,7 +12191,9 @@ default 20) bounds the listed documents and every finding's samples.
   through its retired chunks. `retired_versions` counts those chunk versions: the ones a
   later write or a delete replaced, and every `knowledge.ingest` attempt that inserted
   chunks and never published (failed, cancelled, or beaten by a later write), which no
-  revision numbers.
+  revision numbers. A version counts when the caller may read its chunks, a labelled
+  document's in the namespace's derived shadow included, so a version of a label the
+  caller does not hold counts nowhere.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
@@ -12014,8 +12222,13 @@ default 20) bounds the listed documents and every finding's samples.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
-  model, distinct versions, characters per chunk) and its decisions. `listed_complete`
-  says whether the list holds every live document (under the Postgres authority, also
+  model, distinct versions, characters per chunk) and its decisions. A person's kept
+  document in the namespace's derived shadow beside the shared one at its address is
+  listed as a document of its own, with its own chunks, retired versions, `revisions` and
+  change notes. A document a write moved between the namespace and its shadow keeps the
+  retired versions and revisions it left under the other name. A kept document neither
+  takes the history of a deleted shared one nor lends its own to the shared one.
+  `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres
   committed: `skipped` counts the commits whose publication has not finished, and a
@@ -12696,11 +12909,11 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   build that recorded no delete time: it may have been deleted then.
 - **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that
   op says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
-  It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, for
-  the passages of a `knowledge.get` the title, description and tags, and for a search
-  the title, tags, ranking and vectors. The gaps and what each means:
-  [past-time reads](memory/past-time-reads.md#documents).
+  It names `documents` at `identified` with `retained_from`, the oldest stored ingestion
+  the caller may read in the namespace or its derived shadow, and what in the answer is
+  today's: the access check, for the passages of a `knowledge.get` the title,
+  description and tags, and for a search the title, tags, ranking and vectors. The gaps
+  and what each means: [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.
@@ -12880,7 +13093,8 @@ The `knowledge_ingest` worker then sends the original's bytes to the extractor s
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
 server parses nothing itself but a transcript upload, which it converts ([transcript
-uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
+uploads](#transcript-uploads)), and a mail upload, which it threads ([mail
+uploads](#mail-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (a window whose input a live chunk at the source's address holds under the same
 model keeps that vector, as does one a live chunk elsewhere in the namespace holds when at
 most 16 windows are still missing and the namespace is small enough for that read: [vector
@@ -12910,33 +13124,39 @@ fails `revision_conflict`.
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
 
-| `error_code`            | Means                                                                                                                                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `format_unavailable`    | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
-| `unsupported_format`    | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
-| `format_mismatch`       | the declared or named format is not what the bytes are                                                                                                                                                 |
-| `corrupt`               | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
-| `timeout`               | the extraction took longer than the extractor allows                                                                                                                                                   |
-| `resource_limit`        | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
-| `encoding`              | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
-| `invalid_option`        | an unknown encoding or SQL dialect                                                                                                                                                                     |
-| `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
-| `no_text`               | the file holds no text to index                                                                                                                                                                        |
-| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
-| `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
-| `no_extractor`          | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
-| `too_long`              | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
-| `no_speech`             | the audio or video holds no speech                                                                                                                                                                     |
-| `stt_unpriced`          | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
-| `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
-| `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
-| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
-| `suppressed`            | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
-| `original_gone`         | the upload's bytes are no longer stored                                                                                                                                                                |
-| `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
-| `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
-| `refused`               | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
-| `internal`              | a defect; the log line has it                                                                                                                                                                          |
+| `error_code`              | Means                                                                                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `format_unavailable`      | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
+| `unsupported_format`      | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
+| `format_mismatch`         | the declared or named format is not what the bytes are                                                                                                                                                 |
+| `corrupt`                 | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
+| `timeout`                 | the extraction took longer than the extractor allows                                                                                                                                                   |
+| `resource_limit`          | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
+| `encoding`                | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
+| `invalid_option`          | an unknown encoding or SQL dialect                                                                                                                                                                     |
+| `incomplete_extraction`   | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
+| `no_text`                 | the file holds no text to index                                                                                                                                                                        |
+| `transcript_invalid`      | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
+| `mail_invalid`            | a `.eml` or `.mbox` upload is no mail Loom reads; `error_message` names the message first (`message 3: ...`)                                                                                           |
+| `mail_not_own`            | an upload for the uploader's own threads holds no thread one of their verified addresses sent or received                                                                                              |
+| `mailbox_refused`         | the mail source's guard does not admit the mailbox when the job runs; `error_message` names the rule                                                                                                   |
+| `mailbox_members_unknown` | a mirrored mail source holds no list for the mailbox yet: upload again after its next sync of the mailbox                                                                                              |
+| `mail_source_gone`        | the mail source the upload named was removed or replaced after the submit                                                                                                                              |
+| `no_threads`              | every thread of the mail upload is automated mail, or mail its sender rules leave out                                                                                                                  |
+| `too_large`               | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `no_extractor`            | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
+| `too_long`                | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
+| `no_speech`               | the audio or video holds no speech                                                                                                                                                                     |
+| `stt_unpriced`            | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
+| `revision_conflict`       | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
+| `checks_required`         | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
+| `legal_hold`              | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
+| `suppressed`              | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
+| `original_gone`           | the upload's bytes are no longer stored                                                                                                                                                                |
+| `retries_exhausted`       | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
+| `invalid_artifact`        | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
+| `refused`                 | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
+| `internal`                | a defect; the log line has it                                                                                                                                                                          |
 
 A transient failure (an extractor that cannot be reached, times out, or answers a `5xx`,
 `408`, `429` or another status that is neither a result nor a refusal; a provider or a
@@ -13063,6 +13283,57 @@ document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends
 and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
 for converting a vendor's output are in [transcript
 uploads](../guides/transcript-uploads.md).
+
+### Mail uploads
+
+A `.eml` file (one message) or a `.mbox` file (mboxrd, at most 50,000 messages) goes
+through the same two steps, and the server threads it itself: `knowledge.formats` lists
+`mail` (`message/rfc822`, `application/mbox`) once every live process threads it, and
+until then `knowledge.ingest` answers 503 `rollout_incomplete` and queues nothing. The
+messages are grouped into threads by their conversation and reply headers, and each
+thread becomes one document, composed as a mail source's thread is
+([threads](../guides/mail-sources.md#threads)). A thread's address is the ingest's
+`source_uri` and its thread key, so the same file ingested again under the same
+`source_uri` writes the same documents and answers `unchanged` for each one that did not
+change. Each thread takes its subject as its title and is written over the revision it
+holds, so the answer names `title`, `description`, `expected_revision` and
+`allow_partial` in `ignored_args` when they are sent. A job writes at most 1,000 threads
+and ends `partial` past them, saying how many it left, and `partial` when a thread is not
+written. `knowledge.ingest_cancel` stops a running job before its next thread: it ends
+`cancelled`, and the threads it wrote stay, counted in its coverage. A job's coverage
+counts `threads` written, `not_own`, `skipped_automated` (threads whose every message is
+automated mail or from a sender the rules leave out) and `html_unread`: a message sent
+only as HTML is read as text by the extractor when its thread keeps it, and one the
+extractor cannot read is kept with no body and named in a warning. A mail file is sent
+either for a mailbox or as the uploader's own, and the submit refuses one sent with both
+or neither (422 `mail_owner_needed`). A server a release behind, which does not thread
+mail, names `mailbox`, `mail_source` and `own_mail` in `ignored_args` and stores the file
+as one text document every reader of the namespace reads: a caller that sees them there
+cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
+
+- **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
+  the threads become the copies of that mail source, read as its own threads are: by the
+  mailbox's list on a mirrored source, by every reader of the namespace otherwise. The
+  submit refuses any other caller (403) before it reads a source, then a namespace with no
+  mail source of that name (422 `no_mail_source`) and a source that does not name the
+  mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs: a mailbox it
+  no longer admits fails the job `mailbox_refused` before any thread is written. A thread
+  the source's exclusion list names, or that its retention or first-run window keeps out,
+  is not written, and its coverage names it `excluded` or `retention`; one a write
+  refuses is named by the refusal's code, such as `source_address_taken`. The copies
+  carry the source's actor and none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`; a `knowledge.ingest`
+  audit row for each part stored, written as soon as the part is, names the uploader.
+- **The uploader's own.** With `own_mail`, each thread keeps the messages one of the
+  uploader's verified addresses sent or received in `To` or `Cc`, and the others are
+  left out. A thread left with none is counted `not_own`; a file with no thread of theirs
+  fails `mail_not_own`. The submit refuses `own_mail` from a token that acts for no
+  person, such as a service account's (403 `person_required`). Each thread is written as
+  the uploader's document, class `imported`, labelled `user:<handle>` with their login
+  handle so only they read it, whichever address they sign in with, and erased with them.
+
+The steps, the dashboard's mailbox picker and a person's live mail are in [mail
+sources](../guides/mail-sources.md#uploading-mail).
 
 ### Audio and video uploads
 

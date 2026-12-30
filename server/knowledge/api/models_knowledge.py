@@ -133,8 +133,9 @@ from server.knowledge.api.models_query import (
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.anchor_grammar import ScopeVia
-from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
+from server.knowledge.domain.answer_plan import CALCULATION_SOURCE, names_calculation
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
@@ -731,10 +732,16 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
-    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
-    # None before its row is read, which counts as rolling. Not served: a reader that
+    # Whether the document is a copy of a rolling source (`hit_documents.any_rolling`):
+    # as its row marks it (`rolling.marked`), else for a copy `_unresolved` holds as its
+    # source's window says once read. None before its row is read, which counts as
+    # rolling, and while `_unresolved` waits for that window. Not served: a reader that
     # keeps text derived from the hit past its request reads it.
     _rolling: bool | None = PrivateAttr(default=None)
+    # The row's metadata of a copy at a worker-fed source's addresses that neither its
+    # stamp nor its kind marks (`rolling.unresolved_at`), whose source's window decides
+    # `_rolling`; None for any other hit. Not served.
+    _unresolved: dict[str, Any] | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
@@ -1829,6 +1836,9 @@ class DocumentPassage(BaseModel):
     # Why the original hid the passage's text (`hidden_slide`, `hidden_sheet`; any reason
     # with include_hidden); '' for none.
     hidden: str = ""
+    # Where its chunk is stored, (namespace or derived shadow, source_uri), which its text
+    # is masked for; None to mask it as the answer that holds it. Not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeOutlineInput(ReplyResume, PerItemInput, AudienceInput):
@@ -1939,9 +1949,12 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     namespace: str
     # Named user whose synthesis spend is checked; a token's user pin takes precedence.
     user_id: str = "-"
-    # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
-    # contribute nothing.
-    source_uris: list[str] = Field(default_factory=list, max_length=50)
+    # The documents to read in full (up to 50, each an address of at most 2,048
+    # characters; this, `datasets` or both); unknown URIs contribute nothing, and an
+    # address named again is read once.
+    source_uris: list[Annotated[str, Field(max_length=ADDRESS_CHARS_MAX)]] = Field(
+        default_factory=list, max_length=50
+    )
     # Up to four ingested datasets. The server checks the proposed plan against their
     # schemas and runs it over every row. Only knowledge.query counts documents or facets.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
@@ -1968,8 +1981,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     def _documents_and_datasets_hold(self) -> KnowledgeSynthesizeInput:
         if not self.source_uris and not self.datasets:
             raise ValueError("name source_uris, datasets or both")
-        # With a dataset, a document by that name would cite as the calculation does.
-        if self.datasets and CALCULATION_SOURCE in self.source_uris:
+        # With a dataset, a document by that name would cite as the calculation does, and
+        # so would one whose address normalizes to it.
+        if self.datasets and any(names_calculation(uri) for uri in self.source_uris):
             raise ValueError(f"{CALCULATION_SOURCE!r} names the calculation, not a document")
         aliases = [d.alias for d in self.datasets]
         if len(set(aliases)) != len(aliases):
@@ -2010,8 +2024,12 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
     # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form holds one (a
     # full-width comma), or a character a reader does not see (such as a control or format
-    # character, a joiner among them, a variation selector or a letter that renders
-    # blank). `cited_chunks` names each chunk by its address as stored.
+    # character, a joiner among them, a variation selector, a letter that renders blank
+    # or a mark that only asks for two signs to be drawn as one). A served answer holds no
+    # bracket that reads as a citation other than a citation of chunks the call read: a
+    # citation as written keeps its padding, and a bracket that only reads as one is
+    # written as `[source#idx]`, its items joined by `, `. `cited_chunks` names each chunk
+    # by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -2030,13 +2048,15 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, its revision and its locator, so a caller can open the passage the answer
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations removed from `answer`: of a chunk the passes did not read, an address two of
-    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or
-    # a character a reader does not see, or a calculation not run. An address whose
-    # compatibility form holds one of those characters counts as holding it, and two
-    # documents print alike only where each serves the call a chunk. Each as the model
+    # Citations removed from `answer`: of a chunk the passes did not read, a range that
+    # holds one, an address two documents named print alike or share once normalized
+    # (NFKC), an address that cannot stand in a citation, or a calculation not run. Also
+    # the items removed from a bracket that only reads as a citation, such as one in
+    # full-width brackets or with a blank before its `#`: an item of it that names chunks
+    # the call read stays in `answer`, written as their citation. Each entry as the model
     # wrote it, which is text and no address to open; of a list that keeps some of its
-    # items, the items removed, and a list that keeps none as one entry.
+    # items, the items removed, and a list that keeps none as one entry. The full rule:
+    # docs/features/knowledge.md, under `knowledge.synthesize`.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False
@@ -2346,6 +2366,14 @@ class DocumentAnswer(FetchEvidence):
     # The catalogue card the read served, as its read receipt names it; None for a
     # document. Not served.
     _card: Item | None = PrivateAttr(default=None)
+    # The name the head row a read at a past time or of a revision answers is stored
+    # under, the namespace or its derived shadow, which its fields are masked for; None
+    # for any other answer. Not served.
+    _stored_in: str | None = PrivateAttr(default=None)
+    # The name whose audience label such an answer of passages carries: the derived
+    # shadow when its head or a passage it serves is stored there; None for any other
+    # answer, which is labelled for `_stored_in`. Not served.
+    _labelled_in: str | None = PrivateAttr(default=None)
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
@@ -3204,9 +3232,9 @@ class KnowledgeIngestOptions(BaseModel):
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
     checks what it returns; the server converts a transcript upload, `.vtt` or
-    `.transcript.json`, itself) and publish it as a document revision,
-    asynchronously: the answer names the job, and `knowledge.ingest_status`
-    follows it."""
+    `.transcript.json`, itself, and threads a `.eml` or `.mbox` upload into one
+    document a thread) and publish it as a document revision, asynchronously: the
+    answer names the job, and `knowledge.ingest_status` follows it."""
 
     org: str
     namespace: str
@@ -3216,17 +3244,22 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
     # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
-    # entity record's.
+    # entity record's. For a `.eml` or `.mbox` upload, the prefix of each thread
+    # document's address, so the same file ingested again under it rewrites the same
+    # threads.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the
-    # description.
+    # description. A `.eml` or `.mbox` upload's threads each take their subject: there it
+    # has no effect and is named in ignored_args, as the description is.
     title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
     description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Free-form JSON stored with the document and every chunk.
+    # Free-form JSON stored with the document and every chunk. An upload for a `mailbox`
+    # writes its mail source's threads, which carry none of it, nor `source_link` or
+    # `source_modified_at`: each is named in ignored_args.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
     # `metadata` as `source_link` and never fetched.
@@ -3235,11 +3268,14 @@ class KnowledgeIngestInput(BaseModel):
     # offset, stored in UTC in `metadata` as `source_modified_at`.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
-    # unset publishes over whatever is live.
+    # unset publishes over whatever is live. A `.eml` or `.mbox` upload writes each
+    # thread over the revision it holds: there it has no effect and is named in
+    # ignored_args.
     expected_revision: int | None = Field(default=None, ge=0)
     # Publish an extraction that lost part of the source (coverage incomplete),
     # marked `partial`; off fails it instead. An audio or video transcript is published
-    # either way, `partial` when it lacks something (its coverage's `lost`).
+    # either way, `partial` when it lacks something (its coverage's `lost`), and so is a
+    # `.eml` or `.mbox` upload's threads, where it is named in ignored_args.
     allow_partial: bool = False
     # Overrides for what the file cannot say about itself.
     options: KnowledgeIngestOptions = Field(default_factory=KnowledgeIngestOptions)
@@ -3252,6 +3288,17 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from,
+    # written as the threads of the mail source `mail_source`, which must name it. A mail
+    # file takes this or `own_mail`.
+    mailbox: str = Field(default="", max_length=320)
+    # The name of the mail source that names `mailbox`; required with `mailbox`.
+    mail_source: str = Field(default="", max_length=200)
+    # For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of
+    # the caller's verified addresses sent or received as the caller's own, which only the
+    # caller reads. A server that does not thread mail names it in ignored_args, as it
+    # stores the file as one text document every reader of the namespace reads.
+    own_mail: bool = False
     # Re-extract this live document from its stored original to check it for hidden text, in
     # place of an upload: nothing is published when the extracted text differs from the live
     # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
@@ -3268,7 +3315,8 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video).
+    # is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not
+    # mail, and on a mail file those its job reads nothing of).
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -3312,7 +3360,12 @@ class KnowledgeIngestStatusOutput(AudienceEcho):
     error_message: str = ""
     # The format the file was extracted as, empty before extraction.
     format: str = ""
-    # What the extraction covered (unit, total, extracted, failed, lost).
+    # What the extraction covered (unit, total, extracted, failed, lost). A `.eml` or
+    # `.mbox` upload's counts threads, and also `threads` (written or already held),
+    # `not_own` (other people's threads an upload of your own left out),
+    # `skipped_automated` (threads left with no message: automated mail alone or, for a
+    # mailbox, mail its source's sender rules leave out) and `html_unread` (messages sent
+    # only as HTML that no extractor read, kept with no body).
     coverage: dict[str, Any] | None = None
     # The extractor's warnings about the file.
     warnings: list[str] = Field(default_factory=list)

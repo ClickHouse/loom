@@ -39,7 +39,9 @@ from server.knowledge.domain.connected_accounts import (
     KINDS,
     PKCE_PURPOSE,
     ConnectedAccount,
+    ProviderRefusal,
     accepts_callback,
+    provider_refusal,
     refreshing,
     rotated,
     source_matches,
@@ -79,9 +81,9 @@ def session_refusal(message: str) -> AuthInsufficientError:
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
         message = (
-            "connected accounts need sign-in, which is off on this server: an operator turns"
-            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
-            " single-user"
+            "connected accounts need sign-in, which is off on this server, and a password"
+            " sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with"
+            " LOOM_IDENTITY_PROVIDER unset or not single-user"
         )
     return AuthInsufficientError(message, reason=SIGN_IN_SESSION_REQUIRED)
 
@@ -90,11 +92,30 @@ def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
     return session_refusal(
-        "connected accounts need your own sign-in session, from single sign-on in the"
-        " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
-        " token with no sign-in session to revoke, and a minted or service token or a token"
-        " acting for another account holds none either"
+        "connected accounts need your own sign-in session, from signing in to the dashboard"
+        " or from `loom login`: a minted or service token, an agent's token, a token acting"
+        " for another account and a token a proxy adds hold none"
     )
+
+
+PROVIDER_REFUSED = "provider_refused"
+
+
+class ProviderRefused(ValidationError):
+    """The provider refused the consent (an `error` in its redirect): answered as
+    `unavailable`, with `reason` `provider_refused`, the registry code in
+    `provider_error` and the provider's bounded description in
+    `provider_error_description` ('' when none is kept). Nothing is stored."""
+
+    def __init__(self, refusal: ProviderRefusal) -> None:
+        super().__init__(
+            "the provider refused the connection",
+            code="CONNECTION_UNAVAILABLE",
+            reason=PROVIDER_REFUSED,
+            provider_error=refusal.error,
+            provider_error_description=refusal.description,
+        )
+        self.refusal = refusal
 
 
 class OwnerUnavailable(ValidationError):
@@ -226,10 +247,10 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
         raise session_refusal(
-            "connecting an account needs your own single sign-on session in the dashboard: a"
-            " password sign-in is a one-year token with no sign-in session to revoke, a minted"
-            " or service token or a token acting for another account holds none, and an MCP"
-            " client's sign-in is not first-party"
+            "connecting an account needs your own sign-in session, from signing in to the"
+            " dashboard: a minted or service token, an agent's token, a token acting for"
+            " another account and a token a proxy adds hold none, and an MCP client's sign-in"
+            " is not first-party"
         )
     return auth
 
@@ -358,19 +379,52 @@ async def verified_callback_pending(
     return key, pending
 
 
-async def callback(kind: str, state: str, binding: str, code: str, *, denied: bool = False) -> None:
+async def callback(
+    kind: str,
+    state: str,
+    binding: str,
+    code: str,
+    *,
+    error: str = "",
+    error_description: str = "",
+) -> None:
+    """Finish the consent the browser bound to `binding` started. A provider's `error`
+    spends the consent and raises `ProviderRefused` with its reason; any other refusal is
+    `unavailable`."""
     deadline = time.monotonic() + settings.knowledge_connected_oauth_timeout_s
     async with asyncio.timeout_at(deadline):
-        await _callback(kind, state, binding, code, denied=denied, deadline=deadline)
+        await _callback(
+            kind,
+            state,
+            binding,
+            code,
+            error=error,
+            error_description=error_description,
+            deadline=deadline,
+        )
 
 
 async def _callback(
-    kind: str, state: str, binding: str, code: str, *, denied: bool, deadline: float
+    kind: str,
+    state: str,
+    binding: str,
+    code: str,
+    *,
+    error: str,
+    error_description: str,
+    deadline: float,
 ) -> None:
     provider = client(kind)
     key, pending = await verified_callback_pending(kind, state, binding)
     consumed = await pending_store.take_pending(key)
-    if consumed is None or denied or not code or len(code) > 8192:
+    if consumed is None:
+        raise unavailable()
+    if error:
+        # Only the browser that started the consent reaches here, once: the reason is the
+        # provider's answer to it, and no secret of the callback goes with it.
+        refusal = provider_refusal(error, error_description, withheld=(state, binding, code))
+        raise ProviderRefused(refusal)
+    if not code or len(code) > 8192:
         raise unavailable()
     pending = consumed
     await _pending_standing(pending)

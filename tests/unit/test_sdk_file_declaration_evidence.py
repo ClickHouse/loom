@@ -427,16 +427,16 @@ def test_preview_can_connect_two_actions_to_methods_on_one_verified_class(
     facts = local.declaration_evidence(query, expected_commit=_REV)
     assert len(facts) == 1 and facts[0].kind.startswith("indexed_")
     assert not local.shortlist(query, expected_commit=_REV)
-    assert file_linked_preview.suggest(query, local, {_BATCH: ""}) == (
+    assert file_linked_preview.Assessment(query, local, {_BATCH: ""}).pair == (
         origin,
         target,
         "indexed_call",
     )
     # An explicit filename stays with the more specific preview check.
     named = _LABEL if target == _LABEL else _DRIVER
-    assert not file_linked_preview.suggest(query, local, {named: ""})
+    assert not file_linked_preview.Assessment(query, local, {named: ""}).pair
     other = next(p for p in _FILES if p not in (origin, target))
-    assert not file_linked_preview.suggest(query, local, {other: ""})
+    assert not file_linked_preview.Assessment(query, local, {other: ""}).pair
 
 
 @pytest.mark.parametrize(
@@ -455,21 +455,21 @@ def test_preview_can_connect_two_actions_to_methods_on_one_verified_class(
 def test_a_named_class_or_a_shared_action_alone_cannot_choose_two_files(query: str) -> None:
     local = _local({**_FILES, _BATCH: _MORE})
     assert local.declaration_evidence(query, expected_commit=_REV)
-    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})
+    assert not file_linked_preview.Assessment(query, local, {_BATCH: ""}).pair
 
 
 def test_method_evidence_must_belong_to_the_named_class() -> None:
     sources = {**_FILES, _BATCH: _MODEL + "class Freight:\n" + _MORE[len(_MODEL) :]}
     local = _local(sources)
     assert local.declaration_evidence(_ATTRIBUTE, expected_commit=_REV)
-    assert not file_linked_preview.suggest(_ATTRIBUTE, local, {_BATCH: ""})
+    assert not file_linked_preview.Assessment(_ATTRIBUTE, local, {_BATCH: ""}).pair
 
 
 def test_a_key_match_cannot_become_a_call() -> None:
     files = {"lib/hooks.py": _DECLARATION, "lib/app.py": _READER}
     local = _local(files, ())
     assert local.declaration_evidence(_KEY, expected_commit=_REV)
-    assert not file_linked_preview.suggest(_KEY, local, {"lib/hooks.py": ""})
+    assert not file_linked_preview.Assessment(_KEY, local, {"lib/hooks.py": ""}).pair
 
 
 @pytest.mark.parametrize("query", [_ATTRIBUTE, _HANDLER])
@@ -478,4 +478,4 @@ def test_a_named_preview_still_defers_to_a_strict_check(
 ) -> None:
     local = _local({**_FILES, _BATCH: _MORE})
     monkeypatch.setattr(file_claims, "recognized", lambda *_: True)
-    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})
+    assert not file_linked_preview.Assessment(query, local, {_BATCH: ""}).pair

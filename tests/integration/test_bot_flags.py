@@ -793,7 +793,6 @@ def test_self_signup_gives_no_account_the_name_public(control_plane_url: str) ->
         "namespace": "public",
         "email": f"x-{_hex()}@example.com",
         "password": "a long sign-up passphrase",
-        "ttl_days": 1,
     }
     with loom_server(
         "public-signup", {"LOOM_SELF_SIGNUP": "open", "LOOM_SELF_SIGNUP_ORG": org}

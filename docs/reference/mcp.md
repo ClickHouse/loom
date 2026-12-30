@@ -294,8 +294,9 @@ value that is not printable ASCII is sent as `=?base64?<Base64 of its UTF-8>?=`,
 strictly. Before anything runs, a request without the two `_meta` fields is HTTP 400
 with error `-32602`, a header that is missing or differs from the body HTTP 400 with
 error `-32020`, and a `_meta` revision that is not a served stateless one HTTP 400 with
-error `-32022`, on every method but `server/discover`. A stateless request is not
-batched: a batch entry whose `_meta` names a revision is refused `-32600`.
+error `-32022`, whose `data.supported` lists the served ones, on `server/discover` too. A
+stateless request is not batched: a batch entry whose `_meta` names a revision is refused
+`-32600`.
 
 - **Answers.** Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`
@@ -906,19 +907,21 @@ an op that changes who administers the org or how its people sign in (`org.admin
 (`org.issuers.*`, `org.domain.*`), whose directory it trusts (`org.set_identity_source`)
 or who a person is (`person.alias_*`), and a setting of the whole org
 (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
-`org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
-dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
-`org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden with their writes,
-and so are the org's accounts (`admin.users`) and its repair queue of failed projections
-(`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable, and so does
-`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
-view; granting one and ending one (`delegation.admin_consent.set`,
-`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
-pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
-org or deployment is an administrator's. Every other op that declares the `org_admin` or
-`platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
-hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+`org.set_model_calls`, `org.set_public_grants`), is an administrator's act over HTTP, an
+SDK, the CLI or the dashboard, never an agent's. The reads of what an org trusts
+(`org.sso.get`, `org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden
+with their writes, and so are the org's accounts (`admin.users`) and its repair queue of
+failed projections (`ops.projection_failures.*`). `org.retention`, `org.model_calls` and
+`org.public_grants`, which each read one setting (`org.public_grants` with counts of the
+org's collections and repositories that hold a grant to `public`), and
+`extraction_policy.get` stay callable, and so does `delegation.admin_consent.list`, which
+lists the org's group consents cut to the admin's view; granting one and ending one
+(`delegation.admin_consent.set`, `delegation.admin_consent.revoke`) are hidden.
+`blacklist.add` serves a namespace's pattern and refuses `scope` `org` or `global` with
+`OP_NOT_ON_MCP`: a pattern for a whole org or deployment is an administrator's. Every
+other op that declares the `org_admin` or `platform_admin` role, and every other op of the
+`org`, `person` and `instance` groups, is hidden unless an agent has a use for it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`).
 The rule reads the role an op declares: `erasure.request` declares `writer` and stays
 callable. It serves the `session` scope, one session's raw turns in one namespace, and
 refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
@@ -1323,22 +1326,22 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
 | `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
-| `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
-| `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 15,998 | 16.0 | 3,999 |
-| `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
+| `coding`, `standard` | 24 | 42,527 | 42.5 | 10,631 |
+| `coding`, `compact` | 24 | 29,756 | 29.8 | 7,439 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,041 | 16.0 | 4,010 |
+| `coding`, `plugin` | 21 | 26,849 | 26.8 | 6,712 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,109 | 16.1 | 4,027 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
-| `assistant`, `standard` | 39 | 73,931 | 73.9 | 18,482 |
-| `all`, `standard` | 89 | 152,263 | 152.3 | 38,065 |
+| `assistant`, `standard` | 39 | 73,608 | 73.6 | 18,402 |
+| `all`, `standard` | 89 | 154,113 | 154.1 | 38,528 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
-| `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
+| `coding+context`, `standard` | 26 | 51,674 | 51.7 | 12,918 |
 
 Other combinations of the selectors:
 
@@ -1348,19 +1351,19 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
-| `assistant`, `compact` | 39 | 58,788 | 58.8 | 14,697 |
-| `all`, `compact` | 89 | 112,571 | 112.6 | 28,142 |
+| `assistant`, `compact` | 39 | 58,746 | 58.7 | 14,686 |
+| `all`, `compact` | 89 | 114,211 | 114.2 | 28,552 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
-| `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 737,908 | 737.9 | 184,477 |
-| `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,118 | 175.1 | 43,779 |
+| `coding+context`, `compact` | 26 | 39,588 | 39.6 | 9,897 |
+| `all`, `full` | 89 | 741,750 | 741.8 | 185,437 |
+| `coding+tracker`, `standard` | 34 | 53,585 | 53.6 | 13,396 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 176,968 | 177.0 | 44,242 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,153 | 176.2 | 44,038 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,003 | 178.0 | 44,500 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,735 | 26.7 | 6,683 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,995 | 16.0 | 3,998 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
@@ -1598,9 +1601,9 @@ so during a rolling upgrade only the token limits the connection: point a client
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. For a platform admin's own token, "may read" counts
-  what their claims and their grants and shares open, never platform reach, as for any
-  default namespace. A token whose claim names none, or none it may read, keeps the
+  namespace is the one it may write. For an org admin's own token, "may read" counts
+  what their claims and their grants and shares open, never the org admin's reach, as for
+  any default namespace. A token whose claim names none, or none it may read, keeps the
   caller's default workspace. An `audience` does not move it: a call whose audience does
   not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own

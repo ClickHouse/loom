@@ -199,6 +199,11 @@ SUMMARY_ROWS_FROM = (
 # steps run while the history still names a rebuilt one.
 USER_SUMMARY_KEY_LIST = f"(SELECT groupUniqArray(memory_key) {SUMMARY_ROWS_FROM})"
 USER_QUOTED_KEY_LIST = f"arrayConcat({USER_KEY_LIST}, {USER_SUMMARY_KEY_LIST})"
+# A window lists a current-state observation of a memory under `observation:<key>`: a
+# cached answer or a precedent that lists that form of a quoted key quoted the user too.
+USER_LISTED_KEY_LIST = (
+    f"arrayFlatten(arrayMap(k -> [k, concat('observation:', k)], {USER_QUOTED_KEY_LIST}))"
+)
 # What was derived from a summary is the user's too: chunks and entity vectors by its
 # agent, user and key (neither carries the memory's session), row links by (namespace,
 # id), key links by (namespace, key) through `PARENT_KEYS_IN`.
@@ -224,8 +229,8 @@ USER_GRAPH_KEYS = (
     f"((namespace, memory_key) IN {USER_KEYS_SUBQ} "
     f"OR (namespace, memory_key) IN {_USER_SUMMARY_KEYS_SUBQ})"
 )
-USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_QUOTED_KEY_LIST})"
-USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_QUOTED_KEY_LIST})"
+USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_LISTED_KEY_LIST})"
+USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_LISTED_KEY_LIST})"
 WINDOW_KEYS_IN = "hasAny(window_keys, {keys:Array(String)})"
 PRECEDENT_KEYS_IN = "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
 # A cached code.ask answer names the memory it quoted (`memory_namespace`, `memory_keys`);
@@ -299,6 +304,31 @@ COMMUNITY_ROWS_IN = (
 
 # The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
+# By the user step that deletes them, the rows a window lists under a key of their own:
+# (table, key, predicate). The key is the one a window lists a row of the table under,
+# as its leg builds it; the predicate is the one the census counts the table with.
+USER_HIT_KEYS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "memory_chunks.tombstone": (
+        (
+            "loom.memory_chunks",
+            "concat('chunk:', session_id, ':', toString(chunk_index))",
+            f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})",
+        ),
+    ),
+    "summaries.tombstone": (
+        ("loom.session_summaries", "concat('summary:', session_id)", UID),
+        ("loom.entity_summaries", "concat('entity_summary:', entity)", UID),
+    ),
+    # a record with a memory is listed under the memory's key
+    "records.tombstone": (
+        (
+            "loom.memory_records",
+            "if(memory_key = '', concat('record:', if(schema_name = '', 'record', "
+            "toString(schema_name)), ':', toString(record_id)), memory_key)",
+            UID,
+        ),
+    ),
+}
 # Under the Postgres authority, the message keys a user erasure took from the heads
 # (`steps_pg.erased_messages`): the rows of the keys the user saved or claimed, whatever
 # user they name; their embeddings, keyed without the agent; and the unowned rows of the
@@ -653,7 +683,8 @@ EVENT_USER_FORMS = (
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
-# no subject that starts with `user:` is matched by the list.
+# no subject that starts with `user:` is matched by the list. The newest-call row of
+# such a subject is matched by the same term.
 EVENT_SUBJECT_USER = (
     f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
 )
@@ -792,6 +823,12 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
+# A precedent belongs to an erased namespace when it was asked there or its window names a
+# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
+WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
+WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"
+PRECEDENT_NS_EQ = f"({NS_EQ} OR {WINDOW_NS_HAS})"
 
 
 # The other read records a person erasure takes beside the receipts and the ledger

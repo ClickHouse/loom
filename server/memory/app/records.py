@@ -133,7 +133,7 @@ def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field name {field.name!r}",
+                    "message": f"invalid field name {quoted_name(field.name)}",
                 },
             )
         if field.name in seen:
@@ -415,7 +415,7 @@ async def handle_memory_schema_propose(
             detail={
                 "code": "SCHEMA_ACTIVE",
                 "message": (
-                    f"record schema {input.name!r} is active in "
+                    f"record schema {quoted_name(input.name)} is active in "
                     f"{quoted_name(input.namespace)}; propose under another name, or ask an "
                     "admin to register the change"
                 ),
@@ -505,7 +505,7 @@ def _record_key(
                     "code": "MISSING_IDENTITY_FIELD",
                     "message": (
                         f"identity fields need a concrete value for "
-                        f"{input.schema_name!r}: {missing_identity}"
+                        f"{quoted_name(input.schema_name)}: {missing_identity}"
                     ),
                     "fields": missing_identity,
                 },
@@ -983,6 +983,9 @@ async def _write_in_clickhouse(
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
+    # Built before the first statement that changes a row: a value its field refuses
+    # raises here, so a refused write supersedes nothing and stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
 
     record_json = _record_json(input)
     fold = _fold_onto_active_record(
@@ -1051,7 +1054,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
@@ -1423,9 +1425,11 @@ async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[
         now=now,
         source_class=_record_class(input),
     )
+    # Built before the record's insert: a value its field refuses raises here, so a
+    # refused version stores nothing.
+    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     removed = {"reach_removed": list(removals)} if removals else {}
     await get_client().insert("loom.memory_records", [row | removed])
-    rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     return record_id
 
@@ -1439,7 +1443,10 @@ async def _active_schema(
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
             status_code=404,
-            detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
+            detail={
+                "code": "SCHEMA_NOT_FOUND",
+                "message": f"schema {quoted_name(name)} not active",
+            },
         )
     field_defs = await _schema_fields(org, namespace, schema)
     by_name = {str(f["field_name"]): f for f in field_defs}

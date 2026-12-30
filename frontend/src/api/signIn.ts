@@ -4,19 +4,28 @@
 import { boundedSignal, readJson } from "../api";
 import { apiErrorFromResponse } from "../lib/errors";
 
+// Self-signup: the new account's sign-in session, as a password sign-in's.
 export interface SelfSignupResponse {
   token: string;
+  /** Absent from an older server while an upgrade rolls, whose token has no session. */
+  refresh_token?: string;
   namespace: string;
   // Personal namespace + the explicit one — what the user now owns.
   namespaces: string[];
   org: string;
   subject: string;
   expires_at: string | null;
+  // With an invitation link: whether the account took its role. False when the grant failed
+  // after the account was made, and the link is open again for the account to accept.
+  invite_accepted: boolean;
 }
 
-// Password sign-in: classic email-or-namespace + password → JWT.
+// Password sign-in: email-or-namespace + password → a sign-in session: its access token, and
+// the refresh token that replaces it (`setSession`).
 export interface LoginResponse {
   token: string;
+  /** Absent from an older server while an upgrade rolls, whose token has no session. */
+  refresh_token?: string;
   subject: string;
   org: string;
   namespaces: string[];
@@ -35,23 +44,35 @@ export async function loginWithPassword(identifier: string, password: string, or
   return readJson(r);
 }
 
-/** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
+/** Claim a chosen namespace as a password account, signed in. Null when self-signup is off
+ *  (404, LOOM_SELF_SIGNUP=off). With `invite`, an invitation link's parts, the account is
+ *  made in the link's org with the invitation's email and accepts it; a link that admits
+ *  nobody is an error, not null. */
 export async function selfSignup(
   namespace: string,
-  opts: { org?: string; ttl_days?: number; email?: string; password?: string } = {},
+  opts: {
+    org?: string;
+    email?: string;
+    password?: string;
+    invite?: { secret: string; org: string; namespace: string };
+  } = {},
 ): Promise<SelfSignupResponse | null> {
   const body: Record<string, unknown> = { namespace };
   if (opts.org) body["org"] = opts.org;
-  if (opts.ttl_days) body["ttl_days"] = opts.ttl_days;
   if (opts.email) body["email"] = opts.email;
   if (opts.password) body["password"] = opts.password;
+  if (opts.invite) {
+    body["org"] = opts.invite.org;
+    body["invite"] = opts.invite.secret;
+    body["invite_namespace"] = opts.invite.namespace;
+  }
   const r = await fetch("/v1/auth/self-signup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: boundedSignal(),
   });
-  if (r.status === 404) return null; // self-signup disabled
+  if (r.status === 404 && !opts.invite) return null; // self-signup disabled
   if (!r.ok) throw await apiErrorFromResponse(r);
   return readJson(r);
 }

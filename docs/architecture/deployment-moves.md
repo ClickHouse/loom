@@ -14,12 +14,12 @@ keeps every identifier, hash chain, key, token and timestamp, so nothing has to 
 re-keyed or re-signed, and the copy can be checked row for row. The alternatives each lose
 something:
 
-| Alternative                                                                                    | Cost                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | built to merge orgs into a deployment that serves others: it maps subjects to the target's accounts and leaves history, runs, tasks and conversations behind |
-| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                                               |
-| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                                               |
-| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                                   |
+| Alternative                                                                                    | Cost                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | map subjects to the target's accounts and optionally carry memory revisions, plain conversation turns and pending tasks on ClickHouse alone |
+| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                              |
+| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                              |
+| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                  |
 
 The move streams each store's rows through the process that runs it, so the source and
 the target never connect to each other, and a Lite directory, a server behind a firewall
@@ -65,6 +65,79 @@ namespaces and subjects and write through the target's own write paths. It fetch
 bundle from a Lite directory, a settings file or a running deployment's servers, and keeps
 it between the reviewed dry run and the apply: a second export would be a later bundle,
 with another plan digest.
+
+With `--with-memory-history`, each memory in the ClickHouse bundle carries a
+list of its earlier revisions. Bundle version 5 requires the list. A reader
+of version 4 refuses this bundle so it cannot silently discard the revisions.
+The exporter takes the contiguous part of the current life that the source's
+history checks allow, stopping at the first withheld or labelled revision.
+The importer maps every revision through the restore row builder with imported
+provenance. The key, memory id and creation instant must match within the
+source group. In a fresh namespace the head goes
+first in one insert into a single partition under the write fences of the key
+and its derived shadow. Both names must still be free. The history view takes
+every version, and only the head schedules embedding and lifecycle work.
+An insert can span several blocks. The apply checks every version against
+the history view, including when a retry finds a matching key held already.
+A partial copy cannot complete the namespace's import.
+
+When a map merges into an existing namespace, the target admits new heads
+through `memory.bulk_set`. The importer adds revisions only for an exact
+live key with no shadow or label. It checks both names with the write fences
+and inserts missing versions into `memory_versions`. Writing an older
+version to the live table could leave it in a different monthly partition
+from the head. Reasserting the destination value first keeps it current if
+the source has a later version. History suppresses repeated states only
+when adjacent on the key's timeline so this reassertion stays visible.
+The check for collisions covers both the key's version and the org-wide
+pair of memory id and version used by redaction.
+
+Activity bundles record whether the memories carry revisions. Version 6
+holds ordinary turns and unclaimed tasks. Version 7 adds mapped end users,
+saved turns and a separate section for work requiring review. A reader
+that would lose a save or run a claimed task refuses this version.
+The import waits for the destination retention clause before writing
+historical turns. It writes a mapped save on the initial insert so an
+unsave between attempts stands. Turns tied to runs stay on the source.
+
+Versions 8 and 9 put mirrored turns in their own section. Each item names the
+mirror's owning namespace, source registration name and upstream address.
+Version 8 requires an exact copy of the stored access list. Version 9
+binds the address, document text, host id and registration policy to each
+grant's type and value in a digest. The destination must have a subset of
+those grants. Independent sync times can differ. The destination still
+checks freshness and group membership at read time. The plan checks each
+active counterpart and binds its mirror and registration id to the plan
+digest, along with the destination grants for version 9. Apply checks the copies
+again and writes the local item set and label before the message in the
+derived shadow. An exact retry looks under that label even when the CLI
+has no reader identity. A private turn requires the mapped user's exact
+directory handle so a user erasure reaches it. No access list or membership
+is installed from the bundle.
+
+With `--defer-wider-access`, the plan digest includes the affected
+version 9 turns by source namespace and row digest. Apply skips only
+those turns. An unexpected widening still stops the write. The importer
+withholds the completion receipt for that namespace and leaves the
+bundle available for retry. Other namespaces complete independently.
+
+A local export of explicit namespaces can proceed during a disjoint namespace,
+namespace list or session erasure. The first ledger read records request
+ids and the scopes of unfinished requests. The export checks them against the
+requested names, then against the full selection including accounts,
+and again after the last read with the namespaces the memory labels name.
+A request that finished during the copy
+still counts. A pending request that reaches a newly discovered account
+or label uses the remaining wait time. The writer discards the partial
+bundle and restarts the export from the first read. User, speaker,
+reserved and unknown scopes keep the
+org-wide check.
+
+The task row and the Keeper lease must agree on the inbox, id, fence and
+idle state for a task to enter the backlog. Every other eligible task
+requires owner review even when the destination trusts the poster. The
+destination creates its own task ids and leases. Thread names, inbox names
+and task idempotency keys include the source and mapped destination.
 
 ## Versions
 
@@ -447,13 +520,46 @@ instead of replacing:
   record comes back when its origin next writes its key here, hashed under this
   deployment's key, and until then the copied alias rows of its address lead to no record.
   The entity pairs (`loom.entity_pairs`), keyed by org and address, are copied with the
-  admins' decisions they hold. An open suggestion is written again once its records are; a
-  decided pair keeps its person keys under the source's key, which no erasure step reads:
-  a user erasure finds the pairs its user wrote or revoked by name.
-  Values derived from the org's name (person tags, personal collection names, suppression
-  hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
-  on the way in would have to recompute each of them, so a rename goes through
-  `loom instance merge`.
+  admins' decisions they hold. An open suggestion is written again once its records are.
+  A ClickHouse CLI absorb with `--org A --as-org B` reads and fences A but claims,
+  checks, copies and announces B. The record key ends in `*=A=B` so a pass cannot
+  change that mapping. Both names must be DNS labels. Staging takes the whole org
+  per table because a partition key can depend on the org. The copy rewrites
+  object paths, revocation keys and queued extraction requests, rebuilds address
+  keys, and verifies each audit hash under A before computing the hash under B.
+  Category links follow the catalog's display name. Uploads and their mining
+  spend follow the same namespace-derived id. Reverse link indexes take their
+  keys from verified forward addresses. An unresolved mapping stops the copy.
+  Expiry and sensitivity retries carry full identities in their payloads.
+  The plan checks the original org and staging changes only the org field
+  in each identity. Owner claims bind the issuer and the name. Staging
+  clears their hashes and validity windows and retains the claim version
+  for reissue. Completed session, namespace and user receipts and document
+  removals keep their original evidence.
+  For a rename, each pass derives a mapping from verified accounts, aliases,
+  linked sign-in addresses and verified participant addresses. The pass
+  can also translate a pending alias, password contact or unverified
+  discussion address whose source identifier already appears in the
+  directory, address history, a suppression or a completed email receipt.
+  That match leaves ownership and verification unchanged. The pass
+  recomputes email, title and form
+  hashes under the destination org and translates the person keys of
+  participants, entity pairs and decision sources under the destination
+  entity key. The pass checks the full participant key set against each
+  discussion row. It applies the same address mapping to history, directory
+  rows, email suppressions and completed speaker receipts. The pass checks
+  preview metadata for completed email-only receipts and translates the
+  identifiers. It archives the original preview and any copy under distinct
+  item kinds so neither can authorize a new deletion. The copy record marks
+  archived previews so a retry replaces any unmarked copy even if the
+  source parts stayed the same. A completed request's
+  document work list retains its original kinds for hold releases. Work
+  on runs outside the scope stops the rename. An unmatched
+  identifier stops the pass before it claims the name. Staging checks each
+  mapping again. Person tags, personal collection names and pending
+  erasures still require the original name. The
+  [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
+  describes the checks.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,

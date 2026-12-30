@@ -84,6 +84,7 @@ def test_is_test_unit_path_positive(path: str) -> None:
         "store/testdata/store_test.go",
         "api/v1/foo.pb.go",
         "tests/fixtures/sample_test.go",
+        "test-d/fixtures/Grid.ts",
         "src/Grid.tsx",
         "src/Core/Settings.cpp",
         "tests/queries/0_stateless/02994_x.reference",

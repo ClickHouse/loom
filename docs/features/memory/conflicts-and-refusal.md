@@ -687,6 +687,15 @@ A token whose read scope is narrowed to one user or session gets in a row's
 `conflict_with_hidden: true` when it left one out. A `conflicts.resolve` without
 `peer_id` still writes every peer flagged against the row.
 
+A row names the class its text is read by (`source_class`) when its memory was
+copied from outside Loom: `imported` or `external`, and `imported` for a memory
+that stores no class or one Loom does not know. A decision's row served with the
+people of a record a copy wrote names the stricter copied class of the two. A
+row written in Loom names none. Under `fields` every row keeps `memory_id`,
+`memory_key`, `sensitivity` and that class, so over MCP a copied row's `value`
+and `memory_type` are fenced as data
+([copied text reaching a model](../provenance.md#copied-text-reaching-a-model)).
+
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
 `conflicts.list`, and `core` reaches both through `loom_op`. The `assistant` and
@@ -1235,8 +1244,13 @@ newest record first: its ids, keys and identity, the reason, the clean-up's `det
 `unconfirmed` and the conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
 without a pin, is refused, since the op takes no `user_id` or `session_id`; any other token
 pinned to one user (`read_user_id`) gets only that user's rows. A page holds about `limit` rows (50 by
-default): a record is never split across pages, and one whose rows the read scope leaves
-out still moves `next_cursor`. `memory.statuses` reads which retirements still stand.
+default): a record is never split across pages, and one whose rows the read scope or the
+caller's label scope leaves out takes no place on a page, which reads on past it, as an
+`audit.list` page does ([reading the trail](../observability/audit.md#reading-the-trail)).
+`next_cursor` is sealed and bound to the caller, its read scope, `since` and the other
+arguments: sent with another `since` or other arguments, or by another caller, it is
+refused 422 `CURSOR_INVALID`, and the client starts again without a cursor.
+`memory.statuses` reads which retirements still stand.
 
 #### The Auto-resolved tab
 
@@ -1330,9 +1344,10 @@ them, and takes a ring whole even past its `limit`. `namespace.validate` reports
 rows as `orphan_duplicates`.
 
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
-loaded groups. Keep the canonical memory or choose the newest by first write time
-(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
-times for individual review. Only groups with a `bulk_revision` can be selected.
+loaded groups. **Keep the original in each group** keeps the memory that the copies
+point to. **Keep newest in each group** compares when each memory was first saved
+(`canonical_created_at` and each copy's `created_at`). It leaves ties and missing times
+for individual review. Only groups with a `bulk_revision` can be selected.
 These have an active canonical with a key the resolver accepts, every copy listed and
 no pinned, locked or sensitive member. A group containing text verified by a person
 needs individual review. The same applies to copies that other memories redirect to

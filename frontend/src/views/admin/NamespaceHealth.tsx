@@ -138,7 +138,8 @@ export function NamespaceHealthPanel() {
 /** An admin's card of the namespace's decision quality: the stored latest report of its
  *  decision sample, read once with `get` and never computed here, as decision precision
  *  and recall per origin with their intervals and gate states, linking to Decision
- *  labelling, where the report is computed again. */
+ *  labelling, where the report is computed again. The stored figures count no per-item
+ *  item or decision and none that carries a label, so every admin reads the same ones. */
 export function DecisionQuality() {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
@@ -206,7 +207,7 @@ export function DecisionQuality() {
       <SectionHeading
         label="Decision quality"
         level={3}
-        caption="How often the decisions mined here are right and found, from the latest report of the namespace's decision sample."
+        caption="How often the decisions mined here are right and found, from the latest report of the namespace's decision sample. Per-item documents and decisions, and those that carry a label, count in no stored figure."
       />
       {body()}
     </section>

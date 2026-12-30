@@ -69,11 +69,24 @@ MARKED_SITES = {
 # The sites that name a receipt table and delete other rows only, each with why.
 OTHER_DELETES: dict[str, str] = {
     "server.erasure.app.content_masking.mask_shard": (
-        "deletes from content shard tables, and for a dropped namespace its batch logs, term "
-        "statistics and lease rows on the cell"
+        "deletes from content shard tables, for a dropped namespace its batch logs, term "
+        "statistics, org list records and lease rows on the cell, and the org list records "
+        "of a model a namespace stopped serving"
     ),
     "server.erasure.app.content_compaction._rewrite": (
         "rewrites the content shard tables of `content_passes.DROPPED`"
+    ),
+    "server.knowledge.app.content_cutover.cutover_namespace": (
+        "deletes from a content shard the rows a stopped copy of the namespace left there"
+    ),
+    "server.knowledge.app.content_restore.Leftover.remove": (
+        "deletes from the tables of a replaced content shard's old database"
+    ),
+    "server.knowledge.app.content_restore._keep_placed": (
+        "deletes from a restored content shard the rows of namespaces it no longer places"
+    ),
+    "server.knowledge.app.content_restore._copy_back": (
+        "deletes an org's rows of the content shard tables a restore then copies back"
     ),
 }
 _Def = ast.FunctionDef | ast.AsyncFunctionDef

@@ -584,7 +584,8 @@ async def _record_served(
     replay: bool = False,
 ) -> None:
     try:
-        names = served_names(op, namespace, served, answer) | set(checked)
+        # The rows noted beside the reply's own are recorded whatever it noted.
+        names = served_names(op, namespace, served, answer) | set(checked) | served.aside
     except AnswerTooLarge:
         await _failed(rec, ANSWER_TOO_LARGE, item_keys=await _lost_item_keys(rec))
         return
@@ -594,23 +595,26 @@ async def _record_served(
         # A handler that noted no row may still have served one of each shadow its label
         # scopes let in: every set the request reads there.
         served.fallback_shadows.update(served.admitted)
-    await _record(rec, names, served)
+    await _record(rec, names, served, op=op.name)
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
 # read's `found`, the items of a search, a list page, a bulk read, an export page, a
-# history or a timeline, the hits and documents of a file's read, the sections of a pack
-# or a profile, what points at a key, and the pages of briefs, proposals, conflicts and
-# link suggestions, whose counts and keys serve no row. An answer whose fields are all
-# empty served no row (`_served_none`).
+# history or a timeline, the matches and source entities of a related read, the hits and
+# documents of a file's read, the sections of a pack or a profile, what points at a key,
+# and the pages of briefs, proposals, conflicts and link suggestions, whose counts and
+# keys serve no row; and what a write's conflict check answers of other rows. An answer whose
+# fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
+    "memory.set": ("peers", "older", "merged_into_key", "duplicate_of"),
     "memory.search": ("results", "taken_up_results", "private_results"),
     "memory.list": ("entries", "private_entries"),
     "memory.bulk_get": ("results",),
     "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.related": ("results", "source_entities"),
     "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
     "memory.backlinks": (
         "versions",
@@ -668,7 +672,7 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
         served.capped.setdefault(shadow, set()).update(entries)
 
 
-async def _record(rec: Recording, names: set[str], served: Served) -> None:
+async def _record(rec: Recording, names: set[str], served: Served, *, op: str) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
     (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
     a served task or run line's included) under the keys its reads go under
@@ -686,7 +690,9 @@ async def _record(rec: Recording, names: set[str], served: Served) -> None:
         # new incarnation and deletes its rows, so a read after it is a row to write again.
         # Without a run key, only the item reads are recorded.
         entries = await _entries(rec.org, names, bot=working_bot(p)) if rec.keys else []
-        label_held, item_sets = await label_entries(rec.org, served, namespaces=bool(rec.keys))
+        label_held, item_sets = await label_entries(
+            rec.org, served, op=op, namespaces=bool(rec.keys)
+        )
         if label_held:
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
         if item_keys and served.item_sets:
@@ -994,21 +1000,21 @@ def _own_entry(name: str, f: NamespaceLabelFacts, bot: str) -> tuple[str, ...]:
 
 
 async def label_entries(
-    org: str, served: Served, *, namespaces: bool = True
+    org: str, served: Served, *, op: str, namespaces: bool = True
 ) -> tuple[set[ServedEntry], set[int]]:
     """What the label columns of the served rows add to the record: each entry of each
-    shadow row's label set, read again for a set this process has not seen, a person
-    entry at incarnation 0; the namespace part of each removal a row carries. A shadow
-    noted without set ids records every set the request may read there, and a target or
-    shadow noted without removals every removal of its target's summary, each counted
-    (`loom.run.reads_label_fallback`). On a shadow whose sets its statements judged in SQL
-    (`Served.capped`), a set the loader did not read records every entry the request held
-    there, which that set is made of. With them, the item set each of those label sets
-    carries (`items_of`); a set the loader did not read carries none, since such a
-    statement admits no set that carries items unread. With `namespaces` false, for a
-    reply recorded under no run key, only the item sets: no removal is read and no
-    fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or a
-    shadow row's set is not found: the record fails closed."""
+    shadow row's label set, read again for a set this process has not seen, a person entry
+    at incarnation 0; the namespace part of each removal a row carries. A shadow noted
+    without set ids records every set the request may read there, and a target or shadow
+    noted without removals every removal of its target's summary, each counted under `op`,
+    the op that served the reply (`loom.run.reads_label_fallback`). On a shadow whose sets
+    its statements judged in SQL (`Served.capped`), a set the loader did not read records
+    every entry the request held there, which that set is made of. With them, the item set
+    each of those label sets carries (`items_of`); a set the loader did not read carries
+    none, since such a statement admits no set that carries items unread. With `namespaces`
+    false, for a reply recorded under no run key, only the item sets: no removal is read and
+    no fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or
+    a shadow row's set is not found: the record fails closed."""
     wanted: dict[str, set[int]] = {}
     for shadow, set_id in served.label_sets:
         wanted.setdefault(shadow, set()).add(set_id)
@@ -1021,9 +1027,9 @@ async def label_entries(
     for shadow in served.fallback_shadows:
         # The statement may have served a set the loader did not read.
         out |= {_served_entry(e) for e in served.capped.get(shadow, ())}
-        metrics.count_run_reads_label_fallback("shadow")
+        metrics.count_run_reads_label_fallback("shadow", op)
     for _ in served.fallback_targets:
-        metrics.count_run_reads_label_fallback("target")
+        metrics.count_run_reads_label_fallback("target", op)
     # A shadow row's removals are its target's too.
     summary = served.fallback_targets | {naming.target_of(s) for s in served.fallback_shadows}
     if summary:

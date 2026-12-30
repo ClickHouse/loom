@@ -357,7 +357,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _lease)
-    monkeypatch.setattr(decision_review, "_review", reaches("write", reviewed))
+    monkeypatch.setattr(decision_review, "_review", reaches("write", (reviewed, "writer")))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "find_active_pattern", _pattern)
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
@@ -367,7 +367,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)
     monkeypatch.setattr(erasure_handlers.erasure_ledger, "fetch_request_status", _erasure)
-    monkeypatch.setattr(erasure_handlers, "_scope_for_reader", _scope_shown)
+    monkeypatch.setattr(erasure_handlers, "shown_scope", _scope_shown)
     monkeypatch.setattr(erasure_handlers, "_hold_fields", _no_holds)
     monkeypatch.setattr(erasure_handlers, "_sources_left", reaches("sources", ([], False)))
     monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)

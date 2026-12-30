@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import audit_label
 from server.core.ch import own_write_reads
 from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
@@ -114,14 +115,25 @@ async def audit_estimate(
     ch: _CHClient | None = None,
 ) -> int:
     """Bytes the audit section is expected to hold: the rows `audit.list` reads over the
-    window in the caller's scope, each `row_bytes` plus its mean subject's length."""
+    window in the caller's scope that carry no labels, each `row_bytes` plus their mean
+    subject's length. A row whose subject names labels (`audit_label.FIELD`, the test
+    `audit_label.served` makes) can be one the caller is not served, so the estimate counts
+    none of them and depends on no row a caller can be refused; a section of labelled rows
+    the caller reads is larger, and the stream's size cap stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
         "SELECT count() AS n, avg(length(subject)) AS mean_subject FROM loom.audit_log"
         " WHERE org = {org:String}"
         f"{scope_where}"
-        " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}",
-        params={**scope_params, "org": org, "since": window.since, "until": window.until},
+        " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
+        " AND position(subject, {label_field:String}) = 0",
+        params={
+            **scope_params,
+            "org": org,
+            "since": window.since,
+            "until": window.until,
+            "label_field": audit_label.FIELD,
+        },
     )
     n = int((found or {}).get("n") or 0)
     if not n:

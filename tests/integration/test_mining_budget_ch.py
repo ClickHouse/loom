@@ -175,7 +175,7 @@ async def test_a_spent_budget_queues_the_ripe_pending_rows_alone(
     ]
     # A changed selection reopens what it skipped, and nothing else.
     await store.reopen(org, sid, ["not_selected", "excluded"], time.time_ns())
-    rows = await store.rows_of(org, keys[3:])
+    rows = await store.rows_of(org, keys[3:5])
     assert {k[2]: (r.state, r.reason) for k, r in rows.items()} == {
         "u4": ("pending", ""),
         "u5": ("skipped", "machine_authored"),
@@ -244,12 +244,12 @@ async def test_a_facet_rule_skips_the_document_holding_its_value_and_no_other(
     heads = {(NS, r.source_uri): head for r in rows}
     facets = await dm._facets(org, [m], {sid: rows}, heads)
     budget = TurnBudget(org, NS, sid, 1.0, datetime.now(UTC).date(), 0.0)
-    turn = dm._Turn(m, None, budget, facets)
+    turn = dm._Turn(m, None, budget, facets, None)
     assert [turn.not_mined(r, head) for r in rows] == ["excluded", "", "", "facets_pending"]
     result = dm.MiningPassResult()
     for r in rows:
         if turn.not_mined(r, head):
-            assert await dm._not_now(turn, r, head, "r2", result) == ""
+            assert await dm._settled(turn, r, head, "r2", result)
     stored = await store.rows_of(org, [r.key for r in rows])
     assert {k[2]: (r.state, r.reason) for k, r in stored.items()} == {
         "gdrive://f0": ("skipped", "excluded"),
@@ -342,7 +342,9 @@ async def test_a_mined_document_s_calls_book_to_its_source(
     src = KnowledgeSource(org=org, namespace=NS, name=NAME, kind="gdrive", source_id=sid)
     spend = dm._Spend()
     with source_context.for_source(sid, operation=f"worker.{dm.WORKER}"):
-        await dm._mine_one(src, NS, "gdrive://f1", time.monotonic() + 60, lambda: True, spend)
+        await dm._mine_one(
+            src, NS, "gdrive://f1", time.monotonic() + 60, lambda: True, spend, window=None
+        )
     await events.get_emitter().flush_now()
     assert (spend.usd, spend.calls) == (pytest.approx(0.125), 1)
 
@@ -371,6 +373,9 @@ async def test_a_mined_document_s_calls_book_to_its_source(
 async def test_an_update_patches_the_options_and_the_list_and_coverage_count_the_queued(
     control_plane_url: str, ch_client: Any, connected: None, mint_test_token: Any
 ) -> None:
+    from server.knowledge.app import decision_mining as dm
+    from server.knowledge.domain.source_controls import MiningOptions
+    from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import decision_mining as store
     from server.knowledge.store import source_controls
 
@@ -404,6 +409,11 @@ async def test_an_update_patches_the_options_and_the_list_and_coverage_count_the
     assert out.status_code == 200, out.text
     assert await stored() == {"daily_budget_usd": 5.0, "quiet_period_s": 600}
 
+    # A listing serves the counts the worker's last pass kept.
+    source = KnowledgeSource(org=org, namespace=NS, name=NAME, kind="gdrive", source_id=sid)
+    kept = dm.MiningPassResult()
+    await dm.keep_counts(org, [dm.Mining(source, 0, MiningOptions())], kept)
+    assert kept.errors == []
     listed = _post(control_plane_url, admin, "knowledge.source.list", {"org": org, "namespace": NS})
     assert listed.status_code == 200, listed.text
     [entry] = [s for s in listed.json()["sources"] if s["name"] == NAME]
