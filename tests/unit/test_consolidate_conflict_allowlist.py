@@ -11,7 +11,12 @@ import pytest
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.store import conflicts as conflicts_repo
+from server.memory.store import definition_exceptions as def_exceptions_repo
 from server.memory.store.rows import MemoryRow
+
+
+async def _no_dest_decisions(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    return []
 
 
 def _identity() -> MemoryConsolidateInput:
@@ -104,9 +109,26 @@ async def test_carry_forward_allowlist_preserves_valid_exemptions_and_skips_stal
     async def fake_allowlist_insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
         inserted.extend(rows)
 
+    async def fake_dest_decisions(
+        org: str, namespace: str, keys: list[str], *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        if "canon-key" in keys and "kept-keylevel" in keys:
+            return [
+                {
+                    "memory_key_a": "canon-key",
+                    "memory_key_b": "kept-keylevel",
+                    "content_sha256_a": "",
+                    "content_sha256_b": "",
+                    "confirmed_sha256_a": "",
+                    "confirmed_sha256_b": "",
+                }
+            ]
+        return []
+
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_allowlisted_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_allowlist_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", fake_dest_decisions)
 
     kept_row = {
         "memory_id": "id-kept",
@@ -201,6 +223,7 @@ async def test_retire_merged_carries_forward_allowlist_for_preview_apply(
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     cluster = [
         {
@@ -253,6 +276,7 @@ async def test_carry_forward_allowlist_keeps_exemption_for_live_unretired_cluste
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     cluster = [
         {"memory_id": "id-old", "memory_key": "old", "namespace": "team", "content_sha256": "s1"},
@@ -305,11 +329,25 @@ async def test_carry_forward_allowlist_preserves_standing_key_level_on_fresh_can
     async def fake_peers(
         org: str, namespace: str, memory_key: str, *, ch: Any = None
     ) -> dict[str, tuple[str, str]]:
-        if memory_key == "canon":
-            return {"z": ("", "")}
         if memory_key == "old":
             return {"z": ("sha-old", "sha-z")}
         return {}
+
+    async def fake_dest_decisions(
+        org: str, namespace: str, keys: list[str], *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        if "canon" in keys and "z" in keys:
+            return [
+                {
+                    "memory_key_a": "canon",
+                    "memory_key_b": "z",
+                    "content_sha256_a": "",
+                    "content_sha256_b": "",
+                    "confirmed_sha256_a": "",
+                    "confirmed_sha256_b": "",
+                }
+            ]
+        return []
 
     async def fake_insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
         inserted.extend(rows)
@@ -317,6 +355,7 @@ async def test_carry_forward_allowlist_preserves_standing_key_level_on_fresh_can
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", fake_dest_decisions)
 
     cluster = [
         {
@@ -366,6 +405,7 @@ async def test_carry_forward_allowlist_uses_target_namespace_for_derived_shadows
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     cluster = [
         {
@@ -426,6 +466,7 @@ async def test_carry_forward_allowlist_batch_reconciles_concurrent_cluster_merge
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None)
     entries = [
@@ -501,6 +542,7 @@ async def test_carried_text_specific_pair_exempts_peer_via_without_exempt(
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     cluster = [
         {
@@ -591,8 +633,402 @@ async def test_sibling_failure_still_carries_committed_allowlist_entries_before_
     monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
     monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
 
     with pytest.raises(RuntimeError, match="cat write boom"):
         await consolidate.handle_memory_consolidate(_input())
 
     assert [(r["memory_key_a"], r["memory_key_b"]) for r in inserted] == [("dog", "z")]
+
+
+async def test_carry_forward_preserves_confirmed_disagreement_on_clickhouse_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the ClickHouse store (real `loom.conflict_allowlist` schema and SQL), a
+    confirmed disagreement on `(dog, peer)` must survive carrying a key-level exemption
+    from `(old, peer)` onto `dog`, without turning the confirmation into an exemption."""
+    import json
+    import re
+
+    from server.core import pg
+    from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    t0 = datetime(2026, 12, 25, 12, 0, 0)
+    t1 = datetime(2026, 12, 25, 12, 5, 0)
+    t2 = datetime(2026, 12, 25, 12, 10, 0)
+    conf_a, conf_b = "c" * 64, "d" * 64
+
+    async def _exercise(ch: Any) -> None:
+        await conflicts_repo.allowlist_insert(
+            [
+                {
+                    "org": "acme",
+                    "namespace": "team",
+                    "memory_key_a": "old",
+                    "memory_key_b": "peer",
+                    "allowed_at": t0,
+                    "allowed_by": "user:admin",
+                    "reason": "key exemption on old",
+                    "tombstoned_at": None,
+                    "content_sha256_a": "",
+                    "content_sha256_b": "",
+                    "confirmed_sha256_a": "",
+                    "confirmed_sha256_b": "",
+                },
+                {
+                    "org": "acme",
+                    "namespace": "team",
+                    "memory_key_a": "dog",
+                    "memory_key_b": "peer",
+                    "allowed_at": t1,
+                    "allowed_by": "user:admin",
+                    "reason": "confirmed disagreement",
+                    "tombstoned_at": None,
+                    "content_sha256_a": "",
+                    "content_sha256_b": "",
+                    "confirmed_sha256_a": conf_a,
+                    "confirmed_sha256_b": conf_b,
+                },
+            ],
+            ch=ch,
+        )
+        cluster = [
+            {
+                "memory_id": "id-old",
+                "memory_key": "old",
+                "namespace": "team",
+                "value": "old text",
+                "content_sha256": "a" * 64,
+            }
+        ]
+        await consolidate._carry_forward_allowlist(
+            ch,
+            _identity(),
+            cluster,
+            retired_ids={"id-old"},
+            canonical_key="dog",
+            canonical_sha256="b" * 64,
+            now_naive=t2,
+            namespace="team",
+        )
+        # Destination confirmation must remain intact and never become a key exemption.
+        assert await conflicts_repo.allowlisted_peers("acme", "team", "dog", ch=ch) == {}
+        [row] = await def_exceptions_repo.definition_exceptions(
+            "acme", "team", ["dog", "peer"], ch=ch
+        )
+        assert (row["confirmed_sha256_a"], row["confirmed_sha256_b"]) == (conf_a, conf_b)
+        assert (row["content_sha256_a"], row["content_sha256_b"]) == ("", "")
+
+    if CLICKHOUSE is not None:
+        with KeptCH(["CREATE DATABASE loom", ddl("conflict_allowlist")]) as ch:
+            await _exercise(ch)
+        return
+
+    pytest.importorskip("chdb")
+    from chdb import session as chdb_session
+
+    sess = chdb_session.Session()
+    sess.query("CREATE DATABASE IF NOT EXISTS loom")
+    sess.query(ddl("conflict_allowlist"))
+
+    class _ChdbAdapter:
+        async def insert(
+            self, table: str, rows: list[dict[str, Any]], *, settings: Any = None
+        ) -> None:
+            if not rows:
+                return
+            cols = list(rows[0].keys())
+            values_sql = []
+            for r in rows:
+                vals = []
+                for c in cols:
+                    v = r[c]
+                    if v is None:
+                        vals.append("NULL")
+                    elif isinstance(v, datetime):
+                        vals.append(f"'{v.strftime('%Y-%m-%d %H:%M:%S')}'")
+                    else:
+                        esc = str(v).replace("\\", "\\\\").replace("'", "\\'")
+                        vals.append(f"'{esc}'")
+                values_sql.append("(" + ", ".join(vals) + ")")
+            sess.query(f"INSERT INTO {table} ({', '.join(cols)}) VALUES {', '.join(values_sql)}")
+
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            def _lit(v: Any) -> str:
+                if isinstance(v, str):
+                    return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                if isinstance(v, list):
+                    return "[" + ", ".join(_lit(x) for x in v) + "]"
+                return str(v)
+
+            p = params or {}
+            bound = re.sub(r"\{(\w+):[^}]+\}", lambda m: _lit(p[m.group(1)]), sql)
+            out = sess.query(bound, "JSON").data()
+            return list(json.loads(out)["data"]) if out else []
+
+    await _exercise(_ChdbAdapter())
+
+
+async def test_carry_forward_preserves_confirmed_disagreement_on_postgres_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the Postgres authority (`pg_conflict_allowlist`), carrying a key-level
+    exemption from `(old, peer)` onto `dog` must read and preserve an existing confirmed
+    disagreement on `(dog, peer)` without touching ClickHouse."""
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.store import pg_conflict_allowlist, refusals
+
+    class _NoClickHouse:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"Postgres authority called ClickHouse ({name})")
+
+    # In-memory table implementing pg_conflict_allowlist's UPSERT, peers(), and among().
+    table: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    class _PgFake:
+        @asynccontextmanager
+        async def transaction(self) -> AsyncIterator[Any]:
+            yield self
+
+        async def fetchval(self, sql: str, *args: Any) -> Any:
+            assert sql == refusals._TRY_SHARED
+            return True
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            if sql.startswith(("SET LOCAL ", "SELECT pg_advisory_")):
+                return "OK"
+            assert sql == pg_conflict_allowlist.UPSERT
+            cols = pg_conflict_allowlist.COLUMNS
+            n = len(args[0])
+            for i in range(n):
+                row = {col: args[j][i] for j, col in enumerate(cols)}
+                key = (row["org"], row["namespace"], row["memory_key_a"], row["memory_key_b"])
+                existing = table.get(key)
+                if existing is None or row["allowed_at"] >= existing["allowed_at"]:
+                    table[key] = row
+            return f"INSERT 0 {n}"
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            org, ns = args[0], args[1]
+            if "memory_key_a = ANY($3::text[])" in sql:
+                wanted = set(args[2])
+                return sorted(
+                    (
+                        dict(r)
+                        for r in table.values()
+                        if r["org"] == org
+                        and r["namespace"] == ns
+                        and r["memory_key_a"] in wanted
+                        and r["memory_key_b"] in wanted
+                    ),
+                    key=lambda r: (r["memory_key_a"], r["memory_key_b"]),
+                )
+            if "(memory_key_a = $3 OR memory_key_b = $3)" in sql:
+                key = args[2]
+                return [
+                    dict(r)
+                    for r in table.values()
+                    if r["org"] == org
+                    and r["namespace"] == ns
+                    and (r["memory_key_a"] == key or r["memory_key_b"] == key)
+                    and r["confirmed_sha256_a"] == ""
+                    and r["confirmed_sha256_b"] == ""
+                ]
+            raise AssertionError(f"unexpected SQL: {sql}")
+
+    fake_pg = _PgFake()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", fake_pg.transaction)
+    monkeypatch.setattr(pg, "fetch", fake_pg.fetch)
+
+    t0 = datetime(2026, 12, 25, 12, 0, 0)
+    t1 = datetime(2026, 12, 25, 12, 5, 0)
+    t2 = datetime(2026, 12, 25, 12, 10, 0)
+    conf_a, conf_b = "c" * 64, "d" * 64
+
+    await conflicts_repo.allowlist_insert(
+        [
+            {
+                "org": "acme",
+                "namespace": "team",
+                "memory_key_a": "old",
+                "memory_key_b": "peer",
+                "allowed_at": t0,
+                "allowed_by": "user:admin",
+                "reason": "key exemption on old",
+                "tombstoned_at": None,
+                "content_sha256_a": "",
+                "content_sha256_b": "",
+                "confirmed_sha256_a": "",
+                "confirmed_sha256_b": "",
+            },
+            {
+                "org": "acme",
+                "namespace": "team",
+                "memory_key_a": "dog",
+                "memory_key_b": "peer",
+                "allowed_at": t1,
+                "allowed_by": "user:admin",
+                "reason": "confirmed disagreement",
+                "tombstoned_at": None,
+                "content_sha256_a": "",
+                "content_sha256_b": "",
+                "confirmed_sha256_a": conf_a,
+                "confirmed_sha256_b": conf_b,
+            },
+        ],
+        ch=_NoClickHouse(),
+    )
+    cluster = [
+        {
+            "memory_id": "id-old",
+            "memory_key": "old",
+            "namespace": "team",
+            "value": "old text",
+            "content_sha256": "a" * 64,
+        }
+    ]
+    await consolidate._carry_forward_allowlist(
+        _NoClickHouse(),
+        _identity(),
+        cluster,
+        retired_ids={"id-old"},
+        canonical_key="dog",
+        canonical_sha256="b" * 64,
+        now_naive=t2,
+        namespace="team",
+    )
+    assert await conflicts_repo.allowlisted_peers("acme", "team", "dog", ch=_NoClickHouse()) == {}
+    [row] = await def_exceptions_repo.definition_exceptions(
+        "acme", "team", ["dog", "peer"], ch=_NoClickHouse()
+    )
+    assert (row["confirmed_sha256_a"], row["confirmed_sha256_b"]) == (conf_a, conf_b)
+    assert (row["content_sha256_a"], row["content_sha256_b"]) == ("", "")
+
+
+async def test_interrupted_apply_recovery_carries_unquoted_conflict_hash_for_without_exempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In `consolidate_apply._finish`, a stored summary whose `value_text` is empty must
+    hash the unquoted summary `value` with `sha256_value_json` (matching direct apply and
+    `conflicts.without_exempt`), never the JSON-quoted `stored_value_text` fallback."""
+    from server.core.hashing import sha256_value, sha256_value_json
+    from server.memory.api.models_admin import (
+        ConsolidateApplyCluster,
+        ConsolidateApplyMember,
+        MemoryConsolidateApplyInput,
+    )
+    from server.memory.app import consolidate_apply, set_chunks
+    from server.memory.app.conflicts import without_exempt
+
+    old_text = "Dogs eat dry kibble."
+    summary_text = "Dogs eat kibble."
+    peer_text = "Dogs prefer wet food."
+    old_conflict_sha = sha256_value_json(old_text)
+    peer_conflict_sha = sha256_value_json(peer_text)
+    inserted: list[dict[str, Any]] = []
+
+    async def fake_skipper(*args: Any, **kwargs: Any) -> Any:
+        return lambda _row: False
+
+    async def fake_write_versions(
+        org: str, ids: list[str], builder: Any, *, skip: Any = None, **kwargs: Any
+    ) -> None:
+        for mid in ids:
+            row = _memory_row(
+                memory_id=mid,
+                memory_key="dog_food",
+                value=old_text,
+                content_sha256=sha256_value(old_text),
+            )
+            if skip is None or not skip(row):
+                builder(row)
+
+    async def fake_noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def fake_peers(
+        org: str, namespace: str, memory_key: str, *, ch: Any = None
+    ) -> dict[str, tuple[str, str]]:
+        if memory_key == "dog_food":
+            return {"peer_diet": (old_conflict_sha, peer_conflict_sha)}
+        return {}
+
+    async def fake_insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(consolidate.protection_gate, "skipper", fake_skipper)
+    monkeypatch.setattr(consolidate.memory_repo, "write_versions_by_ids", fake_write_versions)
+    monkeypatch.setattr(consolidate.memory_repo, "tombstone_embeddings_for_key", fake_noop)
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks_fail_open", fake_noop)
+    monkeypatch.setattr(consolidate_apply, "_record", fake_noop)
+    monkeypatch.setattr(conflicts_repo, "allowlisted_peers", fake_peers)
+    monkeypatch.setattr(conflicts_repo, "allowlist_insert", fake_insert)
+    monkeypatch.setattr(conflicts_repo, "allowlist_unstorable", lambda *_: False)
+    monkeypatch.setattr(def_exceptions_repo, "definition_exceptions", _no_dest_decisions)
+
+    now = datetime(2026, 12, 25, 12, 0, 0)
+    summary = _memory_row(
+        memory_id="id-summary",
+        memory_key="dog",
+        value=summary_text,
+        value_text="",
+        content_sha256=sha256_value(summary_text),
+    )
+    sent = ConsolidateApplyCluster(
+        cluster_hash="a" * 64,
+        canonical_key="dog",
+        canonical_value=summary_text,
+        members=[
+            ConsolidateApplyMember(
+                memory_id="id-food",
+                memory_key="dog_food",
+                content_sha256=sha256_value(old_text),
+            ),
+            ConsolidateApplyMember(
+                memory_id="id-summary",
+                memory_key="dog",
+                content_sha256=sha256_value("Dogs have names."),
+            ),
+        ],
+    )
+    previewed = {
+        "id-food": {
+            "memory_id": "id-food",
+            "memory_key": "dog_food",
+            "namespace": "team",
+            "session_id": "-",
+            "created_at": now,
+            "value": old_text,
+            "content_sha256": sha256_value(old_text),
+        }
+    }
+    apply_in = MemoryConsolidateApplyInput(
+        org="acme", namespace="team", agent="a", user_id="u", clusters=[sent]
+    )
+    from server.knowledge.domain import suites
+
+    res = await consolidate_apply._finish(
+        object(),
+        apply_in,
+        sent,
+        summary,
+        previewed,
+        cover=consolidate_apply.suite_holds.Cover(suites.coverage([]), frozenset()),
+        now=now,
+        started=0.0,
+    )
+    assert res.status == consolidate_apply.APPLIED
+    assert len(inserted) == 1
+    row = inserted[0]
+    allowlisted = {"peer_diet": (row["content_sha256_a"], row["content_sha256_b"])}
+    unchanged_peer = {"memory_key": "peer_diet", "value": peer_text}
+    changed_peer = {"memory_key": "peer_diet", "value": "Dogs only eat steak."}
+    assert without_exempt([unchanged_peer], allowlisted, summary_text) == []
+    assert without_exempt([changed_peer], allowlisted, summary_text) == [changed_peer]

@@ -1329,13 +1329,13 @@ async def _retire_merged(
 def _conflict_value_sha256(row: Mapping[str, Any]) -> str:
     """Hash of `row`'s value in the form conflict allowlist checks compare
     (`conflicts.without_exempt` / `conflicts_ops._value_sha256`):
-    `sha256_value_json` over the stored value text, never the row's JSON-quoted
-    `content_sha256` column when stored value text is present."""
+    `sha256_value_json` over the stored value text (never JSON-quoting plain
+    strings as `sha256_value` / `serialize_value` does)."""
     raw = row.get("value_text")
     if raw is None or raw == "":
         raw = row.get("value")
     if raw is not None and raw != "":
-        return sha256_value_json(str(raw))
+        return sha256_value_json(raw if isinstance(raw, str) else json.dumps(raw))
     return hash_text(row.get("content_sha256"))
 
 
@@ -1393,6 +1393,7 @@ async def _carry_forward_allowlist_batch(
         return
     from server.core.naming import target_of
     from server.memory.store import conflicts as conflicts_repo
+    from server.memory.store.definition_exceptions import definition_exceptions
 
     # Map every key retired or overwritten in this pass (by target namespace) to its
     # destination summary so both endpoints of an exemption between two concurrently
@@ -1426,29 +1427,16 @@ async def _carry_forward_allowlist_batch(
             )
         return peer_cache[cache_key]
 
+    existing_confirmed: set[tuple[str, tuple[str, str]]] = set()
     existing_key_level: set[tuple[str, tuple[str, str]]] = set()
     carried_key_level: set[tuple[str, tuple[str, str]]] = set()
     hash_bound: dict[tuple[str, tuple[str, str]], set[tuple[str, str]]] = {}
     timestamps: dict[str, datetime] = {}
 
     try:
-        # Read standing key-level exemptions on each destination key even when `kept` is
-        # absent: conflict allowlists are namespace-wide across users/sessions.
         for entry in entries:
             target_ns = target_of(entry.namespace)
             timestamps.setdefault(target_ns, entry.now_naive)
-            dest_peers = await _peers(target_ns, entry.canonical_key)
-            for peer_key, (canon_sha, peer_sha) in dest_peers.items():
-                if not canon_sha and not peer_sha:
-                    pair = (
-                        (entry.canonical_key, peer_key)
-                        if entry.canonical_key < peer_key
-                        else (peer_key, entry.canonical_key)
-                    )
-                    existing_key_level.add((target_ns, pair))
-
-        for entry in entries:
-            target_ns = target_of(entry.namespace)
             canonical_key = entry.canonical_key
             canonical_sha256 = entry.canonical_sha256
             for r in entry.sources:
@@ -1495,11 +1483,26 @@ async def _carry_forward_allowlist_batch(
                         )
                         hash_bound.setdefault(ns_pair, set()).add(hashes)
 
+        # Inspect destination decisions (including confirmed disagreements, which
+        # `allowlisted_peers` filters out) so carrying another key's exemption never
+        # replaces a confirmation or narrows a standing key-level exemption.
+        keys_by_ns: dict[str, set[str]] = {}
+        for target_ns, (a, b) in carried_key_level | set(hash_bound):
+            keys_by_ns.setdefault(target_ns, set()).update((a, b))
+        for target_ns, keys in keys_by_ns.items():
+            dest_rows = await definition_exceptions(input.org, target_ns, sorted(keys), ch=ch)
+            for row in dest_rows:
+                pair = (str(row["memory_key_a"]), str(row["memory_key_b"]))
+                if row.get("confirmed_sha256_a") or row.get("confirmed_sha256_b"):
+                    existing_confirmed.add((target_ns, pair))
+                elif not row.get("content_sha256_a") and not row.get("content_sha256_b"):
+                    existing_key_level.add((target_ns, pair))
+
         carried: dict[tuple[str, tuple[str, str]], tuple[str, str]] = {}
-        for ns_pair in carried_key_level - existing_key_level:
+        for ns_pair in carried_key_level - existing_key_level - existing_confirmed:
             carried[ns_pair] = ("", "")
         for ns_pair, bindings in hash_bound.items():
-            if ns_pair in existing_key_level or ns_pair in carried:
+            if ns_pair in existing_confirmed or ns_pair in existing_key_level or ns_pair in carried:
                 continue
             if len(bindings) == 1:
                 carried[ns_pair] = next(iter(bindings))

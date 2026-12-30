@@ -27,7 +27,7 @@ import server.memory.store as memory_repo
 from server.core import governance_journal, leases, naming, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
-from server.core.hashing import hash_text, sha256_value, sha256_value_json
+from server.core.hashing import hash_text, sha256_value
 from server.memory.api.models_admin import (
     ConsolidateApplyCluster,
     ConsolidateApplyResult,
@@ -349,7 +349,13 @@ async def _finish(
         input,
         cluster,
         canonical_key=canonical_key,
-        canonical_sha256=sha256_value_json(memory_repo.stored_value_text(summary)),
+        canonical_sha256=consolidate._conflict_value_sha256(
+            {
+                "value_text": summary.value_text,
+                "value": summary.value,
+                "content_sha256": summary.content_sha256,
+            }
+        ),
         now_naive=now,
         namespace=summary.namespace,
     )
