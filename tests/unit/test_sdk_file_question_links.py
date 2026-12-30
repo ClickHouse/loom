@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from loom import file_question_links
 from loom.file_catalog import from_files
 from loom.file_selection import LinkedPair
 from loom.file_sources import SourceCatalog
@@ -177,6 +179,13 @@ async def test_the_actions_must_appear_in_both_bodies(
             ),
             spare: "function history() {\n    return 42;\n}\n",
         }
+    pair = await _script_or_go_pair(files, linked)
+    match = LinkedPair(origin, target, "indexed_call" if linked else "unique_name")
+    assert pair == (match if expected else None)
+
+
+async def _script_or_go_pair(files: dict[str, str], linked: bool) -> LinkedPair | None:
+    _, target, spare = tuple(files)[:3]
     rows = [
         dict(
             _row(previous),
@@ -186,9 +195,86 @@ async def test_the_actions_must_appear_in_both_bodies(
         )
         for previous, path in ((_TARGET, target), (_SPARE, spare))
     ]
-    pair = await _pair(files=files, linked=linked, results=rows)
-    match = LinkedPair(origin, target, "indexed_call" if linked else "unique_name")
-    assert pair == (match if expected else None)
+    return await _pair(files=files, linked=linked, results=rows)
+
+
+_NESTED = {
+    "src/submit.ts": (
+        "import tariff from './collect.js'; export function submit(parcel) {\n"
+        "    return function cost() {\n"
+        "        return tariff(parcel.handlingCharge);\n"
+        "    };\n}\n"
+    ),
+    "src/collect.ts": (
+        "export default function tariff(roundAmount: number) {\n"
+        "    if (isClosed()) return 0;\n"
+        "    return roundAmount;\n}\n"
+    ),
+    "src/spare.ts": "function history() {\n    return 42;\n}\n",
+}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_a_nested_caller_can_use_an_unshadowed_import(linked: bool) -> None:
+    expected = LinkedPair(
+        "src/submit.ts", "src/collect.ts", "indexed_call" if linked else "unique_name"
+    )
+    assert await _script_or_go_pair(_NESTED, linked) == expected
+    named = {
+        p: text.replace("import tariff", "import {tariff}").replace("export default", "export")
+        for p, text in _NESTED.items()
+    }
+    assert await _script_or_go_pair(named, linked) == expected
+
+
+async def test_a_script_import_with_two_possible_files_is_ambiguous() -> None:
+    files = _NESTED | {"src/collect.js": "function other() { return 42; }\n"}
+    assert not await _script_or_go_pair(files, linked=True)
+
+
+@pytest.mark.parametrize(
+    "iteration,expected",
+    [
+        ("[invoice, shipment].forEach(item =>", True),
+        ("[invoice, shipment].map(item =>", True),
+        ("[invoice, shipment].forEach(async item =>", False),
+        ("[invoice, shipment].forEach((item, price) =>", False),
+        ("[invoice, shipment].register(item =>", False),
+        ("events.forEach(item =>", False),
+        ("[].forEach(item =>", False),
+    ],
+)
+async def test_a_helper_can_apply_a_parameter_to_each_item(iteration: str, expected: bool) -> None:
+    helper = (
+        "export default function tariff(price: number) {\n"
+        "    if (isClosed()) return 0;\n"
+        f"    {iteration} {{\n"
+        "        if (item.roundAmount) item.round(price);\n"
+        "    });\n}\n"
+    )
+    files = _NESTED | {"src/collect.ts": helper}
+    assert bool(await _script_or_go_pair(files, linked=True)) == expected
+    unrelated = _NESTED | {"src/collect.ts": helper.replace("round(price)", "round(other)")}
+    assert not await _script_or_go_pair(unrelated, linked=True)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("submit(parcel)", "submit(parcel, tariff)"),
+        ("submit(parcel)", "submit(parcel, {tariff})"),
+        ("cost()", "cost(tariff)"),
+        ("return function", "const tariff = local;\n    return function"),
+        ("./collect.js", "./spare.js"),
+        ("import tariff", "import type tariff"),
+        ("import tariff", "import {other as tariff}"),
+        ("export default", "export"),
+        ("import tariff from './collect.js'; ", ""),
+    ],
+)
+async def test_a_nested_call_needs_the_import_of_the_exact_helper(old: str, new: str) -> None:
+    files = {p: text.replace(old, new) for p, text in _NESTED.items()}
+    assert not await _script_or_go_pair(files, linked=True)
 
 
 _REPORT = (
@@ -252,6 +338,39 @@ def _exports(files: dict[str, str], links: list[list[Any]]) -> SourceCatalog:
     result = catalog.with_sources(files, expected_commit=_HEAD)
     assert result
     return result
+
+
+async def _same_section(operation: str, other: str) -> LinkedPair | None:
+    files = {
+        _ROUTER: (
+            "from . import collect, rates\n\n"
+            f"def submit(parcel):\n    {operation}\n\n"
+            f"def other(parcel):\n    return rates.tariff({other})\n"
+        ),
+        _TARGET: _FILES[_TARGET],
+        _SPARE: _FILES[_SPARE],
+        "src/rates.py": "def tariff(price):\n    return price\n",
+    }
+    sources = _exports(files, [[0, 1, 0, "calls"], [1, 3, 0, "calls"]])
+    choice = await _choice(_QUERY, paths=_PREVIEW)
+    pair, _ = choice.inspect_preview(_QUERY, sources=sources, texts=files, expected_commit=_HEAD)
+    return pair
+
+
+async def test_a_same_named_call_must_belong_to_the_indexed_caller() -> None:
+    assert not await _same_section("return collect.tariff(1)", "parcel.handling_charge")
+    assert await _same_section("return collect.tariff(parcel.handling_charge)", "1") == LinkedPair(
+        _ROUTER, _TARGET, "indexed_call"
+    )
+
+
+async def test_repeated_calls_check_each_body_once() -> None:
+    with patch.object(
+        file_question_links, "_body_words", wraps=file_question_links._body_words
+    ) as check:
+        pair = await _same_section("collect.tariff(1); " * 64, "parcel.handling_charge")
+    assert check.call_count == 2
+    assert not pair
 
 
 async def _guards(

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import file_passage_terms as terms
 from loom.file_candidate_lines import _verified
-from loom.file_catalog import _Declaration
+from loom.file_catalog import FileCatalog, _Declaration
 from loom.file_linked_preview import Assessment, _in_code
 from loom.file_options import _child, _items, _nodes, _text
 from loom.file_passage_links import Link, _language, _Ranges, _span
 from loom.file_passage_pairs import competing_caller
 from loom.file_passages import SECTION_LINES, Match, action_text
+from loom.file_script_errors import _imports
 from loom.file_selection import LinkedPair, _locations
 from loom.file_sources import _digest
 
@@ -145,12 +147,47 @@ def _neighbors(request: Assessment, head: str, parts: tuple[str, str, str]) -> _
 _CALL = re.compile(rb"[\w$](?=[ \t]*\()")
 
 
-def _body_words(fn: Node, spans: _Ranges) -> set[bytes]:
+def _iteration(fn: Node, arrow: Node) -> bool:
+    """A literal array runs a synchronous callback that can use the helper's input."""
+    args = arrow.parent
+    call = args.parent if args and args.type == "arguments" else None
+    method = call.child_by_field_name("function") if call else None
+    array = method.child_by_field_name("object") if method else None
+    if (
+        not call
+        or not call.parent
+        or call.parent.type not in ("expression_statement", "return_statement")
+        or call.parent.parent != fn.child_by_field_name("body")
+        or _items(args) != [arrow]
+        or any(c.type == "async" for c in arrow.children)
+        or not method
+        or _child(method, "property") not in ("forEach", "map", "filter", "flatMap")
+        or not array
+        or array.type != "array"
+        or not any(n.type != "spread_element" for n in _items(array))
+    ):
+        return False
+    params = _items(fn.child_by_field_name("parameters"))
+    return len(params) <= 8 and any(
+        param.type == "required_parameter"
+        and (name := _child(param, "pattern"))
+        and (use := terms._sole_use(arrow, name))
+        and use.parent
+        and use.parent.type == "arguments"
+        and terms._routine(use) == arrow
+        for param in params
+    )
+
+
+def _body_words(fn: Node, spans: _Ranges, *, helper: bool = False) -> set[bytes]:
     """Count identifiers in the routine's own body within the matched passages."""
     words = set()
     stack = _items(fn.child_by_field_name("body"))
     while stack:
         node = stack.pop()
+        if helper and node.type == "arrow_function" and _iteration(fn, node):
+            stack.extend(_items(node.child_by_field_name("body")))
+            continue
         if node.type in terms._ROUTINES or node.type in (
             "class_definition",
             "class_declaration",
@@ -172,17 +209,65 @@ def _body_words(fn: Node, spans: _Ranges) -> set[bytes]:
     return words
 
 
-def _target_words(edge: Link, path: str, source: str) -> set[bytes]:
+def _target(edge: Link, path: str, source: str) -> Node | None:
     root = terms._root(path, source.encode())
     if not root:
-        return set()
-    spans = edge.right if edge.from_left else edge.left
+        return None
     matches = [
         fn
         for fn in _nodes(root, *terms._ROUTINES)
         if _digest(_child(fn, "name")) == edge.symbol and not terms._nested(fn)
     ]
-    return _body_words(matches[0], spans) if len(matches) == 1 else set()
+    return matches[0] if len(matches) == 1 else None
+
+
+def _matches(row: _Declaration, fn: Node) -> bool:
+    return (
+        row.start == fn.start_point.row + 1
+        and row.end == fn.end_point.row + 1
+        and row.name == _child(fn, "name")
+    )
+
+
+def _imported_owner(edge: Link, catalog: FileCatalog, fn: Node, helper: Node) -> Node | None:
+    """Only the import and call may use the name, including in enclosing scopes."""
+    caller, target = _ends(edge)
+    export = helper.parent
+    if (
+        _language(caller) != "script"
+        or not export
+        or export.type != "export_statement"
+        or not export.parent
+        or export.parent.type != "program"
+        or export.child_by_field_name("declaration") != helper
+    ):
+        return None
+    root = owner = fn
+    while parent := root.parent:
+        if parent.type in terms._ROUTINES:
+            owner = parent
+        root = parent
+    name = _child(helper, "name")
+    exported = "default" if any(c.type == "default" for c in export.children) else name
+    paths = [path for path, key, alias in _imports(root) if key == exported and alias == name]
+    if len(paths) != 1 or not paths[0].startswith(("./", "../")):
+        return None
+    path = posixpath.normpath(posixpath.join(posixpath.dirname(caller), paths[0]))
+    choices = {path}
+    if path.endswith((".js", ".mjs", ".cjs")):
+        # A script import can name the emitted file of a TypeScript source.
+        choices.add(path[:-2] + "ts")
+    if {m.path for m in catalog._modules if m.path in choices} != {target}:
+        return None
+    count = 0
+    for item in _nodes(
+        root, "identifier", "type_identifier", "shorthand_property_identifier_pattern"
+    ):
+        text = _text(item)
+        if "\\" in text:
+            return None
+        count += text == name
+    return owner if count == 2 else None
 
 
 def _predicate(call: Node) -> bool:
@@ -211,19 +296,11 @@ def _predicate(call: Node) -> bool:
     return False
 
 
-def _called(plan: _Plan, checked: dict[str, str]) -> bool:
+def _calls(plan: _Plan, source: bytes) -> Iterator[tuple[Node, Node, Node]]:
     edge = plan.edge
-    caller, target = _ends(edge)
-    source = checked[caller].encode()
     spans = edge.left if edge.from_left else edge.right
-    if plan.actions:
-        target_words = _target_words(edge, target, checked[target])
-        needed = {word for a, b in plan.actions if b & target_words for word in a}
-        if not needed:
-            return False
-    found = False
-    used = set()
-    for node in terms._nodes(caller, source, _CALL):
+    checked_names = set()
+    for node in terms._nodes(_ends(edge)[0], source, _CALL):
         if _digest(source[node.start_byte : node.end_byte].decode()) != edge.symbol:
             continue
         n = node.start_point.row + 1
@@ -232,9 +309,12 @@ def _called(plan: _Plan, checked: dict[str, str]) -> bool:
         ):
             continue
         call = terms._invocation(node)
-        if not call or not (fn := terms._routine(call)) or terms._nested(fn):
+        if not call or not (fn := terms._routine(call)):
             continue
         if node.parent == call:
+            if fn.start_byte in checked_names:
+                continue
+            checked_names.add(fn.start_byte)
             if terms._sole_use(fn, _text(node)) != node:
                 continue
         elif plan.neighbors:
@@ -245,20 +325,66 @@ def _called(plan: _Plan, checked: dict[str, str]) -> bool:
             not node.parent or _child(node.parent, "object") not in ("self", "this")
         ):
             continue
-        if plan.actions:
-            if needed & _body_words(fn, spans):
-                return True
+        yield node, call, fn
+
+
+def _action_call(plan: _Plan, checked: dict[str, str], catalog: FileCatalog) -> bool:
+    edge = plan.edge
+    caller, target = _ends(edge)
+    helper = _target(edge, target, checked[target])
+    if not helper:
+        return False
+    spans, other = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
+    target_words = _body_words(helper, other, helper=True)
+    needed = {word for a, b in plan.actions if b & target_words for word in a}
+    if not needed:
+        return False
+    callers = [
+        link.caller
+        for link in catalog._links
+        if link.kind == "calls"
+        and link.caller.path == caller
+        and link.target.path == target
+        and _matches(link.target, helper)
+    ]
+    seen = set()
+    checked_import = False
+    for node, call, fn in _calls(plan, checked[caller].encode()):
+        if fn.start_byte in seen:
             continue
+        seen.add(fn.start_byte)
+        owner = fn
+        if terms._nested(fn):
+            if node.parent != call or checked_import:
+                continue
+            checked_import = True
+            if not (outer := _imported_owner(edge, catalog, fn, helper)):
+                continue
+            owner = outer
+        # Several callers can invoke different helpers with the same name
+        # in one passage. Only the indexed caller can support a typed link.
+        if edge.kind == "typed" and not any(_matches(row, owner) for row in callers):
+            continue
+        if needed & _body_words(fn, spans):
+            return True
+    return False
+
+
+def _called(plan: _Plan, checked: dict[str, str], catalog: FileCatalog) -> bool:
+    if plan.actions:
+        return _action_call(plan, checked, catalog)
+    edge = plan.edge
+    spans = edge.left if edge.from_left else edge.right
+    found = False
+    used: set[_Declaration] = set()
+    for node, call, fn in _calls(plan, checked[_ends(edge)[0]].encode()):
+        if terms._nested(fn):
+            continue
+        n = node.start_point.row + 1
         if _span(n, n) in spans:
             found = True
-        if plan.neighbors and _predicate(call):
-            for row in plan.neighbors:
-                if (
-                    row.start == fn.start_point.row + 1
-                    and row.end == fn.end_point.row + 1
-                    and row.name == _child(fn, "name")
-                ):
-                    used.add(row)
+        if _predicate(call):
+            used.update(row for row in plan.neighbors if _matches(row, fn))
     return found and len(used) == len(plan.neighbors)
 
 
@@ -301,6 +427,6 @@ def suggest(
         return None
     paths = tuple(dict.fromkeys((*request.preview, caller, target)))
     checked = _verified(paths, docs, texts, openings)
-    if not checked or not _called(plan, checked):
+    if not checked or not _called(plan, checked, request.sources.catalog):
         return None
     return LinkedPair(caller, target, "indexed_call" if edge.kind == "typed" else "unique_name")
