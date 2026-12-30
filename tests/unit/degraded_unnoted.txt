@@ -711,6 +711,7 @@ server/memory/app/copy_rule_unattended.py::run_unattended::timeout::1           
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/copy_rules.py::handle_copy_rule_run::1                               write  # the owner's run record; its proposals are written and answered
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
+server/memory/app/curation.py::handle_memory_redact::1                                 write  # a hidden version's redaction; the answer must not reveal a hidden version
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_corrections.py::_abandoned::1                                write  # the curator pass's correction step: a cancel that fails leaves the correction open, a later pass cancels it as interrupted, and the pass notes a failed leg
 server/memory/app/curator_corrections.py::_ask::1                                      logged_only_nonanswer  # the curator pass's correction step: the fact gets no plan in this pass, and the pass row's code for the fact says why
@@ -860,6 +861,7 @@ server/memory/app/handlers.py::_retire_searched::1                              
 server/memory/app/handlers.py::_retire_summaries::1                                    write
 server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
+server/memory/app/handlers.py::rerun_delete_check::1                                   fail_closed  # a retry's run before its caller is known to be served the removed version: it answers found=false, as for no check, and the worker runs the check
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
@@ -976,8 +978,9 @@ server/memory/app/rerank.py::_host_of::1                                        
 server/memory/app/restates.py::_mark_locked::1                                         write  # flags restaters in a task after the response: a failure is logged and recorded as a drop
 server/memory/app/restore.py::_insert_restore::1                                       write
 server/memory/app/restore.py::_mirror_landed::1                                        write
+server/memory/app/restore.py::_record_erasure_reversal::1                              write
 server/memory/app/restore.py::_restore_landed::1                                       write
-server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/restore.py::_supersede_other_name::1                                 write  # the version under the other name after a restore; the restored row stands, and reads resolve the pair
 server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                        noted_by_caller  # a failed clustered read of a scope's coded copy: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full
