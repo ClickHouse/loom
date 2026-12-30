@@ -11,9 +11,9 @@ name: ClickHouse nightly
 # supports is tested until a later line is released.
 # It runs each night, and on a pull request that changes a tests/ file a job's pytest session
 # loads (its file, tests/_no_skips.py, the conftest.py of tests/ and of tests/integration/,
-# and every module one of those imports: most of the list is what the two conftests import),
-# the backup, restore, reconcile, journal, upgrade and vector index build code the files run,
-# or the scripts that start their stacks.
+# and every tests/ module those import, directly or through another: most of the list is what
+# the two conftests import), the backup, restore, reconcile, journal, upgrade and vector
+# index build code the files run, or the scripts that start their stacks.
 on:
   schedule:
     - cron: "17 3 * * *"

@@ -90,6 +90,13 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
+# Python normalizes identifiers that contain characters outside \w.
+# Leave those and parentheses around an assigned field to the parser.
+_FIELD_NAME = r"[\w\x80-\U0010ffff]+"
+_RESULT_FIELD = re.compile(
+    r"(?m)(?:^[ \t]*(?:return|yield)[ \t]+|=[ \t\f(]*)"
+    rf"{_FIELD_NAME}[ \t\f)]*\.[ \t\f]*{_FIELD_NAME}[ \t\f)]*(?:[.;#\r\\]|$)"
+)
 _OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
 _CONDITION = re.compile(
     r"^\s*(?:if|elif|while|(?:}\s*)?else\s+if)\b(?:\s*\()?[^(){}:;]+(?:\)\s*)?[:{]"
@@ -100,6 +107,7 @@ _COMPARISON = re.compile(
     rf"({_OPERAND})[ \t]*[<>]=?[ \t]*({_OPERAND})(?=[ \t]*(?:[):{{]|&&|\|\||\b(?:and|or)\b))"
 )
 _MAX_TOKENS = 524_288
+EXTRA_PARSE_BYTES = 256 * 1024
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
 _MEMO_WORDS = 4096
@@ -370,7 +378,20 @@ def build(
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, headers, digest, trees)
+    # Declaration checks can parse only a limited amount beyond the return
+    # analysis. Share linked return trees when the extra budget could run out.
+    shared: set[str] = set()
+    if trees is not None and links:
+        linked = {
+            path
+            for pair, group in links.items()
+            if any(edge.kind in ("state", "typed", "construct") for edge in group)
+            for path in pair
+            if path not in trees
+        }
+        if sum(m.size_bytes or 0 for m in catalog._modules if m.path in linked) > EXTRA_PARSE_BYTES:
+            shared = linked
+    docs = _build(verified, masks, headers, digest, trees, shared)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -479,20 +500,28 @@ def _result_nodes(module: ast.Module, source: str) -> Iterator[ast.AST]:
 
 
 def _python_results(
-    path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    path: str, sources: Mapping[str, str], trees: dict[str, ast.Module], *, share: bool = False
 ) -> dict[int, tuple[int, str | None]]:
     """Verify a direct field or one unambiguous alias before checking its spelling."""
-    if not path.endswith(".py") or not _RETURN_LINE.search(sources[path]):
+    if not path.endswith(".py"):
+        return {}
+    source = sources[path]
+    if not _RETURN_LINE.search(source):
+        return {}
+    has_field = "." in source and _RESULT_FIELD.search(source) is not None
+    if not has_field and not share:
         return {}
     try:
         module = source_tree(path, sources, trees)
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return {}
+    if not has_field:
+        return {}
     # A yield can be inside a larger expression. A physical newline may
     # separate the first member from the rest of a calculation.
     found: dict[int, tuple[int, str | None]] = {
         node.lineno - 1: (node.lineno - 1, None)
-        for node in _result_nodes(module, sources[path])
+        for node in _result_nodes(module, source)
         if isinstance(node, (ast.Return, ast.Yield))
         and node.end_lineno == node.lineno
         and isinstance(node.value, ast.Attribute)
@@ -616,6 +645,7 @@ def _build(
     headers: dict[str, bytearray],
     digest: _Digest,
     trees: dict[str, ast.Module] | None,
+    shared: set[str],
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -638,7 +668,11 @@ def _build(
         start = 0
         returned: set[tuple[int, bytes]] = set()
         compared: set[tuple[int, bytes]] = set()
-        results = _python_results(path, verified, trees) if trees is not None else {}
+        results = (
+            _python_results(path, verified, trees, share=path in shared)
+            if trees is not None
+            else {}
+        )
         lines = text.split("\n")
         for n, line in enumerate(lines, 1):
             if (n - 1) % passages.SECTION_LINES == 0:
