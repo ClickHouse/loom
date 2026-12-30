@@ -107,8 +107,11 @@ _USAGE_LEDGER = (
     "caller (auth off) has no reader to hide a row from. The usage fold's acted credit, a "
     "worker's write, holds no caller to load the condition of the run it credits: that "
     "run's keys are in the namespace its read addressed, a target, since no token names a "
-    "shadow, so the credit never lands on a labelled copy, and no total counts the acted "
-    "kind (`memory_usage_totals_mv` maps evidence, recall, used and harm alone). A request "
+    "shadow, so the credit never lands on a shadow copy. It can land on a target's own row "
+    "that a removal hides from some reader; no total counts the acted kind "
+    "(`memory_usage_totals_mv` maps evidence, recall, used and harm alone), and only "
+    "memory.search's `acted_count` reads it, over the rows its own reader's labels admit. "
+    "A request "
     "with a caller picks under its own condition (`usage._newest_admitted_ids`, "
     "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
