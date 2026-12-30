@@ -257,6 +257,8 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "source_class": "imported",
         "created_at": rows[0]["created_at"],
         "tombstoned_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     assert ch.stored(SOURCES_TABLE, "memory_key") == ["user_parade", "user_other"]
 

@@ -389,6 +389,12 @@ such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
 `okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
+The chunks take the label of what the importing run read
+([labels](../../architecture/labels.md#evidence-imports)): a chunk a run exported from a
+restricted namespace and imports again is stored for that namespace's readers alone, and
+chunks drawn from restricted documents' per-item reads are refused. The bundle names no
+label, so an import whose run read nothing stores its chunks for every reader of the
+namespace.
 A token pinned to a user restores concepts, chunks and digests under that user.
 For a bundle with concept links, use `--no-links` because comparing those links requires
 access to the whole namespace. Naming a different user with `--user-id` fails. Without a pin or an explicit user, a raw
