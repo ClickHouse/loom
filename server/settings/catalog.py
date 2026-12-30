@@ -4159,6 +4159,17 @@ class KnowledgeSettings(BaseModel):
     # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
     # 0.995. The default is an estimate of it.
     content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # Documents the content tier's cutover copies from main's tables to a namespace's shard
+    # at once, every retained version of each with its chunks and vectors; read at each
+    # namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the copy's
+    # memory: each chunk's vector is read cut to the content width. The default is an
+    # estimate.
+    content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Members of a source's sync state the content tier's cutover copies from Postgres to a
+    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
+    # estimate.
+    content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
     # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
@@ -8845,10 +8856,17 @@ class ProviderSettings(ModelSettings):
                 "compatible, or clear the URL"
             )
         if not label:
-            return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
+            return self.content_provider_model()
         if why := self.content_model_refusal(label):
             raise ValueError(f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {why}")
         return label
+
+    def content_provider_model(self) -> str:
+        """The served embedder's vectors cut to the content width,
+        `prefix:<dims>:<served label>` at 1,024 dims or at `embedding_dim` when that is
+        narrower: the model the content tier's cutover copies main's vectors under, whatever
+        `content_embedding_model` names."""
+        return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
 
     def content_previous_model(self) -> str:
         """`content_embedding_previous_model`, the endpoint model that only the queries of

@@ -482,17 +482,13 @@ class Runner:
         )
 
     async def wait_caught_up(self, fault: str) -> None:
-        """Both replicas serve and hold every entry of their tables' logs; the run fails
-        when one has not within CATCH_UP_S. The wait is reported under `fault`, the fault
-        this step heals."""
+        """Both replicas serve and hold every entry, merges apart, that their tables' logs had
+        when the wait began; the run fails when one has not within CATCH_UP_S. The wait is
+        reported under `fault`, the fault this step heals."""
         d = self._replicated()
         start = time.monotonic()
         for replica in (1, 2):
-            await self.blocking(
-                lambda r=replica: wait_for(
-                    lambda: d.caught_up(r), CATCH_UP_S, f"replica {r} catching up"
-                )
-            )
+            await self.blocking(d.catch_up, replica, CATCH_UP_S)
         self.fact(f"{fault}_caught_up_s", round(time.monotonic() - start, 1))
 
     # -- the leakage file -------------------------------------------------------------------
