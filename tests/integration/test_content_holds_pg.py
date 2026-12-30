@@ -469,7 +469,7 @@ async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
     ]
     writes.append(_write(entry, FREE, "ann's notes", user_id="ann"))
     assert await cw.submit(entry, writes) == [None] * len(writes)
-    # The namespace's documents are on two pooled shards at most, so one holds three or more.
+    # The namespace has one writer bucket, so one shard holds its five waits, over a page.
     on_shard = Counter(entry.shard_of(doc_address(uri)) for uri in held)
     assert max(on_shard.values()) > page
     await _place(org, 1, Target("source", "drive"))

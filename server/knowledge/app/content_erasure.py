@@ -212,9 +212,8 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     pass. A pass takes the shards, and a shard's namespaces, in an order it draws whole at
     random, and walks the waits of a namespace with more than a page of them from one drawn
     at random and round once. Every pass reads the waits a hold still names again: a fixed
-    order never reaches what comes after those that outlast its time, and a round of the
-    namespaces from one drawn reaches the one next after them in one pass of as many as
-    there are namespaces, where a drawn order has each before them in half the passes."""
+    order never reaches what comes after those that outlast its time, and a drawn order has
+    each namespace before one whose waits outlast the pass in half the passes."""
     entries: dict[str, dict[int, Entry]] = {}
     for shard_id in _drawn_order(await content_directory.serving_shards()):
         if time.monotonic() >= stop_at:
