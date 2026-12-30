@@ -998,8 +998,10 @@ async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _P
     """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
     which: a namespace's, a list's names', a user's under each of their spellings
     (`folded_spellings`), or a person's identifiers in the namespaces the preview searched.
-    409 `too_many_spellings` for a user id that more pairs of handle and address name
-    than the spellings read takes."""
+    A user id that more pairs of handle and address name than the spellings read takes
+    answers 409 `too_many_spellings` to an org-wide requester, the only one a user's
+    export admits, and a retryable 503 to any other requester of a person's export, whose
+    answer names no user id of the person."""
     request = export.request
     org, scope_type, scope_value = request.org, request.scope_type, request.scope_value
     namespace = scope_value if scope_type == "namespace" else None
@@ -1014,6 +1016,10 @@ async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _P
         elif scope_type == "namespace_list":
             names = scope_namespaces(scope_type, scope_value)
     except TooManySpellings as e:
+        if export.person is not None and not export.person.org_wide:
+            raise OverloadedError(
+                "the read receipts of this person could not be read; retry", retry_after_s=2
+            ) from e
         raise PreconditionFailedError(
             f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this user id, "
             "more than an export reads: nothing is read or recorded; release the accounts "

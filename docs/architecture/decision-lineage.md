@@ -2202,7 +2202,7 @@ reader still reads, so it is split by version rather than moved whole.
   edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`. A
   split a build N-1 began for a decision whose key has a suffix of its own (a `~s` or a
   widened key) goes on from the copy N-1 left at its own form of the key, the digest after
-  that suffix (rule 1090).
+  that suffix (rule 1091).
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the key the part's

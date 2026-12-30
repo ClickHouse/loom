@@ -558,7 +558,7 @@ async def _target(
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, mirror, copy_address, copy_address)
     key = under_origin(read.memory_key, scope.list_origin)
-    # Build N-1 put the digest after a key's own suffix (rolling-upgrade rule 1090): a
+    # Build N-1 put the digest after a key's own suffix (rolling-upgrade rule 1091): a
     # split it began goes on from its copy there.
     began = f"{read.memory_key}~{key.rpartition('~')[2]}"
     if began != key:

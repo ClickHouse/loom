@@ -28,7 +28,7 @@ from server.auth import revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import org_registry
 from server.core.ch import current_query_tag
-from server.core.errors import GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.identity.app import admin_account_routes
 from server.insights.app import admin_routes
 from server.settings import settings
@@ -88,6 +88,7 @@ class _Store:
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
+        self.handles_down = False  # whether the read of a name's stored handles fails
         self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
         self.orgs_down = False  # whether an org's namespaces cannot be read
         self.directory_orgs: set[str] = set()  # the orgs loom.org_directory holds, any state
@@ -191,17 +192,25 @@ class _Store:
             limit = re.search(r"LIMIT (\d+)", sql)
             assert limit is not None, sql
             if "low" in p:  # the stored handles that are a name in any case, each once
-                handles = dict.fromkeys(
-                    a["owner_email"]
-                    for a in self.accounts
-                    if a["org"] == p["org"] and a["owner_email"].lower() == p["low"]
+                if self.handles_down:  # as the client raises for a server it cannot reach
+                    raise BackendUnavailableError("ClickHouse is away")
+                handles = list(
+                    dict.fromkeys(
+                        a["owner_email"]
+                        for a in self.accounts
+                        if a["org"] == p["org"] and a["owner_email"].lower() == p["low"]
+                    )
                 )
+                if "ORDER BY owner_email" in sql:
+                    handles.sort()
                 return [{"owner_email": h} for h in handles][: int(limit.group(1))]
             sub = p["sub"].lower()  # the spellings tied to a subject, matched in any case
+            assert "contact_email != ''" in sql, sql  # an account with an address alone
             named = [
                 a
                 for a in self.accounts
                 if a["org"] == p["org"]
+                and a["contact_email"]
                 and sub in (a["owner_email"].lower(), a["contact_email"].lower())
             ]
             if "password_hash = ''" in sql:  # the pairs whose email is verified
@@ -1010,6 +1019,108 @@ def test_a_revocation_reaches_every_account_that_names_its_subject(store: _Store
     assert [a["subject"]["token_id"] for a in store.audits] == ["lee@acme.io", *handles]
 
 
+def test_a_stored_handle_in_another_case_with_no_address_is_revoked_as_stored(
+    store: _Store,
+) -> None:
+    """Fails when a revocation within the bound of the spellings read records the subject
+    alone where the directory stores its handle in another case with no address: no pair
+    holds such a handle, a token carries the handle as stored and the token check reads
+    a revocation by exact subject. The subject as sent and the handle as stored hold a
+    row and an audit each, and a token of the stored handle is refused."""
+    store.accounts.append({"org": "acme", "owner_email": "Lee", "contact_email": ""})
+    store.accounts.append({"org": "initech", "owner_email": "LEE", "contact_email": ""})
+    body = {"org": "acme", "subject": "lee"}
+    out = _client().post("/v1/admin/revoke_subject", json=body).json()
+    assert out["subjects"] == ["lee", "Lee"]
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in ("lee", "Lee"))
+    assert [a["subject"]["token_id"] for a in store.audits] == ["lee", "Lee"]
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("Lee", "acme", ["ns"], ["writer"]))
+    assert verify_token(mint_token("LEE", "initech", ["ns"], ["writer"])).subject == "LEE"
+
+
+def test_a_stored_handle_the_pairs_hold_too_is_recorded_once(store: _Store) -> None:
+    """Fails when a stored handle that is the subject in another case and stands in a
+    pair of handle and address is recorded twice: once by the spellings read and once
+    by the read of the stored handles. Each spelling holds one row and one audit."""
+    from server.auth import subject_revocation
+
+    store.accounts.append({"org": "acme", "owner_email": "Lee", "contact_email": "lee@acme.io"})
+    done = asyncio.run(subject_revocation.revoke_in_org("acme", "lee", by="admin:ops"))
+    reached = ["lee", "Lee", "lee@acme.io"]
+    assert [subject for subject, _ in done] == reached
+    assert [r["jti"] for r in store.revocations] == [_in_acme(s) for s in reached]
+    assert [a["subject"]["token_id"] for a in store.audits] == reached
+
+
+def test_a_subject_with_one_spelling_reads_no_stored_handle(store: _Store) -> None:
+    """Fails when a revocation of a subject that has one spelling (a service account's)
+    reads the stored handles: it is revoked by its name alone, whatever handle the
+    directory stores in another case."""
+    from server.auth import subject_revocation
+
+    store.accounts.append({"org": "acme", "owner_email": "SA:Bot-0a1b2c", "contact_email": ""})
+    done = asyncio.run(subject_revocation.revoke_in_org("acme", "sa:bot-0a1b2c", by="admin:ops"))
+    assert [subject for subject, _ in done] == ["sa:bot-0a1b2c"]
+    assert [a["subject"]["token_id"] for a in store.audits] == ["sa:bot-0a1b2c"]
+
+
+def _handles_past_their_read(store: _Store, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """One stored handle more than the read of a subject's handles takes, here two, is
+    `lee` in another case, none with an address: the handles as that read orders them."""
+    from server.auth import aliases
+
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
+    handles = ["lEE", "Lee", "LEE"]
+    store.accounts += [{"org": "acme", "owner_email": h, "contact_email": ""} for h in handles]
+    return sorted(handles)
+
+
+def test_a_subject_more_stored_handles_are_than_the_read_takes_is_revoked_in_part(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revocation whose subject more stored handles are in another case than
+    one read takes returns as a whole one, records a handle past the bound, or records
+    them in the store's order: the subject and the first handles in sort order hold a
+    row and an audit each, the handle past the bound holds none, and the call raises,
+    naming what it recorded."""
+    from server.auth import aliases, subject_revocation
+
+    first, second, beyond = _handles_past_their_read(store, monkeypatch)
+    with pytest.raises(aliases.TooManySpellings) as over:
+        asyncio.run(subject_revocation.revoke_in_org("acme", "lee", by="admin:ops"))
+    reached = ["lee", first, second]
+    assert (first, second, beyond) == ("LEE", "Lee", "lEE")
+    assert list(over.value.revoked) == reached
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in reached)
+    assert [a["subject"]["token_id"] for a in store.audits] == reached
+    assert not revocation.revoked_in(beyond, "acme", issued_at=None)
+
+
+def test_the_route_refuses_a_subject_more_stored_handles_are_than_the_read_takes(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the route answers such a subject with anything but 409
+    `PRECONDITION_FAILED` and its reason, or when the answer does not say the bound of
+    the stored handles, what is revoked and what to send next."""
+    _, _, beyond = _handles_past_their_read(store, monkeypatch)
+    body = {"org": "acme", "subject": "lee"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    detail = answer.json()["detail"]
+    assert (answer.status_code, detail["code"]) == (409, "PRECONDITION_FAILED")
+    assert detail["reason"] == "too_many_spellings"
+    assert "as many stored handles are the subject in another letter case" in detail["message"]
+    assert "under the spellings in `subjects`" in detail["message"]
+    assert "by its exact spelling" in detail["message"]
+    assert detail["subjects"] == ["lee", "LEE", "Lee"]
+    # The request for the handle left out records it, as the answer says to send.
+    again = _client_answering_errors().post(
+        "/v1/admin/revoke_subject", json={"org": "acme", "subject": beyond}
+    )
+    assert again.json()["detail"]["subjects"] == [beyond, "LEE", "Lee"]
+    assert revocation.revoked_in(beyond, "acme", issued_at=None)
+
+
 def _named_past_the_whole_read(store: _Store) -> None:
     """One pair more than the whole read of a tie takes names the address `lee@acme.io`,
     each under its own handle, and as many name the handle `u-lee`, each with its own
@@ -1293,6 +1404,22 @@ def test_a_directory_that_cannot_be_read_revokes_nothing(store: _Store) -> None:
     with pytest.raises(ConnectionError):
         _client().post("/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee@acme.io"})
     assert store.revocations == [] and store.audits == []
+
+
+def test_a_handle_read_that_fails_after_the_pairs_read_revokes_nothing(store: _Store) -> None:
+    """Fails when a revocation records a spelling its read of the pairs answered before
+    its read of the stored handles has: with that second read failing, nothing is
+    recorded or audited and the route answers 503 `BACKEND_UNAVAILABLE`; sent a second
+    time with both reads answering, it revokes the subject and the handle the pair ties."""
+    store.accounts = [{"org": "acme", "owner_email": "u-lee", "contact_email": "lee@acme.io"}]
+    store.handles_down = True
+    body = {"org": "acme", "subject": "lee@acme.io"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "BACKEND_UNAVAILABLE")
+    assert store.revocations == [] and store.audits == []
+    store.handles_down = False
+    second = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (second.status_code, second.json()["subjects"]) == (200, ["lee@acme.io", "u-lee"])
 
 
 def test_marking_that_does_not_finish_leaves_the_revocation_and_its_audit(
