@@ -337,3 +337,18 @@ def test_knowledge_df_views_and_rebuild_read_the_same_two_columns() -> None:
     read = {c for v in views for c in re.findall(r"splitByNonAlpha\((\w+)\)", v)}
     assert read == {"content", "context"}
     assert bm25.terms_sql("concat(context, ' ', content)") in _REBUILD_SQL["knowledge"][1][0]
+
+
+def test_memory_statistics_count_the_same_cues_as_the_lexical_score() -> None:
+    """A frequent cue must not look rare between refreshes or after a rebuild."""
+    from server.memory.app import search_bm25
+    from server.memory.store import bm25_stats, term_freq
+
+    for sql in (
+        search_bm25._DF_SQL_TAIL,
+        bm25_stats._TERM_FREQ,
+        term_freq._REBUILD_SQL["memory"][1][0],
+    ):
+        assert bm25.terms_sql("content_excerpt_lc") in sql
+    for sql in (search_bm25._CORPUS_SQL_TAIL, bm25_stats._DOC_STATS):
+        assert "length(content_excerpt_lc)" in sql

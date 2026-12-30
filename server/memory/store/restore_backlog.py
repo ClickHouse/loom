@@ -460,7 +460,7 @@ def _slot_documents(columns: str) -> str:
 # the same content as the document's own, and `created_at`, its partition, so the copy
 # replaces the document.
 _FROM_HEAD = [c for c in EMBEDDING_MIRROR if c not in ("content_excerpt", "created_at")]
-_KEYED = (*IDENTITY_COLUMNS, "content_sha256")
+_KEYED = (*IDENTITY_COLUMNS, "content_sha256", "applies_when")
 
 # The document ClickHouse holds of a head's content at an older version (a status change,
 # a tag, a verification), copied at the head's version with its mirror columns: its vector

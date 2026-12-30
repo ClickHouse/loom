@@ -43,7 +43,7 @@ INSERT INTO loom.memory_doc_stats
     (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key,
      excerpt_length, version, stats_at, ts_hwm)
 SELECT org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key,
-       toUInt32(length(content_excerpt)), version, now(), version
+       toUInt32(length(content_excerpt_lc)), version, now(), version
 FROM loom.memory_embeddings FINAL
 WHERE {_IDENTITY} IN {_KEYS} AND embedding_dim > 0 AND tombstoned_at IS NULL
 """
@@ -55,7 +55,7 @@ SELECT org, namespace, term,
                        toString(embedding_model), memory_key)),
        now(), max(version)
 FROM loom.memory_embeddings FINAL
-ARRAY JOIN {bm25.terms_sql("content_excerpt")} AS term
+ARRAY JOIN {bm25.terms_sql("content_excerpt_lc")} AS term
 WHERE {_IDENTITY} IN {_KEYS} AND embedding_dim > 0 AND tombstoned_at IS NULL
 GROUP BY org, namespace, term
 """

@@ -11534,7 +11534,7 @@ AS SELECT
     scope,
     embedding_model,
     memory_key,
-    toUInt32(length(content_excerpt)) AS excerpt_length,
+    toUInt32(length(content_excerpt_lc)) AS excerpt_length,
     version,
     now() AS stats_at,
     version AS ts_hwm
@@ -11733,7 +11733,7 @@ AS SELECT
     now() AS df_added_at,
     max(version) AS ts_hwm
 FROM loom.memory_embeddings
-ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content_excerpt)) AND match(content_excerpt, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_excerpt))), splitByNonAlpha(content_excerpt))))) AS term
+ARRAY JOIN arrayDistinct(arrayFilter(t -> (length(t) >= 3), arrayMap(t -> lowerUTF8(t), if((NOT isASCII(content_excerpt_lc)) AND match(content_excerpt_lc, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), arrayFlatten(arrayMap(piece -> if(match(piece, '[\\x{0E00}-\\x{0EFF}\\x{1000}-\\x{109F}\\x{1780}-\\x{17FF}\\x{19E0}-\\x{19FF}\\x{2E80}-\\x{30FF}\\x{31F0}-\\x{31FF}\\x{3400}-\\x{4DBF}\\x{4E00}-\\x{9FFF}\\x{A9E0}-\\x{A9FF}\\x{AA60}-\\x{AA7F}\\x{F900}-\\x{FAFF}\\x{FF00}-\\x{FFEF}\\x{1AFF0}-\\x{1B16F}\\x{20000}-\\x{3FFFF}]'), tokens(piece, 'icu', 'en'), [piece]), splitByNonAlpha(content_excerpt_lc))), splitByNonAlpha(content_excerpt_lc))))) AS term
 WHERE (embedding_dim > 0) AND (tombstoned_at IS NULL) AND (version > (
     SELECT max(ts_hwm)
     FROM loom.memory_term_freq

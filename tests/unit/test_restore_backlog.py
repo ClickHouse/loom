@@ -379,8 +379,9 @@ def test_a_head_gets_a_copy_of_the_document_of_its_content_at_an_older_version_e
     assert "h.verified AS verified" in recopy and "h.version AS version" in recopy
     assert "e.embedding AS embedding" in recopy and "e.created_at AS created_at" in recopy
     assert "e.conflict_checked_at AS conflict_checked_at" in recopy
-    assert "AND e.content_sha256 = h.content_sha256 WHERE e.version < h.version" in recopy
-    assert "m.session_id, m.memory_key, m.content_sha256) NOT IN (SELECT" in stubs
+    assert "AND e.content_sha256 = h.content_sha256 AND e.applies_when = h.applies_when" in recopy
+    assert "WHERE e.version < h.version" in recopy
+    assert "m.session_id, m.memory_key, m.content_sha256, m.applies_when) NOT IN (SELECT" in stubs
     for sql in (recopy, stubs):
         assert "FROM loom.memory_embeddings FINAL PREWHERE" in sql
         assert "embedding_model = {model:String} AND tombstoned_at IS NULL" in sql
