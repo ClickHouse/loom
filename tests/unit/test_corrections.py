@@ -1757,8 +1757,8 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     async def promoted(*_: Any, **__: Any) -> Any:
         return SimpleNamespace(promotion_event="p1")
 
-    async def resolved(*_: Any, **__: Any) -> None:
-        return None
+    async def resolved(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"resolution_revision": "2"}
 
     monkeypatch.setattr(record_writes, "require_rollout", ready)
     monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
@@ -1766,7 +1766,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     monkeypatch.setattr(corrections_store, "latest", gone)
     monkeypatch.setattr(audit, "emit", emit)
     monkeypatch.setattr(promote, "handle_memory_promote", promoted)
-    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", resolved)
+    monkeypatch.setattr(reports_app, "updated_report", resolved)
     body = KnowledgeCorrectionsApplyInput(
         org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
     )

@@ -114519,6 +114519,14 @@ pub enum MemoryGetByIdOutputWithheld {
     Refused,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionReviewText {
+    pub outcome: String,
+    pub reasoning: String,
+    pub alternatives: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryGetByIdOutputCallerReview {
@@ -114594,6 +114602,8 @@ pub struct MemoryGetByIdOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_get_by_id_output_status")]
     pub status: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_review_text")]
+    pub review_text: Option<DecisionReviewText>,
     #[serde(default = "default_memory_get_by_id_output_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
@@ -114765,6 +114775,12 @@ pub struct MemoryGetByIdInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub include_review_text: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub with_entity_types: Option<bool>,
     #[serde(
         default,
@@ -114788,6 +114804,7 @@ impl MemoryGetByIdInput {
             stated_dates_only: None,
             omit_high_value: None,
             include_reviews: None,
+            include_review_text: None,
             with_entity_types: None,
             include_per_item: None,
         }
@@ -114862,6 +114879,10 @@ impl MemoryGetByIdInput {
     }
     pub fn include_reviews(mut self, include_reviews: bool) -> Self {
         self.include_reviews = Some(include_reviews);
+        self
+    }
+    pub fn include_review_text(mut self, include_review_text: bool) -> Self {
+        self.include_review_text = Some(include_review_text);
         self
     }
     pub fn with_entity_types(mut self, with_entity_types: bool) -> Self {
