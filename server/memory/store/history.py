@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.hashing import hash_text
@@ -211,16 +211,15 @@ async def list_history(
     through_ns: int | None = None,
     below: int | None = None,
     without: Sequence[tuple[str, int]] = (),
-    stored: str = "",
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out, and so is each
-    version the namespace's label scope leaves out.
+    version the label scope of the namespace's target leaves out.
 
-    `stored`, with `identity` naming the target: the one name whose versions are read,
-    the target or its derived shadow, each judged by the target's label scope. A scope
-    built for a shadow's own name holds none of its label sets and admits every version.
+    `identity` naming a derived shadow reads that shadow's versions alone, each judged by
+    its target's label scope (`label_scope.where_stored`): a scope built for the shadow's
+    own name holds none of its label sets and would admit every version.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -244,7 +243,11 @@ async def list_history(
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
     params: dict[str, Any] = {}
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where_stored(params, org=identity.org, stored=[identity.namespace])
+    if naming.is_shadow(identity.namespace):
+        # The target's scope admits its own rows too: the shadow's are the ones asked for.
+        in_label += " AND namespace = {stored:String}"
+        params["stored"] = identity.namespace
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
@@ -276,9 +279,6 @@ async def list_history(
     if without:
         ident_where += " AND (memory_id, version) NOT IN {without:Array(Tuple(UUID, UInt64))}"
         params["without"] = [(m, int(v)) for m, v in without]
-    if stored:
-        ident_where += " AND namespace = {stored:String}"
-        params["stored"] = stored
     page = ""
     for name, test, bound in (
         ("after_ns", "version > {after_ns:UInt64}", after_ns),

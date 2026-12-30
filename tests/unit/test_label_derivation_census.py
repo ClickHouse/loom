@@ -470,23 +470,23 @@ UNLABELLED: dict[str, str] = {
 # request asked for that the writer accepts: the writer's label, computed from its reads
 # as memory.set computes it for an implicit `labels: []` (they take no declaration), is
 # joined with the row's (`write.revised_label`, `write.rewritten_label`) and refused where
-# memory.set refuses it. A revision stays under its row's name and user, so a joined label
-# that name cannot carry is refused; a move stores its row where memory.set would store it
-# at the new key.
+# memory.set refuses it. A revision keeps its row's user and the side of its key the row
+# is on. Over a row of the target whose joined label only the derived shadow carries, it
+# is memory.set's write of the text there under the row's memory id; memory.amend and a
+# decision, requirement, hypothesis or experiment refuse such a label. A move stores its
+# row where memory.set would store it at the new key.
 REVISES: dict[str, str] = {
     "memory.amend": "stores a past span's correction in place with the writer's label joined",
     "memory.change_request_decide": (
-        "an accept revises the memory in place with the text its requester asked, the "
-        "accepting person's label joined"
+        "an accept revises the memory with the text its requester asked, the accepting "
+        "person's label joined; what the requester's run read is not in the label"
     ),
     "memory.move": (
         "moves a memory to a new key with its row's label, the mover's joined when it "
         "overrides the value, tags or entities"
     ),
-    "memory.update": "revises a memory in place, the writer's label joined when it sends content",
-    "memory.update_by_id": (
-        "revises a memory in place, the writer's label joined when it sends content"
-    ),
+    "memory.update": "revises a memory, the writer's label joined when it sends content",
+    "memory.update_by_id": "revises a memory, the writer's label joined when it sends content",
 }
 
 # Ops that compute their write's label from the writer's reads and declarations, as an op
@@ -505,8 +505,8 @@ IN_NAMESPACE: dict[str, str] = {
 # when it is stored with no label yet.
 DERIVES: dict[str, str] = {
     "memory.apply_everywhere": (
-        "carries:revises a memory in place with its own tags less or plus its scope, the "
-        "applier's label joined with its row's as memory.update_by_id joins a revision's"
+        "carries:rewrites the memory it read with its label columns and its tags less or "
+        "plus its scope; adds no text of its own"
     ),
     "memory.consolidate": "carries:a merged summary keeps the union of the merged rows' labels",
     "memory.consolidate_apply": (

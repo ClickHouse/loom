@@ -1812,17 +1812,18 @@ text takes the row's label alone. It is refused as `memory.set` is, 503
 422 `label_too_wide` or `per_item_label_over_limit`. A revision that sends no content (a
 `char_limit`, a revival) reads no run and keeps the row's label.
 
-Two ops write a revision whose content their caller did not send, and label it as the
-same caller's `memory.update_by_id` of that content (`update.revise_fetched_row`): an
-accepted change request (`memory.change_request_decide`) writes the text an agent asked
-for as the accepting person's revision, and `memory.apply_everywhere`, its undo included,
-writes the row's tags less or plus its scope as the applier's. Each computes its caller's
-label, joins it with the row's as below, and is refused, and counted under its own op, as
-`memory.update_by_id` is; over a row of the target whose joined label only the derived
-shadow carries, it is `memory.set`'s write there under the row's memory id, held to the
-text the caller read (a change since is refused 409, as a change before the key's lock
-is). The decision miner's tag writes (a `source-changed` flag, the
-repository's tag, a rolling copy's window tag) are revisions the server makes for no
+An accepted change request (`memory.change_request_decide`) writes the text an agent asked
+for as the accepting person's revision, labelled as their `memory.update_by_id` of that
+text (`update.revise_fetched_row`): their label is joined with the row's as below, and the
+accept is refused, and counted under its own op, as `memory.update_by_id` is. Over a row
+of the target whose joined label only the derived shadow carries, it is `memory.set`'s
+write there under the row's memory id, held to the text the person read (a change since
+is refused 409, as a change before the key's lock is). What the requesting agent's run
+read is not in the label. `memory.apply_everywhere`, its undo included, writes the row's
+tags less or plus its scope and adds no text of its own: as `memory.lock` does, it keeps
+the row's label where the row is stored and reads no run. The decision miner's tag writes
+(a `source-changed` flag, the repository's tag, a rolling copy's window tag) are
+revisions the server makes for no
 request: they read no run of a request the miner runs in, and carry the label the miner
 derives for the rows it writes (`labels.derive_label`): the document's, which the tags are
 drawn from, joined for a candidate's row with that of the decisions its placement showed

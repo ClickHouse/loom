@@ -38,19 +38,16 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     monkeypatch.setattr(ae, "live_rows_for_key", store.live_rows_for_key)
 
     async def list_history(
-        identity: memory_repo.Identity, memory_key: str, *, limit: int, scope: Any, stored: str
+        identity: memory_repo.Identity, memory_key: str, *, limit: int, scope: Any
     ) -> list[HistoryVersion]:
-        """The identity's newest versions of the key stored under `stored`, from the store's
-        rows. An undo reads them with the head's reach, whatever the caller's read scope,
-        where the head is stored."""
+        """The identity's newest versions of the key, from the store's rows. An undo reads
+        them with the head's reach, whatever the caller's read scope."""
         assert scope is WHOLE_NAMESPACE
-        ident = ("org", "agent", "user_id", "session_id")
+        ident = ("org", "namespace", "agent", "user_id", "session_id")
         rows = [
             r
             for r in store.versions
-            if r["memory_key"] == memory_key
-            and r["namespace"] == stored
-            and all(r[f] == getattr(identity, f) for f in ident)
+            if r["memory_key"] == memory_key and all(r[f] == getattr(identity, f) for f in ident)
         ]
         newest = sorted(rows, key=lambda r: -int(r["version"]))[:limit]
         return [HistoryVersion.from_row(r) for r in newest]
@@ -187,11 +184,11 @@ async def test_a_tags_only_change_since_the_decision_answers_409(
         await _apply(memory_id)
     revise = ae.revise_fetched_row
 
-    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str, labelled: bool) -> Any:
         await update_mod.handle_memory_update_by_id(
             MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
         )
-        return await revise(input, existing, op=op)
+        return await revise(input, existing, op=op, labelled=labelled)
 
     monkeypatch.setattr(ae, "revise_fetched_row", raced)
     written = len(store.versions) + 1  # the raced revision
@@ -210,11 +207,11 @@ async def test_the_409_of_a_change_since_the_decision_carries_no_hash_of_a_high_
     memory_id = await _seed(SCOPED, sensitivity=sensitivity)
     revise = ae.revise_fetched_row
 
-    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str, labelled: bool) -> Any:
         await update_mod.handle_memory_update_by_id(
             MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
         )
-        return await revise(input, existing, op=op)
+        return await revise(input, existing, op=op, labelled=labelled)
 
     monkeypatch.setattr(ae, "revise_fetched_row", raced)
     with pytest.raises(PreconditionFailedError) as e:

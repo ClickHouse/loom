@@ -4,13 +4,13 @@ everywhere (Revise), and the undo that gives it back the scope the last one remo
 Both write a new version through memory.update_by_id's revision path, which checks
 `if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
 version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
-review rule, labels the version as the caller's revision of the tags (its label joined
-with the row's, `update.revise_fetched_row`), and writes the hash-only audit row. The write
-is conditional on the version the answer was decided on (a change since, of the tags alone
-included, answers 409), and keeps the row's char cap. The version drops the scope tags and
-keeps the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags
-back, only while the two newest versions are live versions of one memory that differ in
-their scope tags alone.
+review rule, and writes the hash-only audit row. The version keeps the row's label, as
+memory.lock's does: it adds no text of its own, so the caller's reads take no part in it
+and the memory stays where it is stored. The write is conditional on the version the
+answer was decided on (a change since, of the tags alone included, answers 409), and
+keeps the row's char cap. The version drops the scope tags and keeps the provenance
+(`fact_scope.kept_tags`). An undo writes the previous version's tags back, only while the
+two newest versions are live versions of one memory that differ in their scope tags alone.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Literal
 
 import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope
-from server.core import naming, request_work
+from server.core import request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
 from server.identity.app.policy_gate import gate_row
@@ -99,16 +99,16 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     version of the same memory. The two versions are read with the head's reach
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
     for the text it serves: an undo serves none. They are read where the head is stored,
-    each judged by its target's label scope as the head was (`stored`): a version the
-    caller may not read is absent, as one never stored, so the answer and the tags written
-    back never come from it."""
+    each judged by its target's label scope as the head was (`list_history`): a version
+    the caller may not read is absent, as one never stored, so the answer and the tags
+    written back never come from it."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
     await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
         rows = await memory_repo.list_history(
             memory_repo.Identity(
                 org=head.org,
-                namespace=naming.target_of(head.namespace),
+                namespace=head.namespace,
                 agent=head.agent,
                 user_id=head.user_id,
                 session_id=head.session_id,
@@ -116,7 +116,6 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
             head.memory_key,
             limit=2,
             scope=WHOLE_NAMESPACE,
-            stored=head.namespace,
         )
     if not rows or rows[0].version != head.version:
         return [], "history_behind"
@@ -214,5 +213,6 @@ async def handle_memory_apply_everywhere(
         ),
         head,
         op=_OP,
+        labelled=False,
     )
     return _answer(out, head, tags, by_id=by_id)

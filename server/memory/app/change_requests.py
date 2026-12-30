@@ -710,6 +710,7 @@ async def _accept(
             ),
             head,
             op="memory.change_request_decide",
+            labelled=True,
         )
     except PreconditionFailedError as e:
         raise await _moved_now(input) from e

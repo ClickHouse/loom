@@ -410,7 +410,7 @@ def _no_live_row() -> MemoryUpdateByIdOutput:
 
 
 async def revise_fetched_row(
-    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str, labelled: bool
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write of `input` over `existing`, a head its caller read,
     authorized and decided the revision on: the whole revision path (lock, expiry,
@@ -418,16 +418,17 @@ async def revise_fetched_row(
     (409 PRECONDITION_FAILED) when the head read under the key's lock is another version,
     or, for a revision memory.set writes (`_revise_apart`), when the text it reads under
     its lock is another. The request itself carried no value: one that `input` holds came
-    from the store. The caller writes the version (an accepted change request's text,
-    memory.apply_everywhere's tags), so a revision that sends content takes the caller's
-    label joined with the row's, refused, handed to memory.set and counted under `op` as
-    memory.update_by_id's is (`_label_revision`)."""
+    from the store. `labelled`: the caller writes text of its own (an accepted change
+    request's), so the revision takes the caller's label joined with the row's, refused,
+    handed to memory.set and counted under `op` as memory.update_by_id's is
+    (`_label_revision`); otherwise (memory.apply_everywhere's tags, which add no text) it
+    keeps the row's label."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
         return await _update_live_row(
-            input, existing, get_client(), op=op, same_head=True, labelled=True
+            input, existing, get_client(), op=op, same_head=True, labelled=labelled
         )
 
 
@@ -1302,7 +1303,7 @@ async def _revise_apart(
     row: MemoryRow,
     *,
     op: str,
-    same_head: bool = False,
+    same_head: bool,
 ) -> MemoryUpdateByIdOutput:
     """A caller's revision of `row`, a row of its target, whose label only a row of the
     derived shadow carries (`write.StoredApart`), after the revision's own checks passed
@@ -1339,7 +1340,7 @@ async def _apart_input(
     row: MemoryRow,
     *,
     op: str,
-    same_head: bool = False,
+    same_head: bool,
 ) -> MemorySetInput:
     """The memory.set that writes `input`'s revision of `row`, its fields as the revision
     gives them (`_revised_fields`, `_revision_entities`): under the row's key and identity
