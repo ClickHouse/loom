@@ -2630,7 +2630,11 @@ columns, and the reads behind a review's own writes other than its repeats, read
 record of the id: the upgrade record a review stores for an attestation no record explains,
 the record a withdraw takes back (`own_standing`), which can be the caller's own on a
 version they no longer read, or else, where a withdraw no answer folds already took that
-record back, the record of theirs the answer folds (`decision_review._own_to_withdraw`), the
+record back, the record of theirs the answer folds (`decision_review._own_to_withdraw`). On
+a rejected decision only a namespace admin's withdraw takes the standing mark of every
+record, whoever made it; anyone else's takes back their own mark alone, and reopens the
+decision only where no other mark stands among every record (`decision_review._reopens_now`),
+so a newer mark they cannot read keeps it `rejected`. Those reads also take the
 next record's `at`, whether a confirmation stands to clear
 (`review_state.stands_at`, which decides the `cleared` record and `memory.verify`'s answer
 to a revoke), and the count of the decision's records a review is refused

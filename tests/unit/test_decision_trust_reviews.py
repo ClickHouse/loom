@@ -784,6 +784,24 @@ async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_ma
 
 
 @pytest.mark.asyncio
+async def test_caller_review_names_the_mark_a_withdraw_takes_back_on_an_active_decision(reads, ana):
+    """A person's edit after Ana's mark set the decision active and left the mark standing:
+    the withdraw offered to her takes the mark back, and `caller_review` names it, so a
+    client labels the withdraw by what it undoes. Fails when an active decision's
+    `caller_review` names the caller's confirmation alone."""
+    row = _decision()
+    mid = row["memory_id"]
+    reads.records[mid] = [_record(mid, "reject", actor="human:ana")]
+    t = await _one(row, with_actions=True)
+    assert t.caller_review == "reject" and "withdraw" in (t.review_actions or [])
+    reads.records[mid] = [
+        _record(mid, "reject", actor="human:ana"),
+        _record(mid, "confirm", actor="human:ana"),
+    ]
+    assert (await _one(row, with_actions=True)).caller_review == "confirm"
+
+
+@pytest.mark.asyncio
 async def test_only_an_admin_reopens_another_persons_mark(reads, ana, monkeypatch):
     row = {**_decision(), "status": "rejected"}
     reads.records[row["memory_id"]] = [_record(row["memory_id"], "reject", actor="human:ben")]

@@ -1001,7 +1001,9 @@ details before trying again.
   This is the one way to mark a mined decision wrong: `memory.reject` of a decision the
   extractor mined answers 422 `use_decision_review`.
 - `action=withdraw` takes back the caller's own confirmation (the text stays as it is) or
-  own mark, which reopens the decision (`reopened: true`). A namespace admin's withdraw
+  own mark, which reopens the decision (`reopened: true`); a mark still standing on an
+  active decision, as a person's edit after it leaves it, is taken back with nothing
+  reopened. A namespace admin's withdraw
   also reopens a decision another person marked wrong, or one no record says who
   rejected; its record holds `fields: ["as_admin"]` and the answer `as_admin: true`.
 
@@ -1043,8 +1045,9 @@ for, as the queue names it), `proposed_revision` and
 sentence names the caller's own verified email, so a person signed in under another
 address knows to link it; no refusal names anyone else's email, and the op's own error
 messages name none. `caller_participant` says whether the caller is on the participant
-list, and `caller_review` the action of their standing review (`confirm`, `correct`, or
-on a rejected decision `reject`). The meeting's emails are read for this even when the
+list, and `caller_review` the action of their standing review, the one their withdraw
+takes back (`confirm` or `correct`, or `reject`: on a rejected decision, and on an active
+one where their mark stands and no confirmation of theirs does). The meeting's emails are read for this even when the
 meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
 that could not decide the actions offers none and names `decision_trust: item_facts_unread`
 or `roles_unread` in `degraded`. A decision a labelled write stored in the namespace's

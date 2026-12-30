@@ -1034,7 +1034,9 @@ serves the decision's `confirmation`
   not on the list reads which email Loom tried, so one signed in under another address knows to link it. Correcting,
   marking wrong, accepting and declining need write access: the participant sends the decision's link to someone who
   can edit there.
-- The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
+- The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark. A person's edit
+  after a mark sets the decision active and leaves the mark standing: its maker is offered `withdraw` there too, which
+  takes the mark back and reopens nothing (`reopened: false`), and `caller_review` names it `reject`.
 - A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person corrects,
   marks wrong, accepts, declines or withdraws.
 
@@ -1081,7 +1083,8 @@ decision shows **Decision maker**, **Owner** and **Due**, each with its basis as
 tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, **Recorded in the session that made it**)
 and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
-`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed
+`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (**Withdraw my mark** where the caller's mark stands on
+an active decision, **Reopen** on a decision marked wrong); a closed
 action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
 someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
 outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field

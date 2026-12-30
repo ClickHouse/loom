@@ -1173,7 +1173,7 @@ async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_no
         return head
 
     monkeypatch.setattr(dr, "_head", head_of)
-    out = await dr._answer(head, [], None, changed=False, sha=SHA, action="reject")
+    out = await dr._answer(head, [], None, changed=False, sha=SHA, action="reject", reopening=False)
     assert out.confirmation.state == "confirmed"
     assert [b.actor for b in out.confirmation.by] == ["human:ana@x"]
     assert out.confirmation.marked_wrong is None

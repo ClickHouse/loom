@@ -362,10 +362,12 @@ def review_choice(
     """`review_offer`, with the sentence of each refusal naming only the caller's own
     spellings (`ids`), the item's kind and `source`, the name of the source it came from
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
-    the caller's own standing review: their mark on a rejected decision, else their
-    confirmation. A decision stored in its namespace's derived shadow (`row.stored_apart`)
-    is offered neither correct nor accept, open or refused: its rewrite refuses it as one
-    with no live record, which decision.review answers to either."""
+    the caller's own standing review, the record their withdraw takes back: their mark on
+    a rejected decision, else their confirmation, or else their mark still standing on an
+    active decision (`decision_review._own_to_withdraw`). A decision stored in its
+    namespace's derived shadow (`row.stored_apart`) is offered neither correct nor accept,
+    open or refused: its rewrite refuses it as one with no live record, which
+    decision.review answers to either."""
     offer = review_offer(
         caller=caller,
         ids=ids,
@@ -382,7 +384,9 @@ def review_choice(
         actions = [a for a in actions if a not in REWRITE_ACTIONS]
         refusals = {a: why for a, why in refusals.items() if a not in REWRITE_ACTIONS}
     mine = (
-        own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
+        own_reject(records, caller)
+        if row.status == "rejected"
+        else own_standing(records, caller) or own_reject(records, caller)
     )
     action = mine.action if mine is not None else ""
     return ReviewChoice(

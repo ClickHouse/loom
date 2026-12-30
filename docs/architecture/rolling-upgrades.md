@@ -28796,7 +28796,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       confirmation or mark stands, a mark included where that withdraw reopened the
       decision: N offers its maker a withdraw, which takes back the record N's answer folds
       when every record of the decision shows it withdrawn
-      (`decision_review._own_to_withdraw`). A mark N-1 recorded on such a decision
+      (`decision_review._own_to_withdraw`). Only a namespace admin's withdraw takes
+      another person's mark: anyone else's takes back their own, and where N-1 recorded
+      another person's mark after that withdraw, the decision stays `rejected`
+      (`decision_review._reopens_now`). N also offers a person the withdraw of their own
+      mark standing on an active decision, as a person's edit after the mark leaves one of
+      the namespace's own name too, with `caller_review` `reject`, and answers it
+      `reopened: false`; N-1 offers no such withdraw and answers it 422
+      `nothing_to_withdraw` with nothing written, so a person whose withdraw reaches an N-1
+      replica sends it again. A mark N-1
+      recorded on such a decision
       leaves it `rejected`, since N-1 wrote its status and N's write path reads every
       record: on N it reads `rejected` with no `marked_wrong`, its marker's withdraw finds
       no mark of theirs, and only a namespace admin can reopen it. A decision move N-1 runs
@@ -28820,7 +28829,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and the trust fields read them; its page statements count a record of such a decision
       by the same test (`store.review_queue._counted`), so no record of a version the caller
       does not read lists, filters, counts or offers to withdraw such a decision, and none
-      N-1 wrote, which names version 0 (rule 1118). It names the
+      N-1 wrote, which names version 0 (see **A review record names the version it was
+      made on**). It names the
       decision's pending proposed revision, which both builds store under the namespace's
       name, since the extractor proposes over the namespace's own rows alone. N's
       `decision.review` of such a decision reads its grants on the namespace, and its

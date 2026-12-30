@@ -138,7 +138,8 @@ MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
 PERSON_ACTIONS = ("confirm", "correct")
 # The action of a caller's own standing review as reads serve it (`caller_review`): their
-# mark on a rejected decision, else their confirm or correct; '' when none stands.
+# mark on a rejected decision, else their confirm or correct, or else their mark still
+# standing on an active decision, as their withdraw takes them back; '' when none stands.
 CallerReview = Literal["", "confirm", "correct", "reject"]
 # A decision's standing review by a person, whoever made it: confirmed or corrected at its
 # current content, marked wrong, or neither yet.
@@ -818,8 +819,9 @@ def allowed_actions(
     if not person:
         refused["withdraw"] = PERSON_REQUIRED
     elif mine is not None or own_reject(records, caller) is not None:
-        # Their own mark too: one standing on an active decision, as where the withdraw that
-        # reopened it folds for no reader of the version served.
+        # Their own mark too, standing on an active decision: a person's edit since set it
+        # active (`expected_status`), or the withdraw that reopened it folds for no reader
+        # of the version served. The withdraw takes the mark back and reopens nothing.
         actions.append("withdraw")
     for action in PROPOSAL_ACTIONS if proposed else ():
         if why := _proposal_refusal(action, person=person, can_write=can_write, stale=stale):
