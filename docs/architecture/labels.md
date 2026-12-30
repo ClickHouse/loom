@@ -122,10 +122,10 @@ key takes the defaults, but a document written with `moved_from` takes the label
 document it replaces, which is in the same org and namespace, and the new key of a
 `memory.move` takes the label of the row it renames, its item set included, so a row of a
 derived shadow is renamed within that shadow and served to no reader the old key did not
-have; a move with a `value` joins the mover's label to it (below). A build that knows the columns therefore keeps a label a later build wrote through
-its own appends, replacements and deletes. A working-memory write instead stores the label
-it computes, with its head's added when it keeps the head's text
-([working memory](#working-memory)).
+have; a move with a `value` joins the mover's label to it (below). A build that knows the
+columns therefore keeps a label a later build wrote through its own appends, replacements
+and deletes. A working-memory write instead stores the label it computes, with its head's
+added when it keeps the head's text ([working memory](#working-memory)).
 
 A move without a `value` writes the row's own text. Over a version of the new key whose
 label carries items, it keeps the outcome of the row it renames, never the one the mover's
@@ -137,17 +137,31 @@ what the mover's runs read, so it is labelled as `memory.set` labels a revision 
 (`write.rewritten_label`): the mover's label, computed from those reads, with the row's
 entries, removals and items joined and the outcome settled again over both labels' items
 for the mover, then settled over the version of the new key it is served as any labelled
-`memory.set` is, and counted as a write its own reads settled. A person's text over a row
-whose items not every reader of the target is admitted by is so kept for that person and
-filed under their user, while the row stays at the old key as the redirect. The label
-leaves out the row's `derived_from_run`, since the text is the mover's, and is refused as
-`memory.set` refuses it: 422 `label_too_wide` where the mover's reads widen the row past
-the limit, `person_entry_user` for a row of another user than a person entry names,
+`memory.set` is, and counted as a write its own reads settled. The label leaves out the
+row's `derived_from_run`, since the text is the mover's, and is refused as `memory.set`
+refuses it: 422 `label_too_wide` where the mover's reads widen the row past the limit,
+`person_entry_user` for a row of another user than a person entry names,
 `kept_beside_shared` or `row_key_held` at the new key, `per_item_label_over_limit` past
-`kept_label_max_items`. The op takes no declaration, so, as an ingest op, it stands on an
-implicit `labels: []` when no run of the request recorded a read: a bot that read nothing
-is not refused `derivation_required`, and its text takes the row's label alone. A `tags` or
-`entities` override without a `value` is stored under the row's label. Either way a rename
+`kept_label_max_items`, 503 `derivation_pending` or `rollout_incomplete` while the label
+cannot be computed; such a refusal is counted as the write's own, as `memory.set` counts
+it (`write.outcome_counted`). The move retires its row for the new one, which `memory.set`
+never does for a row it keeps for one person or files under one: it stores such a row
+beside the version every other reader reads. So a move whose row would land under
+another user than the one it renames (a person entry, from a bot reading for one person,
+files it under that person), or hold other person or kept entries (kept for the mover,
+withheld for its writer), is refused 422 and stores nothing
+(`labels.refuse_renamed_readers`), checked on the label the row would store, under the
+user it would land under, once the version at the new key has settled it: redirected to
+a row only one person reads, every other reader would lose the fact at both keys. A
+decision, requirement, hypothesis or experiment of the namespace itself keeps its record
+only beside a row of that namespace, so a value whose label would store it in the shadow
+is refused as the decision ops refuse text drawn from restricted documents, 422
+`derived_from_mirror`, and as a typed record's label naming a namespace is, 422
+`label_too_wide` with cause `record`. The op takes no declaration, so, as an ingest op, it
+stands on an implicit `labels: []` when no run of the request recorded a read: a bot that
+read nothing is not refused `derivation_required`, and its text takes the row's label
+alone; `loom.write.label_declared_empty` counts such a move under `memory.move`. A `tags`
+or `entities` override without a `value` is stored under the row's label. Either way a rename
 that adds no namespace is held to its row's width, not to a lower
 `write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
 The move removes an edge from the old key only when no other live row there rests on it:
