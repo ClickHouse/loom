@@ -103,9 +103,14 @@ async function offered() {
   const models = (await screen.findAllByRole("tab")).some((t) => t.textContent === "Models & keys");
   cleanup();
   render(<ErasuresPanel />);
-  await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
-  const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-  const orgWide = within(dialog).queryByText(ORG_WIDE) !== null;
+  // A token with no tenant role but the platform one is offered no erasure at all.
+  const erase = await screen.findByRole("button", { name: "Erase data" });
+  let orgWide = false;
+  if (erase.getAttribute("aria-disabled") !== "true") {
+    await userEvent.click(erase);
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    orgWide = within(dialog).queryByText(ORG_WIDE) !== null;
+  }
   cleanup();
   return { workers, settings, transfers, orgs, deployment, models, orgWide };
 }
@@ -170,6 +175,7 @@ describe("platform pages follow the roles the server counts", () => {
       "admin:transfers",
       "admin:deployment",
     ]);
+    // The org-wide erasure is an org admin's: the platform role administers no org.
     expect(await offered()).toEqual({
       workers: true,
       settings: true,
@@ -177,7 +183,7 @@ describe("platform pages follow the roles the server counts", () => {
       orgs: true,
       deployment: true,
       models: true,
-      orgWide: true,
+      orgWide: false,
     });
     const platform = sent().filter((u) => PLATFORM_ONLY.test(u));
     for (const path of [

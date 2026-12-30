@@ -27,7 +27,6 @@ import {
 } from "../../lib/publicGrantWords";
 import { orgWideAdmin } from "../../lib/publicGrantGate";
 import { useIdentity, useStore } from "../../lib/state";
-import { hasPlatformAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
@@ -184,7 +183,6 @@ function ExtractionRules({ scope }: { scope: PolicyScope }) {
 
 function ModelCallsPanel() {
   const identity = useIdentity();
-  const platformAdmin = useStore((s) => hasPlatformAdminClaim(s.whoami));
   const [state, setState] = useState<OrgModelCalls | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -226,8 +224,8 @@ function ModelCallsPanel() {
   };
 
   // Under a platform admin's lock the org's admins may still switch calls off, never on;
-  // a platform admin may.
-  const lockedOff = !!state?.locked && !state.enabled && !platformAdmin;
+  // the platform admin switches them on with `/v1/admin/model_calls.set`.
+  const lockedOff = !!state?.locked && !state.enabled;
   return (
     <Panel>
       <SectionHeading
@@ -288,7 +286,7 @@ function ModelCallsPanel() {
  *  what the public reads may apply again. Either way the grants stay stored. */
 function PublicGrantsPanel() {
   const identity = useIdentity();
-  // Turning the switch on takes the org-wide view (`authz.org_wide_admin`): an org admin on
+  // Turning the switch on takes the org-wide view (`authz.org_reach`): an org admin on
   // a scoped or delegated token turns it off only.
   const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami));
   const [state, setState] = useState<OrgPublicGrants | null>(null);

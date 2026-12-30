@@ -6,8 +6,9 @@ rationale). This op surfaces rows for the caller's tenancy with
 optional filtering and keyset pagination. Hash re-verification runs
 in the `audit_verifier` worker, not here.
 
-Required role: VIEWER — the handler self-scopes (platform/org admins
-see org-wide; everyone else only their accessible namespaces).
+Required role: VIEWER — the handler self-scopes (org admins see org-wide; everyone else only
+their accessible namespaces). `audit.mirror_purges` is a platform admin's: the purges in a
+namespace's mirrors, which name documents by a sha256 of their address, for purging backups.
 """
 
 from __future__ import annotations
@@ -92,11 +93,23 @@ class AuditListInput(ReplyResume):
             " default every term of term_kind."
         ),
     )
-    mirror_purges: bool = Field(
-        False,
-        description="Also the `knowledge.document.purged` rows of the namespace's mirrors,"
-        " under it with `mirror: true`; needs `namespace` and a platform admin; default false.",
+
+
+class AuditMirrorPurgesInput(ReplyResume):
+    org: str
+    namespace: str = Field(
+        min_length=1,
+        description="The namespace whose mirrors' `knowledge.document.purged` rows to list.",
     )
+    since: datetime | None = None  # only rows ts >= since
+    until: datetime | None = None  # only rows ts < until
+    # At most this many rows per page, newest first; 1 to 500.
+    limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
+    # The `next_cursor` of the previous page, sent with the same `namespace`, `since` and
+    # `until` as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
+    cursor: str | None = None
+    # The output fields the caller reads, as audit.list's; unset, every field.
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
 class AuditListRow(ProjectedRow):
@@ -120,7 +133,7 @@ class AuditListRow(ProjectedRow):
     # '' beside a subject that leaves a name, a count or an error's text out; a row
     # answered without its labels alone keeps the stored hash.
     row_hash: str
-    # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
+    # True for a row of `audit.mirror_purges`: a purge in one of the namespace's mirrors,
     # answered under `namespace`, the namespace that mirror holds documents of.
     mirror: bool = False
 
