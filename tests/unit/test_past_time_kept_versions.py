@@ -121,17 +121,21 @@ def _row(
 class _Local(LocalCH):
     """A `LocalCH` that keeps each statement and its parameters, answers a time as a
     datetime, and refuses a parameter longer than one form field carries (`FIELD_BYTES`), as
-    ClickHouse refuses one past its `http_max_field_value_size`."""
+    ClickHouse refuses one past its `http_max_field_value_size`. `sent` holds each
+    statement on one line, to compare; `texts` holds it as sent, to run again, since a
+    statement's `--` comments end at their line."""
 
     def __init__(self, *setup: str) -> None:
         super().__init__(*setup)
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.texts: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         for name, value in (params or {}).items():
             size = len(format_bind_value(value).encode())
             assert size <= FIELD_BYTES, f"{name}: {size} bytes"
         self.sent.append((" ".join(sql.split()), dict(params or {})))
+        self.texts.append(sql)
         rows = await super().query_all(sql, params, **kw)
         return [{k: _timed(v) for k, v in r.items()} for r in rows]
 
@@ -547,8 +551,12 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     shadow holds, an empty list when it holds none the reader does not read: the
     statements of a read by key, a change read and the history's start are the same with
     and without another person's kept set, and only the bound sets differ, so neither
-    the statements nor the columns they read tell the reader one exists. Fails when the
-    term is sent only for a shadow that holds such a set."""
+    the statements nor the columns they read tell the reader one exists. With no kept set
+    each statement that carries the term still tests `label_set_id` against the term's
+    set in its plan (`EXPLAIN actions = 1`), so it reads that column as it does with one.
+    Fails when the term is sent only for a shadow that holds such a set, or when its list
+    is bound inline: ClickHouse folds `IN` over an empty list parameter to false, and the
+    statement then reads no `label_set_id`, which the bytes it reads would tell."""
     query = _changes_query(V1 - 3_600_000_000_000, V4)
 
     async def sent(ch: _Local, label: LabelScope) -> list[tuple[str, dict[str, Any]]]:
@@ -560,10 +568,21 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
         return ch.sent
 
     kept = await sent(_with_kept(KEPT_LIVE), READER)
-    none = await sent(_without_kept(), replace(READER, kept={}))
+    without = _without_kept()
+    none = await sent(without, replace(READER, kept={}))
     assert [sql for sql, _ in kept] == [sql for sql, _ in none]
-    termed = [params for sql, params in none if "uk_shadow" in sql]
-    assert termed and all(params["uk_sets"] == [] for params in termed)
+    termed = [
+        (text, params)
+        for text, (sql, params) in zip(without.texts, none, strict=True)
+        if "uk_shadow" in sql
+    ]
+    assert termed and all(params["uk_sets"] == [] for _, params in termed)
+    for text, params in termed:
+        plan = [
+            r["explain"]
+            for r in await LocalCH.query_all(without, f"EXPLAIN actions = 1 {text}", params)
+        ]
+        assert any(re.search(r"\blabel_set_id IN subquery\d", line) for line in plan), (text, plan)
     assert [params for _, params in kept] == [
         params | ({"uk_sets": [KEPT]} if "uk_sets" in params else {}) for _, params in none
     ]

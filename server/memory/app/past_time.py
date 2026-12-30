@@ -367,10 +367,10 @@ def judge(
     `rule` of its own read. `rows` hold the versions the request may not read too, but
     for another person's kept versions, which the statements leave out
     (`label_scope.unkept_and`), and `label`, the request's label scope of the namespace,
-    judges the version that
-    decides, one withheld for its unstated start too: one it leaves out answers as a key
-    that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
+    judges the version that decides, one withheld for its unstated start too: one it
+    leaves out answers as a key that never existed. A delete decides as the delete it
+    is, which serves no version, so a hidden version never gives its place to the
+    version below it."""
     newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:

@@ -8,8 +8,10 @@ does it); an `execute` keeps them in the URL, which holds 1 MiB at most
 statement that binds a list whole (keys to read, groups to order last) takes it in chunks
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
-needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), and so is a string
-longer than one field (`text`) and a tuple of such strings (`text_tuple`).
+needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), or one term over
+all of them (`one_of_set`, a set read in a subquery over `arrayConcat` of the parameters,
+which ClickHouse does not fold away when the list is empty), and so is a string longer
+than one field (`text`) and a tuple of such strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one

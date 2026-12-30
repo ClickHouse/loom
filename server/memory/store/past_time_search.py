@@ -132,8 +132,11 @@ def as_of_set(
     passes the head test untested, and the caller judges it over the versions it reads
     with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
     it does not read (`label_scope.unkept_and`), so another person's kept version is no
-    head, delete or `high` version of a key: each leg reads the head version it ranks
-    under the whole condition."""
+    as-of head, delete or `high` version of a key: each leg reads the head version it ranks
+    under the whole condition. A key whose newest row-key version is such a kept version
+    is still dropped after ranking: `app.past_time.read_ranked` checks each ranked key
+    against its row-key head, read under the whole condition (`bounds_and_heads`), and
+    `head_verdict` drops a key whose head the reader may not read."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)

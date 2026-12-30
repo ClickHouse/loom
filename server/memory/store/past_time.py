@@ -169,13 +169,13 @@ _VERSION_ROWS_SQL = (
 )
 
 # One row per key over its whole range, with no value column, read by the namespace's
-# names: a fact of the key's whole history, so a hidden version still counts as
-# `high`; another person's kept version is no version of the key and counts for nothing
-# (`label_scope.unkept_and`). `first_write` is the first write of the key's earliest retained life:
-# a key deleted and written again carries a later `created_at` on its later versions. The
-# two NULL columns are the head leg's, under names of their own: a select alias
-# shadows the column of its name, and `tombstoned_at` here would make `last_delete`
-# count nothing.
+# names: a fact of the key's whole history, so a hidden version still counts as `high`;
+# another person's kept version is no version of the key and counts for nothing
+# (`label_scope.unkept_and`). `first_write` is the first write of the key's earliest
+# retained life: a key deleted and written again carries a later `created_at` on its
+# later versions. The two NULL columns are the head leg's, under names of their own: a
+# select alias shadows the column of its name, and `tombstoned_at` here would make
+# `last_delete` count nothing.
 _BOUNDS_SQL = """
         SELECT 0 AS head, agent, user_id, session_id, memory_key,
                max(version) AS newest,
@@ -408,9 +408,9 @@ LADDER_VERSIONS = 512
 # namespace by its names alone: the ladder only names versions, and each one a receipt
 # matches is read again and judged by its own label columns (`app.past_time.
 # read_versions`), so a hidden version is never stood in for by the one below it.
-# Another person's kept version is no version of the key (`label_scope.unkept_and`): the outer read
-# leaves it out after `FINAL`, before the `LIMIT`, so it is not listed above the version a
-# run was served, nor takes a place in a cut list.
+# Another person's kept version is no version of the key (`label_scope.unkept_and`): the
+# outer read leaves it out after `FINAL`, before the `LIMIT`, so it is not listed above
+# the version a run was served, nor takes a place in a cut list.
 _LADDER_SQL = """
         SELECT agent, user_id, session_id, memory_key, version,
                toStringCutToZero(content_sha256) AS sha256
@@ -682,14 +682,14 @@ _UP_TO = """
 
 def fenced_and(users: Sequence[str], params: dict[str, Any], *, unkept: str) -> str:
     """The predicate that leaves out what the fence of a user erasure drops
-    (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key
-    of the namespace that holds a version a consolidation wrote, which may hold any
-    user's text, whatever version a reader may see. Its parameter is set in `params`,
-    which name the org; the namespace is the caller's `/*key*/`, the names alone of its
-    label condition (`label_scope.fill`), less `unkept`, the caller's `label_scope.unkept_and`: the
-    read by key judges the versions it read, which leave out another person's kept
-    versions, so a consolidated one of those drops no key here either. Empty for no
-    user."""
+    (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key of
+    the namespace that holds a version a consolidation wrote, which may hold any user's
+    text, whatever version a reader may see. Its parameter is set in `params`, which
+    name the org; the namespace is the caller's `/*key*/`, the names alone of its label
+    condition (`label_scope.fill`), less `unkept`, the caller's
+    `label_scope.unkept_and`: the read by key judges the versions it read, which leave
+    out another person's kept versions, so a consolidated one of those drops no key here
+    either. Empty for no user."""
     if not users:
         return ""
     params["fenced"] = list(users)
@@ -924,8 +924,8 @@ async def heads_behind(
     scope of 150,000 keys that costs thirty times the statement's time and seventeen
     times its memory. The setting leaves the set a plain hash set. A head the request
     may not read is left out. Another person's kept version is no row of the key's
-    history (`label_scope.unkept_and`), as the reduction reads none: a head whose key the history
-    holds only such a version of is named here."""
+    history (`label_scope.unkept_and`), as the reduction reads none: a head whose key
+    the history holds only such a version of is named here."""
     ch = ch or _default_client()
     label = await label_scope.scope(query.org, [query.namespace])
     params = _reduction_params(query, record_ns, since_s, margin_s)
@@ -1247,12 +1247,12 @@ def _change_range(
 ) -> tuple[str, dict[str, Any]]:
     """The predicate of the versions a change read may read, and its parameters: the
     namespace's names (the statement judges the versions it compares by their label
-    columns) less the kept sets the request does not read (`label_scope.unkept_and`), the axes sent,
-    the read scope, the keys after `after` and up to `up_to` and what an erasure's fence
-    leaves. It tests each row's own columns alone (the kept term its namespace and label
-    set), so the statement applies it to the heads of those keys too, and in its aggregate
-    after `FINAL`. `_BEGUN_BY_UNTIL` narrows a read that is not `FINAL` to the partitions
-    written by the later bound."""
+    columns) less the kept sets the request does not read (`label_scope.unkept_and`),
+    the axes sent, the read scope, the keys after `after` and up to `up_to` and what an
+    erasure's fence leaves. It tests each row's own columns alone (the kept term its
+    namespace and label set), so the statement applies it to the heads of those keys
+    too, and in its aggregate after `FINAL`. `_BEGUN_BY_UNTIL` narrows a read that is
+    not `FINAL` to the partitions written by the later bound."""
     params: dict[str, Any] = {
         "org": query.org,
         "since": int(query.since_ns),
