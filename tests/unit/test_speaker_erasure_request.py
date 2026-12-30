@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -28,7 +29,7 @@ from pydantic import ValidationError as ModelError
 
 from server.auth import bearer
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, speaker_entries, speaker_saga
@@ -490,6 +491,22 @@ def test_the_audit_row_an_http_call_writes_names_a_member_id_the_preview_found(
     assert [row["subject"]["person_sha256"] for row in rows] == [
         sorted([person_hash(ORG, "email", sw.EMAIL), found])
     ]
+
+
+async def test_a_started_erasure_answers_its_id_when_its_row_cannot_be_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed read of the request time, once the saga runs, loses its id."""
+    world.preview()
+    monkeypatch.setattr(speaker_saga, "authorize", AsyncMock(return_value="scope"))
+    monkeypatch.setattr(handlers, "run_erasure_detached", AsyncMock(return_value=sw.ERASURE_ID))
+    down = AsyncMock(side_effect=BackendUnavailableError("ClickHouse is down"))
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", down)
+    before = datetime.now(UTC)
+    out = await handlers.handle_erasure_request(_body(world))
+    assert (out.erasure_id, out.status, out.steps) == (sw.ERASURE_ID, "in_progress", [])
+    assert before <= out.requested_at <= datetime.now(UTC)
+    down.assert_awaited_once()
 
 
 async def test_another_namespaces_found_ids_are_not_read(world: World) -> None:

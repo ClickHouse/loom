@@ -319,7 +319,11 @@ by that value that search may not find it yet
 
 A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
 fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
-did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+did not answer, or when an unfinished erasure that may reach the item held back its write
+(no dependency is down there, so nothing is checked or held: a sync item waits with the
+reason `erasure_unfinished` and is charged its pass, and an ingest job waits 30 seconds
+with its attempt given back). The class comes from the failure itself
+(`server/knowledge/domain/failures.py`):
 a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
 dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
 item's own. A timeout or a failed connection is the upstream's only where an item's
@@ -1763,28 +1767,31 @@ cut-off move, until a move back or a delete of either copy settles it. A restore
 the tombstone before the row landed reads the row again under the source's claim, which
 the move holds until its row is written, and answers `moved`.
 
-The erasure ledger is read for each document twice, as `knowledge.restore` reads it
+The erasure ledger is read for each document three times, as `knowledge.restore` reads it
 (`unfinished_reaching` for the document's namespace and writer, filtered with `may_cover`):
 before its original is stored, for an erasure that may reach it where it is (unfinished when
 its text was written there: its first chunk's `created_at`, which a move stamps with when it
 copied the chunks, while the row keeps its ingest time) or the place it goes (unfinished
-when the move started), and again under the claims, just before its delete, for one
-registered since: one may have passed the copy, this move's or an earlier move's. That one
-takes back a copy this move wrote, leaves an earlier move's copy to the erasure, and answers
-`erased` without deleting the source, so an `erased` document always stays where it was.
-Under the Postgres authority a delete over a document an erasure removed meanwhile answers
-`erased` too. At both reads the move also reads the erasures that wait on a legal hold at
-either address (`legal_holds.erasure_owed`, the `waiting` rows of
-`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such
-an erasure at the waiting address alone
-([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it
-cannot read refuse that document with 503 `HOLDS_UNREADABLE`. The first read comes just
-before the original is stored in the new place, so
-an erasure whose originals step could miss it must register in the moment between that read
-and the store; the re-read before the delete then answers `erased`, and that original, named
-by no row, is the sweep's after `document_blob_min_age_seconds`, as any original whose row
-did not land. The move deletes no original itself: one is keyed by its bytes, and a
-concurrent write of the same bytes whose row has not landed yet may need it.
+when the move started); under the claims just before the copy, for one recorded during the
+original's store or the claims' wait; and again just before its delete, for one registered
+since: one may have passed the copy, this move's or an earlier move's. That one takes back a
+copy this move wrote, leaves an earlier move's copy to the erasure, and answers `erased`
+without deleting the source, so an `erased` document always stays where it was. Under the
+Postgres authority a delete over a document an erasure removed meanwhile answers `erased`
+too. So does a copy or a source delete that the stored-row hold refuses
+(`server/erasure/domain/stored_hold.py`: an erasure recorded after the last read, or a full
+page of them): the copy is taken back, and the index where it went is reset, since its
+vectors may be there. At each read the move also reads the erasures that wait on a legal
+hold at either address (`legal_holds.erasure_owed`, the `waiting` rows of
+`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such an
+erasure at the waiting address alone ([erasures and legal
+holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it cannot read refuse that
+document with 503 `HOLDS_UNREADABLE`. The first read comes just before the original is
+stored in the new place, so an erasure whose originals step could miss it must register in
+the moment between that read and the store; a later read then answers `erased`, and that
+original, named by no row, is the sweep's after `document_blob_min_age_seconds`, as any
+original whose row did not land. The move deletes no original itself: one is keyed by its
+bytes, and a concurrent write of the same bytes whose row has not landed yet may need it.
 
 Concurrent writes: a text write takes no claim. Under the Postgres authority the copy's row
 and the delete each commit over the version read, so a write that took the source or the

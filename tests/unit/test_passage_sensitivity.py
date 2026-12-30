@@ -744,6 +744,8 @@ async def test_the_summary_leg_serves_no_digest_that_reads_as_a_credential(
         user_id="u",
         query_vec=[0.6, 0.8],
         embedding_model="fake",
+        session_id=None,
+        session_ids=[],
     )
     assert [h.memory_key for h in hits] == ["summary:s2"]
 
@@ -814,7 +816,7 @@ async def test_literal_completion_counts_a_credential_turn_but_never_shows_it(
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", fetch)
     monkeypatch.setattr(le, "session_reach", every_session)
-    search = SimpleNamespace(org="o", namespace="n")
+    search = SimpleNamespace(org="o", namespace="n", session_id=None, session_ids=[])
     hits = await le.literal_complete(
         search, "How many times did I mention 'Stripe'?", [], max_hits=10, held_out=True
     )

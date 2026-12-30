@@ -142,8 +142,9 @@ async def _opened(d: pg_documents.Delivery) -> dict[str, Any]:
 
 
 async def _focus_anchors(delivered: dict[str, list[tuple[str, str]]]) -> None:
-    """Ask the anchor reconcile to parse what was delivered: a document a request did not
-    publish ran none of its write's effects, so its anchors and marks are behind it."""
+    """Ask the anchor reconcile to parse what was delivered: the effects of a write whose
+    request did not publish it were cut or failed, or ran before its row was in, so its
+    anchors and marks may be behind it."""
     from server.knowledge.app import anchor_reconcile
 
     for org, docs in delivered.items():
