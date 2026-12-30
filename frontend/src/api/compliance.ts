@@ -15,7 +15,6 @@ export const SECTIONS = [
   "credentials",
   "governance",
   "residency",
-  "canaries",
 ] as const;
 export type Section = (typeof SECTIONS)[number];
 

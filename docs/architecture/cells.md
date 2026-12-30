@@ -2677,20 +2677,20 @@ org created before owner claims: a platform admin issues one with
   platform admin, reads the address with `org.owner.get`, which with no router answers none
   for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
   with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
-  org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
-  client's session. With no router the change gives an org in use with no row its row first,
-  as the host's `loom org admin add` does. The address is stored trimmed and lowercased,
-  with no confirmation mail: the dashboard shows it to every admin of the org. The org's
-  cell serves both ops, and the router takes the change only from the cell the org is placed
-  on (404 for another) and only for an active or suspended org. No audit row holds the
-  address, since `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record
-  whether one was named, `org.owner.set`'s whether it changed, and the router's
-  `org_owner_set` the version. The deletion's tombstone blanks it. The cell's copy in
-  `loom.orgs` has no address, so the carry of a row a directory restore rewound blanks it,
-  since the restored address may be one the org's admins replaced: the org has none until an
-  admin sets it again. Under the Postgres authority with no router there is no directory,
-  and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
+  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
+  session. With no router the change gives an org in use with no row its row first, as the
+  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
+  both ops, and the router takes the change only from the cell the org is placed on (404 for
+  another) and only for an active or suspended org. No audit row holds the address, since
+  `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record whether one
+  was named, `org.owner.set`'s whether it changed, and the router's `org_owner_set` the
+  version. The deletion's tombstone blanks it. The cell's copy in `loom.orgs` has no
+  address, so the carry of a row a directory restore rewound blanks it, since the restored
+  address may be one the org's admins replaced: the org has none until an admin sets it
+  again. Under the Postgres authority with no router there is no directory, and both ops
+  answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 
@@ -3766,15 +3766,14 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables
   (`schemas/migrations/094_cell_heartbeats.sql` is the ClickHouse table no build writes);
-- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
-  run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
+- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call, run
+  after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
   (`server/transport/gates.py`), MCP's checks of a call in the token's own org and of a
   search's fan-out, `check_authorized`, `admit_org` and the task watch; alone only by the
-  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the
-  CLI) and by `authz._check_restricted`, which runs after the gate's acted-for check;
+  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the CLI);
   `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
-  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
-  every route and fails if a transport calls `ensure_held` itself;
+  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of every
+  route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
   (`server/router/routing.py`, which decides, and the forward) and by org host

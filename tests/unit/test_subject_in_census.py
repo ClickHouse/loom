@@ -426,7 +426,7 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
             pipeline._forget_actor,
             namespace_membership._taker,
             lambda org: link_audits._labeller(org)["user_id"],
-            lambda org: org_admin.caller(org)[0],
+            org_admin.caller,
             lambda org: _admin_actor(OPERATOR, org),
             lambda org: "".join(schema_checks._callers(org)),
         ):
@@ -1070,7 +1070,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a source worker's own, in its own org alone (`auth.org != org` answers '')",
     ),
-    "server/knowledge/app/vector_search_report.py::handle_vector_search_report": (
+    "server/knowledge/app/vector_search_report.py::paged": (
         1,
         "a cursor's caller key, for a report a platform admin reads across orgs",
     ),
@@ -1103,12 +1103,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/memory/app/lock.py::_actor": (1, WHETHER),
     "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
     "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
-    "server/memory/app/query.py::_mirror_scope": (
-        1,
-        "the caller key a list's mirror cursor is bound to; its position is an offset in the "
-        "namespace's per-item decisions, and each page admits its rows for the token that "
-        "reads it (`decision_mirror.read_leg`)",
-    ),
     "server/memory/app/read_receipts.py::_principal_recorded": (
         1,
         "only whether the token's creator is its own subject",

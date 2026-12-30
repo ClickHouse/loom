@@ -655,8 +655,6 @@ export interface AuditListInput {
   term_kind?: "entity_type" | "relation_verb" | "attribute" | null;
   /** Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. */
   term_name?: string | null;
-  /** Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. */
-  mirror_purges?: boolean;
 }
 
 export interface AuditListRow {
@@ -675,6 +673,21 @@ export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
   document_sha256s?: string[] | null;
+}
+
+export interface AuditMirrorPurgesInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  /** The namespace whose mirrors' `knowledge.document.purged` rows to list. */
+  namespace: string;
+  since?: string | null;
+  until?: string | null;
+  limit?: number;
+  cursor?: string | null;
+  fields?: string[] | null;
 }
 
 export interface ItemFilter {
@@ -5128,7 +5141,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -6557,7 +6570,7 @@ export interface CredentialHolder {
 export interface CredentialsListInput {
   /** The org to list; default the caller's own. */
   org?: string | null;
-  /** org: the org's credentials; deployment: every org's and the deployment's own, for a platform admin. */
+  /** org: the org's credentials; deployment: the deployment's own credentials alone, sent by /v1/admin/credentials.list alone, for a platform admin. */
   scope?: "org" | "deployment";
   /** Only these kinds; default every one. */
   kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key">;
@@ -6658,7 +6671,7 @@ export interface CredentialsListOutput {
   next_cursor?: string | null;
   /** credential_max_age_days in force; 0 marks none. */
   max_age_days: number;
-  /** The line every view prints: “Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential… */
+  /** The line every view prints: “Uses are shown only within your view; a credential shown with no use may be used outside it.” */
   uses_note: string;
   /** When the list was read. */
   as_of: string; // date-time
@@ -9994,7 +10007,7 @@ export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "not_presenting" | "listing_in_progress" | "listing_stale" | "single_presenter_not_opted_in" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable" | "audience_no_namespace_grant" | "audience_unbound" | "audience_too_large" | "audience_too_small" | "audience_stale" | "conversation_unverified" | "conversation_member_outside_group" | "accountable_person_inactive" | "audience_member_not_listed" | "accountable_person_not_listed">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "not_presenting" | "listing_in_progress" | "listing_stale" | "single_presenter_not_opted_in" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable" | "audience_no_namespace_grant" | "audience_unbound" | "audience_too_large" | "audience_too_small" | "audience_stale" | "conversation_unverified" | "conversation_member_outside_group" | "accountable_person_inactive" | "audience_member_not_listed" | "accountable_person_not_listed">;
 }
 
 export interface DerivedFromIn {
@@ -10509,7 +10522,7 @@ export interface ModeMove {
 export interface KnowledgeSourceProgress {
   /** How the source is read: native, worker, mapped, table, push or crawl. */
   engine: string;
-  /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, or of… */
+  /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads… */
   scope?: "all" | "admitted";
   /** Pages the listing's worker turns committed; null for a listing the server's own sync reads, which counts no pages, and once a turn of the listing came from a… */
   pages_listed?: number | null;
@@ -14690,7 +14703,7 @@ export interface KnowledgeSourceAddInput {
   preferred_sources?: string[] | null;
   /** Namespace admins only: the source's declared upstream rate; refused for a crawl source. Default none: each request runs at its documented rate. */
   rate_budget?: KnowledgeSourceRateBudget | null;
-  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search… */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin: true shows the source's org-wide and link-shared copies in search and listing to… */
   discover_org_wide?: boolean | null;
   /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the… */
   profile?: SourceProfile | null;
@@ -16079,7 +16092,7 @@ export interface KnowledgeSourceUnread {
   truncated?: boolean;
   /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
   items?: UnreadItem[];
-  /** Whether every item of the source is private, so only platform admins are shown its record and this answer holds nothing else. */
+  /** Whether every item of the source is private, so no one is shown its record and this answer holds nothing else. */
   private_only?: boolean;
 }
 
@@ -16313,7 +16326,7 @@ export interface KnowledgeSourceInspectOutput {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose… */
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. Every count 0 where… */
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
@@ -16486,7 +16499,7 @@ export interface KnowledgeSourceEntry {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose… */
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. Every count 0 where… */
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
@@ -16658,7 +16671,7 @@ export interface OrgSourceRow {
   last_full_at?: string;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose… */
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. Every count 0 where… */
   last_good_pass?: KnowledgeSourcePass[];
   /** The channel, project, repository or board past the row's bound longest, as knowledge.source.list's `sync.lagging_container` names it, a Linear project by its… */
   lagging_container?: string;
@@ -16791,7 +16804,7 @@ export interface KnowledgeSourceLocateMatch {
   state?: "indexed" | "excluded" | "retired" | "pending" | "withheld" | "not_seen" | "";
   /** The document's address as Loom stores it. */
   address?: string;
-  /** Why the state holds: `person` (kept out by a person erasure), an unread reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in… */
+  /** Why the state holds: `person` (kept out by a person erasure), an unread reason, `unverified_copy` or `stale_copy` (a copy no worker verified in time)… */
   reason?: string;
   /** The rule that keeps it out, when one does. */
   rule_id?: string;
@@ -17370,7 +17383,7 @@ export interface KnowledgeSourceUpdateInput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source… */
   bot_threads?: KnowledgeSourceBotThreads | null;
-  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search… */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin: true shows the source's org-wide and link-shared copies in search and listing to… */
   discover_org_wide?: boolean | null;
   /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the… */
   profile?: SourceProfile | null;
@@ -17382,7 +17395,7 @@ export interface KnowledgeSourceUpdateInput {
   collection_wide_ack?: string | null;
   /** Namespace admins only, sent with no other change but collection_wide_ack, on a source assigned to a worker: of a worker, push or table source read by every… */
   upstream_rights?: "per_item" | "none" | null;
-  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it… */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin, and on a source assigned to a worker the subject that assigned it; sent with no… */
   group_evidence?: KnowledgeSourceGroupEvidence | null;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged… */
   preview_sha256?: string;
@@ -18430,7 +18443,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   access?: "namespace" | "mirrored" | null;
   /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most… */
   permission_lag_bound_s?: number | null;
-  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search… */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin: true shows the source's org-wide and link-shared copies in search and listing to… */
   discover_org_wide?: boolean | null;
   /** Whether the worker also reads the source's users and groups, in identity turns of their own under the source's upstream budget: users become entity records of… */
   identity_stream?: boolean | null;
@@ -18530,7 +18543,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   access?: "namespace" | "mirrored" | null;
   /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most… */
   permission_lag_bound_s?: number | null;
-  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search… */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin: true shows the source's org-wide and link-shared copies in search and listing to… */
   discover_org_wide?: boolean | null;
   /** Whether the worker also reads the source's users and groups, in identity turns of their own under the source's upstream budget: users become entity records of… */
   identity_stream?: boolean | null;
@@ -28952,7 +28965,6 @@ export interface OrgSetModelCallsInput {
   org: string;
   enabled: boolean;
   reason?: string;
-  locked?: boolean | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -33377,6 +33389,7 @@ export type OpName =
   | "assistant.feedback.list"
   | "assistant.feedback.submit"
   | "audit.list"
+  | "audit.mirror_purges"
   | "audit.reads"
   | "blacklist.add"
   | "blacklist.list"
@@ -34027,6 +34040,7 @@ export interface OpMap {
   "assistant.feedback.list": { input: AssistantFeedbackListInput; output: AssistantFeedbackListOutput };
   "assistant.feedback.submit": { input: AssistantFeedbackSubmitInput; output: AssistantFeedbackSubmitOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
+  "audit.mirror_purges": { input: AuditMirrorPurgesInput; output: AuditListOutput };
   "audit.reads": { input: AuditReadsInput; output: AuditReadsOutput };
   "blacklist.add": { input: BlacklistAddInput; output: BlacklistAddOutput };
   "blacklist.list": { input: BlacklistListInput; output: BlacklistListOutput };
@@ -34676,7 +34690,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"label": "", "note": ""} },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
+  { name: "audit.mirror_purges", group: "audit", method: "mirrorPurges", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

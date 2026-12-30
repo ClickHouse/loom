@@ -343,32 +343,27 @@ async def test_a_refused_restriction_keeps_no_check(world: _World) -> None:
     assert request_work.handler_checks() == {}
 
 
-async def test_a_refused_restriction_says_why_a_held_platform_admin_does_not_count(
-    world: _World,
-) -> None:
-    """A third-party client's session holds platform_admin without wielding it. Refused on
-    its own role with the person's direct admin grant in place, it would pass wielding the
-    role, so the refusal ends with the note. The same session with a `*` claim is refused
-    wielding it too, and a writer holds no such role: neither refusal has the note."""
+async def test_a_refused_restriction_bears_no_platform_note(world: _World) -> None:
+    """Fails when a restriction's refusal tells a platform admin's session, wielded or not,
+    that the platform role would have passed it: the platform role counts for no tenant
+    check, so every refusal ends on the lock-out alone."""
     asked = NamespaceRegisterInput(
         org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
     )
-    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1")
-
-    with pytest.raises(AuthInsufficientError) as held:
-        await h.admit_restrict(asked, _stored())
-    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1", namespaces=("*",))
-    with pytest.raises(AuthInsufficientError) as unnamed:
-        await h.admit_restrict(asked, _stored())
-    world.sign_in(roles=(Role.WRITER,))
-    with pytest.raises(AuthInsufficientError) as plain:
-        await h.admit_restrict(asked, _stored())
+    refusals = []
+    for kw in (
+        {"roles": (Role.WRITER, Role.PLATFORM_ADMIN), "session_id": "family-1"},
+        {"roles": (Role.WRITER, Role.PLATFORM_ADMIN), "namespaces": ("*",)},
+        {"roles": (Role.WRITER,)},
+    ):
+        world.sign_in(**kw)
+        with pytest.raises(AuthInsufficientError) as refused:
+            await h.admit_restrict(asked, _stored())
+        refusals.append(refused.value)
 
     lock_out = "with this token you would lose access"
-    assert held.value.message.endswith(f"{lock_out}. {authz.UNWIELDED_NOTE}")
-    assert unnamed.value.message.endswith(lock_out)
-    assert plain.value.message.endswith(lock_out)
-    assert {held.value.extra["reason"], plain.value.extra["reason"]} == {"restrict_would_lock_out"}
+    assert all(r.message.endswith(lock_out) for r in refusals)
+    assert {r.extra["reason"] for r in refusals} == {"restrict_would_lock_out"}
 
 
 def test_mcp_refuses_the_restriction_and_names_the_cli() -> None:

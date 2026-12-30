@@ -969,19 +969,29 @@ MIRROR_ENTRY = ENTRY | {
 def _report_server(
     monkeypatch: pytest.MonkeyPatch, *pages: dict[str, Any], status: int = 200
 ) -> list[Call]:
-    """A server that answers the report's pages in turn; each body it was sent."""
+    """A server, given with a trailing slash, that answers the report's pages in turn; each
+    op or route, and the body it was sent."""
     sent: list[Call] = []
     answers = list(pages)
+
+    def connect(args: argparse.Namespace) -> tuple[str, str]:
+        args.server_url = "http://loom.test/"
+        return "tok", "flag"
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
         sent.append((op, body))
         return status, answers.pop(0) if len(answers) > 1 else answers[0]
 
-    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
+    def post_json(url: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append((url.removeprefix("http://loom.test"), body))
+        return status, answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(knowledge_source, "connect", connect)
     monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
-    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "connect", connect)
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", post_op)
+    monkeypatch.setattr(cli, "post_json", post_json)
     return sent
 
 
@@ -1042,14 +1052,16 @@ def test_report_text_names_the_command_that_reads_the_next_page(
     )
 
 
-def test_report_every_org_sends_a_null_org(
+def test_report_every_org_sends_a_null_org_to_the_platform_route(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Every org's report is a platform admin's read on its own route, which the op
+    refuses."""
     sent = _report_server(monkeypatch, _page(entries=[]))
     args = _parse_report("--every-org", "--class", "memory")
     assert args.func(args) == 0
     assert sent == [
-        ("knowledge.vector_search_report", {"org": None, "page_size": 50, "vector_class": "memory"})
+        ("/v1/admin/vector_search.report", {"org": None, "page_size": 50, "vector_class": "memory"})
     ]
     assert capsys.readouterr().out == "No scope is past 80% of its threshold.\n"
 
@@ -1094,7 +1106,7 @@ def test_report_prints_the_state_line_and_a_refusal(
     _report_server(monkeypatch, refusal, status=403)
     args = _parse_report("--every-org")
     assert args.func(args) == 1
-    assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+    assert capsys.readouterr().err.startswith("/v1/admin/vector_search.report → ")
 
 
 def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
@@ -1168,12 +1180,17 @@ def test_report_against_a_server_without_the_op_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
 ) -> None:
     """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
-    transport's 404, which names no Loom code."""
+    transport's 404, which names no Loom code; `--every-org` names the route it asked."""
     _report_server(monkeypatch, {"detail": detail}, status=404)
     args = _parse_report("--org", "acme")
     assert args.func(args) == 1
     assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
         op=cli.REPORT_OP
+    )
+    args = _parse_report("--every-org")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.EVERY_ORG_ROUTE
     )
 
 
