@@ -162,7 +162,8 @@ def _items_stored(
         note("acts_of")
         label = await label_scope.scope(org, [namespace])
         acts = [
-            {"name": n, "seq": seq, "act": act, "revision": 1, "content_sha256": "", "at": T0}
+            {"name": n, "seq": seq, "act": act, "revision": 1, "content_sha256": "a" * 64}
+            | {"at": T0}
             | row(namespace, n)
             for n in names
             for seq, act in ((1, "save"), (2, "publish"))

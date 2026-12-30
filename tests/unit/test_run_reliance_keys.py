@@ -774,7 +774,7 @@ def test_run_reliance_lists_a_withdrawn_skill_only_to_a_writer(
         return {
             n: [
                 {"name": n, "namespace": namespace, "seq": seq, "act": act, "revision": 1}
-                | {"content_sha256": "", "at": T0, "label_set_id": 0, "reach_removed": []}
+                | {"content_sha256": "a" * 64, "at": T0, "label_set_id": 0, "reach_removed": []}
                 for seq, act in ((1, "save"), (2, "publish"), (3, "delete"))
             ]
             for n in names
