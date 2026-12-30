@@ -529,6 +529,44 @@ async def test_no_wait_where_nothing_lengthens_the_memory_or_search_document_def
     assert ttl.states == (0 if postgres else 1)
 
 
+async def test_an_erasure_in_the_destination_invalidates_the_reviewed_plan(monkeypatch):
+    from server.cli import instance_export
+
+    rows = [dict(org="acme", id="first", state="completed", scope_type="user_id")]
+
+    async def read(ch, orgs):
+        assert orgs == ["acme"]
+        return rows
+
+    monkeypatch.setattr(instance_export, "_erasures", read)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    p = Plan(
+        "b",
+        {"west": "acme"},
+        [
+            NsDecision("west", "n", "acme", "n", "merge"),
+            NsDecision("east", "n", "skipped", "n", "skip"),
+        ],
+        [],
+        [],
+        {},
+    )
+    p.erasures = await imp._destination_erasures(None, p)
+    reviewed = p.digest
+    await imp._check_erasures(None, p)
+    rows.append(dict(org="acme", id="later", state="in_progress", scope_type="namespace"))
+    with pytest.raises(TransferRefused, match="not completed on the destination"):
+        await imp._check_erasures(None, p)
+    rows[-1]["state"] = "completed"
+    with pytest.raises(TransferRefused, match="since the import was planned"):
+        await imp._check_erasures(None, p)
+    p.erasures = await imp._destination_erasures(None, p)
+    assert p.digest != reviewed
+    rows.reverse()
+    await imp._check_erasures(None, p)
+    assert await imp._destination_erasures(None, p) == p.erasures
+
+
 async def test_the_apply_writes_memories_only_after_the_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -575,7 +613,17 @@ async def test_the_apply_writes_memories_only_after_the_wait(
         problems=[],
         proposals={},
     )
+
+    async def ledger(ch: Any, orgs: list[str]) -> set[tuple[str, str]]:
+        assert orgs == ["acme"]
+        events.append("ledger")
+        return set()
+
+    monkeypatch.setattr(imp, "target_erasures", ledger)
     await imp.apply(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY}, owns_store=True)
+    assert events[0] == "ledger"
+    at = events.index("_deletion_refusals") + 1
+    assert events[at : at + 2] == ["ledger", "audit"]
     at = events.index("wait [('long', 365)] True")
     assert events.index("land plain") < at < events.index("_memories")
 

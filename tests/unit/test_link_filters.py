@@ -725,6 +725,79 @@ async def test_a_capped_shadow_s_documents_count_for_both_filters_by_their_entri
     assert await linked(address=NOTE) == ()
 
 
+def _capped_to(entries: tuple[str, ...]) -> Any:
+    """A label scope loader whose SHADOW is capped: the loader read none of its sets, and
+    its rows are judged by the entries they carry, of which the request holds `entries`."""
+
+    def capped(targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(sorted(set(targets or ()))),
+            capped=frozenset({SHADOW}),
+            org=ORG,
+            admit=label_scope.AdmitContext(frozenset(entries)),
+        )
+
+    return capped
+
+
+@pytest.mark.parametrize("shadow", ["read", "capped"])
+async def test_a_later_page_judges_a_labelled_document_s_links_as_the_search_did(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch, shadow: str
+) -> None:
+    """A later page names a labelled document by the shadow that stores it and reads the
+    links of its own documents alone (`among`). Fails when that read judges the shadow's
+    heads otherwise than the search did: a holder's page keeps the labelled document
+    that holds a link the filter leaves out, or serves the document it links to; a capped
+    shadow's head read that selects no `input_namespaces` judges no row of it. Once the
+    reader lost the set, the labelled document holds nothing and its link counts for
+    nothing, and the page leaves out what, and reads what, a page whose labelled
+    document is gone does."""
+    entries = ("r1#0",)
+    label = label_scope.label_identity(entries, 0) if shadow == "capped" else OPEN
+    for uri in (ISSUE, NOTE):
+        world.doc(uri)
+    world.doc(LABELLED, ns=SHADOW, label_set_id=label, input_namespaces=entries)
+    world.doc(HIDDEN_DOC, ns=SHADOW, label_set_id=HIDDEN, input_namespaces=("r1#0", "r2#0"))
+    world.link(LABELLED, LABELLED, ISSUE, ns=SHADOW, relation="fixes")
+    world.link(HIDDEN_DOC, HIDDEN_DOC, NOTE, ns=SHADOW, relation="fixes")
+    if shadow == "capped":
+        monkeypatch.setattr(world, "label_scope", _capped_to(entries))
+    else:
+        world.shadows[SHADOW] = (OPEN,)
+    page = {("pub", ISSUE), ("pub", NOTE), (SHADOW, LABELLED), (SHADOW, HIDDEN_DOC)}
+    inp = KnowledgeSearchInput(
+        org=ORG, namespace="pub", query="release notes", not_linked=EVERY_FIX
+    )
+
+    fresh = await unlinked(not_linked=EVERY_FIX)
+    assert fresh == (("pub", ISSUE), (SHADOW, LABELLED))
+    with request_work.collect_served() as served:
+        later = await compile_link_filters(inp, ["pub"], None, among=page)
+    assert later == LinkFilterTerms(None, fresh)
+    assert served.label_sets == {(SHADOW, label)}
+
+    # The reader lost the set: the page answers, notes and reads as one whose labelled
+    # document is gone.
+    if shadow == "capped":
+        monkeypatch.setattr(world, "label_scope", _capped_to(()))
+    else:
+        world.shadows[SHADOW] = ()
+
+    async def lost_page() -> tuple[LinkFilterTerms, set[Any], list[Any], list[Any]]:
+        world.head_reads.clear()
+        world.pages.clear()
+        with request_work.collect_served() as noted:
+            terms = await compile_link_filters(inp, ["pub"], None, among=page)
+        reads = [(p.keys, p.per_end) for p in world.pages]
+        return terms, set(noted.label_sets), list(world.head_reads), reads
+
+    hidden = await lost_page()
+    del world.heads[SHADOW, LABELLED]
+    gone = await lost_page()
+    assert hidden == gone
+    assert hidden[0] == LinkFilterTerms(None, ())
+
+
 async def test_a_link_counts_while_the_reader_reads_its_asserter(world: FilterWorld) -> None:
     for uri in (ISSUE, FIX, "docs/triage.md"):
         world.doc(uri)
