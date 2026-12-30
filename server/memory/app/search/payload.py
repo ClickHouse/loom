@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, decision_reads, get_client, sequential_reads
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL, target_of
@@ -900,7 +900,11 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     stores and whether probation holds the memory. A memory is read under the name it is
     stored in, under its target's label scope, and its links and turns under that name
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
-    of every name in one read keyed by name and id."""
+    of every name in one read keyed by name and id. The links statement, which reads the
+    memories' newest versions that judge them, decides which turns are served, so it reads
+    with sequential consistency and the decision settings: a replica that trails would
+    serve a link a write retired before it stored a version admitting more readers
+    (`apart_turns.retire_links`)."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     # Each name a link is stored in, beside the name of a memory it may join.
@@ -920,7 +924,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
     # does the collapse; the latest version (created_at) decides the tombstone.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
-    links = await ch.query_all(links_sql, params)
+    with sequential_reads(), decision_reads():
+        links = await ch.query_all(links_sql, params)
     if not links:
         return {}
     scope_sql = ""

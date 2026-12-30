@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -125,24 +126,30 @@ async def _belief_links(
     again after its tombstone as gone). Keyed on the key, which another user's row can
     share, so the read keeps the links of `memory_id` alone, under the namespace the row
     is in (a labelled row's derived shadow) and under its target, where a consolidation
-    links a summary's sources."""
+    links a summary's sources. The links decide which turns are served beside the head,
+    so they are read with sequential consistency and the decision settings: a replica that
+    trails would serve a link a write retired before it stored a head admitting more
+    readers (`apart_turns.retire_links`)."""
     params: dict[str, Any] = {
         "o": input.org,
         "ns": sorted({stored_in, input.namespace}),
         "k": input.memory_key,
         "mid": memory_id,
     }
-    links: list[dict[str, Any]] = await ch.query_all(
-        "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
-        "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live "
-        "FROM loom.memory_belief_sources "
-        "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
-        "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING live "
-        "ORDER BY first_seen, evidence_id LIMIT 1000",
-        params,
-    )
+    with sequential_reads(), decision_reads():
+        links: list[dict[str, Any]] = await ch.query_all(
+            "SELECT toString(evidence_id) AS eid, "
+            "argMax(support_type, created_at) AS support_type, "
+            "argMax(char_start, created_at) AS char_start, "
+            "argMax(char_end, created_at) AS char_end, "
+            "min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live "
+            "FROM loom.memory_belief_sources "
+            "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
+            "AND memory_key = {k:String} AND memory_id = {mid:UUID} "
+            "GROUP BY evidence_id HAVING live "
+            "ORDER BY first_seen, evidence_id LIMIT 1000",
+            params,
+        )
     return links
 
 

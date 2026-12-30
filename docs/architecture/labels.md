@@ -3347,7 +3347,12 @@ target joins only a turn of the target (`payload._source_passages`,
 its reader is served, never through a fact of the namespace that links it. Each of these
 reads judges such a turn by the label of the fact's version whose link it follows, so a
 write that stores the fact under a label admitting more readers retires its links to the
-turns stored beside it ([declassify](#declassify), [outcomes](#outcomes)). Every other
+turns stored beside it ([declassify](#declassify), [outcomes](#outcomes)). The retirement
+lands before the write stores the fact, so each of these reads reads the links with
+sequential consistency and the decision settings, whatever `LOOM_CH_READ_YOUR_WRITES`
+says, and the deep pass and source passages read the fact's versions that judge them in
+that same statement: a replica that trails the retirement would otherwise serve a retired
+link beside a version that admits more readers. Every other
 read that serves a session's turns reads the target alone, the session read that tells
 whether a session holds evidence turns among them (`session_lexical.session_source`), so
 such a turn never shows. Who may delete a session
