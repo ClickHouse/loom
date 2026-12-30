@@ -7,10 +7,10 @@ It tests the table's writer column (`label_scope.OWN_ACTOR_COLUMNS`), so `where`
 it only for a read that names its table: with no table such a read leaves those rows out.
 A function reads `loom.memory` as `label_reads` finds it (the statement strings it builds
 and the module strings they name); each `where` call in its own body passes `table`, or
-the function is listed in `NO_TABLE` or `NEEDS_NO_TABLE`. An entry whose function no
-longer makes such a call fails the census, so the lists only shrink. The census sees
-`where` alone: a read that renders the condition through `namespaces_sql`, `fill`,
-`filled` or `terms` with no table leaves the same rows out unseen.
+the function is listed in `NO_TABLE`. An entry whose function no longer makes such a call
+fails the census, so the list only shrinks. The census sees `where` alone: a read that
+renders the condition through `namespaces_sql`, `fill`, `filled` or `terms` with no table
+leaves the same rows out unseen.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # The functions whose `label_scope.where` calls on `loom.memory` still name no table, so
 # each leaves out the caller's own rows of a set read on those rows alone. Each names the
-# table, or moves to NEEDS_NO_TABLE with its reason, in a change of its own.
+# table in a change of its own.
 NO_TABLE: frozenset[str] = frozenset(
     {
         "server.identity.app.namespace_catalog:_scans",
@@ -45,7 +45,6 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.code_links:heads_by_identity",
         "server.memory.store.code_links:served_heads",
         "server.memory.store.dedup:canonical_refs",
-        "server.memory.store.dedup:find_duplicate_clusters",
         "server.memory.store.dedup:find_duplicate_pairs",
         "server.memory.store.document_decisions:decisions_by_document",
         "server.memory.store.history:list_history",
@@ -60,24 +59,17 @@ NO_TABLE: frozenset[str] = frozenset(
     }
 )
 
-# The functions whose `label_scope.where` calls on `loom.memory` name no table and need
-# none, each with its reason.
-NEEDS_NO_TABLE: dict[str, str] = {
-    "server.memory.store.entity_type_rows:entity_types": (
-        "its `loom.memory` subquery reads only the rows the voting set names, which "
-        "`loom.entity_type_rows` holds under the target alone (`namespace = {ns}`): it "
-        "reads no shadow row, so no own-row term or requested version can apply"
-    ),
-}
-
 # Reads that name the table, which the census must keep seeing: the ask precedent's
-# evidence, the Review queue's counts and conflict chips, and the definitions' locate.
+# evidence, the Review queue's counts and conflict chips, the duplicate clusters, the
+# definitions' locate and the entity type votes.
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.store.conflicts:conflicted_keys",
     "server.memory.store.conflicts:count_review",
+    "server.memory.store.dedup:find_duplicate_clusters",
     "server.memory.store.definition_claims:definition_claims",
     "server.memory.store.definition_claims:definition_heads",
+    "server.memory.store.entity_type_rows:entity_types",
 )
 
 
@@ -128,13 +120,12 @@ def test_every_where_on_loom_memory_names_the_table(
     memory_reads: dict[str, list[tuple[str, bool]]],
 ) -> None:
     """Fails when a function reads `loom.memory` with a `label_scope.where` condition that
-    names no table and is listed in neither NO_TABLE nor NEEDS_NO_TABLE: under that
-    condition the caller's own rows of a set read on those rows alone are never read."""
-    listed = NO_TABLE | NEEDS_NO_TABLE.keys()
+    names no table and is not listed in NO_TABLE: under that condition the caller's own
+    rows of a set read on those rows alone are never read."""
     missing = sorted(
         f"{place} {key}"
         for key, calls in memory_reads.items()
-        if key not in listed
+        if key not in NO_TABLE
         for place, named in calls
         if not named
     )
@@ -147,13 +138,11 @@ def test_every_where_on_loom_memory_names_the_table(
 def test_every_listed_read_still_names_no_table(
     memory_reads: dict[str, list[tuple[str, bool]]],
 ) -> None:
-    """Fails on an entry of NO_TABLE or NEEDS_NO_TABLE whose function no longer reads
-    `loom.memory` with a condition that names no table, or on one listed twice or with no
-    reason: a converted, renamed or deleted function leaves its list."""
+    """Fails on an entry of NO_TABLE whose function no longer reads `loom.memory` with a
+    condition that names no table: a converted, renamed or deleted function leaves the
+    list."""
     unnamed = {key for key, calls in memory_reads.items() if not all(n for _, n in calls)}
-    assert sorted((NO_TABLE | NEEDS_NO_TABLE.keys()) - unnamed) == []
-    assert not NO_TABLE & NEEDS_NO_TABLE.keys()
-    assert all(NEEDS_NO_TABLE.values())
+    assert sorted(NO_TABLE - unnamed) == []
 
 
 def test_the_census_sees_the_reads_that_name_the_table(

@@ -129,21 +129,34 @@ async def test_a_peer_outside_the_read_scope_leaves_its_row_a_conflict_of_its_ow
 _SHA = "c" * 64
 
 
-def _shadow_proposal(name: str, actor: str, label: int = 7, sha: str = "") -> str:
-    """A proposal stored in the derived shadow under label set `label`, written by `actor`
-    with the content hash `sha`."""
+def _shadow_row(
+    name: str,
+    actor: str,
+    label: int = 7,
+    sha: str = "",
+    *,
+    status: str = "proposed",
+    namespace: str = "n~derived",
+    **columns: str,
+) -> str:
+    """A row of `status` stored in `namespace`, the derived shadow unless named, under
+    label set `label`, written by `actor` with the content hash `sha` and the String
+    `columns` given."""
+    names = "".join(f", {c}" for c in columns)
+    values = "".join(f", '{v}'" for v in columns.values())
+    entries = "['r1#0']" if label else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, version, status, actor, label_set_id, input_namespaces, content_sha256) "
-        f"VALUES ('o', 'n~derived', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, 'proposed', "
-        f"'{actor}', {label}, ['r1#0'], '{sha}')"
+        f"memory_id, version, status, actor, label_set_id, input_namespaces, content_sha256"
+        f"{names}) VALUES ('o', '{namespace}', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, "
+        f"'{status}', '{actor}', {label}, {entries}, '{sha}'{values})"
     )
 
 
-def _own_and_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+def _own_and_requested(monkeypatch: pytest.MonkeyPatch, asked: tuple[str, ...] = ("q1",)) -> None:
     """Bind a label scope that reads set 7 of the shadow on `sa:x`'s own rows alone
     (`LabelScope.own_only`) and is named by an open publication request for the version
-    of `q1` stored under set 9 with the content `_SHA`."""
+    of each row of `asked` stored under set 9 with the content `_SHA`."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
@@ -153,7 +166,9 @@ def _own_and_requested(monkeypatch: pytest.MonkeyPatch) -> None:
             own_only={"n~derived": frozenset({7})},
             own_actor="sa:x",
             loaded={"n~derived": frozenset({7, 9})},
-            requested={"n~derived": (label_scope.RequestedRow(_id("q1"), 9, _SHA, "n"),)},
+            requested={
+                "n~derived": tuple(label_scope.RequestedRow(_id(a), 9, _SHA, "n") for a in asked)
+            },
         )
 
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -162,11 +177,21 @@ def _own_and_requested(monkeypatch: pytest.MonkeyPatch) -> None:
 # Of the shadow's proposals the scope reads the caller's own of set 7 and the requested
 # version of set 9, never another writer's of either set.
 _SHADOW_PROPOSALS = (
-    _shadow_proposal("p1", "sa:x"),
-    _shadow_proposal("p2", "sa:y"),
-    _shadow_proposal("q1", "sa:y", 9, _SHA),
-    _shadow_proposal("q2", "sa:y", 9, _SHA),
+    _shadow_row("p1", "sa:x"),
+    _shadow_row("p2", "sa:y"),
+    _shadow_row("q1", "sa:y", 9, _SHA),
+    _shadow_row("q2", "sa:y", 9, _SHA),
 )
+
+
+def _served(name: str) -> str:
+    """One served read of the shadow row `name`, on a day after the worklist's window
+    opens."""
+    return (
+        "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
+        f"last_at) VALUES ('o', 'n~derived', '{_id(name)}', 'a', '2026-01-02', 1, "
+        "'2026-01-02 00:00:00')"
+    )
 
 
 @pytest.mark.asyncio
@@ -189,15 +214,18 @@ async def test_the_worklist_counts_the_proposals_and_conflicts_the_review_count_
 ) -> None:
     """The worklist's proposal and conflict kinds take the Review count's predicates
     (`worklist.KIND_SQL`), and under the same scope its totals are the count's: the
-    caller's own shadow proposal and the requested version wait in it too. Fails when the
-    worklist's read names no table, which lists neither."""
+    caller's own shadow proposal and the requested version wait in it too, with the served
+    reads of the copy it lists and of no other writer's. Fails when the worklist's read
+    names no table, which lists neither, or when its served read names none, which sums no
+    read of the caller's own row."""
     from datetime import date
 
     from server.memory.store import worklist
 
     _own_and_requested(monkeypatch)
     rows = (_row("a1", ["b1"]), _row("b1", ["a1"]), _row("p0", [], status="proposed"))
-    setup = (ddl("memory"), ddl("memory_served_daily"), *rows, *_SHADOW_PROPOSALS)
+    served = (_served("p1"), _served("p2"))
+    setup = (ddl("memory"), ddl("memory_served_daily"), *rows, *_SHADOW_PROPOSALS, *served)
     conflicted, proposed, _ = await _counts(*rows, *_SHADOW_PROPOSALS)
     ranked = await worklist.ranked(
         "o",
@@ -209,4 +237,83 @@ async def test_the_worklist_counts_the_proposals_and_conflicts_the_review_count_
     )
     totals = {r["kind"]: int(r["total"]) for r in ranked}
     assert (totals["conflict"], totals["proposal"]) == (conflicted, proposed) == (2, 3)
-    assert {r["memory_key"] for r in ranked if r["kind"] == "proposal"} == {"k-p0", "k-p1", "k-q1"}
+    assert {r["memory_key"]: int(r["served_count"]) for r in ranked if r["kind"] == "proposal"} == {
+        "k-p0": 0,
+        "k-p1": 1,
+        "k-q1": 0,
+    }
+    # Each row keeps the namespace it is stored in.
+    assert {r["memory_key"]: r["namespace"] for r in ranked if r["kind"] == "proposal"} == {
+        "k-p0": "n",
+        "k-p1": "n~derived",
+        "k-q1": "n~derived",
+    }
+
+
+# A verified hash the rows' content no longer matches.
+_OLD = "d" * 64
+
+# Shadow rows of the kinds whose settle op reads no requested version, beside a requested
+# proposal: the caller's own stale verification and duplicate of set 7, the requested
+# versions of set 9 in the same states, and another writer's duplicate of set 7. A
+# duplicate of the target's points at the same canonical.
+_SETTLED_UNREQUESTED = (
+    _shadow_row("q1", "sa:y", 9, _SHA),
+    _shadow_row("s1", "sa:x", status="active", verified_by="v", verified_sha256=_OLD),
+    _shadow_row("s2", "sa:y", 9, _SHA, status="active", verified_by="v", verified_sha256=_OLD),
+    _shadow_row("d0", "sa:y", 0, namespace="n", status="duplicate", duplicate_of=_id("c0")),
+    _shadow_row("d1", "sa:x", status="duplicate", duplicate_of=_id("c0")),
+    _shadow_row("d2", "sa:y", 9, _SHA, status="duplicate", duplicate_of=_id("c0")),
+    _shadow_row("d3", "sa:y", status="duplicate", duplicate_of=_id("c0")),
+)
+
+
+@pytest.mark.asyncio
+async def test_the_worklist_lists_no_requested_version_its_settle_op_reads_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A requested version waits as a proposal, which `memory.proposal_decide` settles,
+    and never as a stale verification or a duplicate, which `memory.verify` and
+    `memory.dedup_resolve` answer as missing; the caller's own rows of those kinds wait
+    there. Fails when those kinds take the whole condition, which lists `s2` and `d2`."""
+    from datetime import date
+
+    from server.memory.store import worklist
+
+    _own_and_requested(monkeypatch, ("q1", "s2", "d2"))
+    ranked = await worklist.ranked(
+        "o",
+        "n",
+        date(2026, 1, 1),
+        10,
+        scope=WHOLE_NAMESPACE,
+        ch=_LocalCH(ddl("memory"), ddl("memory_served_daily"), *_SETTLED_UNREQUESTED),  # type: ignore[arg-type]
+    )
+    keys: dict[str, set[str]] = {}
+    for r in ranked:
+        keys.setdefault(r["kind"], set()).add(r["memory_key"])
+    assert keys == {
+        "proposal": {"k-q1"},
+        "stale_verification": {"k-s1"},
+        "duplicate": {"k-d0", "k-d1"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_duplicate_clusters_hold_the_duplicates_the_worklist_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.dedup_list`'s clusters read the condition the worklist's duplicate kind
+    reads: the caller's own duplicate of a set read on its own rows, no requested version
+    and no other writer's. Fails when the clusters' read names no table, which leaves `d1`
+    out."""
+    from server.memory.store import dedup
+
+    _own_and_requested(monkeypatch, ("q1", "s2", "d2"))
+    [cluster] = await dedup.find_duplicate_clusters(
+        "o",
+        "n",
+        ch=_LocalCH(ddl("memory"), *_SETTLED_UNREQUESTED),  # type: ignore[arg-type]
+    )
+    assert cluster.canonical_id == _id("c0")
+    assert sorted(str(d[1]) for d in cluster.dups) == ["k-d0", "k-d1"]

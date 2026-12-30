@@ -7,8 +7,9 @@ the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the ord
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
 namespace condition (`label_scope`) on that table after the merge, as the Review queue's
 count does (`conflicts.count_review`), so the caller's own rows of a set read on its own
-rows, and a version an open publication request names, wait there too. The rows of the
-changed-evidence kind are those the caller names by id.
+rows, and a version an open publication request names, wait there too. The kinds whose
+settle op reads no requested version (`UNREQUESTED_KINDS`) take that condition without
+one as well. The rows of the changed-evidence kind are those the caller names by id.
 """
 
 from __future__ import annotations
@@ -44,6 +45,12 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
+# The kinds whose settle op answers a version an open publication request names as
+# missing (`memory.verify`, `memory.dedup_resolve`): their rows take the namespace
+# condition without the requested versions (`label_scope.without_requested`), as
+# `memory.dedup_list` lists its clusters.
+UNREQUESTED_KINDS = ("stale_verification", DUPLICATE)
+
 
 def _statement(
     label: LabelScope,
@@ -61,6 +68,13 @@ def _statement(
     predicates = dict(KIND_SQL)
     if own_captures:
         predicates["proposal"] += f" AND {VISIBLE_PROPOSAL_SQL}"
+    if label.requested:
+        # Bound under a prefix of its own beside the whole condition's `ls` names.
+        unrequested = label_scope.namespaces_sql(
+            label_scope.without_requested(label), params, prefix="lw", table="loom.memory"
+        )
+        for kind in UNREQUESTED_KINDS:
+            predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
     if evidence:
         predicates[EVIDENCE_CHANGED] = " OR ".join(
             f"memory_id IN {{{name}:Array(UUID)}}" for name in evidence
@@ -75,7 +89,8 @@ def _statement(
     # column.
     return f"""
     SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
-           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
+           w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id,
+           w.session_id AS session_id,
            w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
@@ -85,9 +100,9 @@ def _statement(
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
-        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
-               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
-               confirmed_at,
+        SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
+               redacted_at, memory_type, source_class, sensitivity, updated_at, verified_by,
+               verified_at, confirmed_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
@@ -114,7 +129,9 @@ async def ranked(
     the days after `since` (most first), then the oldest write, then the id. Each row
     carries its kind's whole count (`total`), its attestation (`verified_by`,
     `verified_at`) and the columns `lifecycle.served_rows` reads: the identity tuple,
-    `version` and `redacted_at`. `scope` bounds both reads of
+    `version` and `redacted_at`. Its `namespace` is the one the row is stored in, a
+    labelled row's derived shadow, where the Postgres authority holds its head; the reply
+    names the target. `scope` bounds both reads of
     `loom.memory`: the waiting rows and the copies whose served reads are summed.
     `evidence_ids` are the rows of the changed-evidence kind; with none, the kind has no
     row. They are bound in lists that each fit one form field. `visible_to` is
@@ -134,4 +151,4 @@ async def ranked(
         ),
         params=params,
     )
-    return [{**r, "org": org, "namespace": namespace} for r in rows]
+    return [{**r, "org": org} for r in rows]

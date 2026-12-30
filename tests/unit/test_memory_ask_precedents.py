@@ -269,7 +269,7 @@ _ASKED, _H3 = str(uuid.UUID(int=3)), "c" * 64
 
 
 def _memory_row(
-    key: str, namespace: str, sha: str, actor: str, label: int = 0, n: int = 1
+    key: str, namespace: str, sha: str, actor: str, label: int = 0, *, n: int
 ) -> dict[str, Any]:
     return {
         "org": "o", "namespace": namespace, "agent": "a", "user_id": "-",
@@ -282,10 +282,10 @@ def _memory_row(
 # A window over the target's row and three shadow rows: the caller `sa:x`'s and another
 # writer's of set 7, and another writer's of set 9.
 _SHADOW_ROWS = [
-    _memory_row("k0", "n", H1, "sa:y"),
-    _memory_row("mine", _SHADOW, H2, "sa:x", 7, 1),
-    _memory_row("theirs", _SHADOW, H1, "sa:y", 7, 2),
-    _memory_row("asked", _SHADOW, _H3, "sa:y", 9, 3),
+    _memory_row("k0", "n", H1, "sa:y", n=4),
+    _memory_row("mine", _SHADOW, H2, "sa:x", 7, n=1),
+    _memory_row("theirs", _SHADOW, H1, "sa:y", 7, n=2),
+    _memory_row("asked", _SHADOW, _H3, "sa:y", 9, n=3),
 ]
 _SHADOW_IDENTS = [("n", "k0"), (_SHADOW, "mine"), (_SHADOW, "theirs"), (_SHADOW, "asked")]
 
