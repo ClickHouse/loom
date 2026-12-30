@@ -1930,16 +1930,17 @@ The gate passes on zero violations of these checks:
   and notes it on its pass, whose outcome and metric show it, and `loom doctor` fails once a
   shard has had no complete backup for two intervals ([backups](content-shards.md#backups)).
   The gate runs a look of the `content_backups` worker, which starts the backup a shard is
-  due, then reads each shard until a backup is complete, one failed or 300 s passed. The
-  second oracle makes every shard due and counts only a backup newer than the one the first
-  oracle found. The gate lists the store with the servers' settings and reads the failures
-  from the shard's `system.backups`. A store the gate cannot list and a shard that stops
-  answering while the gate reads it fail the check too, and so does a look that raised on a
-  shard, unless a backup that counts is complete there: the gate waits for one the shard
-  still takes (`scripts/gates/testsupport/fault_gate/shard_backups.py`). A look that raises
-  as a whole ends the run as a harness error (exit code 2), as a shard that is already down
-  does before this check looks; the report keeps the violations found until then. The gate
-  runs the look itself, so this check does not show that the workers run theirs.
+  due, then reads each shard until a backup is complete, one failed or the time of the
+  check, 300 s with the look, is over. The second oracle makes every shard due and counts
+  only a backup newer than the one the first oracle found. The gate lists the store with the
+  servers' settings and reads the failures from the shard's `system.backups`. A store the
+  gate cannot list and a shard that stops answering while the gate reads it fail the check
+  too, and so does a look that raised on a shard or did not end in its share of that time,
+  unless a backup that counts is complete there: the gate waits for one the shard still
+  takes (`scripts/gates/testsupport/fault_gate/shard_backups.py`). A look that raises as a
+  whole ends the run as a harness error (exit code 2), as a shard that is already down does
+  before this check looks; the report keeps the violations found until then. The gate runs
+  the look itself, so this check does not show that the workers run theirs.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.

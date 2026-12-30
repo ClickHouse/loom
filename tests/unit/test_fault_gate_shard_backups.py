@@ -4,6 +4,7 @@ the gate; a shard with a complete backup and no failed one passes."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 
-from scripts.gates.testsupport.fault_gate import cold_reads, shard_backups
+from scripts.gates.testsupport.fault_gate import cold_reads, oracle, shard_backups
 from scripts.gates.testsupport.fault_gate.deployment import (
     SHARDS,
     ContentDeployment,
@@ -55,9 +56,13 @@ def test_shards_with_a_complete_backup_and_no_failed_one_pass() -> None:
         (ShardBackups("dedicated", True, ("b1 BACKUP_FAILED: 403",)), "failed: b1 BACKUP_FAILED"),
         (ShardBackups("dedicated", unread="NoCredentialsError: none"), "not read: NoCredentials"),
         (ShardBackups("dedicated"), "none is complete"),
+        (
+            ShardBackups("dedicated", look_error="ConnectionError: reset"),
+            "none is complete, its look failed: ConnectionError: reset",
+        ),
         (None, "none is complete"),
     ],
-    ids=["failed", "failed, then complete", "not read", "missing", "left out"],
+    ids=["failed", "failed, then complete", "not read", "missing", "look failed", "left out"],
 )
 def test_a_failed_a_missing_and_an_unread_backup_is_one_violation(
     bad: ShardBackups | None, said: str
@@ -77,6 +82,8 @@ class _Store:
         self.reads = {1: 0, 2: 0}
         self.running_for = {1: 0, 2: 0}  # shard -> its reads that find a backup running
         self.raises: Exception | None = None  # what a look as a whole raises
+        self.hangs = False  # a look never ends
+        self.stuck = 0  # the shard whose store never answers
         self.looks = 0
         self.turned_away: list[content_backups.Result] = []  # what the first looks answer
         self.noted: list[tuple[Exception, str]] = []  # what each look notes on its pass
@@ -94,6 +101,8 @@ class _Store:
         self.looks += 1
         if self.raises is not None:
             raise self.raises
+        if self.hangs:
+            await asyncio.sleep(30)
         self.every.append(settings.content_backup_hours)
         for e, what in self.noted:
             pass_context.note_failure(e, what)
@@ -104,6 +113,8 @@ class _Store:
             "a shard is read once the look that starts its backup is done"
         )
         shard = int(path.rsplit("/", 1)[1])
+        if shard == self.stuck:
+            await asyncio.sleep(30)
         if self.error is not None and shard == 2:
             raise self.error
         self.reads[shard] += 1
@@ -151,7 +162,7 @@ async def test_a_failed_backup_ends_the_wait(monkeypatch: pytest.MonkeyPatch) ->
 async def test_a_backup_that_never_completes_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     world = _Store(monkeypatch)
     world.complete_after[2] = 10**9
-    monkeypatch.setattr(shard_backups, "WAIT_S", 0.05)
+    monkeypatch.setattr(shard_backups, "READ_S", 0.05)
     assert (await _look())["pooled-2"] == ShardBackups("pooled-2")
 
 
@@ -174,7 +185,7 @@ async def test_a_backup_an_earlier_look_found_does_not_count_again(
     world = _Store(monkeypatch)
     world.first = True
     world.complete_after[1] = 10**9
-    monkeypatch.setattr(shard_backups, "WAIT_S", 0.05)
+    monkeypatch.setattr(shard_backups, "READ_S", 0.05)
     first = await _look()
     assert (first["pooled-1"].complete, first["pooled-1"].newest) == (True, FIRST)
     found = await _look({"pooled-1": FIRST, "pooled-2": FIRST})
@@ -207,19 +218,19 @@ async def test_a_look_that_raised_is_named_unless_a_newer_backup_is_there(
     monkeypatch: pytest.MonkeyPatch, newer: bool
 ) -> None:
     """Fails when a shard whose look raised is waited for while it takes no backup: the wait
-    ends at `WAIT_S` and the violation names no cause. What the look reports of the
-    other shard's schedule is no error of it."""
+    ends at `READ_S` and the violation names no cause. What the look reports of the other
+    shard's schedule is no error of it, so that shard is waited for."""
     world = _Store(monkeypatch)
     world.first = True
-    world.complete_after[2] = 0 if newer else 10**9
+    world.complete_after = {1: 1, 2: 0 if newer else 10**9}
     world.noted = [
         (content_backups.BackupOverdue("late"), "content shard 1"),
         (ConnectionError("reset"), "content shard 2"),
     ]
     found = await _look({"pooled-1": FIRST, "pooled-2": FIRST})
-    assert (found["pooled-1"].complete, found["pooled-1"].unread) == (True, "")
+    assert found["pooled-1"] == ShardBackups("pooled-1", complete=True, newest=SECOND)
     assert found["pooled-2"].complete is newer
-    assert found["pooled-2"].unread == ("" if newer else "its look raised ConnectionError: reset")
+    assert found["pooled-2"].look_error == ("" if newer else "ConnectionError: reset")
     assert world.reads[2] == 1
 
 
@@ -234,13 +245,40 @@ async def test_a_backup_running_after_its_look_raised_is_waited_for(
     world.running_for[2] = 10**9 if ends == "never" else 3
     world.complete_after[2] = 3 if ends == "complete" else 10**9
     if ends == "never":
-        monkeypatch.setattr(shard_backups, "WAIT_S", 0.05)
+        monkeypatch.setattr(shard_backups, "READ_S", 0.05)
     found = (await _look())["pooled-2"]
     if ends == "complete":
         assert found == ShardBackups("pooled-2", complete=True, newest=SECOND)
     else:
-        assert found == ShardBackups("pooled-2", unread="its look raised ConnectionError: reset")
+        assert found == ShardBackups("pooled-2", look_error="ConnectionError: reset")
     assert world.reads[2] == 4 if ends != "never" else world.reads[2] > 1
+
+
+@pytest.mark.parametrize("started", [True, False])
+async def test_a_look_that_does_not_end_is_cut_and_the_shards_are_read(
+    monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    """A look that hangs, or that another process keeps turning away. Fails when the bound is
+    checked between calls alone, or when the cut leaves the reads no time."""
+    world = _Store(monkeypatch)
+    monkeypatch.setattr(shard_backups, "LOOK_S", 0.05)
+    world.hangs = True
+    world.running_for = dict.fromkeys((1, 2), 3 if started else 0)
+    world.complete_after = dict.fromkeys((1, 2), 3 if started else 10**9)
+    for f in (await _look()).values():
+        assert (f.complete, f.look_error) == (started, "" if started else "not done after 0.05 s")
+
+
+async def test_a_read_that_does_not_end_names_its_shard_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a store that does not answer holds the gate past the bound."""
+    world = _Store(monkeypatch)
+    monkeypatch.setattr(shard_backups, "CALL_S", 0.05)
+    world.stuck = 2
+    found = await _look()
+    assert found["pooled-1"].complete
+    assert found["pooled-2"] == ShardBackups("pooled-2", unread="TimeoutError: no answer")
 
 
 async def test_a_look_that_raises_as_a_whole_is_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +331,15 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
     oracle leaves the shards' backups unread."""
     failed = [] if healthy else ["b1 BACKUP_FAILED: Code: 499"]
     answer = [
-        {"shard": s, "complete": True, "failed": [], "unread": "", "newest": FIRST} for s in SHARDS
+        {
+            "shard": s,
+            "complete": True,
+            "failed": [],
+            "unread": "",
+            "look_error": "",
+            "newest": FIRST,
+        }
+        for s in SHARDS
     ]
     answer[1]["failed"] = failed
     over: list[Any] = []
@@ -334,6 +380,30 @@ async def test_a_backups_child_that_fails_leaves_the_violations_found_in_the_rep
     await runner.wl.client.close()
     (entry,) = runner.report["oracles"]
     assert entry["violations"] == ["I2 org D deletion: ended stuck", "R search: a cold read"]
+
+
+@pytest.mark.parametrize("step", ["readback", "snapshot", "judge"])
+async def test_an_oracle_that_fails_before_it_judged_reports_the_violations_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str
+) -> None:
+    """Fails when what the phases before the oracle found is lost with its first reads."""
+
+    def down(*_: Any, **__: Any) -> Any:
+        raise GateError(f"{step} failed")
+
+    runner = _runner(monkeypatch, tmp_path, down)
+    target, name = {
+        "readback": (runner.wl, "readback"),
+        "snapshot": (runner.d, "child"),
+        "judge": (oracle, "judge"),
+    }[step]
+    monkeypatch.setattr(target, name, down)
+    runner.violations = [Violation("I2", "org D deletion", "ended stuck")]
+    with pytest.raises(GateError, match=f"{step} failed"):
+        await runner.oracle()
+    await runner.wl.client.close()
+    (entry,) = runner.report["oracles"]
+    assert entry["violations"] == ["I2 org D deletion: ended stuck"]
 
 
 def test_a_deployment_without_shards_judges_no_backup(tmp_path: Path) -> None:
