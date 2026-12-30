@@ -54,12 +54,14 @@ def test_same_org_flat_role_still_passes_an_org_level_op() -> None:
     )
 
 
-def test_wildcard_org_and_platform_admin_pass_an_org_level_op() -> None:
-    asyncio.run(
-        authz.check_authorized(
-            _flat("*", Role.VIEWER), required_role=Role.VIEWER, org="acme", namespace=None
+def test_a_platform_admin_passes_an_org_level_op_and_a_token_of_every_org_does_not() -> None:
+    """A `*` token acts in no org (`authz._spans_orgs`): its claim names none."""
+    with pytest.raises(PermissionError):
+        asyncio.run(
+            authz.check_authorized(
+                _flat("*", Role.VIEWER), required_role=Role.VIEWER, org="acme", namespace=None
+            )
         )
-    )
     asyncio.run(
         authz.check_authorized(
             _flat("other", Role.PLATFORM_ADMIN),
@@ -87,15 +89,18 @@ def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
     """`code.repo.add` makes a namespace, its first admin grant and an indexing job. A
     token whose own role is viewer is refused at the gate, before the handler reads the
     input, the quota or the remote, on HTTP as on every other transport; so is a writer
-    of another org. A member's sign-in is a writer's and passes, as a platform admin
-    does. The read the dashboard lists entries with stays a viewer's."""
-    for refused in (_flat("acme", Role.VIEWER), _flat("other", Role.WRITER)):
+    of another org, or of every org. A member's sign-in is a writer's and passes, as a
+    platform admin does. The read the dashboard lists entries with stays a viewer's."""
+    for refused in (
+        _flat("acme", Role.VIEWER),
+        _flat("other", Role.WRITER),
+        _flat("*", Role.WRITER),
+    ):
         with pytest.raises(PermissionError):
             _gate("code.repo.add", refused)
     for admitted in (
         _flat("acme", Role.WRITER),
         _flat("acme", Role.ADMIN),
-        _flat("*", Role.WRITER),
         _flat("other", Role.PLATFORM_ADMIN),
     ):
         _gate("code.repo.add", admitted)

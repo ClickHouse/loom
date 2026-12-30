@@ -226,9 +226,9 @@ class _Repo:
         self.calls.append(("fix", ns))
         return self.fix
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
         self.calls.append(("ledger", ns))
-        return list(self.ledger_titled.get(ns, []))
+        return {n: list(self.ledger_titled.get(ns, [])) for n in upstreams}
 
     async def symbol_names_present(self, org, ns, names):
         self.calls.append(("names", ns))
@@ -465,6 +465,41 @@ async def test_pr_path_composes_record_release_and_presence(wired) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_read_takes_the_held_ledgers_and_reads_the_branches_they_lack(wired) -> None:
+    """The nightly pass hands each fix's read the branch ledgers it read once
+    (`read_ledger_backports`). A branch held with the fix's number is not read again, and
+    its backport covers the branch; a branch held without the number, and a branch not held,
+    are read by the fix. Fails when a held branch that lacks the number is taken as one with
+    no backport of the fix."""
+    backport = {
+        "pr_number": 120400,
+        "pr_title": "Backport #115670 to 26.5: Fix",
+        "merge_sha": b"a" * 40,
+        "merged": datetime(2026, 9, 16),
+    }
+    pass_store = _Repo(ledger_titled={"code-clickhouse-26-5": [backport]})
+    held = await h.read_ledger_backports(pass_store, ORG, ["code-clickhouse-26-5"], [115670])
+    held["code-clickhouse-26-6"] = {1: []}
+    repo = _Repo(
+        present={ns: {SYMS[1]} for ns in BRANCHES},
+        fix=LEDGER_FIX,
+        ledger_titled={"code-clickhouse-26-6": [{**backport, "pr_number": 120401}]},
+    )
+    wired(_Source(change=CHANGE), repo)
+    out = await h.run_backport_gap(
+        h.BackportGapRequest(
+            org=ORG, namespace=NS, pr_number=115670, consumer="t", ledger_backports=held
+        )
+    )
+    read = sorted(ns for k, ns in repo.calls if k == "ledger")
+    assert read == sorted(set(BRANCHES) - {"code-clickhouse-26-5"})
+    by = {b["branch"]: b for b in out.branches}
+    assert (by["26.5"]["verdict"], by["26.5"]["basis"]) == ("covered", "ledger")
+    assert by["26.5"]["backport"]["pr_number"] == 120400
+    assert (by["26.6"]["verdict"], by["26.6"]["backport"]["pr_number"]) == ("covered", 120401)
+
+
+@pytest.mark.asyncio
 async def test_branch_cut_after_the_fix_is_covered_and_unstamped_fix_claims_nothing(wired) -> None:
     repo = _Repo(present={ns: {SYMS[1]} for ns in BRANCHES}, fix=LEDGER_FIX)
     wired(_Source(change={**CHANGE, "minor_version": "26.6"}), repo)
@@ -571,6 +606,9 @@ async def test_unavailable_record_and_unknown_fix_are_named(wired) -> None:
         out.branches[0]["verdict"] == "unknown"
         and out.branches[0]["reason"] == "tracker_unavailable"
     )
+    # the ledger reads sent beside the record's are not sent again after its failure
+    assert repo.calls.count(("fix", NS)) == 1
+    assert repo.calls.count(("ledger", "code-clickhouse-26-4")) == 1
     # neither record nor ledger knows the number
     wired(_Source(change=None), _Repo(fix=None))
     out = await h.handle_code_backport_gap(

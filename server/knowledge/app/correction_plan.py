@@ -21,7 +21,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -56,6 +56,9 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
+
+if TYPE_CHECKING:
+    from server.memory.app.handlers import ReadableRow
 
 # The shape of a `close` that submits a plan and of every answer that serves one
 # (`OP_SHAPE_BUDGETS_P99_MS`): each adds one quote check of at most 50 citations.
@@ -162,6 +165,20 @@ async def _refuse_sensitive(item: Mapping[str, Any], row: Any) -> None:
         )
 
 
+def _key(row: Mapping[str, Any], target: Mapping[str, Any], **more: Any) -> MemoryGetInput:
+    """The target's key in the correction's namespace under the target's identity, for a
+    read that also asks `more`."""
+    return MemoryGetInput(
+        org=row["org"],
+        namespace=row["namespace"],
+        agent=target["agent"],
+        user_id=target["user_id"],
+        session_id=target["session_id"],
+        memory_key=target["memory_key"],
+        **more,
+    )
+
+
 async def exact_row(
     row: Mapping[str, Any], target: Mapping[str, Any], *, strong: bool = True
 ) -> MemoryGetOutput | None:
@@ -171,17 +188,12 @@ async def exact_row(
     that row is not the target's."""
     from server.memory.app.handlers import handle_memory_get
 
-    scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
-    key = MemoryGetInput(
-        org=row["org"],
-        namespace=row["namespace"],
-        memory_key=target["memory_key"],
-        fields=["value", "content_sha256"],  # none of the reads only a reader is served
-        **scope,
-    )
+    # None of the reads only a reader is served.
+    key = _key(row, target, fields=["value", "content_sha256"])
     key._strong_read = strong
     out = await handle_memory_get(key)
-    exact = out.found and all(getattr(out, part) == value for part, value in scope.items())
+    identity = ("agent", "user_id", "session_id")
+    exact = out.found and all(getattr(out, part) == target[part] for part in identity)
     return out if exact else None
 
 
@@ -195,13 +207,19 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     """Whether `head`, a `MemoryGetOutput` or a `ReadableRow`, is the row this plan
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
-    plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph, and holds its fields and its bookkeeping records in the
-    shape Loom writes (`in_loom_shape`): a graph no read serves is digested as an empty
-    one and is none a plan published. A proposed graph this build refuses, in a plan an
-    older build stored, is none a row serves. The plan read and the accept's resume read
+    plan's own text, as the read serves the row or, on a `ReadableRow`, as the row's
+    stored text holds it (`written_sha256`): a ClickHouse read serves an object as its
+    JSON column renders it, so the row published for a value with a null member, an
+    empty object, a whole float or a dotted key serves another hash than the value's. A
+    procedure is the item's when it serves the item's graph, whoever revised it to that
+    graph, and holds its fields and its bookkeeping records in the shape Loom writes
+    (`in_loom_shape`): a graph no read serves is digested as an empty one and is none a
+    plan published. A proposed graph this build refuses, in a plan an older build
+    stored, is none a row serves. The plan read and the accept's resume read (`own_row`)
     both ask it, so the row an interrupted accept wrote reads as no change to the
-    reviewer and is recorded as published when the accept goes on."""
+    reviewer and is recorded as published when the accept goes on; the accept's read of
+    a row it wrote and the report phase's read of a published row ask it too
+    (`own_head`)."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
@@ -211,9 +229,39 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
             return False
         return serving_digest(head) == proposed and in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
-    return bool(
-        head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
-    )
+    held = (head.content_sha256, getattr(head, "written_sha256", ""))
+    return bool(head.source_trace == trace and served_content_sha256(item["value"]) in held)
+
+
+async def own_head(row: Mapping[str, Any], item: Mapping[str, Any]) -> ReadableRow | None:
+    """The row at the key of `item`, a memory item, under exactly the item's identity,
+    where it is this plan's own write (`own_write`); None for a key that holds no row
+    there and for another writer's row. It is the row's own read (`readable_version`),
+    which finds a head stored a moment ago (`ch.own_write_reads`): it carries the row's
+    version, the hash a read serves of it and the hash its write took of its value
+    (`written_sha256`), and serves nothing, so it leaves no read exposure, receipt or
+    audit row."""
+    from server.memory.app.handlers import readable_version
+
+    stored = await readable_version(_key(row, item["target"]), exact=True)
+    if stored is None or not own_write(row["correction_id"], item, stored):
+        return None
+    return stored
+
+
+async def own_row(row: Mapping[str, Any], item: Mapping[str, Any], head: MemoryGetOutput) -> bool:
+    """`own_write` of `head`, the served row the accept's resume read found (`exact_row`).
+    A memory row that carries the item's trace and serves another hash than the value's
+    is asked a second time, of its own read (`own_head`), which carries the hash its
+    write took of its value. A row gone by that read is no write of the plan."""
+    correction = row["correction_id"]
+    if own_write(correction, item, head):
+        return True
+    if item["action"] == rules.PROCEDURE or item["value"] is None:
+        return False
+    if head.source_trace != correction_trace(correction, item["item"]):
+        return False
+    return await own_head(row, item) is not None
 
 
 def in_loom_shape(head: MemoryGetOutput) -> bool:
@@ -352,11 +400,11 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     if item["action"] == rules.PROCEDURE:
         return await _procedure_target(row, item)
     if item["action"] == "add":
-        scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
-        key = MemoryGetInput(org=org, namespace=namespace, memory_key=target["memory_key"], **scope)
+        key = _key(row, target)
         if await readable_version(key, exact=True) is not None:
             raise _gone(name, "key_holds_row", "the key holds a row; revise it instead")
         await _refuse_sensitive(item, None)
+        scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
         fresh = {"memory_id": "", "version": 0, "content_sha256": ""}
         return {
             **fresh,
@@ -753,15 +801,7 @@ async def _existing(
         served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":
-        key = MemoryGetInput(
-            org=org,
-            namespace=namespace,
-            agent=target["agent"],
-            user_id=target["user_id"],
-            session_id=target["session_id"],
-            memory_key=target["memory_key"],
-        )
-        now = await readable_version(key, exact=True)
+        now = await readable_version(_key(row, target), exact=True)
         return None, now is not None and not mine(now)
     # In the plan's namespace: a namespace restored from it holds the same ids.
     out = await handle_memory_get_by_id(

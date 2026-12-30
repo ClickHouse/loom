@@ -35,7 +35,10 @@ _SECTION_TABLES = {
     "revoked": "loom.revoked_tokens",
 }
 # Read with a section: the documents' originals, located through their catalogue.
-_READ_WITH = {"loom.document_blobs": "documents"}
+_READ_WITH = {
+    "loom.document_blobs": "documents",
+    "loom.memory_versions": "memories",  # --with-memory-history
+}
 # A section that carries no table's rows: each namespace the carried memories' label
 # entries and removals name, with its incarnation, which places those entries on import.
 _PLACEMENT = frozenset({"labels"})
@@ -59,6 +62,8 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_org_lists",
+            "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",
             "loom.conversations_hnsw_staging",
@@ -280,7 +285,6 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.document_marks",
             "loom.memory_record_versions",
-            "loom.memory_versions",
             "loom.session_brief_revisions",
             "loom.shared_versions",
         }
@@ -375,6 +379,11 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "manifest lists the source to register again, and each person presents to it again on "
     "the target by their own act, after its notice": frozenset(
         {"loom.knowledge_source_presenters"}
+    ),
+    "what each presenter's own account listed for an observed source, and the presenter "
+    "sets its copies name: the target's listing pass lists every presenter again once they "
+    "present there, and writes each set again": frozenset(
+        {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"}
     ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
@@ -598,6 +607,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.answer_keys",
             "loom.content_key_retirements",
             "loom.content_key_wraps",
+            "loom.content_hold_keys",
+            "loom.content_hold_source_keys",
             "loom.content_keys",
             "loom.content_source_keys",
             "loom.content_speaker_keys",
@@ -639,9 +650,17 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
         frozenset({"loom.shared_sources"})
     ),
     "the source's content directory, the ids and shards that place the org's namespaces "
-    "there: the target places each namespace the import creates as it places any new one": (
-        frozenset({"loom.content_namespaces", "loom.content_orgs", "loom.content_shards"})
+    "there, and the restores of its shards: the target places each namespace the import "
+    "creates as it places any new one": frozenset(
+        {
+            "loom.content_namespaces",
+            "loom.content_orgs",
+            "loom.content_restores",
+            "loom.content_shards",
+        }
     ),
+    "the permission feeds of the source's mirrored sources: a source registered again on the "
+    "target lists its permissions before its mirror serves": frozenset({"loom.permission_feeds"}),
 }
 
 

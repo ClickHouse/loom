@@ -513,10 +513,11 @@ class LabelSet:
     recorded no read, `complete` for one built from its declarations alone), whether a
     write computed it (`checked`; false for a stored label that a server-internal write
     keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
-    The write's audit row keeps those, the namespaces only the bot's token run read, left
-    out because its run recorded reads (`token_run_excluded`), those its runs read that a
-    declared-complete label leaves out (`excluded_reads`), and the bot a public client's
-    delegation reads for (`act`). A label of a write drawn from per-item reads also carries
+    The write's audit row keeps those, except a document reference when the label carries
+    `items` (`labels.audited_refs`), with the namespaces only the bot's token run read,
+    left out because its run recorded reads (`token_run_excluded`), those its runs read
+    that a declared-complete label leaves out (`excluded_reads`), and the bot a public
+    client's delegation reads for (`act`). A label of a write drawn from per-item reads also carries
     their items, the id of their interned set (`item_set_id`, 0 for none) and how the write
     was settled (`resolved`, None when the write itself read no item)."""
 

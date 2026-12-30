@@ -20,12 +20,12 @@ own grants: unlike an ordinary namespace, never through an inheriting creator.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from server.auth.fail_closed import gather_noted, note_unreadable
 from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
@@ -37,9 +37,11 @@ from server.core.principals import (
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
+    is_platform,
     is_public,
     personal_name,
     principal_id,
+    subject_in,
 )
 from server.operations.base import Role, grant_rank, rank_role
 
@@ -276,8 +278,12 @@ async def _held_by(org: str, subject: str) -> list[str]:
 
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
     """Every grant subject this request holds: those its subject holds (`_held_by`) and
-    its agent (the caller checked it may act in `org`)."""
-    out = await _held_by(org, auth.subject)
+    its agent (the caller checked it may act in `org`). A platform admin in another org
+    holds its `platform:` grants alone, none of a member's who shares its handle."""
+    subject = subject_in(auth, org)
+    if is_platform(subject):
+        return [subject]
+    out = await _held_by(org, subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
@@ -479,12 +485,11 @@ _GRANT_READS_AT_ONCE = 8
 async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMap]:
     """Each subject's grant map, read a few side by side: a user in many groups
     waits a few round trips after a grant change, not one per group, and leaves
-    the pool to other requests."""
-    maps: list[grant_cache.GrantMap] = []
-    for i in range(0, len(subjects), _GRANT_READS_AT_ONCE):
-        batch = subjects[i : i + _GRANT_READS_AT_ONCE]
-        maps.extend(await asyncio.gather(*(grant_cache.grant_map(org, s) for s in batch)))
-    return maps
+    the pool to other requests. A read a map noted as failed (the public principal's
+    on an unread switch, `public_grants.serves`) is noted for the caller's check too."""
+    return await gather_noted(
+        _GRANT_READS_AT_ONCE, (grant_cache.grant_map(org, s) for s in subjects)
+    )
 
 
 def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:
@@ -516,13 +521,13 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
     user's own) when the tree or a grant cannot be read. Under a request's narrowed
-    audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld. A collection whose default label the request does not hold
+    audience (`reach`) only those the audience reads too, or that are working collections
+    of the bot whose own read it is, and never a personal one: the rest are noted as
+    withheld. A collection whose default label the request does not hold
     is left out, as the gate reads it as missing (`namespace_labels.hidden_names`). Raises
     `LabelStateUnavailable` when the label state cannot be read."""
     from server.auth import namespace_labels, reach
     from server.auth.authz import may_act_in_org
-    from server.auth.fail_closed import note_unreadable
 
     if auth is None or not may_act_in_org(auth, org):
         return []
@@ -550,23 +555,26 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
-    kept = await _for_audience(org, found | shared)
+    kept = await _for_audience(auth, org, found | shared)
     return sorted(kept.difference(await namespace_labels.hidden_names(auth, org, kept)))
 
 
-async def _for_audience(org: str, names: set[str]) -> set[str]:
+async def _for_audience(auth: AuthorizationClaims, org: str, names: set[str]) -> set[str]:
     """`names` cut to what the bound request's narrowed audience reads, each one cut noted
-    as withheld; `names` as they are under no audience."""
-    from server.auth import reach
+    as withheld; a working collection of the bot whose own read the request is stays, for
+    the label step to decide, as the gate's audience step leaves it
+    (`working.own_working`). `names` as they are under no audience."""
+    from server.auth import reach, working
 
     bound = reach.current()
     if bound is None or not bound.narrowed:
         return names
     shared = {n for n in names if not is_personal(n)}
-    kept = await reach.audience_allows(org, shared, bound.audience)
+    kept = set(await reach.audience_allows(org, shared, bound.audience))
+    kept.update(await working.own_working(auth, org, sorted(shared - kept)))
     for ns in sorted(names - kept):
         reach.note_withheld(ns)
-    return set(kept)
+    return kept
 
 
 def claim_cap(
@@ -590,7 +598,6 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     `required_role` there. A platform admin (an operator's erasure or export)
     passes."""
     from server.auth import authz
-    from server.auth.fail_closed import note_unreadable
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return

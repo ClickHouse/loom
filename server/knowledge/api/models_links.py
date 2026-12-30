@@ -244,7 +244,7 @@ class GraphEdge(_Sparse):
     # that item's values, not those of the item the link is from (`field_masking`).
     _projected_from: tuple[str, str] | None = PrivateAttr(default=None)
     # Where the items whose values mask the link's attributes are stored: its two ends,
-    # every other item the link found at its other end's address, and every item that
+    # every other item the link found at the address of either end, and every item that
     # asserts it, one of which stored them (`field_masking`). Empty for a derived link,
     # which carries no attribute.
     _masked_under: tuple[tuple[str, str], ...] = PrivateAttr(default=())
@@ -341,6 +341,10 @@ class GraphNode(_Sparse):
     # node names no namespace: `live.query` needs the record's, which `knowledge.get` of
     # the node's address answers in `entity_record.namespace`.
     live: EntityLive | None = None
+    # `per_item` on a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names its collection. Left
+    # out on every other node.
+    access: str | None = None
     # Where the item is stored, a mirror's name and a copy's suffix kept: its field-class
     # masking reads the values stored there (`field_masking`). None for an entity.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)

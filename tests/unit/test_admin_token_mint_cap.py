@@ -19,8 +19,8 @@ from server.auth import sharing
 from server.auth.jwt import mint_token
 from server.core import grant_cache
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED
+from server.core.principals import actor_for
 from server.identity.app import me_callers, token_grants
-from server.memory.domain.trust import actor_for
 from server.operations.base import Role, grant_rank
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
@@ -193,14 +193,13 @@ def test_a_restricted_namespace_beside_star_is_granted_at_the_callers_own_role(c
 
 def test_other_org_is_refused_and_a_platform_admin_mints_only_in_its_own(client) -> None:
     assert _mint(client, _bearer(["org_admin"], org="acme"), ["clickgap-public"]).status_code == 403
-    # a platform admin passes the gate for any org, but a child never changes org
-    assert (
-        _mint(client, _bearer(["platform_admin"], org="acme"), ["clickgap-public"]).status_code
-        == 403
-    )
-    assert _mint(client, _bearer(["platform_admin"], org="*"), ["clickgap-public"]).status_code == (
-        200
-    )
+    # a platform admin passes the gate for any org, but a child never changes org, and a
+    # token of `*` claims no org's namespaces, so it mints in none
+    for org in ("acme", "*"):
+        assert (
+            _mint(client, _bearer(["platform_admin"], org=org), ["clickgap-public"]).status_code
+            == 403
+        )
 
 
 def test_a_namespace_admin_cannot_reach_token_mint(client) -> None:

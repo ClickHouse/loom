@@ -301,6 +301,7 @@ def test_an_applying_absorb_with_the_source_s_root_refuses_where_nothing_seals(
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=["globex"],
+        as_org=None,
         source_secret_file=root,
         live=True,
         dry_run=False,
@@ -333,6 +334,7 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=[],
+        as_org=None,
         source_secret_file=None,
         live=False,
         dry_run=True,
@@ -417,6 +419,7 @@ def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
         from_clickhouse="https://h",
         from_postgres=None,
         orgs=["globex"],
+        as_org=None,
         source_secret_file=None,
         live=live,
         dry_run=dry_run,
@@ -571,12 +574,20 @@ _LANDED = {
 class _Here:
     """This deployment's ClickHouse, holding namespaces of `orgs`."""
 
-    def __init__(self, orgs: list[str]) -> None:
+    def __init__(self, orgs: list[str], landed: tuple[str, ...] = ()) -> None:
         self.orgs = orgs
+        self.landed = landed
 
     def query(
         self, sql: str, parameters: dict[str, object] | None = None, settings: object = None
     ) -> object:
+        if "move_partitions" in sql:
+            return argparse.Namespace(
+                result_rows=[(f"absorb:d1:{o}", json.dumps([o])) for o in self.landed]
+            )
+        if "deployment_moves" in sql:
+            rows = [{**_LANDED, "move_id": f"absorb:d1:{o}"} for o in self.landed]
+            return argparse.Namespace(result_rows=[tuple(r[k] for k in MOVE_COLUMNS) for r in rows])
         asked = (parameters or {}).get("orgs") or []
         held = [(o, 1) for o in self.orgs if o in asked] if "namespaces" in sql else []
         return argparse.Namespace(result_rows=held)
@@ -586,6 +597,7 @@ def _fence(
     src: _Source,
     orgs: list[str],
     here: tuple[str, ...] = (),
+    landed: tuple[str, ...] = (),
     postgres: bool = False,
     said: list[str] | None = None,
 ) -> None:
@@ -593,7 +605,7 @@ def _fence(
     aware."""
     fence = instance_absorb._Fence(
         (src, "loom"),
-        (_Here(list(here)), "loom"),
+        (_Here(list(here), landed), "loom"),
         src.orgs,
         directory=not postgres,
         say=said.append if said is not None else print,
@@ -604,7 +616,7 @@ def _fence(
 def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
     # hooli was given here by an earlier absorb: suspended there, held here.
     src = _Source(["initech", "hooli"], {"hooli": "suspended"})
-    _fence(src, ["initech"], here=("hooli",))
+    _fence(src, ["initech"], here=("hooli",), landed=("hooli",))
     (moved,) = src.inserts["deployment_moves"]
     assert (moved["role"], moved["state"], moved["move_id"]) == (
         "source",
@@ -615,6 +627,27 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
     # suspended already, is left as it is.
     (suspended,) = src.inserts["org_directory"]
     assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
+
+
+def test_last_org_fences_the_source_after_an_earlier_rename(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        instance_absorb,
+        "_landed_rows",
+        lambda dst, db, prefix: [{"move_id": prefix + "*=hooli=west"}],
+    )
+    src = _Source(["initech", "hooli"], {"hooli": "suspended"})
+    _fence(src, ["initech"], here=("west",))
+    assert src.inserts["deployment_moves"][0]["state"] == "moved"
+    src = _Source(["initech", "hooli"], {"hooli": "suspended"})
+    _fence(src, ["initech"], here=("hooli",))
+    assert src.inserts["deployment_moves"][0]["state"] == "copied"
+    # The source also has an unrelated, suspended west. Landing hooli under
+    # its name leaves that west on the source.
+    src = _Source(["hooli", "west"], {"west": "suspended"})
+    _fence(src, ["hooli"], here=("west",))
+    assert src.inserts["deployment_moves"][0]["state"] == "copied"
 
 
 def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> None:
@@ -643,6 +676,8 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
     # The next version of a row the directory holds, a first row for an org it does not.
     assert (written["acme"]["version"], written["acme"]["origin"]) == (4, "admin")
     assert (written["initech"]["version"], written["initech"]["origin"]) == (1, "backfill")
+    # A first row writes '' to owner_email, a column that takes no Null.
+    assert written["initech"]["owner_email"] == ""
     for row in written.values():
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
@@ -906,7 +941,7 @@ def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> 
     deleted there since. A rerun of the same absorb records it moved, so it refuses to
     start, and suspends nothing again."""
     src = _Source(["initech"], {"initech": "suspended"}, moved="copied")
-    _fence(src, ["initech"], here=("initech",))
+    _fence(src, ["initech"], here=("initech",), landed=("initech",))
     (moved,) = src.inserts["deployment_moves"]
     assert (moved["role"], moved["state"], moved["move_id"]) == (
         "source",
@@ -920,7 +955,7 @@ def test_a_source_that_still_serves_the_orgs_it_kept_is_left_copied_on_a_rerun(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     src = _Source(["initech", "hooli"], {"initech": "suspended"}, moved="copied")
-    _fence(src, ["initech"], here=("initech",))
+    _fence(src, ["initech"], here=("initech",), landed=("initech",))
     assert src.inserts == {}
     assert "the source still serves hooli: run this again" in capsys.readouterr().out
 
@@ -929,7 +964,7 @@ def test_an_absorbed_org_reactivated_there_keeps_the_source_serving_on_a_rerun()
     """initech was reactivated on the source with org.update, and the orgs it kept are
     gone: a rerun judges initech too, which serves there again."""
     src = _Source(["initech"], {"initech": "active"}, moved="copied")
-    _fence(src, ["initech"], here=("initech",))
+    _fence(src, ["initech"], here=("initech",), landed=("initech",))
     assert src.inserts == {}
 
 
@@ -938,7 +973,7 @@ def test_a_source_released_since_it_was_recorded_copied_is_not_fenced_by_a_rerun
     this absorb, with no org left there, keeps it serving."""
     released_at = _RECORDED + timedelta(minutes=5)
     src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released_at=released_at)
-    _fence(src, ["initech"], here=("initech",))
+    _fence(src, ["initech"], here=("initech",), landed=("initech",))
     assert src.inserts == {}
 
 
@@ -947,7 +982,7 @@ def test_a_release_before_the_source_was_recorded_copied_leaves_a_rerun_to_fence
     gave nothing back after this absorb, so a rerun with no org left fences it whole."""
     released_at = _RECORDED - timedelta(days=1)
     src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released_at=released_at)
-    _fence(src, ["initech"], here=("initech",))
+    _fence(src, ["initech"], here=("initech",), landed=("initech",))
     (moved,) = src.inserts["deployment_moves"]
     assert (moved["role"], moved["state"]) == ("source", "moved")
 
@@ -2152,6 +2187,19 @@ def test_an_absorb_leaves_the_grants_to_sql_users_behind() -> None:
     assert "sql_access" in cp.LEFT_BEHIND
 
 
+def test_an_absorb_leaves_the_term_statistics_behind_with_their_org_ids() -> None:
+    """The statistics and the org lists are keyed by the numeric org ids of the source's
+    content directory, which no absorb copies: the same id can be another org's here, so a
+    copied row could replace that org's, or add to its sums."""
+    engine, key = _org_tables()["content_term_stats"]
+    assert engine == "ReplacingMergeTree" and key.lstrip("(").startswith("org_id")
+    assert "content_term_stats" in cc.NOT_CARRIED
+    engine, key = _org_tables()["content_org_lists"]
+    assert engine == "AggregatingMergeTree" and key.lstrip("(").startswith("org_id")
+    assert "content_org_lists" in cc.NOT_CARRIED
+    assert {"content_orgs", "content_namespaces"} <= set(cp.LEFT_BEHIND)
+
+
 def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
     """A record's match and person keys are hashes under the source's entity hash key, which
     no absorb carries, and no record holds the values in clear: a copied record would join
@@ -2202,6 +2250,10 @@ class _KeptClient:
         return argparse.Namespace(result_rows=[tuple(r.values()) for r in rows])
 
     def command(self, sql: str, parameters: Any = None, settings: Any = None) -> None:
+        # `KeptCH.execute` ignores settings, and a mutation not waited for ends with its
+        # process.
+        if (sync := (settings or {}).get("mutations_sync")) is not None:
+            sql += f" SETTINGS mutations_sync = {sync}"
         asyncio.run(self.kept.execute(sql, parameters or {}))
 
     def insert(self, table: str, rows: list[list[Any]], column_names: list[str], **_: Any) -> None:
@@ -2622,3 +2674,57 @@ def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     assert len(sent) == 6 and all(s["select_sequential_consistency"] == 1 for s in sent)
     assert all(s.items() >= ch.decision_settings().items() for s in sent)
     assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}
+
+
+def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None:
+    from server.observability import audit
+
+    event = audit.audit_row("memory.set", "acme", "team", "alice", {"org": "acme"})
+    row = {**event, "org": "west"}
+    cc._rename_fields("audit_log", row, "acme", {})
+    assert audit.row_matches_hash(row)
+    assert row["subject"] == event["subject"]
+    assert row["row_hash"] != event["row_hash"]
+    with pytest.raises(move_ch.MoveRefused, match="audit hash"):
+        cc._rename_fields("audit_log", {**event, "actor": "other", "org": "west"}, "acme", {})
+
+
+def test_renamed_extraction_replays_in_the_new_org_only() -> None:
+    payload = {"org": "acme", "messages": [{"role": "user", "content": "acme"}]}
+    row = {"org": "west", "payload": json.dumps(payload)}
+    cc._rename_fields("memory_extraction_queue", row, "acme", {})
+    assert json.loads(row["payload"]) == {**payload, "org": "west"}
+    with pytest.raises(move_ch.MoveRefused, match="another org"):
+        cc._rename_fields("memory_extraction_queue", row, "acme", {})
+
+
+@pytest.mark.parametrize("table", ["shared", "shared_versions"])
+def test_rename_preserves_a_promotion_source_with_slashes(table: str) -> None:
+    entry = "team/agent/user/session/acme/path"
+    row: dict[str, Any] = {"org": "west", "namespace": "team", "promoted_from": ["acme/" + entry]}
+    cc._rename_fields(table, row, "acme", {})
+    assert row["promoted_from"] == ["west/" + entry]
+    with pytest.raises(move_ch.MoveRefused, match="another scope"):
+        cc._rename_fields(table, row, "acme", {})
+
+
+def test_renamed_fence_race_names_the_destination_copy() -> None:
+    src = _Source(["acme"], {}, moved="moved", target="other")
+    fence = instance_absorb._Fence(
+        (src, "loom"), (_Here(["west"]), "loom"), ["acme"], directory=True
+    )
+    with pytest.raises(instance_absorb.AbsorbRefused, match="absorbed acme as west") as conflict:
+        fence.write({**_LANDED, "move_id": "absorb:d1:*=acme=west"}, ["acme"])
+    assert "org.delete" not in str(conflict.value)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_an_unrelated_or_unfinished_copy_cannot_fence_a_suspended_org(
+    monkeypatch: pytest.MonkeyPatch,
+    live: bool,
+) -> None:
+    src = _Source(["initech", "hooli"], {"hooli": "suspended"})
+    if live:
+        monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d1:hooli": ["hooli"]})
+    _fence(src, ["initech"], here=("hooli",))
+    assert src.inserts["deployment_moves"][0]["state"] == "copied"

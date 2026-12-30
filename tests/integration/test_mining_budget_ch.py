@@ -244,7 +244,7 @@ async def test_a_facet_rule_skips_the_document_holding_its_value_and_no_other(
     heads = {(NS, r.source_uri): head for r in rows}
     facets = await dm._facets(org, [m], {sid: rows}, heads)
     budget = TurnBudget(org, NS, sid, 1.0, datetime.now(UTC).date(), 0.0)
-    turn = dm._Turn(m, None, budget, facets)
+    turn = dm._Turn(m, None, budget, facets, None)
     assert [turn.not_mined(r, head) for r in rows] == ["excluded", "", "", "facets_pending"]
     result = dm.MiningPassResult()
     for r in rows:
@@ -342,7 +342,9 @@ async def test_a_mined_document_s_calls_book_to_its_source(
     src = KnowledgeSource(org=org, namespace=NS, name=NAME, kind="gdrive", source_id=sid)
     spend = dm._Spend()
     with source_context.for_source(sid, operation=f"worker.{dm.WORKER}"):
-        await dm._mine_one(src, "gdrive://f1", time.monotonic() + 60, lambda: True, spend)
+        await dm._mine_one(
+            src, NS, "gdrive://f1", time.monotonic() + 60, lambda: True, spend, window=None
+        )
     await events.get_emitter().flush_now()
     assert (spend.usd, spend.calls) == (pytest.approx(0.125), 1)
 

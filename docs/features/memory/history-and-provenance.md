@@ -539,22 +539,30 @@ of such a version `imported`.
 
 A `memory.pin` that restates the live value keeps each of the row's `source_trace`,
 `source_class` and `source_resource_id` its request does not change: a pin of the same
-text says nothing about where the text came from. A trace or a resource id sent back as
-the row holds it is kept, not named, so a caller that reads a row and pins it with both
-keeps what one that sends neither keeps. The trace kept may be one only the server
-writes, and the class kept is the stored one, so a row that stores none keeps none and
-reads `imported`. Another trace, another resource id and a class the request names are
-the caller's, decided as on any write. A request that names another trace and no class
-stores the class that trace gives any write, not the stored one, so no version holds a
-trace beside the class of another version. The pin keeps the row's grade and evidence,
-such as a `cited` row's references, when it names no other trace and no other resource
-id; a pin that names one sets them as any write does. The pin restates the live value
-when it sends the value as it was written or as a read serves it: a read can serve an
-object without its null members and empty objects, and a whole float as an integer. For
-the rest of the write a value sent as a read serves it is a changed value: a
-`read_only` lock refuses it, the reinforcement count restarts, and the tags and
-`evidence_class` are the request's. A pin of another value and a `memory.set` store
-what their request says.
+text says nothing about where the text came from. A trace a request may carry, or a
+resource id, sent back as the row holds it is kept, not named, so a caller that reads a
+row and pins it with both keeps what one that sends neither keeps. The trace kept may be
+one only the server writes, and the class kept is the stored one, so a row that stores
+none keeps none and reads `imported`. A class sent back as a read names it is kept, not
+named, too: `imported` for a row that stores none, and for a decision's row the class a
+read names with the people of its record, which can be another than the one it stores
+([provenance](../provenance.md#copied-text-reaching-a-model)). A pin that names
+`imported` for a decision's row that stores `external` keeps `external`, with no read of
+the record: a read names `imported` there when the record stores it, and stored it would
+return an unattested `external` row to `memory.ask` answers. A caller that means
+`imported` says so with a `memory.set`, or with a pin that names another trace. A pin
+that cannot read the record stores any other class it sends. Another trace, another
+resource id and another class the request names are the caller's, decided as on any
+write. A request that names another trace and no class stores the class that trace gives
+any write, not the stored one, so no version holds a trace beside the class of another
+version. The pin keeps the row's grade and evidence, such as a `cited` row's references,
+when it names no other trace and no other resource id; a pin that names one sets them as
+any write does. The pin restates the live value when it sends the value as it was
+written or as a read serves it: a read can serve an object without its null members and
+empty objects, and a whole float as an integer. For the rest of the write a value sent
+as a read serves it is a changed value: a `read_only` lock refuses it, the reinforcement
+count restarts, and the tags and `evidence_class` are the request's. A pin of another
+value and a `memory.set` store what their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
@@ -950,7 +958,12 @@ nothing.
   `reviewed`, and `""` clears it. `category` and `scenario` must stay as they are (422
   `key_change`: a new key is a new decision, recorded with `decision.record`); a
   correction that changes nothing answers 422 `no_change`; `fields` with another action
-  answers 422 `fields`.
+  answers 422 `fields`. With `dry_run: true` the correction is checked and not made: it
+  takes no review lease, runs the review's checks, whether its text may be stored
+  ([labels](../../architecture/labels.md#decisions-and-user-corrections)) and what it
+  changes, and answers the decision as it stands with `dry_run: true`, storing and
+  recording nothing. The blacklist and the new version's other checks run on the save
+  alone. `dry_run` with another action answers 422 `dry_run`.
 - `action=accept` with `proposed_revision_id` makes the decision's pending proposed
   revision its current version, said when its statement was, and records a `correct` that
   confirms it; `action=decline` with `proposed_revision_id` drops the revision and writes
@@ -1017,19 +1030,20 @@ or `roles_unread` in `degraded`. The actions are decided on the source that spea
 decision, so a failed read of a later document its quote names offers none and names
 `decision_trust: item_facts_unread`.
 
-A review runs under the decision's review lease and decides on the head it reads there:
-two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A correction whose decision was deleted, before or during its write,
-answers the 404 of a decision that is not there (`no decision with that id`); one whose
-writer has no live record with the decision still there answers 404 `the decision has no
-live record to correct; read it again`; one whose decision changed otherwise answers the
-same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishes any
-write an earlier attempt left undone. A mark always beats a later write by the decision
-extractor; any other write after a review's record (a person's edit, another path's
-reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the record, whether the caller took part, and for a withdraw whether it reopened the
-decision as an admin, and for an accept or a decline the `proposed_revision_id`; never the
-reason, the note, a field's text or the decision's hashes, which the review's record
+Every review but a correction's dry run runs under the decision's review lease and
+decides on the head it reads there: two reviews of one decision are ordered, and a review
+whose decision changed while it waited answers 409. A correction whose decision was
+deleted, before or during its write, answers the 404 of a decision that is not there
+(`no decision with that id`); one whose writer has no live record with the decision still
+there answers 404 `the decision has no live record to correct; read it again`; one whose
+decision changed otherwise answers the same 409. Both 404s carry the `memory_id`. A
+repeat writes no record and finishes any write an earlier attempt left undone. A mark
+always beats a later write by the decision extractor; any other write after a review's
+record (a person's edit, another path's reject) wins over it. The audit row
+(`decision.review`) names the decision, the action, the record, whether the caller took
+part, and for a withdraw whether it reopened the decision as an admin, for an accept or a
+decline the `proposed_revision_id`, and for a correction's dry run `dry_run: true`; never
+the reason, the note, a field's text or the decision's hashes, which the review's record
 keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                                                                                                              |
@@ -1220,9 +1234,15 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
 - Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
-- It deletes cached `memory.ask` and `code.ask` answers and precedents that quoted the key
-  or a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). For a profile key
-  it reaches, the deletion is org-wide: every user's profile has the same key, so it clears
+- It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
+  a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
+  [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
+  cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
+  ranked rows the window leaves out: a memory's key is listed also when those rows hold
+  only a chunk of its long value, its current-state observation, a session digest that
+  compressed it, or a session passage whose extraction served that memory first. A
+  precedent lists the key when its window held the memory's row. For a profile key it
+  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
   every cached answer and precedent in the org whose window held that key, in every
   namespace.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.

@@ -3718,7 +3718,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             org,
             namespace=ns,
             retire=[],
-            activate=ids,
+            survivors={mid: ("active", []) for mid in ids},
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
@@ -3744,7 +3744,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
-        assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
+        assert after[mid].conflict_with == ([] if change == "none" else [other])
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 
@@ -5238,6 +5238,64 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     assert "9183" not in str((await _head_row(pg_conn, org, ns)).get("value"))
 
 
+@pytest.mark.parametrize("change", ["text", "scope"])
+@pytest.mark.usefixtures("process_ch")
+async def test_a_summary_refuses_a_changed_source_even_when_the_versions_tie(
+    call: Any, pg_conn: Any, org: str, change: str
+) -> None:
+    """Two ordinary writes to the other key can share a version. A summary
+    checked by ID and version alone would still contain the first write."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.embedding import get_embedder
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app import consolidate
+    from server.memory.store import rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    facts = {"site": "the pump is in the north hall", "color": "the pump is blue"}
+    for key, value in facts.items():
+        saved = await call("memory.set", _set(ns, key, value))
+        assert saved.status_code == 200, saved.text
+    cluster = [await _head_row(pg_conn, org, ns, key) for key in facts]
+    read = rows._hydrate(cluster[1])
+    value = "the pump is red" if change == "text" else facts["color"]
+    files = ["east.txt"] if change == "scope" else []
+    tied = rows.build_memory_version_row(
+        read,
+        value=json.dumps(value),
+        content_sha256=sha256_value(value),
+        files=files,
+        version=read.version,
+    )
+    try:
+        await _commit(tied)
+        current = rows._hydrate(await _head_row(pg_conn, org, ns, "color"))
+        assert (current.memory_id, current.version) == (read.memory_id, read.version)
+        assert (current.value, list(current.files or ())) == (value, files)
+        with pytest.raises(consolidate._HeldSince):
+            await consolidate._write_canonical(
+                get_client(),
+                MemoryConsolidateInput(org=org, namespace=ns, agent="a"),
+                get_embedder(),
+                cluster,
+                canonical_key="pump",
+                canonical_value="the blue pump is in the north hall",
+                now_naive=datetime.now(UTC).replace(tzinfo=None),
+                claimed=set(),
+            )
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND memory_key = 'pump'",
+            org,
+            ns,
+        )
+        assert rows._hydrate(await _head_row(pg_conn, org, ns, "color")) == current
+    finally:
+        await pg.close_pool()
+
+
 @pytest.mark.parametrize("since", ["deleted", "rewritten"])
 @pytest.mark.usefixtures("process_ch")
 async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
@@ -5267,7 +5325,7 @@ async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await lifecycle.insert_versions_over_heads(
-                [summary], [None], sources=sources, live_sources=True
+                [summary], [None], sources=sources, live_source_matches=lambda _row: True
             )
         assert not await pg_conn.fetchval(
             "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
@@ -7579,7 +7637,7 @@ async def test_a_summary_over_a_merged_key_commits_over_its_own_source(
             [summary],
             [head],
             sources=[(w["memory_id"], int(w["version"])) for w in written],
-            live_sources=True,
+            live_source_matches=lambda _row: True,
         )
     finally:
         await pg.close_pool()

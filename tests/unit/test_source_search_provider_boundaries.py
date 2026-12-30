@@ -61,6 +61,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
         discovery_sources={},
         searched_sources={},
         left_out_sources={},
+        unpresented=lambda: [],
         marked=True,
         failed=False,
         unread=False,

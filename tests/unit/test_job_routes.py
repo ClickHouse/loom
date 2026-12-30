@@ -15,7 +15,14 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.core.document_formats import KNOWN_FORMATS, format_of, route_key, routing_media_type
+from server.core.document_formats import (
+    DEFAULT_FORMAT,
+    KNOWN_FORMATS,
+    MAIL_FORMAT,
+    format_of,
+    route_key,
+    routing_media_type,
+)
 from server.knowledge.app import dependency_holds, extractors, ingest_jobs, ingest_run
 from server.knowledge.domain import job_routes
 from server.knowledge.store import ingestions
@@ -177,6 +184,17 @@ def test_a_job_s_route_format_is_what_its_run_routes_by(
     assert job_routes.route_format(full) == route
     expected = extractors.endpoint_for(route, full["content_type"]) if route else ""
     assert ingest_run.route_of(full) == expected
+
+
+def test_a_mail_files_job_declaring_no_format_reads_it_as_text() -> None:
+    """A build that threads mail declares `mail` on its job, so a mail file's job that
+    declares none is an older build's, which read the file as text."""
+    declared = job_routes.job_declared_format
+    assert declared("box.mbox", "application/mbox", "") == DEFAULT_FORMAT
+    assert declared("thread", "message/rfc822", "") == DEFAULT_FORMAT
+    assert declared("box.mbox", "", MAIL_FORMAT) == MAIL_FORMAT
+    assert declared("box.mbox", "", "markdown") == "markdown"
+    assert declared("notes.md", "", "") == ""
 
 
 def test_a_pass_outcome_names_each_route_s_host_without_its_credentials() -> None:

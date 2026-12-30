@@ -721,8 +721,8 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: 40 code-index entries have more stale paths than a reconcile pass heals
-              description: "Content drifts faster than the hourly reconcile repairs it, or the heal fails, so positional answers (code.symbol lines, code.enclosing) are wrong for those files. The code plane dashboard's stale-files tile tracks it; loom code reconcile lists an entry's stale paths."
+              summary: 40 code-index entries have more stale paths than one reconcile ingests
+              description: "Content drifts faster than the hourly reconcile repairs it, the heal fails, or files missing from the index take the reconcile's budget first, so positional answers (code.symbol lines, code.enclosing) are wrong for those files. The code plane dashboard's stale-files tile tracks it; loom code reconcile lists an entry's stale paths."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodecontentdrift
   - name: drift under the floor of entries fires nothing
     interval: 1m

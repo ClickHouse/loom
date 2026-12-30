@@ -29,8 +29,9 @@ from server.code.app.symbol.trace import (
     python_frames,
     text_outside_python_traces,
 )
-from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_python_path
 from server.code.domain.idents import marked_literals, spelled_names
+from server.code.domain.python_names import import_forms
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
@@ -137,11 +138,15 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
     (`qs.filter()`), a class that inherits the member."""
     if len(name) == 1:
         return rows
-    return [
-        row
-        for row in rows
-        if tuple(re.split(r"::|\.", str(row["qualified_name"]))[-len(name) :]) == name
-    ]
+
+    def matches(row: dict[str, Any]) -> bool:
+        qualified = str(row["qualified_name"])
+        if qualified.startswith("/") and root_python_path(qualified.partition("::")[0]):
+            forms = import_forms(str(row["path"]), qualified.split("::"))
+            return any(tuple(form.split(".")[-len(name) :]) == name for form in forms)
+        return tuple(re.split(r"::|\.", qualified)[-len(name) :]) == name
+
+    return [row for row in rows if matches(row)]
 
 
 def _reached_by_bare_call(path: str, qualified_name: str) -> bool:

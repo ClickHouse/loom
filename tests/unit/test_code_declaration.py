@@ -722,7 +722,7 @@ _DICT_TS = (
 )
 # path -> (the container's qualified name, its file)
 _CONTAINERS = {
-    "a.py": ("a::Account", _ACCOUNT_PY),
+    "a.py": ("/a.py::Account", _ACCOUNT_PY),
     "a.ts": ("a::Account", _ACCOUNT_TS),
     "a.go": ("/.a::Account", _ACCOUNT_GO),
     "A.java": ("A::Account", _ACCOUNT_JAVA),
@@ -862,7 +862,8 @@ def test_a_container_in_two_branches_lists_the_members_of_both() -> None:
 # their edits: a print that moves here ships with a `_RULES` bump, which re-hashes every
 # stored link and anchor.
 _STORED_PRINTS = {
-    "a.py": "b50b31a5ca8d414a",
+    # The same prints under the root file's qualified names and symbol ids.
+    "a.py": "fc91a89012f20d41",
     "a.ts": "0534383e8d5fe2f4",
     "a.go": "6262f3147545b562",
     "A.java": "5dc7af0fed4a6a32",

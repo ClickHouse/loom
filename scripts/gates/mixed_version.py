@@ -49,6 +49,11 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- while N-1 serves, head's Who reads offers (`collection_wide_ack.ready_paths`, run in
+  the gate's process on the gate's ClickHouse, where N-1's beat is live) keep
+  `namespace`, and keep `mirrored` and `observed` on an add, and `mirrored` on an
+  assignment's preview, only where N-1 carries the migration each one's write waits for,
+  so a Check N answers never offers a path N-1 would store as `namespace`;
 - while N-1 serves without the archive import job table, N answers
   `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
@@ -472,8 +477,9 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
-- a grant of a collection to `public` is refused by a base build without its write path
-  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+- in an org whose public grants N turned on, a grant of a collection to `public` is
+  refused by a base build without its write path as a grant to the reserved subject,
+  422 `public_reserved`, and its dry run with a 422;
   while a base build without the audience gate serves, N refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its
@@ -893,23 +899,43 @@ def wait_clickhouse(port: int) -> None:
     raise RuntimeError("ClickHouse did not start")
 
 
+def run_docker(*args: str) -> None:
+    """`docker *args`; a failure carries docker's own message, which `CalledProcessError`
+    leaves out of its text."""
+    try:
+        subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        if said := (e.stderr or "").strip():
+            e.add_note(said)
+        raise
+
+
+@contextlib.contextmanager
+def container(name: str, create_args: list[str], keep: bool) -> Iterator[None]:
+    """Create a container from `create_args`, start it, and remove it by `name` when the
+    block exits, unless `keep`.
+
+    Created, then started: a name another container holds fails the create and leaves that
+    container alone, and a failed start (a host port taken since `_free_port`) removes this
+    one. `-v`: the images declare their data directory as an anonymous volume.
+    """
+    run_docker("create", *create_args)
+    try:
+        run_docker("start", name)
+        yield
+    finally:
+        if not keep:
+            # Unchecked: a failed removal must not hide the error that ended the block.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
 @contextlib.contextmanager
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = ["docker", "create", *clickhouse_options(name, port), *run_options, CH_IMAGE]
-    # Created, then started: a name another container holds fails the create and leaves that
-    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
-    # for the `finally` to remove.
-    subprocess.run(cmd, check=True, capture_output=True)
-    try:
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
+    with container(name, [*clickhouse_options(name, port), *run_options, CH_IMAGE], keep):
         wait_clickhouse(port)
         yield port
-    finally:
-        if not keep:
-            # `-v`: the image declares its data directory as an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -1434,6 +1460,7 @@ class Scenario:
         self.capture_offer_across()
         self.record_version_across()
         self.schema_checks_wait_for_the_fleet()
+        self.who_reads_offers_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
         self.archive_confirm_waits_for_its_fields()
         self.recording_scope_waits_for_the_fleet()
@@ -2483,6 +2510,48 @@ class Scenario:
         """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
         status, detail = self.answer(build, op, body)
         return status, detail.get("retry_after_s")
+
+    def who_reads_offers_wait_for_the_fleet(self) -> None:
+        """Head's Who reads offers while N-1 serves. An add's dry run probes the upstream,
+        which no build of the gate reaches, so this runs `collection_wide_ack.ready_paths`
+        in the gate's process, reading the fleet through the gate's ClickHouse with
+        `machines.fleet_at` as it is. Over the offers `namespace`, `mirrored` and
+        `observed` with the add's gates it keeps `namespace` and each other offer whose
+        migration the N-1 tree has; over `mirrored` with the preview's gates, the same."""
+        from server.knowledge.app import collection_wide_ack
+        from server.knowledge.domain.kinds import PathOffer
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+
+        def has(name: str) -> bool:
+            return any(migrations.glob(f"*_{name}.sql"))
+
+        rows = StoreRows(self.ch_port)
+        offers = [
+            PathOffer("namespace", needs_ack=True),
+            PathOffer("mirrored", needs_ack=False),
+            PathOffer("observed", needs_ack=False),
+        ]
+        added = asyncio.run(
+            collection_wide_ack.ready_paths(offers, collection_wide_ack.ADD_PATH_GATES, ch=rows)
+        )
+        expected = ["namespace"]
+        expected += ["mirrored"] if has("list_origin_gate") else []
+        expected += ["observed"] if has("observed_presenters") else []
+        self.check(
+            [o.access for o in added] == expected,
+            f"N offers {expected} on an add while N-1 serves",
+        )
+        assigned = asyncio.run(
+            collection_wide_ack.ready_paths(
+                offers[1:2], collection_wide_ack.ASSIGN_PATH_GATES, ch=rows
+            )
+        )
+        expected = ["mirrored"] if has("access_lists_gate") else []
+        self.check(
+            [o.access for o in assigned] == expected,
+            f"N offers {expected} on an assignment's preview while N-1 serves",
+        )
 
     def schema_checks_wait_for_the_fleet(self) -> None:
         """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
@@ -8535,18 +8604,20 @@ class Scenario:
             )
 
     def public_grant_across(self) -> None:
-        """A grant of the collection `p` to `public`. A base build without its write path
-        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
-        run with a 422, and writes no grant; one that answers the dry run itself is
-        printed, not judged. While a base build without the audience gate serves, N refuses
-        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
-        a child of a collection granted to `public` under it. Beside a base build that
+        """A grant of the collection `p` to `public`, in an org whose public grants N
+        turned on first (rule 1079). A base build without its write path refuses it as a
+        grant to the reserved subject, 422 `public_reserved`, and its dry run with a
+        422, and writes no grant; one that answers the dry run itself is printed, not
+        judged. While a base build without the audience gate serves, N refuses the dry
+        run 503 `rollout_incomplete` with a 30-second retry: that build would serve a
+        child of a collection granted to `public` under it. Beside a base build that
         carries the gate, N grants `p` after its dry run, and a read for the audience
         `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
-        `c`. The base build answers every reader of `p` the dry run's record as stored, so
-        its `audit.list` of it holds no place and no count the caller's reach, read scope
-        or removal entries decide, and not the hash N answered, which covers the removal
-        entries of the caller's places (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        `c`. The base build answers every reader of `p` the dry run's record as stored,
+        so its `audit.list` of it holds no place and no count the caller's reach, read
+        scope or removal entries decide, and not the hash N answered, which covers the
+        removal entries of the caller's places (rule 867 of
+        `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
@@ -8573,6 +8644,8 @@ class Scenario:
             return detail if isinstance(detail, dict) else {}
 
         try:
+            switch = {"org": self.org, "enabled": True, "reason": "mixed-version gate"}
+            self.call("N", "org.set_public_grants", switch, owner)
             self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
             child = {"org": self.org, "namespace": c, "parent": p}
             self.call("N", "collection.create", child, owner)
@@ -8582,7 +8655,11 @@ class Scenario:
                 self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
         except AssertionError as e:
             print(f"  {e}")
-            self.check(False, "N makes a collection and its child, each with a document")
+            self.check(
+                False,
+                "N turns public grants on and makes a collection and its child, each with a "
+                "document",
+            )
             return
         status, answer = post("N-1", "grants.create", grant)
         if status == 200 and answer.get("granted") is False:

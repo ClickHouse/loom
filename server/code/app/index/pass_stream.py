@@ -252,6 +252,7 @@ class CommitStream:
         await self.repo.set_state(org, ns, SLICE_KEY, "")
         self.result.commits += 1
         self.result.commits_done += 1
+        self.result.unblocked.add((org, ns))
         self.landed += 1
         self.index += 1
         self.base = sha

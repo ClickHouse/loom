@@ -289,11 +289,9 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
-/** Picks who reads a recording source's copies. */
+/** Picks who reads a recording source's copies: Per item or Collection-wide. */
 async function chooseReaders(option: string) {
-  await userEvent.click(screen.getByLabelText("Who reads the copies"));
-  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
-  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+  await userEvent.click(screen.getByRole("radio", { name: option }));
 }
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
@@ -428,6 +426,7 @@ async function fillAssignment() {
   set("Generation", "3");
   set("Profile digest", "ab".repeat(32));
   set("Items", "page-1");
+  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
 }
 async function reviewAssignment() {
   await waitFor(() => expect(reviewButton()).toBeEnabled());
@@ -1028,10 +1027,10 @@ describe("the add-source dialog's destination", () => {
     open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
     const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     expect(described()).toHaveTextContent(ATTENDEES_READ);
     expect(described()).not.toHaveTextContent(namespaceReads);
-    await chooseReaders("Everyone in the namespace");
+    await chooseReaders("Collection-wide");
     expect(described()).toHaveTextContent(namespaceReads);
     expect(described()).not.toHaveTextContent(ATTENDEES_READ);
   });
@@ -1041,7 +1040,7 @@ describe("the add-source dialog's destination", () => {
   it("keeps who can see a collection above the attendees' line", async () => {
     open();
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     await waitFor(() => expect(described()).toHaveTextContent("Only you"));
     const text = described().textContent ?? "";
     expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));
@@ -1137,22 +1136,29 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("shows the parent's readers before Create", async () => {
+  it("previews inherited readers without the parent's public grant", async () => {
+    grantsAt["col-research"].push(grant("public"));
     await openOwn();
     const dialog = await typeCollection("Plans");
     const inside = within(dialog).getByRole("button", { name: /Inside/ });
     const hint = () => document.getElementById("create-collection-parent-hint");
     const line = () => document.getElementById("create-collection-parent-audience");
     // The top level has no parent: the hint says who reads it, and no grants are read.
-    expect(hint()).toHaveTextContent("only the members you add read it");
+    expect(hint()).toHaveTextContent(
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers",
+    );
     expect(line()).toBeNull();
     expect(api.listGrants).not.toHaveBeenCalled();
     await userEvent.click(inside);
     await waitFor(() => expect(items().map((i) => i.textContent)).toContain("Research"));
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
-    expect(line()).toHaveTextContent("Everyone who can see Research will see it.");
-    expect(hint()).toHaveTextContent("A collection inside another inherits its grants.");
+    expect(line()).toHaveTextContent("Access inherited from Research.");
+    expect(line()).not.toHaveTextContent("inherit all grants");
+    expect(line()).toHaveTextContent("2 people granted here");
+    expect(hint()).toHaveTextContent(
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
+    );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);
     // Said before anything exists.
@@ -1283,7 +1289,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(within(described()).getByRole("alert")).toHaveTextContent(/^Couldn't read who can see it: /);
     expect(described()).toHaveTextContent("Couldn't read whether Plans takes document sources: ");
     // A failed read: neither refused for good, nor closed, nor an audience.
-    for (const never of ["isn't shown to you", "takes no new document sources", "No one is named on it", "Only you"]) {
+    for (const never of ["isn't shown to you", "takes no new document sources", "No members listed", "Only you"]) {
       expect(described()).not.toHaveTextContent(never);
     }
     expect(checkButton()).toBeDisabled();
@@ -1308,7 +1314,7 @@ describe("the add-source dialog from a person's own My files", () => {
       await create("Plans", PLANS);
       await waitFor(() => expect(described()).toHaveTextContent("Reading who can see it…"));
       // No grant read is not an audience: no check can answer for it.
-      expect(described()).not.toHaveTextContent("No one is named on it");
+      expect(described()).not.toHaveTextContent("No members listed");
       expect(checkButton()).toBeDisabled();
       await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
       await waitFor(() => expect(described()).toHaveTextContent("Only you"));

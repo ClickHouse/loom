@@ -230,6 +230,11 @@ _BODIES: dict[str, dict[str, Any]] = {
         "fingerprint": "a" * 64,
         "evidence": "probe",
     },
+    # A present names an observed source by its id; a stop needs no notice.
+    "knowledge.source.presenter_set": {
+        "source_id": "00000000-0000-4000-8000-000000000003",
+        "present": False,
+    },
     # A team reader links their own enrolled account to a source by name.
     "knowledge.source.worker_link": {
         "name": "probe",

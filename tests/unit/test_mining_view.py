@@ -1,12 +1,13 @@
 """A source's decision mining view, the one object `list` and `inspect` serve as `mining`:
 the switch and why it holds, the selection with each container's name, the budget and
 quiet period with whether they are the deployment's, today's spend and the documents
-waiting, read once the fleet runs the mining worker, and why a source that cannot mine is
-not mined."""
+waiting, read once the fleet runs the mining worker, why a source that cannot mine is not
+mined, and whether a source is rolling."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
@@ -15,11 +16,12 @@ import pytest
 from server.cli.knowledge_source_inspect import mining_lines
 from server.knowledge.api.models_sources import KnowledgeSourceMiningNotice
 from server.knowledge.app import decision_mining, mining_view
-from server.knowledge.domain import mining
+from server.knowledge.domain import mining, rolling
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.decision_mining import Counts
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.test_knowledge_sources import ATTESTED
 from tests.unit.test_mining_view_lines import VECTORS
 from tests.unit.test_source_uri_prefix import _assigned
 
@@ -65,10 +67,20 @@ def _views(
     names: dict[str, dict[str, str]] | None = None,
     mail: frozenset[str] | None = frozenset(),
     waiting: dict[str, KnowledgeSourceMiningNotice] | None = None,
+    windows: dict[str, rolling.Rolling | None] | None = None,
 ) -> dict[str, Any]:
+    """The views of `sources`, each under its own window (`rolling.rolling_of`) unless
+    `windows` names one, as a worker-fed source's terms set it."""
     return asyncio.run(
         mining_view.views(
-            ORG, sources, names or {}, counts, mail, waiting or {}, op="knowledge.source.list"
+            ORG,
+            sources,
+            names or {},
+            counts,
+            mail,
+            waiting or {},
+            windows={s.name: rolling.rolling_of(s) for s, _ in sources} | (windows or {}),
+            op="knowledge.source.list",
         )
     )
 
@@ -158,14 +170,71 @@ def test_a_source_that_cannot_mine_is_served_why_and_nothing_is_read_for_it(
     assert "not_mined" not in _views([(_chat(), "")], {})["eng-chat"].model_dump(mode="json")
 
 
+def test_a_rolling_source_is_shown_on_only_once_an_admin_turned_mining_on(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a rolling source is served as never mined, or as on from its stored
+    switch alone, before an admin turned mining on for it."""
+    rolling = _chat(name="decks", kind="gdrive", source_id="id-decks", mine_decisions=True)
+    stored = _views([(rolling, "")], {})["decks"]
+    assert (stored.not_mined, stored.mine_decisions, stored.origin) == ("", False, "document")
+    turned_on = dataclasses.replace(rolling, mining_enabled_at="2026-12-01T00:00:00+00:00")
+    assert _views([(turned_on, "")], {})["decks"].mine_decisions is True
+
+
 def test_a_rolling_source_is_served_its_vector_s_view(reads: dict[str, list[Any]]) -> None:
-    """Fails when the sentence a rolling source is not mined for reads otherwise on the card
-    and in `inspect` than the shared case says, its field name included."""
-    rolling = _chat(name="decks", kind="gdrive", source_id="id-decks")
-    [vector] = [r for r in VECTORS if r["case"] == "never mined, a rolling source"]
-    view = _views([(rolling, "")], {})["decks"]
+    """Fails when a rolling source's view drops its flag or its default's reason, or reads
+    otherwise on the card and in `inspect` than the shared case says; an attested Drive
+    source is not rolling and leaves the flag out."""
+    decks = _chat(name="decks", kind="gdrive", source_id="id-decks", mine_decisions=False)
+    [vector] = [r for r in VECTORS if r["case"] == "off by default for a rolling source"]
+    view = _views([(decks, json.dumps({"default_reason": "rolling"}))], {})["decks"]
     assert view.model_dump(mode="json") == vector["view"]
     assert mining_lines(view.model_dump(mode="json")) == vector["lines"]
+    attested = dataclasses.replace(decks, kind_options=ATTESTED)
+    assert "rolling" not in _views([(attested, "")], {})["decks"].model_dump(mode="json")
+
+
+def test_a_rolling_switch_no_admin_turned_on_reads_off_for_being_rolling(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a rolling source whose switch is stored on with no `mining_enabled_at`
+    (an older add's default, or its origin's while its terms were attested) reads on,
+    which skips the card's and the CLI's question before mining starts, or with another
+    reason; or when a source attested after its add keeps the rolling default's reason."""
+    decks = _chat(name="decks", kind="gdrive", source_id="id-decks")
+    [vector] = [r for r in VECTORS if r["case"] == "off by default for a rolling source"]
+    for raw in ("", json.dumps({"default_reason": "origin_listed"})):
+        assert _views([(decks, raw)], {})["decks"].model_dump(mode="json") == vector["view"]
+    assert reads == {"spent": [], "starting": []}
+    turned_on = dataclasses.replace(decks, mining_enabled_at="2026-12-01T09:00:00+00:00")
+    view = _views([(turned_on, json.dumps({"default_reason": "rolling"}))], {})["decks"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (True, "set_by_admin", True)
+    attested = dataclasses.replace(decks, mine_decisions=False, kind_options=ATTESTED)
+    view = _views([(attested, json.dumps({"default_reason": "rolling"}))], {})["decks"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (False, "", False)
+
+
+def test_a_worker_fed_source_under_a_window_mines_only_on_an_admin_s_switch(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a source a worker feeds, whose terms in force bound its copies, reads on
+    by its origin's default or is not shown rolling, or reads off once an admin set its
+    switch; or when one under no window loses its default."""
+    inbox = _assigned("inbox", INBOX)
+    week = {"inbox": rolling.Rolling(7, True, worker_fed=True)}
+    default = json.dumps({"mine_decisions": True, "default_reason": "origin_listed"})
+    view = _views([(inbox, default)], {}, mail=frozenset({INBOX}), windows=week)["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (False, "rolling", True)
+    admin = json.dumps({"mine_decisions": True, "default_reason": "set_by_admin"})
+    view = _views([(inbox, admin)], {}, mail=frozenset({INBOX}), windows=week)["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (True, "set_by_admin", True)
+    view = _views([(inbox, default)], {}, mail=frozenset({INBOX}))["inbox"]
+    assert (view.mine_decisions, view.default_reason, view.rolling) == (
+        True,
+        "origin_listed",
+        False,
+    )
 
 
 def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:

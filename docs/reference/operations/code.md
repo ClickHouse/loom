@@ -1530,7 +1530,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
-| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
+| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}, without the risk fit of a namespace whose tracker reads Loom's store; in Postgres mode also without the document sources' sync rows, which `knowledge.source.*` serve. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
 | `ops` | `list[str]` | Every served `code.*` operation, sorted; empty in the brief answer. |
@@ -1880,7 +1880,7 @@ CI calls this right after a merge lands: run one ingest pass now instead of wait
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `expected_head` | `str` | `''` | The commit CI just merged; advisory, recorded in `last_refresh_detail` and never checked. |
 | `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal), then rechecks the memories linked to the namespace's code unless another pass is checking them or the recheck fails; default fire-and-forget returns immediately. |
-| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass that holds the namespace's lease; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
+| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and first for the namespace's lease, whoever holds it; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

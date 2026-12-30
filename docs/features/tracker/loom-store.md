@@ -240,7 +240,10 @@ A namespace the directory classifies restricted gives private rows, which a stan
 tracker namespace does not serve.
 Background workers never read a binding on Loom's store: it has no caller. So the link
 candidates and the embedding workers skip it, and the nightly backport report and the
-weekly risk fit leave out a code namespace bound to it.
+weekly risk fit leave out a code namespace bound to it. `code.backport_gaps` reads no
+row of the report for such a trunk and answers none, with `stale: true`, and a review
+brief's `risk` section reads no fit and answers `no_fit`. `code.index_status` answers
+the state rows of such a code namespace without the risk fit's row.
 
 A read serves no item to a request a
 [field class](../../architecture/sharing.md#field-classes) is hidden from in a read
@@ -260,7 +263,8 @@ write the run makes afterwards is labelled from them.
 ## What it does not serve
 
 - **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
-  its record's `fixes` come from the binding's strong links.
+  its record's `fixes` come from the binding's strong links. A bisect and a backport gap
+  read no link candidate, so neither names one as its `fix_candidate`.
 - **The tracker's own similarity legs.** No worker embeds a binding on Loom's store, and a
   search of item text by the tracker's own legs would scan every item's body: no lexical,
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
@@ -313,19 +317,26 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   spec. Switching back needs only `store`. A switch deletes neither the vectors the tracker
   computed over the external database nor the embedding worker's cursors: no duplicate
   check reads them while the binding reads Loom's store, and the worker goes on from its
-  cursors once the binding reads the database again. On Loom's store the row holds the
-  `repos` and audience containers as Loom's addresses spell them, lower-cased where the
-  kind lower-cases its addresses, as an add on Loom's store does, and keeps the external
-  database's spelling beside them for the switch back. An audience set meanwhile is kept in
-  both spellings: a container the namespace already names, as a container or a repository,
-  keeps the database's spelling even when sent as the listing spells it, and a new one is
-  kept as sent. An older release's write of the row drops the database's spelling. Where
-  the kind lower-cases its addresses, the binding keeps serving from Loom's store and takes
-  a new spec whose kinds lower-case containers, but a switch back, or a spec whose kinds
-  keep containers as given, refuses 422 `DATABASE_SPELLING_LOST`. Reading the external
-  database again then takes removing the binding with `tracker.source.remove`, which
-  deletes its tracker namespaces and their grants, and adding it again. Under kinds that
-  keep containers as given, Loom's spelling is the database's, and nothing is lost.
+  cursors once the binding reads the database again. The link candidates and the review
+  briefs stored over the external database are kept the same way: no bisect, backport gap
+  or review brief reads them while the binding reads Loom's store, and each reads them
+  again once the binding reads the external database. The risk fit, the rows of the
+  backport report and the tracker section of each stored context pack are kept the same
+  way: no review brief or `code.backport_gaps` call reads them and `code.context_pack`
+  serves a stored pack without that section while the binding reads Loom's store, and each
+  reads them again once the binding reads the external database. On Loom's store the row
+  holds the `repos` and audience containers as Loom's addresses spell them, lower-cased
+  where the kind lower-cases its addresses, as an add on Loom's store does, and keeps the
+  external database's spelling beside them for the switch back. An audience set meanwhile
+  is kept in both spellings: a container the namespace already names, as a container or a
+  repository, keeps the database's spelling even when sent as the listing spells it, and a
+  new one is kept as sent. An older release's write of the row drops the database's
+  spelling. Where the kind lower-cases its addresses, the binding keeps serving from Loom's
+  store and takes a new spec whose kinds lower-case containers, but a switch back, or a
+  spec whose kinds keep containers as given, refuses 422 `DATABASE_SPELLING_LOST`. Reading
+  the external database again then takes removing the binding with `tracker.source.remove`,
+  which deletes its tracker namespaces and their grants, and adding it again. Under kinds
+  that keep containers as given, Loom's spelling is the database's, and nothing is lost.
   `tracker.source.list` shows a binding on Loom's store with the `host` and `database` it
   keeps, empty when it keeps none, and an external binding with the `store_spec` it keeps
   to an admin of every one of its namespaces. The dashboard's Store… starts from that spec
@@ -400,14 +411,24 @@ A read's rows stay in the process cache for at most `tracker_loom_store_cache_tt
 seconds (30 by default, at most 300; 0 caches nothing), keyed by the caller's read scope.
 A deleted or erased document leaves tracker answers within that bound. No other cache
 keeps what a read of the binding answers, as it follows each caller's reach: a review
-brief that read it is served and not stored, a pull request's context pack leaves its
-tracker section out without reading it, and a duplicate check that read it is not
-replayed. A review brief's tracker, history and blame sections all read the binding, so a
-code namespace bound to it has no stored brief: the ingest builds none, and each
-`code.review_brief` call runs the full build, whose time the answer's `build_ms` reports.
-The binding keeps no copy of the documents, facets or links it reads; its registry row
-holds namespace names, kinds, facet fields, relation names, link attribute names and the
-targets of its link tables with the values an admin set for them, and no content.
+brief that read it is served and not stored; a pull request's context pack is built
+without its tracker section, with no read of the binding, and `code.context_pack` serves
+a stored pack without one; and a duplicate check that read it is not replayed. A review
+brief's tracker, history and blame sections all read the binding, so a code namespace
+bound to it is served no stored brief: the ingest builds none, no `code.review_brief`
+call reads one, and each runs the full build, whose time the answer's `build_ms` reports.
+A process that holds no read of the repositories' tracker links cannot tell which tracker
+a code namespace is bound to. Until a read of them lands, a `code.review_brief` call
+there reads no stored brief and builds, a pull request's context pack leaves its tracker
+section out, the ingest builds no brief and the nightly backport report leaves the code
+namespace out; a brief's `risk` section answers `no_fit` there, `code.context_pack`
+serves a stored pack without its tracker section, `code.backport_gaps` answers no row and
+`code.index_status` answers a code namespace's state rows without the risk fit's. While
+the repository registry is unread, a `code.review_brief` call reads no stored brief
+either, and its build answers the registry's retryable 503. The binding keeps no copy of
+the documents, facets or links it reads; its registry row holds namespace names, kinds,
+facet fields, relation names, link attribute names and the targets of its link tables
+with the values an admin set for them, and no content.
 
 ## Load
 

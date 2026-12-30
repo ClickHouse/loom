@@ -15,8 +15,10 @@ from typing import Any
 import pytest
 
 from server.core import ch, source_context
+from server.insights.api.models_reads import AuditReadsInput
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.memory.api.models_crud import MemoryGetInput
 from server.observability import cost_accumulator, ledger
 from server.observability.event_args import project_args
 from server.observability.events import AgentEvent
@@ -25,6 +27,7 @@ from server.workers.cost_event import emit_worker_cost_event_for
 
 ORG, NS = "acme", "team-a"
 SOURCE_ID = "5f0c1d2e-0000-4000-8000-000000000001"
+OTHER_SOURCE_ID = "5f0c1d2e-0000-4000-8000-000000000002"
 IDENTITY = {"org": ORG, "namespace": NS, "agent": "agent-a", "user_id": "-", "session_id": "-"}
 TURN_ID = re.compile(r"st_[0-9a-f]{32}")
 
@@ -173,20 +176,30 @@ def test_a_mirrored_sources_turn_writes_no_row_and_names_no_source(
 def test_a_request_that_proved_a_source_carries_it_and_an_mcp_call_starts_with_none(
     request_rows: list[AgentEvent],
 ) -> None:
+    """Fails when the row of a request that proved a source names another source than
+    that one, whatever its arguments name; or when the row of a request that proved none
+    names one, with or without a `source_id` argument."""
+
     def calls() -> None:
         source_context.note(SOURCE_ID)
         _request_row()
-        # Arguments that name a source keep their own.
-        _request_row(source_id="5f0c1d2e-0000-4000-8000-000000000002")
+        # The entry is the source the request proved, whatever its arguments name.
+        _request_row(source_id=OTHER_SOURCE_ID)
         begin_call()
         _request_row()
+        _request_row(source_id=OTHER_SOURCE_ID)
 
     _isolated(calls)
-    proved, named, next_call = request_rows
+    proved, named, next_call, unproved = request_rows
     assert proved.args["source_id"] == SOURCE_ID
-    assert named.args["source_id"] == "5f0c1d2e-0000-4000-8000-000000000002"
+    assert named.args["source_id"] == SOURCE_ID
     assert "source_id" not in next_call.args
+    assert "source_id" not in unproved.args
 
 
-def test_the_ledger_keeps_a_source_id_argument_whole() -> None:
-    assert project_args({"source_id": SOURCE_ID}, None)["source_id"] == SOURCE_ID
+def test_a_row_copies_no_source_id_argument() -> None:
+    """Fails when the map of a call's arguments holds an entry under `source_id`, for an
+    op that declares the field, one that does not, or a name no op has."""
+    assert "source_id" in AuditReadsInput.model_fields
+    for model in (AuditReadsInput, MemoryGetInput, None):
+        assert set(project_args({"source_id": SOURCE_ID}, model)) == {"_sha256"}

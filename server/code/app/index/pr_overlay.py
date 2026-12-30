@@ -75,6 +75,7 @@ from server.code.domain.index.overlay_merge import (
     norm,
 )
 from server.code.domain.index.remote import entry_tag
+from server.code.domain.python_names import root_qualified_name
 from server.code.store.index import prefer_scip_edges
 from server.core.errors import WrongRepositoryError
 from server.core.ttl_cache import TtlCache
@@ -286,6 +287,9 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
         out = [s for s in symbols if s.name == name]
         if not out and "." in name:
             return symbols_named(symbols, name.replace(".", "::"))
+    # A native namespace of this name does not rule out a Python import.
+    if root := root_qualified_name(name if "::" in name else name.replace(".", "::")):
+        out.extend(s for s in symbols if s.qualified_name == root)
     return out
 
 

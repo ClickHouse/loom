@@ -62,6 +62,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
+from server.auth import fail_closed
 from server.core import instances
 from server.core.ch import query_tag
 from server.core.errors import (
@@ -77,6 +78,7 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
+    in_org,
     is_principal_id,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
@@ -207,6 +209,14 @@ class Reach:
             self.audience.kind == "user" and self.person and self.audience.name == self.person
         )
 
+    @property
+    def bot_for_group(self) -> bool:
+        """Whether a bot reads under a group audience, which always narrows: the one read
+        under an audience that may serve a per-item copy, through its source's bindings
+        (`audience_admission.audience_read`), whose items the group's members read and no
+        one person (`run_reads.item_reader`)."""
+        return bool(self.bot) and self.audience.kind == "group"
+
 
 class AudienceWithheld(PermissionError):
     """The caller passed and the audience did not: a single-namespace op answers as for a
@@ -284,7 +294,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
     """Whom the request reads as, from the token alone: its reach for the caller alone,
     which a route that reads for no audience binds so its ledger row names the bot."""
     from server.auth.agents import bot_of
-    from server.auth.reader_identity import reader_subject
+    from server.auth.reader_identity import reader_in
 
     if auth is None:
         return Reach(org=org)
@@ -297,9 +307,11 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=person_of(auth),
+        # An operator in another org reads as `platform:<subject>` there, never as the
+        # member who shares its handle.
+        person=in_org(auth, org, person_of(auth)),
         delegation_id=auth.delegation_id,
-        reader=reader_subject(auth),
+        reader=reader_in(auth, org),
     )
 
 
@@ -454,7 +466,8 @@ class _Bound:
 
     reach: Reach
     delegation: str | None = None
-    namespaces: asyncio.Future[frozenset[str]] | None = None
+    # What the audience reads, and whether a read it needed failed (`audience_namespaces`).
+    namespaces: asyncio.Future[tuple[frozenset[str], bool]] | None = None
     # Each namespace cut, with the withheld count it is noted under.
     withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
@@ -501,6 +514,27 @@ def note_served() -> None:
 
 
 @contextmanager
+def noted_apart() -> Iterator[None]:
+    """The block reads under the bound request's reach, but what it notes there (the
+    namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
+    nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
+    It shares the request's read of what the audience reads. Nothing changes outside a
+    bound request."""
+    held = _BOUND.get()
+    if held is None:
+        yield
+        return
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=held.login_handles)
+    token = _BOUND.set(apart)
+    quiet = _METERED.set(False)
+    try:
+        yield
+    finally:
+        _METERED.reset(quiet)
+        _BOUND.reset(token)
+
+
+@contextmanager
 def rebound(reach: Reach) -> Iterator[None]:
     """`reach` again for what its request records after its `bound` block ended, such as
     a streamed answer's ledger row: `current` answers it. Its reads were counted in
@@ -516,6 +550,14 @@ def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
     return held.reach if held is not None else None
+
+
+def org_of(auth: AuthInfo | None) -> str:
+    """The org the bound request acts in, else `auth`'s own; '' with neither."""
+    bound = current()
+    if bound is not None:
+        return bound.org
+    return auth.org if auth is not None else ""
 
 
 def coverage_delegation() -> str | None:
@@ -588,17 +630,22 @@ async def login_handle(org: str, subject: str) -> str:
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     """Every namespace `audience` reads in `org` (the module's table), each inheriting
     branch of a repository it reads included. Read once per bound request; a read that
-    fails raises, and the request refuses."""
+    fails raises, and the request refuses. A read it needed that failed and was noted
+    (`fail_closed.note_unreadable`, as an unread public-grant switch is) is noted for each
+    check that awaits it, though the shared read runs in a task of its own."""
     held = _BOUND.get()
     if held is None or held.reach.org != org or held.reach.audience != audience:
         return await _namespaces(org, audience)
     if held.namespaces is None:
-        read = asyncio.ensure_future(_namespaces(org, audience))
+        read = asyncio.ensure_future(fail_closed.noting_failures(_namespaces(org, audience)))
         # The read runs on when every awaiter is cancelled, as a sibling task may still
         # await it; its failure is retrieved here, so the loop never logs it unretrieved.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
         held.namespaces = read
-    return await asyncio.shield(held.namespaces)
+    names, noted = await asyncio.shield(held.namespaces)
+    if noted:
+        fail_closed.note_unreadable()
+    return names
 
 
 async def audience_role(org: str, namespace: str, audience: Audience) -> Role | None:

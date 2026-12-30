@@ -21,10 +21,15 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper.
+builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
+from a sync helper, for a subject no server has read. `granted_to_everyone` writes
+collections every reader of an org reads. `in_postgres` runs a Postgres call
+from a sync helper.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
+`add_insert_settings` adds settings to a client's inserts, such as `compatibility =
+LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
+is 0.
 """
 
 from __future__ import annotations
@@ -312,6 +317,29 @@ SYNCHRONOUS_INSERTS: typing.Final = {
 }
 
 
+# The newest `compatibility` level at which the server's default for
+# `deduplicate_blocks_in_dependent_materialized_views` is 0. A setting an insert names
+# itself wins over the level.
+LEVEL_WITH_THE_VIEW_SETTING_OFF: typing.Final = "26.1"
+
+
+def add_insert_settings(
+    client: Any, monkeypatch: pytest.MonkeyPatch, added: dict[str, Any], into: str | None = None
+) -> None:
+    """Make `client`'s inserts into the table `into`, or all of them without one, send
+    `added` over the settings each names."""
+    send = client.insert
+
+    async def insert(
+        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        if into is None or table == into:
+            settings = {**(settings or {}), **added}
+        await send(table, rows, settings, **kw)
+
+    monkeypatch.setattr(client, "insert", insert)
+
+
 def ch_client_from_env(**kwargs: Any) -> Any:
     """A ClickHouse client on the store the server under test writes to;
     `kwargs` add to or replace its arguments (another user, say). The only
@@ -407,7 +435,8 @@ GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
 
 
 def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` or
+    `seed_grants` to write."""
     return {
         "org": org,
         "namespace": namespace,
@@ -419,6 +448,29 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "reason": "",
         "version": time.time_ns(),
     }
+
+
+def seed_grants(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows (`grant_row`) where the server keeps them, from a sync or an async test: in
+    `loom.namespace_grants` through the sync client `ch_client`, or under the Postgres
+    authority in the head. A seed names a subject no server has read in the org, so no cache
+    holds its grants and no generation moves."""
+    from server.core import pg, pg_grants
+    from server.core.grant_cache import Writing
+
+    if not pg.enabled():
+        ch_client.insert(
+            "loom.namespace_grants",
+            [list(r.values()) for r in rows],
+            column_names=list(rows[0]),
+        )
+        return
+
+    async def write(conn: Any) -> None:
+        async with conn.transaction():
+            await pg_grants.put(Writing(conn, []), rows)
+
+    in_postgres(write)
 
 
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -433,6 +485,40 @@ async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await pg_grants.write(rows)
     else:
         await ch.insert("loom.namespace_grants", rows)
+
+
+async def public_grants_on(ch: Any, org: str) -> None:
+    """The org's public grants switch turned on, as `org.set_public_grants` stores it, and
+    every server process told (`public_grants.change`): a grant to `public` serves only
+    while it is on. The switch is ClickHouse's under either authority, written through
+    `ch`, a `server.core.ch` client."""
+    from server.core import public_grants
+
+    row = {
+        "org": org,
+        "enabled": 1,
+        "reason": "",
+        "updated_by": "it",
+        "updated_at": datetime.now(UTC).replace(tzinfo=None),
+        "version": time.time_ns(),
+    }
+    async with public_grants.change(org):
+        await ch.insert(public_grants.TABLE, [row], settings={"async_insert": 0})
+
+
+async def granted_to_everyone(org: str, *names: str) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them: a row that reads one carries a removal of it, and
+    every reader of a namespace linked to one reads it too, so mining may compare their
+    decisions."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
 
 
 async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:

@@ -65,6 +65,13 @@ DISCUSSION_DECISION = "discussion_decision"
 # The kind of the open decisions whose owner's account was deactivated or removed
 # (`server.memory.app.decision_owners`): one entry a person and namespace.
 DECISION_OWNER_INACTIVE = "decision_owner_inactive"
+# The kind of a collection's per-item decisions no list admits anyone to
+# (`server.memory.app.decision_orphans`): one entry a collection, its count on the entry.
+DECISION_ORPHANED = "decision_orphaned"
+# The kind of a collection's per-item decisions whose owner the list of their item no
+# longer admits (`server.memory.app.decision_review_rights`): one entry a collection, its
+# count on the entry, listed to the decisions' reviewers.
+DECISION_OWNER_UNADMITTED = "decision_owner_unadmitted"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
@@ -82,6 +89,18 @@ CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 # The kind of the public Slack channels a propose item offered that wait for an admin's
 # confirmation, listed by the knowledge plane: one entry a channel.
 CHANNEL_PROPOSED = "channel_proposed"
+# The kind of the observed sources whose rate cannot list everyone who presented at their
+# cadence, so people wait, listed by the knowledge plane: one entry a source.
+OBSERVED_WAITING = "observed_waiting"
+# The kind of the audience bindings of a source whose accountable person is no active
+# person of the org, listed by the knowledge plane: one entry a source, bot and group.
+ACCOUNTABLE_PERSON_NEEDED = "accountable_person_needed"
+# The kinds of the sources every reader of their namespace reads that are due an
+# acknowledgement of what they expose (`acknowledgement_due`), or a declaration of their
+# upstream's rights (`declaration_due`), or withheld past the deadline of one, listed by
+# the knowledge plane: one entry a source.
+ACKNOWLEDGEMENT_DUE = "acknowledgement_due"
+DECLARATION_DUE = "declaration_due"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -276,12 +295,12 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="review",
         reason=(
-            "The item is under stewardship and its review needs a person: no review is "
-            "recorded, the content changed since the last one, the last one asked for a "
-            "correction or for evidence, the review ran out, or the item is unavailable. A "
-            "signed-in person who can write the namespace records a review; an agent's "
-            "token cannot. An unavailable item leaves the list when it is live again or an "
-            "admin ends its stewardship."
+            "An admin scheduled a check of this memory or document. The review owner "
+            "follows up. Any signed-in writer or admin with access can record a review. "
+            "A service account cannot. Open Owners & review dates to see why a review is due. "
+            "The item may be new, changed, overdue or unavailable. A previous reviewer "
+            "may have requested a correction or evidence. An admin can stop the schedule "
+            "if the item is gone."
         ),
         settle_op="stewardship.review",
         settle_role="writer",
@@ -293,10 +312,13 @@ KINDS: tuple[Kind, ...] = (
             "A decision of the last 30 days waits for a person: a later statement proposed a "
             "revision of it, it was mined from a source and no person confirmed it (readers "
             "are served it as unconfirmed), or no person confirmed its owner or decision "
-            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
+            "maker. So does one of any date whose confirmed version was stated again from "
+            "the collection's other sources when its source stopped being read by the whole "
+            "collection. A writer of the namespace confirms it, corrects it, marks it wrong or "
             "accepts or declines its revision, and a person who took part in the item it "
-            "was mined from confirms it with read access. The count can hold a decision a "
-            "review settled moments ago."
+            "was mined from confirms it with read access. A private decision counts only "
+            "for the people its item's list admits, and for no one while none of them may "
+            "review it. The count can hold a decision a review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -309,17 +331,49 @@ KINDS: tuple[Kind, ...] = (
             "Open decisions whose owner's account was deactivated or removed wait for a new "
             "owner: one entry per person and namespace, with the count, whatever the "
             "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
-            "each one with decision.review. A decision stops counting once its own row "
-            "names another owner, or once it is superseded, rejected, deleted, expired or "
-            "past its stated validity, or its outcome is known; a decision of the same key "
-            "another writer records is a row of its own and leaves it counted."
+            "each one with decision.review, and a private decision is listed and reviewed "
+            "only by the people its item's list admits who write the namespace or took "
+            "part in the item. A decision stops counting once its own row names another "
+            "owner, or once it is superseded, rejected, deleted, expired or past its "
+            "stated validity, or its outcome is known; a decision of the same key another "
+            "writer records is a row of its own and leaves it counted."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
-        # Listed to the role that settles it: a reader below it is not shown who left.
-        listing_role="writer",
+        # A person who took part in a private decision's item settles it with read access;
+        # the lister names to anyone else only the decisions they review, and to a reader
+        # who reviews none, no one who left.
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=DECISION_ORPHANED,
+        reason=(
+            "Per-item decisions of the collection can't be served to anyone: the item they "
+            "came from is no longer listed. An admin of the collection deletes them with "
+            "decision.purge_orphaned, or each is served again once its item is listed. One "
+            "entry per collection, its count of them on the entry; it names no decision."
+        ),
+        settle_op="decision.purge_orphaned",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=DECISION_OWNER_UNADMITTED,
+        reason=(
+            "Private decisions whose owner can no longer read them through their item's "
+            "list wait for a new owner. A reviewer the list admits sets one with "
+            "decision.review correct. One entry per namespace with the count, whatever the "
+            "decisions' dates, a floor under state capped once its read stops at the mirror's "
+            "bound; it names no person or decision."
+        ),
+        settle_op="decision.review",
+        settle_role="writer",
+        row=False,
+        # A person who took part in a private decision's item settles it with read access.
+        listing_role="viewer",
     ),
     Kind(
         kind="proposal",
@@ -496,6 +550,70 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=OBSERVED_WAITING,
+        reason=(
+            "People presented their own account to an observed source whose rate cannot "
+            "list them beside its presenters at its listing cadence, so they wait and "
+            "nothing is listed through their account. The entry names the smallest cadence "
+            "that lists every presenter and every waiting person; a namespace admin sets "
+            "kind_options.listing_cadence_s to at least it with knowledge.source.update, and "
+            "the next pass admits those waiting, in the order they presented. When that "
+            "cadence is above the most an update takes (half of "
+            "knowledge_source_acl_stale_seconds, and a day at most), the entry says no "
+            "cadence lists everyone: the admin declares a higher rate for the source, or, "
+            "while the bound is what holds the cadence down, an operator raises it."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ACCOUNTABLE_PERSON_NEEDED,
+        reason=(
+            "A bot enrolled on the source is bound to a group audience whose accountable "
+            "person is no longer an active person of the org, so the bot reads none of the "
+            "source's items under that audience. A namespace admin names a new accountable "
+            "person for the binding with knowledge.source.update audience_admission, after "
+            "its dry run, or removes the binding."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ACKNOWLEDGEMENT_DUE,
+        reason=(
+            "A source every reader of the namespace reads needs a person's acknowledgement "
+            "of what it exposes and holds none that covers it now. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace acknowledges it over HTTP, "
+            "with knowledge.source.update dry_run and then collection_wide_ack, or Renew on "
+            "its card. The entry's waiting_since is when the source was registered, not "
+            "when it fell due."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=DECLARATION_DUE,
+        reason=(
+            "A source assigned to a worker that every reader of the namespace reads has not "
+            "declared whether its upstream restricts items per reader. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace declares upstream_rights "
+            "over HTTP, with knowledge.source.update or in its Edit assignment. The entry's "
+            "waiting_since is when the source was registered, not when it fell due."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -548,8 +666,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=PUBLICATION_DECLINED,
         reason=(
-            "A request to publish a memory kept for you was declined. Ask again, to the same "
-            "namespace or another, from the memory's drawer."
+            "A request to publish a memory kept for you was declined. Asking the same "
+            "namespace again, from the memory's drawer, settles the entry; a request to "
+            "another namespace leaves it listed."
         ),
         settle_op="memory.publish_request",
         settle_role="viewer",
@@ -604,11 +723,17 @@ KINDS: tuple[Kind, ...] = (
 # The kinds that count a caller below admin less than an admin: only its own corrections
 # and questions, no drafted definition among the learnings, as `learnings.list` shows
 # none below admin, only the labelled outputs whose declassify role it holds, and only the
-# memories kept for it among those whose items left. A stored
-# count is an admin's read, so `finding_history.shown_worklist` shows it to an admin alone.
+# memories kept for it among those whose items left. A stored count is an admin's read, so
+# `finding_history.shown_worklist` shows it to an admin alone.
 NARROWED_BELOW_ADMIN: frozenset[str] = frozenset(
     {"correction", LABEL_ITEM_GONE, LABELLED_OUTPUT, LEARNING, "question"}
 )
+
+# The kinds that count a caller below writer less than a writer: none of the namespace's
+# own decisions whose owner left, only the private ones the caller reviews. A stored count
+# holds the namespace's own decisions alone, as a writer counts them, so
+# `finding_history.shown_worklist` shows it from writer up.
+NARROWED_BELOW_WRITER: frozenset[str] = frozenset({DECISION_OWNER_INACTIVE})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -755,18 +880,20 @@ class Listed:
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
     thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
-    `replaced`; under `DECISION_OWNER_INACTIVE` the owner's, in `label`), and no count
-    but an entity kind's open suggestions or a decision kind's open decisions, in
-    `open_count`."""
+    `replaced`; in `label`, under `DECISION_OWNER_INACTIVE` the owner's, under
+    `definition_dispute` the names its definitions hold, under the channel kinds the
+    channel's and under `STALE_SECTION` the section's headings), and no count but an
+    entity kind's open suggestions or a decision kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target), or `source` (a document source; its key is the source's name).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -802,19 +929,31 @@ class Entry:
     # kind.
     replaced: Mapping[str, Any] | None = None
     # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
-    # copied memory's mark. Under `DECISION_OWNER_INACTIVE`, the class the owner's name in
-    # its `label` is read by, by which the fence tells that label: the copied class of the
-    # decision that quotes it, else `imported` for an owner a source named; None there for
-    # an owner a writer or a person signed in gave of a decision written in Loom, and for
-    # a label that quotes none. None under every other kind.
+    # copied memory's mark. Under a kind whose `label` quotes a name
+    # (`prompt_fence.QUOTED_LABEL_KINDS`), the class that name is read by, by which the
+    # fence tells that label. `DECISION_OWNER_INACTIVE`: the copied class of the decision
+    # that quotes the owner, else `imported` for an owner a source named; None for an
+    # owner a writer or a person signed in gave of a decision written in Loom, and for a
+    # label that quotes none. `definition_dispute`: the strictest copied class of the
+    # dispute's definitions; None when each was written in Loom. `CHANNEL_PENDING_NOTICE`
+    # and `CHANNEL_PROPOSED`: `imported`, the class of every copy the sync stores of the
+    # channel. `STALE_SECTION`: the class the headings the label spells are read by: the
+    # document's copied class for a label the section index of its live text spelled,
+    # `imported` where that document stores no class, and `imported` for any other label;
+    # None for an index-spelled label of a document written in Loom and for an entry of
+    # the whole document. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
-    # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
-    # on the person's first entry, the rows kept for the person; None under every other
-    # kind and on the person's other entries.
+    # `DECISION_OWNER_INACTIVE`, the person's open decisions, a floor when the kind is
+    # capped; under `KEPT_PERSON_INACTIVE`, on the person's first entry, the rows kept for
+    # the person; under `DECISION_ORPHANED`, the collection's orphaned decisions, a floor
+    # when `state` is `capped`; under `DECISION_OWNER_UNADMITTED`, the collection's
+    # per-item decisions the caller reviews whose owner their item's list no longer
+    # admits, a floor when `state` is `capped`; None under every other kind and on the
+    # person's other entries.
     open_count: int | None = None
 
 
@@ -840,9 +979,14 @@ class Caller:
     subject: str
 
 
+def holds(caller: Caller, role: str) -> bool:
+    """Whether the caller's role reaches `role`, one of `LISTING_ROLES`."""
+    return LISTING_ROLES.index(caller.role) >= LISTING_ROLES.index(role)
+
+
 def may_list(kind: Kind, caller: Caller) -> bool:
     """Whether the caller's role reaches the kind's listing role."""
-    return LISTING_ROLES.index(caller.role) >= LISTING_ROLES.index(kind.listing_role)
+    return holds(caller, kind.listing_role)
 
 
 @dataclass(frozen=True)

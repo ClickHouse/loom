@@ -1,7 +1,8 @@
 """`/v1/health` answers anyone, so its `code_tier_failing` problem names each failing
 entry that is not restricted (repository@branch, org and namespace) and its error
 only to a platform admin's token without per-namespace roles; any other caller, or a
-token that does not verify, reads the reasons and fixes without the entries."""
+token that does not verify, reads the reasons and fixes without the entries. Its
+`code_tier_far_behind` warning counts tiers and names no entry."""
 
 from __future__ import annotations
 
@@ -117,3 +118,23 @@ def test_a_platform_admin_reads_a_restricted_entry_by_its_reason_alone(
     assert "o/a@main (o/code-a)" in message
     assert "a restricted entry's clang_full: git lock held" in message
     assert "o/s" not in message and "code-s" not in message
+
+
+def test_any_caller_reads_the_tiers_far_behind_as_a_count(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The far-behind snapshot reaches `/v1/health` as one warning that counts the tiers by
+    tier and names no entry."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_tier_far_behind_commits", 100)
+    recorder._BEHIND = {"ingest": (150,)}
+    r = client.get("/v1/health")
+    assert r.status_code == 200
+    (p,) = [p for p in r.json()["problems"] if p["code"] == "code_tier_far_behind"]
+    assert p["severity"] == "warn"
+    assert p["message"].startswith(
+        "1 code-index tier trails the fetched branch tip by more than 100 commits without "
+        "failing (ingest 1)"
+    )
+    assert "code-a" not in p["message"]

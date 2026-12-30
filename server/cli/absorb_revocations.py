@@ -249,8 +249,25 @@ def ch_bots(src: Any, source_db: str, orgs: Sequence[str], held: Sequence[str]) 
     return [str(r[0]) for r in rows if r[0] not in held]
 
 
+def _renamed(row: Row, source: str, target: str) -> Row:
+    """Only the org component of an org-scoped key changes. Both names are DNS labels."""
+    if revocation.key_org(row.key) != source:
+        return row
+    prefix, _, subject = row.key.partition("/")
+    if not prefix.endswith(source):
+        raise ValueError("cannot map the source org in a revocation")
+    return replace(row, key=f"{prefix.removesuffix(source)}{target}/{subject}")
+
+
 def carry_ch(
-    src: Any, source_db: str, dst: Any, target_db: str, orgs: Sequence[str], held: Sequence[str]
+    src: Any,
+    source_db: str,
+    dst: Any,
+    target_db: str,
+    orgs: Sequence[str],
+    held: Sequence[str],
+    *,
+    new_org: str = "",
 ) -> int:
     """Copy the source's revocations of the orgs and their bots into this ClickHouse, each
     over this deployment's revocation of its key (`union`); a key this deployment holds as
@@ -259,6 +276,8 @@ def carry_ch(
     same bots. How many this deployment holds."""
     bots = ch_bots(src, source_db, orgs, held)
     rows = carried(ch_rows(src, source_db), orgs, bots)
+    if new_org:
+        rows = [_renamed(row, orgs[0], new_org) for row in rows]
     here = _newest(dst, target_db, [r.key for r in rows]) if rows else {}
     changed = []
     for theirs in rows:
@@ -284,10 +303,11 @@ def carry_ch(
 
 
 def ch_refusal(
-    src: Any, source_db: str, dst: Any, target_db: str, orgs: Sequence[str]
+    src: Any, source_db: str, dst: Any, target_db: str, orgs: Sequence[str], *, new_org: str = ""
 ) -> str | None:
     """`refusal` over the two ClickHouse."""
     from server.cli import consolidate_ch as cc
 
-    bots = ch_bots(src, source_db, orgs, cc.held_bots(dst, target_db, orgs))
+    targets = [new_org] if new_org else orgs
+    bots = ch_bots(src, source_db, orgs, cc.held_bots(dst, target_db, targets))
     return refusal(ch_rows(src, source_db), orgs, bots, ch_rows(dst, target_db))

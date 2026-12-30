@@ -181,7 +181,8 @@ aws = [
 # lazy, the server boots without these while the workers stay disabled. The
 # weekly PageRank runs on the base numpy.
 code = [
-  "tree-sitter>=0.25",
+  # 0.26.0 can crash the process while reading Python source nodes.
+  "tree-sitter>=0.25,!=0.26.0",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-bash>=0.23",
@@ -204,7 +205,7 @@ code = [
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
-  "tree-sitter>=0.25",
+  "tree-sitter>=0.25,!=0.26.0",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-typescript>=0.23",
@@ -315,6 +316,7 @@ markers = [
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
   "withhold_cards: a unit test that runs the native withhold's card read (off by default in unit)",
+  "ack_due: a unit test that runs the native withhold's read of the sources due an acknowledgement (off by default in unit)",
   "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
   "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
@@ -421,6 +423,8 @@ module = [
   "pipecat.*",
   "dspy",
   "dspy.*",
+  "semantic_kernel",
+  "semantic_kernel.*",
 ]
 ignore_missing_imports = true
 
@@ -453,7 +457,7 @@ target-version = "py312"
 # The SDK supports Python 3.11 (sdk/python/pyproject.toml requires-python), so
 # its lint rules must not rewrite it to newer syntax. The wheel smoke test runs
 # on that floor too, and the section splitter stays on it so the SDK can copy it.
-per-file-target-version = { "sdk/python/**" = "py311", "scripts/gates/sdk_wheel_smoke.py" = "py311", "server/knowledge/domain/section_split.py" = "py311" }
+per-file-target-version = { "sdk/python/**" = "py311", "scripts/gates/sdk_wheel_smoke.py" = "py311", "server/knowledge/domain/section_split.py" = "py311", "integrations/pipecat-clickhouse-loom/**" = "py311" }
 # Generated protobuf bindings keep their generated form.
 extend-exclude = ["scripts/scip_harness/vendor"]
 

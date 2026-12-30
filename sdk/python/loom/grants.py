@@ -62,6 +62,13 @@ class GrantsClient:
         A grant of a collection to ``public`` (viewer only, with no field classes) takes
         two calls: ``dry_run=True`` answers what it opens as ``preview``, and the same
         call with ``preview_sha256=preview["preview_sha256"]`` grants it.
+
+        A grant to any other subject that adds a reader to a source read by every reader
+        of its collection, past the reader count its acknowledgement names, takes the same
+        two calls, and without them is refused with 409 ``acknowledgement_stale``:
+        ``dry_run=True`` grants nothing and answers the sources as ``renewal``, and the
+        same call with ``preview_sha256=renewal["preview_sha256"]`` renews their
+        acknowledgement and grants.
         """
         body: dict[str, Any] = {
             "org": self._agent.org,

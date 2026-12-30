@@ -112,6 +112,10 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
+class LeaseLost(Exception):
+    """The fence found another replica's live lease on the turn."""
+
+
 def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
     """One entry of `marks.posted`: what a turn left in chat, and for a message of an
     answer posted as several its place in the set, `k/n`."""
@@ -389,6 +393,18 @@ class Store(Protocol):
         """Record the line (`kind`, `target`) as sent to the member at `now`, unless one was
         within `interval`. True for exactly one of any claims made at once, so a line goes
         once per interval however many replicas send it."""
+
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        """Delete the claim of the line made at `sent_at`, so the line may go again: one
+        whose post failed for now. A claim made at another time stands."""
 
     async def prompt_live(
         self,

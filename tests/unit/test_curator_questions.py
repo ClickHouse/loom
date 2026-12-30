@@ -259,7 +259,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     monkeypatch.setattr(curator_questions.memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(curator_questions.knowledge_search, "shared_passages", shared_passages)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", level_uncached)
-    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(gates.document_reads, "has_shared_document", has_shared_document)
     monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
     monkeypatch.setattr(
@@ -646,8 +646,8 @@ def drafting(asked: _Questions, monkeypatch: pytest.MonkeyPatch) -> _Drafting:
     async def persist(row: dict[str, Any], *, wait_s: float = 0.0) -> None:
         d.queue[row["candidate_id"]] = row
 
-    async def no_rolling_copy(org: str, keys: Any) -> dict[Any, bool]:
-        return dict.fromkeys(keys, False)  # every passage is an upload's
+    async def no_rolling_copy(org: str, keys: Any) -> dict[Any, str]:
+        return dict.fromkeys(keys, "no")  # every passage is an upload's
 
     monkeypatch.setattr(step.hit_documents, "rolling_rows", no_rolling_copy)
     monkeypatch.setattr(worker, "_memory_room", yes)

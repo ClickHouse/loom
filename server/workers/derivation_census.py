@@ -31,8 +31,6 @@ it writes:
 - `labels`: it computes each row's label through the label computation before it writes:
   `labels.derive_label`, the form for a leg with no request, or `labels.label_for_copy`
   for a copy labelled as its owner's write;
-- `skips_mirror_documents`: as `labels`, and it first leaves out a document of an access
-  mirror (`naming.is_mirror_name`), for the reason it names;
 - `carries`: it writes each row with the label columns or removals of the rows it was built
   from as they are stored (`labels.removals_of`, `labels.joined`), and computes no label
   of its own;
@@ -287,6 +285,42 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "writes a content shard's term counts and clears its recount marks, no labelled table",
         ),
+        "content_metering": (
+            "no_content",
+            "writes a content shard's hourly usage counts per namespace, no labelled table",
+        ),
+        "content_term_stats": (
+            "no_content",
+            "copies content shards' term counts into the cell's term statistics, no labelled table",
+        ),
+        "content_masking": (
+            "no_content",
+            "deletes ended rows from content shards; it writes its run's keys and watermarks, "
+            "a dropped namespace's placement and the org lists' sums, and deletes the org list "
+            "records of a dropped namespace, or of a model a namespace stopped serving, no "
+            "labelled table",
+        ),
+        "content_compaction": (
+            "no_content",
+            "deletes masked and expired rows and unreferenced access groups from content shards; "
+            "it writes its run's keys and watermarks, recomputed vector centres, rebuilt "
+            "access bitmaps and the org code rows it moves off emptied lists, no labelled table",
+        ),
+        "content_backups": (
+            "no_content",
+            "backs up content shards whole to an object store and deletes old backups there; "
+            "it writes no table",
+        ),
+        "content_embed_drain": (
+            "no_content",
+            "sends content shards' queued chunks to the embedder; it writes their vectors "
+            "through the namespaces' writers, token meters and unembedded counts, and deletes "
+            "or parks queue rows, no labelled table",
+        ),
+        "content_recall": (
+            "no_content",
+            "writes a content slice's probes mark from its recall counts, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "
@@ -296,7 +330,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "union",
             "mines decisions from a source's documents, each labelled with the label derived "
             "from its document's served row and the decisions its placement read "
-            "(labels.derive_label); a mirrored source is never mined",
+            "(labels.derive_label); a per-item document's decisions are written to and "
+            "labelled for its namespace's mirror",
         ),
         "decision_cascade": (
             "carries",
@@ -307,6 +342,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "union",
             "states again a decision version a removal stripped from its remaining sources' "
             "quotes, labelled from those sources' documents",
+        ),
+        "knowledge_derived_share": (
+            "no_content",
+            "counts the deleted rows of the link, alias, facet and entity tables into gauges",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
         "knowledge_vector_method_watch": (
@@ -396,7 +435,7 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
     }
 )
 
-LegRule = Literal["labels", "skips_mirror_documents", "carries", "skips_shadow", "no_content"]
+LegRule = Literal["labels", "carries", "skips_shadow", "no_content"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,9 +455,10 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "decision_extract",
         "server.memory.app.decision_extract",
         "extract_document",
-        "skips_mirror_documents",
-        "a decision mined from a mirrored document would be served to every reader of its "
-        "namespace, past the document's own access list, so no mirror's document is mined",
+        "labels",
+        "labels each decision it writes from the document's served row and the decisions "
+        "its placement showed the model (`labels.derive_label`); a per-item document's "
+        "decisions are written to its namespace's mirror and labelled for it",
     ),
     DerivationLeg(
         "decision_mining",

@@ -157,6 +157,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "people",
         "supersedes": "",
     },
+    # A server a release behind refuses a correction's `dry_run` (`arg_check.DRY_RUN_KEYS`)
+    # and stores nothing; a current one echoes it.
+    "decision.review": {"dry_run": "dry_run"},
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -286,7 +289,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
     # `ignored_args`, which alone tells. A server a release behind names `profile` and
-    # `dry_run` and changes nothing.
+    # `dry_run` and changes nothing. One before a mail source's sender rules keeps the
+    # card's and names the four sender fields there.
     "knowledge.source.update": {
         "disclosure": "",
         "repo": "",
@@ -317,6 +321,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
@@ -403,8 +411,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A recheck answers a job like an upload's ingest. A server a release behind ingests an
     # audio or video upload as text and names `transcription` in `ignored_args`, as a
-    # current one does for a file that is not audio or video.
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    # current one does for a file that is not audio or video, and a `.eml` or `.mbox`
+    # upload as one text document every reader of the namespace reads, naming `mailbox`
+    # and `mail_source`, or `own_mail`, one of which a current one requires of a mail
+    # file, there, as a current one does for a file that is not mail.
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
@@ -453,7 +470,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
     # `discover_org_wide` stores none and names it there. One before the contract fields
     # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
-    # `items` (UNKNOWN_ARGUMENT), writing nothing.
+    # `items` (UNKNOWN_ARGUMENT), writing nothing. One before a mail source's sender rules
+    # stores the source with the default rules and names the four sender fields there.
     "knowledge.source.worker_assign": {
         "access": "",
         "permission_lag_bound_s": "",
@@ -462,6 +480,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -471,6 +493,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "",
         "terms": "",
         "deletion_lag_action": "",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

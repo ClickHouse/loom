@@ -87,6 +87,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     from server import boot
     from server.core import retirement
     from server.embedding.embedder import served_refusal
+    from server.knowledge.app import content_sync
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
     from server.knowledge.domain.sources import CUT_DOCUMENTS, normalize_name
@@ -111,14 +112,17 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 namespace=args.namespace,
                 only=normalize_name(args.source),
                 full=bool(args.full),
+                content_gate=content_sync,
             )
         limit = "document" if result.cut_reason == CUT_DOCUMENTS else "time"
         # Files a required regression suite holds: counted only when there are any.
         held = f", {result.checks_held} held by a required suite" if result.checks_held else ""
+        # Sources of a content namespace whose org's backlog keeps their turns waiting.
+        paused = f", {result.paused} paused by the org's backlog" if result.paused else ""
         print(
             f"{args.namespace}: {result.synced} of {result.sources} source(s) synced, "
             f"{result.changed} written, {result.removed + result.retired} retired, "
-            f"{result.unconverted} unconverted, {result.skipped} skipped{held}"
+            f"{result.unconverted} unconverted, {result.skipped} skipped{held}{paused}"
             + (f"; stopped at the {limit} limit, run again to go on" if result.cut else "")
         )
         if held:

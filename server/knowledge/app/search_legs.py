@@ -172,7 +172,9 @@ async def collect(
     (`source_ranking.rank`). A fused search with literal terms (`query.literals`) also
     runs the literal leg, and one with a rewrite vector (`query.rewrite_vec`) the rewrite
     leg, each pool there only then, so the passes over mirrored copies run them only then
-    too. The legs fuse by `fusion`, the search's (`read_fusion`)."""
+    too. The legs fuse by `fusion`, the search's (`read_fusion`). Each leg of a fused
+    search reads `fused_rows` of the page, and the counts of an assistant answer beside it
+    rank against the page itself (`HybridSearchQuery.page_k`)."""
     top_k = query.top_k
     if query.recent:
         # Ordered by date, not by BM25: the leg reads no corpus statistics.
@@ -182,7 +184,7 @@ async def collect(
         if not query.keys and not query.literals and not query.rewrite_vec:
             semantic = await search.hybrid_search(query)
             return LegPools(query, {"semantic": semantic}, top_k, fusion)
-        wide = replace(query, top_k=fused_rows(top_k))
+        wide = replace(query, top_k=fused_rows(top_k), page_k=top_k)
         semantic, keyed, literal, rewritten = await asyncio.gather(
             search.hybrid_search(wide),
             search.keys_search(wide),
@@ -204,7 +206,9 @@ async def collect(
     if mode == "lexical":
         lexical = await search.lexical_search(lexical_query)
         return LegPools(lexical_query, {"lexical": lexical}, top_k, fusion)
-    wide = replace(lexical_query, top_k=fused_rows(top_k), rows_after_fusion=not pooled_rows)
+    wide = replace(
+        lexical_query, top_k=fused_rows(top_k), page_k=top_k, rows_after_fusion=not pooled_rows
+    )
     semantic, lexical, keyed, literal, rewritten = await asyncio.gather(
         search.hybrid_search(wide),
         search.lexical_search(wide),

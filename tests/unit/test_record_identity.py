@@ -150,10 +150,13 @@ class _CH:
 
 
 def _write(
-    fields: dict[str, dict[str, Any]], memory_key: str = "", removals: tuple[str, ...] = ()
+    fields: dict[str, dict[str, Any]],
+    memory_key: str = "",
+    removals: tuple[str, ...] = (),
+    schema_name: str = "invoice",
 ) -> tuple[Any, _CH]:
-    """memory.record.write of `fields`, or the record write of a writer whose row carries
-    `removals`."""
+    """memory.record.write of `fields` under the schema `schema_name`, or the record
+    write of a writer whose row carries `removals`."""
     from server.memory.api.models_records import MemoryRecordWriteInput
     from server.memory.app import records as h
 
@@ -190,7 +193,7 @@ def _write(
     inp = MemoryRecordWriteInput(
         org="o",
         namespace="n",
-        schema_name="invoice",
+        schema_name=schema_name,
         memory_key=memory_key,
         fields={k: v for k, v in fields.items()},
     )
@@ -256,6 +259,34 @@ def test_caller_key_wins_and_missing_identity_is_rejected() -> None:
     assert ei.value.detail["code"] == "MISSING_IDENTITY_FIELD" and ei.value.detail["fields"] == [
         "vendor_name"
     ]
+
+
+@pytest.mark.parametrize(
+    ("schema", "written"),
+    [
+        pytest.param("invoice", "'invoice'", id="ordinary"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("i" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_the_missing_identity_refusal_names_the_schema_as_one_quoted_name(
+    schema: str, written: str
+) -> None:
+    """Fails when the refusal of a record whose identity field holds no concrete value
+    writes the schema's name outside `quoted_name`: the message holds it whole between
+    single quotes with a quote mark written as its escape, or says the name is not
+    shown. The fields beside it read as the list the answer's `fields` holds."""
+    from fastapi import HTTPException
+
+    fields = {"invoice_number": {"value": "X"}, "vendor_name": {"state": "unknown"}}
+    with pytest.raises(HTTPException) as ei:
+        _write(fields, schema_name=schema)
+    assert ei.value.status_code == 400
+    assert ei.value.detail == {
+        "code": "MISSING_IDENTITY_FIELD",
+        "message": f"identity fields need a concrete value for {written}: ['vendor_name']",
+        "fields": ["vendor_name"],
+    }
 
 
 def test_an_identity_value_of_punctuation_alone_is_a_missing_identity() -> None:

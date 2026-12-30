@@ -166,21 +166,21 @@ export function StewardshipDialog({
               <Alert
                 role="alert"
                 state="danger"
-                text={`Couldn't load stewardship: ${errorLine(readError, { read: true })}`}
+                text={`Couldn’t load the review settings. ${errorLine(readError, { read: true })}`}
               />
             )
           ) : !read ? (
-            <Loading label="Loading stewardship" />
+            <Loading label="Loading owners and review dates" />
           ) : (
             <>
               {assigned && item ? (
                 <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-                  <dt className="text-text-muted">Steward</dt>
+                  <dt className="text-text-muted">{forItem ? "Current review owner" : "Current backup owner"}</dt>
                   <dd className="m-0 flex min-w-0 flex-wrap items-center gap-2">
                     <span className="break-all">{item.steward ? stewardName(item.steward) : "Nobody"}</span>
                     {item.problem && <Badge text={problemLabel(item.problem)} state="warning" size="sm" />}
                     {!!item.responsible && item.responsible !== item.steward && (
-                      <span className="text-text-muted">falls to {stewardName(item.responsible)}</span>
+                      <span className="text-text-muted">Backup owner {stewardName(item.responsible)}</span>
                     )}
                   </dd>
                   {forItem && (

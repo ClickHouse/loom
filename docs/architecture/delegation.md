@@ -12,7 +12,13 @@ request checks again that the bot, the person and the consent still stand.
 ## The consent
 
 A bot registered with `delegation: consented` and its redirect URIs asks for a link
-(`delegation.consent_link`) and sends it to the person. The authorization page the link
+(`delegation.consent_link`) and sends it to the person. Before it offers that step, the
+bot can ask `GET /v1/whoami?delegation=true` on its own token whether it may. The
+deployment can issue links when delegation is on and it names a public address for the
+authorization page (`deployment_enabled`). The bot is registered when, besides, it holds
+`delegation: consented`, and the answer then lists its redirect URIs. An unread
+registration answers not registered, so the bot falls back as for none
+([HTTP API](../reference/http-api.md#operations-and-discovery)). The authorization page the link
 opens (`/oauth/delegate`) names the bot, its org, the namespaces it asks for with a role
 on each, and the expiry: the bot's roles on the namespaces the person reads themself, each
 at the lower of the bot's role and the person's, so a namespace the person cannot read is
@@ -391,7 +397,7 @@ changes it writes the revocation list.
 
 A delegation token whose bot holds writer on a namespace, where the person holds writer
 too, writes under the person's subject as a process: the row's `actor` is
-`process:<person>` (`provenance.writer_actor`, through `context.process_caller`), and its
+`process:<person>` (`provenance.writer_actor`, through `principals.process_caller`), and its
 `source_class` is what the op gives the person's own write. The bot is named in the request
 ledger, as the ledger row's `impersonated_by` beside the person as `subject`, under the
 same request id.

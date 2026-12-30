@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 369 tables + 8 views + 29 materialized views.
+-- Counts: 374 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (369)
+-- Tables (373)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2265,8 +2265,38 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 ENGINE = MergeTree
 PARTITION BY toDate(written_at)
 ORDER BY (org_id, ns_id, writer_bucket, head_version, kind)
-TTL toDateTime(written_at) + toIntervalDay(8)
+TTL toDateTime(written_at) + toIntervalDay(9)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.content_org_lists
+CREATE TABLE IF NOT EXISTS loom.content_org_lists
+(
+    `org` SimpleAggregateFunction(anyLast, LowCardinality(String)),
+    `org_id` UInt64,
+    `model` LowCardinality(String),
+    `generation` UInt8,
+    `level` UInt8,
+    `list` UInt32 DEFAULT 0,
+    `shard` UInt64 DEFAULT 0,
+    `ns_id` UInt64 DEFAULT 0,
+    `doc_key` FixedString(16) DEFAULT '',
+    `content_version` UInt64 DEFAULT 0,
+    `run` UInt64 DEFAULT 0,
+    `parent` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `first` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `lists` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `dim` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `centre` SimpleAggregateFunction(anyLast, Array(Int8)) DEFAULT [],
+    `scale` SimpleAggregateFunction(anyLast, Float32) DEFAULT 0,
+    `delta` Array(Int64) EPHEMERAL,
+    `sums` AggregateFunction(sumForEach, Array(Int64)) DEFAULT arrayReduce('sumForEachState', [delta]),
+    `size` SimpleAggregateFunction(sum, Int64) DEFAULT 0,
+    `rows` SimpleAggregateFunction(anyLast, UInt64) DEFAULT 0,
+    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org_id, model, generation, level, list, shard, ns_id, doc_key, content_version, run)
+SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.content_screen_terms
 CREATE TABLE IF NOT EXISTS loom.content_screen_terms
@@ -2283,6 +2313,28 @@ CREATE TABLE IF NOT EXISTS loom.content_screen_terms
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, term_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.content_term_stats
+CREATE TABLE IF NOT EXISTS loom.content_term_stats
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `org_id` UInt64,
+    `term` UInt64,
+    `ns_id` UInt64,
+    `shard` UInt64,
+    `chunks` Int64,
+    `postings` Int64,
+    `crossings` Array(Tuple(
+        UInt16,
+        Int64,
+        Int64)),
+    `refreshed` DateTime64(3) DEFAULT now64(3),
+    `is_deleted` UInt8 DEFAULT 0
+)
+ENGINE = ReplacingMergeTree(refreshed, is_deleted)
+ORDER BY (org_id, term, ns_id, shard)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.context_blobs
 CREATE TABLE IF NOT EXISTS loom.context_blobs
@@ -4720,6 +4772,43 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, mirror)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_presenter_listing
+CREATE TABLE IF NOT EXISTS loom.knowledge_presenter_listing
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `presenter` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `pass_id` String,
+    `address` String,
+    `edited_at` Nullable(DateTime64(3, 'UTC')),
+    `listed_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(listed_at)
+ORDER BY (org, source_id, presenter, pass_id, address)
+TTL toDateTime(listed_at) + toIntervalSecond(1209600)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.knowledge_presenter_sets
+CREATE TABLE IF NOT EXISTS loom.knowledge_presenter_sets
+(
+    `org` LowCardinality(String),
+    `mirror` LowCardinality(String),
+    `set_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `presenters` Array(String),
+    `created_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, mirror, set_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_reports
 CREATE TABLE IF NOT EXISTS loom.knowledge_reports
 (
@@ -4866,7 +4955,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
     `owner_webhook` String DEFAULT '',
     `derived` Bool DEFAULT false,
-    `mail` String DEFAULT ''
+    `mail` String DEFAULT '',
+    `acl_columns` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
@@ -5027,7 +5117,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_presenters
     `complete_pass` String DEFAULT '',
     `last_complete_listing_at` DateTime64(3, 'UTC') DEFAULT toDateTime64(0, 3, 'UTC'),
     `listing_failed_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `readable_count` UInt32 DEFAULT 0,
+    `held_back_count` UInt32 DEFAULT 0,
+    `listing_requests` UInt32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, source_id, person)
@@ -5889,11 +5982,12 @@ CREATE TABLE IF NOT EXISTS loom.memory_chunk_sources
     `line_start` UInt32 DEFAULT 0,
     `line_end` UInt32 DEFAULT 0,
     `created_at` DateTime DEFAULT now(),
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `import_user_id` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
-ORDER BY (org, namespace, session_id, chunk_index, memory_key, evidence_id)
+ORDER BY (org, namespace, session_id, chunk_index, memory_key, evidence_id, import_user_id, if(empty(import_user_id), '', toString(content_sha256)))
 SETTINGS index_granularity = 8192, allow_nullable_key = 1, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_chunk_vectors
@@ -5961,11 +6055,13 @@ CREATE TABLE IF NOT EXISTS loom.memory_chunks
     `source_url` String DEFAULT '',
     `source_local_path` String DEFAULT '',
     `label_set_id` UInt64 DEFAULT 0,
-    `reach_removed` Array(String) DEFAULT []
+    `reach_removed` Array(String) DEFAULT [],
+    `source_class` LowCardinality(String) DEFAULT '',
+    `import_user_id` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
-ORDER BY (org, namespace, session_id, chunk_index, content_sha256)
+ORDER BY (org, namespace, session_id, chunk_index, content_sha256, import_user_id)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_code_link_queue
@@ -7661,7 +7757,8 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `state` LowCardinality(String) DEFAULT 'active',
     `suspended_at` Nullable(DateTime64(3)),
     `deleting_at` Nullable(DateTime64(3)),
-    `deleted_at` Nullable(DateTime64(3))
+    `deleted_at` Nullable(DateTime64(3)),
+    `owner_email` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
@@ -7707,6 +7804,20 @@ CREATE TABLE IF NOT EXISTS loom.org_model_calls
     `updated_at` DateTime64(3, 'UTC'),
     `locked` UInt8,
     `locked_by` String,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_public_grants
+CREATE TABLE IF NOT EXISTS loom.org_public_grants
+(
+    `org` String,
+    `enabled` UInt8,
+    `reason` String,
+    `updated_by` String,
+    `updated_at` DateTime64(3, 'UTC'),
     `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)

@@ -8,11 +8,12 @@ for the destination gives a namespace the destination reads (its target: `group:
 `user:<person>` as the answer's token spells it) reaches it, but for a namespace the read
 refined from `labelled`, which reads `labelled` here. `members` and
 `restricted:<namespace>` reach a group or a person only when the destination reads the
-namespace, which the app layer asks. `personal`, `item_access`, `labelled` and `unknown`
-never reach a shared destination, nor does a label this build does not know: a labelled
-row's label set is not in `_meta.ifc`, so nothing here can show the destination reads it.
-An item a content result serves with no label is admitted: the read was answered under the
-token's audience, as the echo shows. Pure
+namespace, which the app layer asks. An `item_access` item reaches a group only when the
+read served it from a per-item copy it admitted for the group. `personal`, `labelled` and
+`unknown` never reach a shared destination, nor does a label this build does not know: a
+labelled row's label set is not in `_meta.ifc`, so nothing here can show the destination
+reads it. An item a content result serves with no label is admitted: the read was answered
+under the token's audience, as the echo shows. Pure
 (docs/architecture/security.md#sinks-for-shared-destinations).
 """
 
@@ -34,15 +35,15 @@ from server.core.ifc import (
     UNKNOWN,
 )
 
-# The labels no shared destination reads: one person's, one item list's, a label set's,
-# or one Loom could not read.
-NARROWER_ALWAYS: Final = frozenset({PERSONAL, ITEM_ACCESS, LABELLED, UNKNOWN})
+# The labels no shared destination reads: one person's, a label set's, or one Loom could not
+# read.
+NARROWER_ALWAYS: Final = frozenset({PERSONAL, LABELLED, UNKNOWN})
 # The metric label of a content result withheld whole for its missing echo.
 NO_ECHO: Final = "no_echo"
 # The metric labels of a label that names a namespace or a principal, by its prefix; any
 # other label this build does not know counts as `other`.
 _NAMED_KINDS: Final = frozenset({RESTRICTED_PREFIX.rstrip(":"), "group", "user"})
-_KNOWN: Final = frozenset({PUBLIC, INTERNAL, DEFAULT_LABEL, *NARROWER_ALWAYS})
+_KNOWN: Final = frozenset({PUBLIC, INTERNAL, DEFAULT_LABEL, ITEM_ACCESS, *NARROWER_ALWAYS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +72,7 @@ ADMITTED: Final = SinkCheck()
 def label_admits(label: str, destination: Destination) -> bool | None:
     """Whether `destination` reads an item labelled `label`: True or False from the label
     alone, None when the item's namespace decides (`members`, `restricted:<namespace>`
-    under a group or a person)."""
+    under a group or a person). `check` decides an `item_access` item before it asks."""
     if not label or label in NARROWER_ALWAYS:
         return False
     if label in (PUBLIC, destination.target):
@@ -113,6 +114,7 @@ def check(
     content_op: bool,
     allowed: AbstractSet[str] = frozenset(),
     refined: AbstractSet[str] = frozenset(),
+    admitted: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
     holds that `destination` may not read. A result not read for the destination
@@ -121,7 +123,9 @@ def check(
     `allowed`, the namespaces of `pending` the destination reads, holds it. An item
     labelled the destination's target in one of `refined`, the namespaces whose `labelled`
     label the read refined for the destination, reads `labelled`; one that names no
-    namespace reads so whenever the read refined any."""
+    namespace reads so whenever the read refined any. An `item_access` item is admitted to a
+    group when `admitted`, the (namespace, ref) of each item the read served from a copy it
+    admitted for the group, holds it."""
     items = _items(ifc)
     if unechoed(echoed, destination, content_op=content_op):
         unlabelled = _count(ifc.get("unlabelled")) if isinstance(ifc, Mapping) else 0
@@ -132,7 +136,12 @@ def check(
         namespace = str(item.get("namespace") or "")
         if label == destination.target and refined and (not namespace or namespace in refined):
             label = LABELLED
-        admits = label_admits(label, destination)
+        if label == ITEM_ACCESS:
+            admits: bool | None = destination.kind == "group" and (
+                (namespace, str(item.get("ref") or "")) in admitted
+            )
+        else:
+            admits = label_admits(label, destination)
         if admits is None:
             admits = namespace in allowed
         if not admits:

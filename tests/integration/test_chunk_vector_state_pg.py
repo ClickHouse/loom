@@ -524,8 +524,8 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, None),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["a", "e"]),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["f"]),
-            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, None),
-            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, ["t"]),
+            await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, org, None),
+            await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, org, ["t"]),
         ]
     limit = vi.FILL_TIME_LIMIT_SECONDS
     pg_waits = [

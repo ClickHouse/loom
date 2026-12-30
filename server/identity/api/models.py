@@ -408,9 +408,9 @@ class NamespaceRegisterInput(BaseModel):
 
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
-    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator accepts a proposal with
-    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # graded runs reach `reject_after_fails` (0 = never). An explicit promotion
+    # rule also permits publication of tagged team copies.
+    # None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
@@ -728,7 +728,7 @@ class NamespaceGetOutput(AudienceEcho):
     captured_conflict_confidence: float | None = None
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
-    # (0 = never), and no policy accepts one; the manual default when unset.
+    # (0 = never). Publication of team copies needs its own rule.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
@@ -1364,16 +1364,17 @@ class NamespaceRestoreOutput(BaseModel):
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
-    # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
-    # `grants_expired`, its grants past their expiry left out. Each row is reinstated with
-    # the entries of the stored version its id, version and text match in a namespace the
-    # caller administers, else with those its seal covers; any other row is written as the
-    # caller's content (`written_as_content`), settled by the caller's per-item reads as a
-    # write is, `kept` and `labelled` counting those of them kept in the caller's own scope
-    # or labelled, and tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the
-    # rows not written because a person entry names another person. On a replay, the
-    # counts its first restore recorded.
+    # because only a person may change the one the target holds (`memory_protection`),
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out,
+    # `grants_expired`, its grants past their expiry left out, and `grants_platform_dropped`,
+    # its platform grants left out. Each row is reinstated with the entries of the stored
+    # version its id, version and text match in a namespace the caller administers, else
+    # with those its seal covers; any other row is written as the caller's content
+    # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
+    # and `labelled` counting those of them kept in the caller's own scope or labelled, and
+    # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
+    # because a person entry names another person. On a replay, the counts its first
+    # restore recorded.
     counts: dict[str, int]
 
 

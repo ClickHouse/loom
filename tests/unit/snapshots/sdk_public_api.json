@@ -1006,6 +1006,10 @@
               "body",
               "options"
             ],
+            "purge_orphaned": [
+              "body",
+              "options"
+            ],
             "record": [
               "body",
               "options"
@@ -1591,6 +1595,10 @@
               "options"
             ],
             "source_check": [
+              "body",
+              "options"
+            ],
+            "source_consolidate": [
               "body",
               "options"
             ],
@@ -2627,7 +2635,23 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
+            "public_grants": [
               "body",
               "options"
             ],
@@ -2656,6 +2680,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -3948,6 +3976,9 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],
@@ -4254,6 +4285,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4273,6 +4308,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4301,6 +4337,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4333,7 +4370,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -4353,6 +4393,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4432,6 +4473,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",

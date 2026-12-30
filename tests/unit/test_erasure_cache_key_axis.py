@@ -1,11 +1,15 @@
 """Cached answers get a key axis; the user saga reaches the
 cache, the precedents and the communities; `memory.redact` deletes cached
 text by key; `agent_events.scrub` scrubs the memory key and the identifier
-entries of `args`. CH-free — statements are read back from recording stubs."""
+entries of `args`; a namespace erasure deletes the precedents asked in the namespace or
+naming a memory row of it, and a user and a namespace saga move the org's write mark
+around their steps. CH-free — statements are read back from recording stubs — but for
+the one case that runs the namespace step's statements on clickhouse-local."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,13 +17,23 @@ import pytest
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
+from server.core.naming import shadow_of
+from server.erasure.app import owner_notices
+from server.erasure.app.saga_steps import (
+    DOCUMENT_PEOPLE_STEP,
+    NAMESPACE_STEPS,
+    USER_STEPS,
+    authority_steps,
+)
 from server.erasure.store import census as erasure_census
+from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import predicates as erasure_predicates
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.llm import cache as lc
 from server.llm.cache import CachedLLMClient, cache_key
 from server.memory.store.history import HistoryTarget
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_llm_response_cache import _CH, _Inner, _mem, _settle
 
 
@@ -90,18 +104,16 @@ async def test_the_cache_row_carries_the_window_keys_the_call_rendered() -> None
         assert len(ch.inserts) == 1
         row = ch.inserts[0][1][0]
         assert row["window_keys"] == ["k1", "k2"]  # ordered, de-duplicated, no blanks
-        # a narrowed scope is what one call stores; the enclosing window returns
-        with lc.window_keys_scope(["k9"]):
-            assert lc.current_window_keys() == ("k9",)
-            await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
-                "sys", "v", max_tokens=100
-            )
+        # the published keys stay: a later call stores the same list
+        await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
+            "sys", "v", max_tokens=100
+        )
         assert lc.current_window_keys() == ("k1", "k2")
         await _settle()
-        assert ch.inserts[1][1][0]["window_keys"] == ["k9"]
+        assert ch.inserts[1][1][0]["window_keys"] == ["k1", "k2"]
     finally:
         lc.set_window_keys([])
-    # outside an ask there is no window: the row has no key axis
+    # with no keys published there is no window: the row has no key axis
     await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
         "sys", "w", max_tokens=100
     )
@@ -120,20 +132,23 @@ def test_the_cache_key_does_not_change_with_the_window_keys() -> None:
     assert k1 == k2 == cache_key("s", "u", 100)
 
 
-async def test_synthesize_publishes_exactly_the_keys_it_rendered() -> None:
+async def test_a_synthesis_stores_the_keys_the_ask_published() -> None:
+    """A synthesis sets no keys of its own: its row lists what the ask published once its
+    window was settled, the pool's keys and those of the ranked rows outside it, and the
+    list stays for the calls that follow (the judge). Fails when a synthesis stores the
+    keys of its window alone."""
     from server.memory.app.ask import synthesis
 
     ch = _CH()
-    lc.set_window_keys(["pool-only", "k1", "k2"])  # what ask() would publish for the pool
+    window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
+    synthesis._publish_window_keys(window, [_mem("past-window", "Refilled monthly.")])
     try:
-        window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
         await synthesis._synthesize(
             CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t"), "dose?", list(window)
         )
         await _settle()
-        assert ch.inserts[0][1][0]["window_keys"] == ["k1", "k2"]
-        # the pool is back once the synthesis call returns (the judge runs under it)
-        assert lc.current_window_keys() == ("pool-only", "k1", "k2")
+        assert ch.inserts[0][1][0]["window_keys"] == ["k1", "k2", "past-window"]
+        assert lc.current_window_keys() == ("k1", "k2", "past-window")
     finally:
         lc.set_window_keys([])
 
@@ -568,3 +583,199 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
 def test_every_census_table_has_an_owner_in_the_registry(scope: str) -> None:
     owners = set(sum(erasure_census.step_owners(scope).values(), ()))
     assert owners == set(erasure_census.census_tables(scope))
+
+
+# ---------------------------------------------------------------------------
+# a namespace erasure: the precedents by the namespace asked in or a window that names
+# it, and the org's write mark around the steps of both sagas
+# ---------------------------------------------------------------------------
+
+_PRECEDENTS = "loom.memory_ask_precedents"
+_ONE_NS = "(namespace = {ns:String} OR has(window_namespaces, {ns:String}))"
+_NS_LIST = "(namespace IN {ns:Array(String)} OR hasAny(window_namespaces, {ns:Array(String)}))"
+
+
+def test_a_namespace_erasure_deletes_the_precedents_asked_in_the_namespace_or_naming_a_memory_row_of_it() -> (
+    None
+):
+    """Fails when `ask_precedents.delete` of a namespace selects by the `namespace` column
+    alone, for one namespace or for a list, counts by another predicate than it deletes
+    by, or leaves the org out of either statement."""
+    ch = _RecCH(count=2)
+    assert asyncio.run(graph_steps.delete_ask_precedents_by_namespace("org-a", "b", ch=ch)) == 2
+    ((count_sql, count_params),) = ch.queries
+    ((mut_sql, mut_params),) = ch.commands
+    assert count_sql == (
+        f"SELECT count() AS n FROM {_PRECEDENTS} WHERE org = {{org:String}} AND {_ONE_NS}"
+    )
+    assert mut_sql.startswith(
+        f"ALTER TABLE {_PRECEDENTS} DELETE WHERE (org = {{org:String}} AND {_ONE_NS})"
+    )
+    assert count_params == {"org": "org-a", "ns": "b"}
+    assert (mut_params["org"], mut_params["ns"]) == ("org-a", "b")
+
+    scope = ["b", shadow_of("b")]
+    ch = _RecCH(count=3)
+    assert asyncio.run(graph_steps.delete_ask_precedents_by_namespace("org-a", scope, ch=ch)) == 3
+    ((count_sql, count_params),) = ch.queries
+    ((mut_sql, mut_params),) = ch.commands
+    assert count_sql == (
+        f"SELECT count() AS n FROM {_PRECEDENTS} WHERE org = {{org:String}} AND {_NS_LIST}"
+    )
+    assert mut_sql.startswith(
+        f"ALTER TABLE {_PRECEDENTS} DELETE WHERE (org = {{org:String}} AND {_NS_LIST})"
+    )
+    assert count_params == {"org": "org-a", "ns": scope}
+    assert (mut_params["org"], mut_params["ns"]) == ("org-a", scope)
+
+    # The cached answers of a namespace: by the namespace asked in.
+    ch = _RecCH(count=1)
+    asyncio.run(graph_steps.delete_llm_response_cache_by_namespace("org-a", "b", ch=ch))
+    ((count_sql, count_params),) = ch.queries
+    assert count_sql == (
+        "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} "
+        "AND namespace = {ns:String}"
+    )
+    assert count_params == {"org": "org-a", "ns": "b"}
+
+
+def test_the_census_counts_a_namespaces_precedents_with_the_step_predicate() -> None:
+    """Fails when the namespace census counts `loom.memory_ask_precedents` by another
+    predicate than `ask_precedents.delete` deletes by, when a namespace list keeps `has`
+    of one namespace, or when the table leaves the tables a namespace lookup reads by
+    their `namespace` column."""
+    assert erasure_predicates.PRECEDENT_NS_EQ == _ONE_NS
+    assert erasure_mutations.ns_list_predicate(erasure_predicates.PRECEDENT_NS_EQ) == _NS_LIST
+    by_table = {s.table: s for s in erasure_census._CENSUS}
+    precedents = by_table[_PRECEDENTS]
+    assert precedents.ns_pred is None
+    assert precedents.ns_also == erasure_predicates.WINDOW_NS_HAS
+    assert precedents.predicate("namespace") == erasure_predicates.PRECEDENT_NS_EQ
+    assert _PRECEDENTS in erasure_census.namespace_tables()
+    assert precedents.predicate("user_id") == erasure_predicates.USER_PRECEDENT_KEYS
+    cache = by_table["loom.llm_response_cache"]
+    assert cache.ns_pred is None and cache.ns_also is None
+
+
+def _precedent(org: str, namespace: str, key: str, window: list[str]) -> str:
+    return (
+        f"INSERT INTO {_PRECEDENTS} (org, namespace, precedent_key, question, answer,"
+        f" window_namespaces) VALUES ('{org}', '{namespace}', repeat('{key}', 64), 'q', 'a',"
+        f" {window!r})"
+    )
+
+
+# (org, the namespace asked in, the key's digit, the row's window_namespaces)
+_STORED = [
+    ("org-a", "b", "1", ["b"]),
+    ("org-a", "a", "2", ["a", "b"]),
+    ("org-a", "a", "3", ["a"]),
+    ("org-a", "a", "4", ["#chunk"]),
+    ("org-a", "a", "5", [shadow_of("b")]),
+    ("org-b", "b", "6", ["b"]),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "scope, deleted, left",
+    [("b", 2, "3456"), (["b", shadow_of("b")], 3, "346")],
+    ids=["one", "list"],
+)
+async def test_the_namespace_step_deletes_the_orgs_precedents_whose_window_names_the_scope(
+    tmp_path: Path, scope: str | list[str], deleted: int, left: str
+) -> None:
+    """The step's count and its delete as real SQL. Fails when a precedent asked in
+    another namespace whose window names a memory row of the scope stays, or when one of
+    another org, or one whose window names no memory row of the scope, is deleted."""
+    ch = KeptCH(tmp_path, ddl("memory_ask_precedents"), *(_precedent(*row) for row in _STORED))
+    assert await graph_steps.delete_ask_precedents_by_namespace("org-a", scope, ch=ch) == deleted
+    rows = await ch.query_all(
+        f"SELECT substring(precedent_key, 1, 1) AS k FROM {_PRECEDENTS} ORDER BY k"
+    )
+    assert "".join(r["k"] for r in rows) == left
+    # A second run of the step counts none of them.
+    assert await graph_steps.delete_ask_precedents_by_namespace("org-a", scope, ch=ch) == 0
+
+
+def _recorded_saga(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], tuple[Any, ...]]:
+    """The saga's step names and its write marks in one list, in the order they ran: a
+    step in `completed` is skipped as `_do_step` skips it, and no backend is configured.
+    Answers the list and the entry of the org-wide erasure mark of `org-a`."""
+    import server.erasure.app.backends as eb
+    from server.core import namespace_write_marks
+
+    calls: list[Any] = []
+
+    async def fake_do_step(*, step_name, step_fn, completed, row, **kw):
+        if step_name not in completed:
+            calls.append(step_name)
+        return SimpleNamespace(step=step_name, rows_affected=0, notes="")
+
+    async def bump(*args: Any) -> None:
+        calls.append(("mark", *args))
+
+    async def _noop(*a, **kw):
+        return None
+
+    monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr(eb, "all_backends", list)
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    monkeypatch.setattr(h, "pin_person_hashes", _noop)  # no directory to read
+    return calls, ("mark", "org-a", namespace_write_marks.ORG_WIDE, "erasure")
+
+
+@pytest.mark.parametrize("scope", ["b", ["a", "b"]], ids=["one", "list"])
+async def test_a_namespace_saga_moves_the_orgs_write_mark_before_its_first_step_and_after_its_last(
+    monkeypatch: pytest.MonkeyPatch, scope: str | list[str]
+) -> None:
+    """Fails when a namespace erasure, of one namespace or of a list, moves the org-wide
+    mark other than twice: before its first step, and after the last step of
+    `NAMESPACE_STEPS` and before the owners are told. A resumed saga whose steps are all
+    completed moves both again."""
+    calls, mark = _recorded_saga(monkeypatch)
+    await h._saga_namespace("org-a", scope, completed=set(), row={})
+    assert calls[0] == mark and calls[1] == owner_notices.CAPTURE_STEP
+    second = calls.index(mark, 1)
+    assert calls[second - 1] == authority_steps(NAMESPACE_STEPS)[-1][0]
+    assert calls[second + 1] == owner_notices.NOTIFY_STEP
+    assert [c for c in calls if isinstance(c, tuple)] == [mark, mark]
+
+    steps = {c for c in calls if isinstance(c, str)}
+    calls.clear()
+    await h._saga_namespace("org-a", scope, completed=steps, row={})
+    assert calls == [mark, mark]
+
+
+async def test_a_user_saga_moves_the_orgs_write_mark_before_its_first_step_and_again_before_the_external_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user erasure moves the org-wide mark other than twice: before its
+    first step, and after the last step of `USER_STEPS` its loop runs, `memory.retire`
+    among them, and before the external backends, which run before the rewrite of the
+    user's name on other writers' documents. A resumed saga whose steps are all completed
+    moves both again."""
+
+    class _Backend:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def delete_user_id(self, org: str, user_id: str) -> int:
+            return 0  # nothing to erase
+
+    calls, mark = _recorded_saga(monkeypatch)
+    backends = [_Backend("langfuse"), _Backend("clickstack")]
+    monkeypatch.setattr(h.erasure_backends, "all_backends", lambda: backends)
+    await h._saga_user_id("org-a", "u1", completed=set(), row={})
+    held_back = {DOCUMENT_PEOPLE_STEP, "authority_copy.forget"}
+    looped = [n for n, _ in authority_steps(USER_STEPS) if n not in held_back]
+    second = calls.index(mark, 1)
+    assert calls[0] == mark and calls[1:second] == looped and "memory.retire" in looped
+    after = ["langfuse.delete_user", "clickstack.delete_user", DOCUMENT_PEOPLE_STEP]
+    assert calls[second + 1 : second + 4] == after
+    assert [c for c in calls if isinstance(c, tuple)] == [mark, mark]
+
+    steps = {c for c in calls if isinstance(c, str)}
+    calls.clear()
+    await h._saga_user_id("org-a", "u1", completed=steps, row={})
+    assert calls == [mark, mark]

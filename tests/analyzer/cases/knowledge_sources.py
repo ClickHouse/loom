@@ -61,11 +61,20 @@ _DATED = datetime(2026, 1, 1)
 
 async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.active_sources(ORG, [NS], ch=ch)
+    # A reader's plan reads the observed sources with the mirrored ones.
+    await source_access.active_sources(ORG, [NS], observed=True, ch=ch)
+    await source_access.holds_active_sources(ORG, [NS], observed=True, ch=ch)
     await source_access.listings(ORG, [(_MIRROR, _SOURCE)], ch=ch)
     await source_access.metadata(ORG, [(_MIRROR, _URI)], ch=ch)
     await source_access.group_members(
         ORG, [(_MIRROR, _SOURCE, "group"), (_MIRROR, _SOURCE, "")], frozenset({"a@b.c"}), ch=ch
     )
+    # An audience admission's dry run: a bound group's members up to the most a binding
+    # admits, and the distinct lists of the source's copies.
+    await source_access.group_member_lists(ORG, [(_MIRROR, _SOURCE, "group")], most=50, ch=ch)
+    await source_access.distinct_lists(ORG, _MIRROR, _SOURCE, most=5_000, ch=ch)
+    # A read under a bound audience: the lists of a binding's conversation's copies.
+    await source_access.conversation_lists(ORG, _MIRROR, _SOURCE, "slack://T1/C1/", ch=ch)
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
     # The sources that map a bot's identity labels: by label alone, as the bots listing
@@ -127,12 +136,21 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(source_tags=["source-id:" + _SOURCE], toks=query.tokens, keys=query.keys)
     coarse = ["owner:reader"] if c["coarse"] else None
-    sql, bound = source_candidates.statement(where, params, leg=c["leg"], access_keys=coarse)
+    # An observed source's copies, which hold no access keys, pass the coarse filter by tag.
+    tags = ["source-id:" + _SOURCE] if c["coarse"] == "observed" else []
+    sql, bound = source_candidates.statement(
+        where, params, leg=c["leg"], access_keys=coarse, observed_tags=tags
+    )
     await ch.query_all(sql, bound)
     if c["leg"] == "recent":
         # A later page of a search ordered by date continues from its cursor's position.
         sql, bound = source_candidates.statement(
-            where, params, leg="recent", access_keys=coarse, after=(_DATED, NS, _PUBLIC_URI, 1)
+            where,
+            params,
+            leg="recent",
+            access_keys=coarse,
+            observed_tags=tags,
+            after=(_DATED, NS, _PUBLIC_URI, 1),
         )
         await ch.query_all(sql, bound)
 
@@ -162,7 +180,10 @@ async def _discovery(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     with patch.object(source_documents, "candidates", capture):
         async with source_documents.list_candidates(
-            ORG, {(_MIRROR, _SOURCE): NS}, ["owner:reader"] if c["coarse"] else None
+            ORG,
+            {(_MIRROR, _SOURCE): NS},
+            ["owner:reader"] if c["coarse"] else None,
+            ["source-id:" + _SOURCE] if c["coarse"] == "observed" else (),
         ) as rows:
             async for _ in rows:
                 pass
@@ -349,6 +370,21 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
         documents.CopySet(NS, "source:handbook", ""),
         ch=ch,
     )
+    # A consolidation's count of the items a copy set holds.
+    await documents.held_items(ORG, documents.CopySet(NS, "source:handbook", ""), ch=ch)
+
+
+async def _item_pages(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page of one copy set's items, then the other's copies at their addresses.
+    own = documents.CopySet(NS, "source:handbook", "")
+    other = documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE)
+    await documents.item_addresses(ORG, own, other, after="", limit=1000, ch=ch)
+
+
+async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The acknowledged collection-wide sources a grant's check reads at and under the
+    granted namespace."""
+    await sources.acknowledged_in(ORG, [NS, "col-a/handbook"], ch=ch)
 
 
 async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -363,6 +399,8 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.active_with_access(ORG, "observed", ch=ch)
     await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
     await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    # A bot's read under a group audience: the presenter rows of the group's members.
+    await presenters.people_rows(ORG, _SOURCE, ["reader@example.com"], ch=ch)
     row = presenters.presenter_row(
         ORG,
         NS,
@@ -377,11 +415,54 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
 
 
+async def _listing(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An observed source's listing pass: the source's presenter rows, a listing's rows
+    written, the current listings read grouped by address, a listing's dropped
+    addresses, the presenter sets read and written under the mirror, the presenter rows'
+    tally, and the superseded listings read and deleted."""
+    await presenters.source_rows(ORG, _SOURCE, ch=ch)
+    listed = presenters.ListingRow(
+        ORG, NS, _SOURCE, "reader@example.com", "pass-1", "https://example.com/p", _DATED, _DATED
+    )
+    await presenters.write_listing([listed], ch=ch)
+
+    # Capture the current listings' statement at its stream adapter; the recorder has no
+    # raw_stream.
+    async def capture(
+        _client: Any, sql: str, params: dict[str, Any], **_: Any
+    ) -> AsyncIterator[dict[str, Any]]:
+        for row in await ch.query_all(sql, params):
+            yield row
+
+    with patch.object(presenters, "stream_rows", capture):
+        await presenters.current_addresses(ORG, _SOURCE, ch=ch)
+    # An access explanation: which presenters' current listing holds one address.
+    await presenters.listing_holders(ORG, _SOURCE, "page/1", ch=ch)
+    await presenters.dropped_addresses(
+        ORG, _SOURCE, "reader@example.com", before="pass-0", now="pass-1", limit=10, ch=ch
+    )
+    await presenters.known_sets(ORG, _MIRROR, ["0" * 32], ch=ch)
+    await presenters.write_sets(ORG, _MIRROR, {"0" * 32: ["reader@example.com"]}, at=_DATED, ch=ch)
+    await presenters.tally(ORG, _SOURCE, fresh_from=_DATED, now=_DATED, besides="x", ch=ch)
+    await presenters.delete_superseded(ORG, _SOURCE, before=_DATED, ch=ch)
+    # A read of observed copies: which of their sets name the reader.
+    await presenters.sets_naming(ORG, [_MIRROR], ["0" * 32], ["reader@example.com"], ch=ch)
+    # An audience admission's dry run: which of several people each set names.
+    await presenters.sets_holding(ORG, _MIRROR, ["0" * 32], ["reader@example.com"], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
         Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "consolidation_item_pages",
+            documents.__name__,
+            _item_pages,
+            {},
+            rows=rows_by_substring({"ORDER BY source_uri LIMIT": [{"source_uri": "page-1"}]}),
+        ),
         Case(
             "document_count",
             facet_query.__name__,
@@ -394,6 +475,13 @@ def cases() -> list[Case]:
             _presenters,
             {"storage_authority": ("clickhouse",)},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
+        Case(
+            "observed_listing_statements",
+            presenters.__name__,
+            _listing,
+            {},
+            rows=rows_by_substring({"SELECT DISTINCT pass_id": [{"pass_id": "pass-0"}]}),
         ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
@@ -413,6 +501,7 @@ def cases() -> list[Case]:
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("source_copy_titles", sources.__name__, _copy_titles, {}),
+        Case("acknowledged_source_reads", sources.__name__, _acknowledged, {}),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
         Case("field_class_reads", field_classes.__name__, _field_classes, {}),
         Case("source_card_column_reads", catalog.__name__, _card_columns, {}),
@@ -435,7 +524,7 @@ def cases() -> list[Case]:
             _candidates,
             {
                 "leg": ("semantic", "lexical", "keys", "recent"),
-                "coarse": (False, True),
+                "coarse": (False, True, "observed"),
                 "filtered": (False, True),
             },
         ),
@@ -449,7 +538,7 @@ def cases() -> list[Case]:
             "mirror_document_discovery",
             source_documents.__name__,
             _discovery,
-            {"storage_authority": ("clickhouse",), "coarse": (False, True)},
+            {"storage_authority": ("clickhouse",), "coarse": (False, True, "observed")},
         ),
         Case(
             "mirror_document_chunk_count",

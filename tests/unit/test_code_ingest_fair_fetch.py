@@ -441,11 +441,9 @@ def test_mirror_fetch_overdue_reads_naive_clickhouse_utc() -> None:
     assert cc.mirror_fetch_overdue(recent, now, indexed_at=old) is False
 
 
-def test_run_repo_skips_the_fetch_its_mirror_did_and_leaves_the_commits_pending(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The entry turn is cheap (no ingest in it), so every entry is
-    reached every pass; the commits wait for the scheduler."""
+def _entry_turn(monkeypatch: pytest.MonkeyPatch, watermark: str) -> list[str]:
+    """`_run_repo` over stubbed git and stores: the fetched head is `c3`, the stored
+    watermark `watermark`, and an ingest fails the test. Returns the branches fetched."""
     import server.code.app.index.registry as registry
     import server.code.store.index as code_repo_mod
 
@@ -476,7 +474,7 @@ def test_run_repo_skips_the_fetch_its_mirror_did_and_leaves_the_commits_pending(
     class _Repo(_StateRepo):
         def __init__(self) -> None:
             super().__init__()
-            self.state["git_head"] = "c0"
+            self.state["git_head"] = watermark
 
     async def boom(*a: Any, **k: Any) -> int:
         raise AssertionError("the entry turn must not ingest")
@@ -494,17 +492,39 @@ def test_run_repo_skips_the_fetch_its_mirror_did_and_leaves_the_commits_pending(
     monkeypatch.setattr(w, "_publish_clone_head", none)
     monkeypatch.setattr(ingest_commit, "_ingest_commit", boom)
     monkeypatch.setattr(ingest_stream, "_ingest_commit", boom)
+    return fetched
+
+
+def test_run_repo_skips_the_fetch_its_mirror_did_and_leaves_the_commits_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry turn is cheap (no ingest in it), so every entry is
+    reached every pass; the commits wait for the scheduler."""
+    fetched = _entry_turn(monkeypatch, "c0")
     ingest_fetch._FETCHED_THIS_PASS.clear()
     ingest_fetch._FETCHED_THIS_PASS.add(("pub.git", "26.1"))
+    result = ingest_budget.CodeIngestResult()
     try:
-        shared = asyncio.run(
-            w._run_repo(_entry("code-a-26-1", "pub.git", "26.1"), ingest_budget.CodeIngestResult())
-        )
-        solo = asyncio.run(
-            w._run_repo(_entry("code-solo", "solo.git", "main"), ingest_budget.CodeIngestResult())
-        )
+        shared = asyncio.run(w._run_repo(_entry("code-a-26-1", "pub.git", "26.1"), result))
+        solo = asyncio.run(w._run_repo(_entry("code-solo", "solo.git", "main"), result))
     finally:
         ingest_fetch._FETCHED_THIS_PASS.clear()
     assert fetched == ["main"], "the prefetched branch is not fetched again"
     assert shared is not None and shared.pending == ["c1", "c2", "c3"] and shared.commits == 0
     assert solo is not None and solo.pending == ["c1", "c2", "c3"]
+    assert result.unblocked == set(), "their commits wait: none landed yet"
+
+
+def test_an_entry_at_its_fetched_head_has_no_commit_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the watermark at the fetched head no commit waits, so the pass counts the
+    entry as unblocked, as one whose commit landed (`_ingest_served`)."""
+    _entry_turn(monkeypatch, "c3")
+    result = ingest_budget.CodeIngestResult()
+    try:
+        plan = asyncio.run(w._run_repo(_entry("code-solo", "solo.git", "main"), result))
+    finally:
+        ingest_fetch._FETCHED_THIS_PASS.clear()
+    assert plan is not None and plan.pending == []
+    assert {ns for _org, ns in result.unblocked} == {"code-solo"}

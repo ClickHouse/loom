@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
  *  behind them: it ends once every read scheduled before it has left and the answers that
  *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
+  // On the first render the poll loads before it can schedule its own afterPaint.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     await new Promise<void>((resolve) => {
       afterPaint(resolve);
@@ -16,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
-import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
+import { readReviewCounts } from "../lib/reviewCounts";
+import { reviewDecided, useStore, viewHref } from "../lib/state";
 import { SourcesList } from "../views/SourcesList";
 import { Sidebar } from "./Sidebar";
+import { SidebarPoll } from "./SidebarPoll";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
 
@@ -678,6 +682,43 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 
+  it("retries a refused count on the next minute for a decision made while the poll loaded", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      sessionStorage.clear();
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      const { reviewDecisions, identity, whoami } = useStore.getState();
+      reviewDecided();
+      vi.mocked(readReviewWork)
+        .mockRejectedValueOnce(new Error("refused"))
+        .mockResolvedValueOnce(counted({ proposal: [2, "admin"] }));
+      render(
+        <SidebarPoll
+          initialDecisions={reviewDecisions}
+          identity={identity}
+          pollsBadges
+          roleHere="admin"
+          whoami={whoami}
+          badgeKey="admin-badges:dev/team-a"
+          wholeNamespace
+          memoryHere
+        />,
+      );
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+      const [minute] = intervals.mock.calls.find(([, ms]) => ms === 60_000) ?? [];
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().reviewWork["dev/team-a"]).toEqual(counted({ proposal: [2, "admin"] }));
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+    } finally {
+      intervals.mockRestore();
+    }
+  });
+
   // A refused read after a decision shows no count, so the next draw reads again.
   it("reads again after a refused read until a count is shown", async () => {
     sessionStorage.clear();
@@ -1094,10 +1135,7 @@ describe("the Runs rail badge", () => {
   });
 });
 
-// Fails when Document sources opens anything but the Library with its Sources panel, when
-// both of the Library's entries read as current, or when Documents opened from the panel
-// leaves it open.
-describe("Document sources in the rail", () => {
+describe("Documents in the rail", () => {
   beforeEach(() => {
     seed(viewer, [row("team-a", "viewer")]);
     history.replaceState(null, "", "/memories?namespace=team-a");
@@ -1106,27 +1144,18 @@ describe("Document sources in the rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
     history.replaceState(null, "", "/");
   });
-  /** The Library's entries that read as the current page. */
-  const current = () =>
-    ["Documents", "Document sources"].filter(
-      (name) => screen.getByRole("link", { name }).getAttribute("aria-current") === "page",
-    );
-
-  it("links to the Library with its Sources panel open, for the namespace picked", () => {
+  const current = () => screen.getByRole("link", { name: "Documents" }).getAttribute("aria-current");
+  it("has one destination for the library and its sources", () => {
     render(<Sidebar />);
-    const link = screen.getByRole("link", { name: "Document sources" });
-    expect(link).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
-    expect(link).toHaveAccessibleDescription(/picked above/);
+    expect(screen.queryByRole("link", { name: "Document sources" })).toBeNull();
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
-  it("opens the panel and becomes the one current entry, and Documents closes it", async () => {
+  it("returns to documents in the same collection", async () => {
     const user = userEvent.setup();
     render(<Sidebar />);
-    await user.click(screen.getByRole("link", { name: "Document sources" }));
+    await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(useStore.getState().view).toBe("knowledge");
-    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
-    expect(current()).toEqual(["Document sources"]);
     // Documents closes the panel and its tab, and keeps the place and the document in view.
     history.replaceState(null, "", "/library?namespace=team-a&collection=c1&doc=d1&sources=open&sources_tab=live");
     await user.click(screen.getByRole("link", { name: "Documents" }));
@@ -1136,16 +1165,14 @@ describe("Document sources in the rail", () => {
       doc: "d1",
     });
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     // Documents again keeps the Library's address, as before.
     history.replaceState(null, "", "/documents?namespace=team-a&collection=c1");
     await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(new URLSearchParams(window.location.search).get("collection")).toBe("c1");
   });
 
-  // Fails when the panel's toggle patches the address without a navigation, so the rail's
-  // current entry goes stale, or when a press moves the focus off the toggle.
-  it("moves the current entry with the panel's toggle, and the focus stays on it", async () => {
+  it("keeps Documents current and the toggle focused while opening and closing sources", async () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     const user = userEvent.setup();
@@ -1168,23 +1195,23 @@ describe("Document sources in the rail", () => {
     }
     render(<Library />);
     const toggle = await screen.findByRole("button", { name: "Sources (1)" });
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     await user.click(toggle);
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
     await user.click(toggle);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
   });
 
-  it("follows the panel when it is opened or closed on the page", () => {
+  it("keeps the same destination for a source link", () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     render(<Sidebar />);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: "open" } }));
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: null } }));
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
   });
 });

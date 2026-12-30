@@ -27,6 +27,12 @@ def test_the_previous_models_server_renders_beside_it_and_alone() -> None:
         gate.check_previous(overlay)
 
 
+def test_a_postgres_authority_set_outside_the_postgres_block_runs_the_embedder() -> None:
+    from scripts.gates import helm_content_embedder as gate
+
+    gate.check_authority_routes()
+
+
 def test_off_nothing_of_it_renders() -> None:
     from scripts.gates import helm_content_embedder as gate
 

@@ -13,7 +13,8 @@ import {
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
-import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
+import type { EarlierCheck } from "./earlierCheck";
+import { invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -560,14 +561,22 @@ function linkedSessionHandoff(v: View) {
     : null;
 }
 
+const closedInspector = {
+  inspectedMemoryKey: null,
+  inspectedAgent: "",
+  inspectedOwner: null,
+  inspectedScope: null,
+  inspectedFrom: undefined,
+  inspectedCompare: null,
+};
+
 /** What the URL opens on view `v`: the memory, document or thread its query names. */
 function openedByUrl(v: View): Partial<AppState> {
   const memory = v === "memories" ? urlParam("memory") : null;
   const doc = v === "knowledge" ? urlParam("doc") : null;
   const thread = v === "sessions" ? urlParam("thread") : null;
   return {
-    inspectedMemoryKey: memory,
-    ...(memory ? readInspect(memory) : { inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+    ...(memory !== null ? { inspectedMemoryKey: memory, ...readInspect(memory) } : closedInspector),
     ...(doc ? { pendingDocSourceUri: doc } : {}),
     ...(thread ? { pendingConversationThread: { threadId: thread } } : {}),
   };
@@ -794,6 +803,8 @@ export interface AppState {
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
   reviewWork: Record<string, ReviewWork | "failed">;
+  /** Keep request order even when a refusal clears the visible worklist. */
+  reviewPolls: Record<string, { order: number; check?: EarlierCheck; refusal?: number }>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -803,6 +814,7 @@ export interface AppState {
       namespace?: string;
       exact?: boolean;
       memoryId?: string;
+      listedOriginal?: InspectedScope["listedOriginal"];
       versions?: [string, string];
       from?: "session";
     },
@@ -871,11 +883,7 @@ export const useStore = create<AppState>((set, get) => ({
   pastTimeSeq: 0,
   navNote: null,
   arriveFocus: null,
-  inspectedMemoryKey: null,
-  inspectedAgent: "",
-  inspectedOwner: null,
-  inspectedScope: null,
-  inspectedCompare: null,
+  ...closedInspector,
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
@@ -939,7 +947,7 @@ export const useStore = create<AppState>((set, get) => ({
         identity,
         deniedNamespace: null,
         linkOpened: null,
-        inspectedMemoryKey: null,
+        ...closedInspector,
         pendingConversationThread: null,
         sessionHandoff: null,
         pendingDocSourceUri: null,
@@ -966,7 +974,7 @@ export const useStore = create<AppState>((set, get) => ({
     set((s) => ({
       view,
       pageMissing: false,
-      inspectedMemoryKey: null,
+      ...closedInspector,
       navSeq: s.navSeq + 1,
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
@@ -987,9 +995,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       view,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      ...(here
-        ? openedByUrl(view)
-        : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+      ...(here ? openedByUrl(view) : closedInspector),
     });
   },
   arriveFromHistory: (view, place) => {
@@ -1005,16 +1011,21 @@ export const useStore = create<AppState>((set, get) => ({
         : thread
           ? { pendingConversationThread: thread }
           : {};
-    const inspected = here ? (place?.inspected ?? null) : null;
+    const saved = here && place && place.inspected !== null;
     set({
       view,
+      ...closedInspector,
       ...opened,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      inspectedMemoryKey: inspected ?? opened.inspectedMemoryKey ?? null,
-      inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
-      inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
-      inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
-      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
+      ...(saved
+        ? {
+            inspectedMemoryKey: place.inspected,
+            inspectedAgent: place.inspectedAgent,
+            inspectedOwner: place.inspectedOwner,
+            inspectedScope: place.inspectedScope ?? null,
+            inspectedFrom: place.inspectedFrom,
+          }
+        : {}),
     });
     addressPageNamespace();
   },
@@ -1026,34 +1037,48 @@ export const useStore = create<AppState>((set, get) => ({
   runsNeedYou: null,
   reviewDecisions: 0,
   reviewWork: {},
+  reviewPolls: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
     // link's unreadable namespace is left first, as Continue leaves it.
-    if (inspectedMemoryKey && deniedNamespace && identity) get().setIdentity(identity);
+    if ((inspectedMemoryKey || opts?.memoryId) && deniedNamespace && identity) get().setIdentity(identity);
     const agent = opts?.agent || "";
     const owner =
-      opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
+      opts?.userId !== undefined || opts?.sessionId !== undefined
+        ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" }
+        : null;
     const scope =
       opts?.namespace || opts?.exact || opts?.memoryId
-        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        ? {
+            namespace: opts.namespace,
+            exact: !!opts.exact,
+            memoryId: opts.memoryId,
+            listedOriginal: opts.listedOriginal,
+          }
         : null;
-    set({
-      inspectedMemoryKey,
+    const writer = {
       inspectedAgent: agent,
       inspectedOwner: owner,
       inspectedScope: scope,
-      inspectedCompare:
-        inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
       inspectedFrom: opts?.from,
+    };
+    set({
+      inspectedMemoryKey,
+      ...writer,
+      inspectedCompare:
+        inspectedMemoryKey !== null && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
     });
-    // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
-    // session it was read as and its namespace in the entry's state for a reload.
+    // Back can leave a saved drawer on this entry. A second visit must see the
+    // latest selection or close, with the same scroll position and focus.
+    const place = readPlace(entryState());
+    const saved = place && { loomPlace: { ...place, inspected: inspectedMemoryKey, ...writer } };
     if (get().view === "memories") {
       setViewParam("memory", inspectedMemoryKey, {
-        loomInspect: inspectedMemoryKey ? { key: inspectedMemoryKey, agent, owner, scope } : null,
+        ...saved,
+        loomInspect: inspectedMemoryKey !== null ? { key: inspectedMemoryKey, agent, owner, scope } : null,
       });
-    }
+    } else if (saved) patchEntry(saved);
   },
   searchByTag: (tag) => {
     get().navigate("memories");
@@ -1109,27 +1134,6 @@ export const useStore = create<AppState>((set, get) => ({
 export function reviewDecided(): void {
   invalidateReviewWork();
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
-}
-
-/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
- *  namespace. An answer to a read asked before a later decision is dropped: the read after
- *  that decision answers. */
-export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  const asked = useStore.getState().reviewDecisions;
-  const keep = (work: ReviewWork | "failed") => {
-    if (useStore.getState().reviewDecisions !== asked) return;
-    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
-  };
-  return sharedReviewWork(id).then(
-    (work) => {
-      keep(work);
-      return work;
-    },
-    (e: unknown) => {
-      keep("failed");
-      throw e;
-    },
-  );
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the

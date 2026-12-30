@@ -14,8 +14,10 @@ from loom.ops import OPS
 from loom.reference_client import ReferenceClient
 from loom.transport import Transport
 
+from server.core import request_tail
+from server.memory.domain import corpus_synthesis as cs
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 _Sent = list[tuple[float, float]]
 
@@ -52,7 +54,11 @@ def _calls(*calls: tuple[str, float | None]) -> Callable[[Agent], Awaitable[None
     return send
 
 
-_BODIES = {"memory.redact": {"memory_id": "m", "version": 1}, "memory.get": {"memory_key": "k"}}
+_BODIES = {
+    "memory.redact": {"memory_id": "m", "version": 1},
+    "memory.get": {"memory_key": "k"},
+    "knowledge.synthesize": {"source_uris": ["doc://made-up/one"], "task": "t"},
+}
 _CLIENT = {"base_url": "http://x", "api_key": "k", "auto_run": False}
 
 
@@ -124,6 +130,19 @@ def test_the_reference_client_waits_the_longer_of_its_own_and_the_declared_timeo
     # A transport the caller built is sent the longer timeout itself, whatever its own.
     injected = _reference_timeouts(Transport("http://x", "k", 10), timeout_s=100)
     assert injected == [(PUBLISHER_WAIT_TIMEOUT_S,) * 2, (100, 100)]
+
+
+def test_a_synthesis_is_waited_for_its_budget_and_the_check_before_its_answer() -> None:
+    """`knowledge.synthesize` declares the budget of a synthesis and a reserve for the
+    longest step between its handler's answer and the send, and the SDK waits that long
+    for an attempt while its caller set no timeout. Fails when the op declares no time,
+    one that leaves no room for such a step after the budget, or one longer than Node's
+    `fetch` waits for response headers."""
+    sent = _timeouts(_agent(), _calls(("knowledge.synthesize", None)))
+    assert sent == [(cs.CLIENT_TIMEOUT_S, 60)]
+    assert OPERATIONS_BY_NAME["knowledge.synthesize"].client_timeout_s == cs.CLIENT_TIMEOUT_S
+    assert cs.CLIENT_TIMEOUT_S - cs.BUDGET_S >= request_tail.REQUIRED_STEP_TIMEOUT_S
+    assert cs.CLIENT_TIMEOUT_S <= PUBLISHER_WAIT_TIMEOUT_S
 
 
 def test_the_op_table_carries_every_declared_timeout() -> None:

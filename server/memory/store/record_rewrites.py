@@ -33,6 +33,11 @@ SELECT *, toString(record_id) AS rid, toString(status) AS state
 FROM loom.memory_records FINAL
 WHERE {_KEY} AND {_IDS}
 LIMIT {{lim:UInt32}}"""
+_VERSIONS: Final = f"""
+SELECT toString(record_id) AS rid, version
+FROM loom.memory_records FINAL
+WHERE {_KEY} AND {_IDS}
+LIMIT {{lim:UInt32}}"""
 _ACTIVE: Final = f"""
 SELECT toString(record_id) AS rid
 FROM loom.memory_records FINAL
@@ -196,6 +201,26 @@ async def stored(
             str(f["value_string"]), str(f["state"]), evidence or None
         )
     return records, {str(r["rid"]) for r in active}, by_record
+
+
+async def versions(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, int], set[str]]:
+    """Read sequentially: the version of each record of `record_ids` the key holds, any
+    status, and the key's active record ids; no column else."""
+    client = ch or _default_client()
+    ids = sorted(set(record_ids))
+    params = _params(org, namespace, schema, memory_key) | {"ids": ids}
+    with own_write_reads():
+        rows = await client.query_all(_VERSIONS, params | {"lim": len(ids)})
+        active = await client.query_all(_ACTIVE, params | {"lim": 1_000})
+    return {str(r["rid"]): int(r["version"]) for r in rows}, {str(r["rid"]) for r in active}
 
 
 async def restamp(

@@ -307,8 +307,9 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
     statement returns: the newest dates of each parent key's live rows, the classes they
     store (`provenance.chunk_class`), and whether one of them is an `external` row no
     attestation covers (`verified`), which probation reads for the chunk; a chunk whose
-    parent the read finds no row of joins 0, and is read by the turns it copies while
-    memory.ask's pool holds such rows out (`_judged`)."""
+    parent the read finds no row of joins 0. While memory.ask's pool holds such rows out
+    a chunk is also read by the class its own row stores, and by the turns it copies when
+    its row stores none (`_judged`)."""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
@@ -518,6 +519,7 @@ def _chunk_stage2_one_trip_sql(
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content AS content,
@@ -545,6 +547,7 @@ def _chunk_stage2_one_trip_sql(
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content AS content,
@@ -570,6 +573,7 @@ def _chunk_stage2_one_trip_sql(
             c.created_at AS created_at,
             c.parent_memory_key AS parent_memory_key,
             c.source_url AS source_url,
+            c.source_class AS source_class,
             c.label_set_id AS label_set_id,
             c.reach_removed AS reach_removed,
             c.distance AS distance,
@@ -823,11 +827,12 @@ async def _judged(
 ) -> list[dict[str, Any]]:
     """`rows` as the leg serves them. Under Postgres (`heads`), less those of an unserved
     parent, dated and with their parent's classes; on ClickHouse their statement did all
-    three. Then, while memory.ask's pool holds `external` rows out, a chunk with no live
-    parent is read by the turns it copies (`held_by_copied_turns`): one keyed read over
-    the parentless chunks of `rows`, which the statement cannot name before its parent
-    join ran. A failed read drops every row, noted as `dropped` in the search's
-    `degraded`: the class of a chunk it did not read is not known."""
+    three. Then, while memory.ask's pool holds `external` rows out, each chunk is read by
+    the class its own row stores, which its statement selects, and one whose row stores
+    none by the turns it copies (`held_by_copied_turns`): one keyed read over those
+    chunks of `rows`, and none when every row stores a class. A failed read drops every
+    row, noted as `dropped` in the search's `degraded`: the class of a chunk it did not
+    read is not known."""
     if heads is not None:
         try:
             rows = heads.fill(await heads.keep(rows))
@@ -1360,6 +1365,7 @@ def _chunk_neighbor_sql(
                 c.session_id AS session_id,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content_sha256 AS content_sha256,

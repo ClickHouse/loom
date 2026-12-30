@@ -96,6 +96,7 @@ jobs:
       LOOM_CH_IMAGE_A: ${{ needs.clickhouse.outputs.oldest_image }}
       LOOM_CH_IMAGE_B: ${{ needs.clickhouse.outputs.image }}
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
       LOOM_BACKGROUND_WORKERS: "off"
@@ -140,6 +141,7 @@ jobs:
       LOOM_SETTINGS_FILE: ""
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
       LOOM_BACKGROUND_WORKERS: "off"
@@ -211,6 +213,7 @@ jobs:
       LOOM_SETTINGS_FILE: ""
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
       LOOM_BACKGROUND_WORKERS: "off"

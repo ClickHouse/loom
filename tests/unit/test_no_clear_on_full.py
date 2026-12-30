@@ -133,6 +133,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
+    "server/core/ch.py::_UNCOUNTED_WARNED": _CODE_KEYED,
     "server/core/ch.py::_content_shards": (
         "code-keyed: one client per (warehouse service endpoint, shard database) this process "
         "reached; the registry's services and shards bound it"
@@ -222,6 +223,10 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
     "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/content_metering.py::_stored_failed": "code-keyed: one hour per content shard of the registry whose stored bytes read failed, dropped once one lands",
+    "server/knowledge/app/content_metering.py::_stored_read": "code-keyed: one per content shard of the registry a pass ran out of time on, the tables it read in one hour, popped at the shard's next try",
+    "server/knowledge/app/content_search.py::_stage_times": "code-keyed: one per scope class and stage of the search",
+    "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
     "server/knowledge/app/conversations.py::_live": _IN_FLIGHT,
     "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
@@ -240,6 +245,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/mirror_readiness.py::_registered": "code-keyed: one entry per prerequisite a module of this build registers",
+    "server/knowledge/app/observed_listing.py::_recorded": "replaced: the last listing turn per observed source, pruned to the active ones with a recent turn at each publication",
     "server/knowledge/app/outbound_screen.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/vector_index_discovery.py::_retry_at": "per-org: an org whose discovery turn failed, dropped at its next good turn or at the first pass that does not find it due",

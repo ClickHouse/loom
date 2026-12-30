@@ -129,7 +129,9 @@ def _keeps_chunks(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
         yield
 
     held = store.documents[URI]
-    store.documents[URI] = held.model_copy(update={"actor": SYNC_WORKER_ACTOR})
+    store.documents[URI] = held.model_copy(
+        update={"actor": SYNC_WORKER_ACTOR, "source_class": "imported"}
+    )
     src = SimpleNamespace(org="o", namespace="n")
     upload = (held.title, held.content, list(held.tags))
     return lambda: turns.keeps_chunks(src, "n", guard, URI, upload, {}, access=None)  # type: ignore[arg-type]

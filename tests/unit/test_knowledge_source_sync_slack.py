@@ -28,6 +28,7 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
 from server.knowledge.app import (
     document_state,
+    legal_holds,
     slack_sources,
     source_revocation,
     source_sync,
@@ -40,8 +41,13 @@ from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
-from server.knowledge.domain.legal_holds import HeldSet, held_set_of
-from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION
+from server.knowledge.domain.legal_holds import (
+    HeldSet,
+    HoldsUnreadable,
+    held_set_of,
+    source_names_of,
+)
+from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION, Controls
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, sync_of
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
@@ -318,7 +324,35 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch, journal_path: Callable[
 
     monkeypatch.setattr(source_sync, "require_current", _current)
     monkeypatch.setattr(source_sync, "_may_write", _free)
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        return world.held  # what the gate read, unless a case answers another set
+
+    async def _tags_of(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        return {u: (source_names_of(d.heads[u].tags), "") for u in uris if u in d.heads}
+
+    # What the turn's reads of the holds by address ask.
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", _tags_of)
     return d
+
+
+def _holds_now(
+    monkeypatch: pytest.MonkeyPatch, answer: HeldSet | Exception
+) -> list[tuple[str, str]]:
+    """The app's `held_set` answering `answer` (raising it when it is an error), whatever
+    the turn's own set holds: what a read of the holds beside a write or a purge finds.
+    The org and the namespace of each read."""
+    asked: list[tuple[str, str]] = []
+
+    async def held_set(org: str, ns: str) -> HeldSet:
+        asked.append((org, ns))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    return asked
 
 
 def _ts(at: datetime) -> str:
@@ -380,8 +414,10 @@ def test_a_thread_and_a_channel_day_are_written_with_turn_maps_and_permalinks(
         _msg(DAY + timedelta(hours=1), "standup at ten"),
         _msg(DAY + timedelta(hours=2), "see <@U0000BEN1>", BEN),
     ]
+    asked = _holds_now(monkeypatch, world.held)
     result = _turn(world, src, monkeypatch)
     assert result.status == "ok"
+    assert asked == []  # without retention the thread's write reads no holds
     # No request names a channel the source does not hold.
     named = {r.url.params.get("channel") for r in world.slack.requests} - {None}
     assert named == {DESIGN} and not {LEADERSHIP, RANDOM} & named
@@ -1177,7 +1213,7 @@ def test_a_walk_records_the_oldest_message_slack_returns(
     )
     assert _thread_uri(DESIGN, hidden) not in docs.written()
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=3650, retention_days=0, notice=""
+        src, _detail(world), mines=False, backfill_days=3650, retention_days=0, notice=""
     )
     assert channel.oldest_seen == (T0 - timedelta(days=80)).date().isoformat()
     assert channel.read_floor == (T0 - timedelta(days=3650)).date().isoformat()
@@ -1489,7 +1525,8 @@ def test_a_turn_with_no_gate_bound_fails_before_any_request(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the turn reads Slack ungoverned: `_sync_turn` binds a gate for every
-    served source, and the turn never reads holds of its own."""
+    served source, and the turn takes its held set from that gate: it reads the holds
+    itself only by address."""
     src = _added(world)
     _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
     monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
@@ -1499,7 +1536,7 @@ def test_a_turn_with_no_gate_bound_fails_before_any_request(
     assert (result.status, result.error) == ("failed", "gate_missing")
     assert world.slack.requests == [] and docs.items == []
     text = inspect.getsource(source_sync_slack)
-    assert 'fail("blocked"' not in text and "legal_holds." not in text
+    assert 'fail("blocked"' not in text and "legal_holds.held_set" not in text
 
 
 def test_a_channel_dropped_from_the_source_has_its_documents_retired(
@@ -2016,7 +2053,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     async def _copied(record: str) -> None:
         return None
 
-    async def _sync() -> source_sync.PassResult:
+    async def _sync(**_: Any) -> source_sync.PassResult:
         return source_sync.PassResult()
 
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
@@ -2076,7 +2113,7 @@ def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
     from server.knowledge.workers import source_sync as sync_worker
     from server.observability import otel_probes
 
-    async def _sync() -> source_sync.PassResult:
+    async def _sync(**_: Any) -> source_sync.PassResult:
         return source_sync.PassResult()
 
     async def _away(record: str) -> None:
@@ -2798,6 +2835,98 @@ def test_a_held_entry_leaves_the_older_versions_queue_and_stays_in_the_whole_one
     asyncio.run(source_sync_slack._purge_queued(t))
     assert [p["uris"] for p in docs.purges] == [["free-rev"], ["free-day"]]
     assert t.purge_below == {} and list(t.purge_whole) == ["held-day"]
+
+
+def test_an_address_a_hold_covers_at_the_purge_keeps_its_versions_and_leaves_the_queue(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge of older versions reads the holds by address beside its call, in the
+    source's org and the namespace the turn stores in, which here is not the source's
+    own: an address a hold covers there is not sent and leaves the queue, as one the
+    turn's own set covers does."""
+    t = _purging(below={"held-rev": [2, _ago(120)], "free-rev": [3, _ago(120)]})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, HeldSet({}, {"held-rev": (1,)}))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert docs.purges == [
+        {"uris": ["free-rev"], "below_revision": {"free-rev": 3}, "vectors": "window"}
+    ]
+    assert t.purge_below == {} and asked == [("acme", "b")]
+
+
+def test_an_address_whose_head_another_held_source_tags_keeps_its_versions_at_the_purge(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read beside the purge of older versions tests every source name of an
+    address's stored head: an address tagged with another held source is not sent and
+    leaves the queue."""
+    held = HeldSet({"plans": (1,)}, {})
+    t = _purging(held=held, below={"tagged": [2, _ago(120)], "free-rev": [3, _ago(120)]})
+    docs.heads["tagged"] = document_state.HeadFacts(
+        0, False, None, "-", "d1", 2, {}, ("source:eng-slack", "source:plans")
+    )
+    docs.heads["free-rev"] = document_state.HeadFacts(
+        0, False, None, "-", "d2", 3, {}, ("source:eng-slack",)
+    )
+    _holds_now(monkeypatch, held)
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert docs.purges == [
+        {"uris": ["free-rev"], "below_revision": {"free-rev": 3}, "vectors": "window"}
+    ]
+    assert t.purge_below == {}
+
+
+def test_a_moved_day_a_hold_covers_at_its_purge_stays_queued(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole purge of retired moved days reads the holds by address beside its call,
+    in the source's org and the namespace the turn stores in, which here is not the
+    source's own: a day a hold covers there is not sent and stays queued."""
+    t = _purging(whole={"held-day": ["d1", _ago(120)], "free-day": ["d2", _ago(120)]})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, HeldSet({}, {"held-day": (1,)}))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    (purge,) = docs.purges
+    assert purge["uris"] == ["free-day"] and purge["removed_doc_ids"] == {"free-day": {"d2"}}
+    assert list(purge["removed_at"]) == ["free-day"]
+    assert list(t.purge_whole) == ["held-day"] and asked == [("acme", "b")]
+
+
+def test_holds_unread_beside_a_purge_keep_both_queues_until_they_are_read(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds that cannot be read beside a purge call purge nothing of it and keep both
+    queues; the next call that reads them purges what no hold covers. Each purge call
+    reads for itself, in the source's org and the namespace the turn stores in,
+    whether or not the holds answer."""
+    t = _purging(below={"u1": [2, _ago(90)]}, whole={"d1": ["doc-1", _ago(90)]})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, HoldsUnreadable("the holds did not answer"))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert docs.purges == [] and asked == [("acme", "b")] * 2  # each call asks for itself
+    assert list(t.purge_below) == ["u1"] and list(t.purge_whole) == ["d1"]
+    asked = _holds_now(monkeypatch, held_set_of([]))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert [p["uris"] for p in docs.purges] == [["u1"], ["d1"]]
+    assert asked == [("acme", "b")] * 2  # as each does when the holds answer
+    assert t.purge_below == {} and t.purge_whole == {}
+
+
+def test_the_read_before_a_retention_cut_binds_the_source_s_org_and_the_turn_s_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of the holds before a retention cut is made in the source's org and the
+    namespace the turn stores in, which here is not the source's own: one read for a
+    thread that started before the cut-off and that the turn's own set does not cover,
+    and with no hold on it the answer is the cut-off."""
+    t = _purging()
+    t.ns = "b"
+    t.gate = SimpleNamespace(controls=Controls("id-1", retention_days=30))
+    t.cutoff = lambda: t.gate.controls.cutoff(t.now)
+    asked = _holds_now(monkeypatch, held_set_of([]))
+    uri = _thread_uri(DESIGN, _ts(T0 - timedelta(days=100)))
+    cut = asyncio.run(source_sync_slack._rewrite_cutoff(t, uri))
+    assert cut == T0 - timedelta(days=30) and asked == [("acme", "b")]
 
 
 def test_a_failed_purge_keeps_its_queue_and_a_day_restored_first_leaves_it(

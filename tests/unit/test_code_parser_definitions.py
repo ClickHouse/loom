@@ -79,6 +79,9 @@ async def test_the_symbol_and_its_file_filter_before_the_bound() -> None:
 # (path, qualified name) of each definition of `total` the index holds: 210 of other
 # classes, sorting before those that `Invoice.total` names
 _TOTALS = [(f"src/a/m{i:03d}.py", f"a.m{i:03d}::Other::total") for i in range(210)] + [
+    ("receipt.py", "/receipt.py::total"),
+    ("py.py", "/py.py::total"),
+    ("receipt.cpp", "receipt::total"),
     ("src/b/mine.py", "b.mine::MyInvoice::total"),
     ("src/billing/__init__.py", "billing.__init__::Invoice::total"),
     ("src/z/invoice.py", "z.invoice::Invoice::total"),
@@ -92,6 +95,10 @@ _TOTALS = [(f"src/a/m{i:03d}.py", f"a.m{i:03d}::Other::total") for i in range(21
         ("Invoice.total", ""),
         ("Invoice::total", ""),
         ("billing.Invoice.total", ""),  # the package's spelling of an `__init__.py` name
+        ("receipt.total", ""),
+        ("receipt::total", "receipt.py"),
+        ("/receipt.py::total", ""),
+        ("py.total", ""),
         ("voice.total", ""),
         ("Invoice.total", "src/z/invoice.py"),
         ("total", "invoice.py"),

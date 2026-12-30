@@ -377,7 +377,21 @@ def served(
     passages, the labelled ones listed. Spans that do not verify serve the stored text,
     no passage listed, `stale` set."""
     spans = _load(hidden_json)
-    if spans is None or not verified(content, spans):
+    if spans is None:
+        return Served(content, 0, (), True)
+    return served_checked(content, spans, visible, include=include)
+
+
+def served_checked(
+    content: str,
+    spans: Sequence[HiddenSpan],
+    visible: Collection[str] = (),
+    *,
+    include: bool = False,
+) -> Served:
+    """`served` of `content` for `spans` not read from a `hidden_json` (a version's
+    segments' spans), checked against it first (`verified`)."""
+    if not verified(content, spans):
         return Served(content, 0, (), True)
     if include:
         passages = tuple(_passage(s, s.start, excluded=excluded(s, visible)) for s in spans)

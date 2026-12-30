@@ -175,8 +175,9 @@ HEARTBEAT_CONNECTIONS = 1
 
 
 def _reserved_now() -> int:
-    """The pool's reserved connections in force: none while LOOM_TENANT_POOL_RESERVE is 0,
-    and none in the workers child or a command, where no request runs."""
+    """The pool's reserved connections in force: none where the pools keep no tenant reserve
+    (`tenant_pool.reserve_fraction`): at 0, in the workers child or a command, and in a
+    process that serves no traffic."""
     return RESERVED_CONNECTIONS if tenant_pool.reserve_fraction() > 0 else 0
 
 
@@ -305,6 +306,12 @@ def background_waits() -> Iterator[None]:
         yield
     finally:
         _answering.reset(token)
+
+
+def command_timeout_s() -> float:
+    """The pool's bound on one round trip, on the client: a second past the statement
+    timeout, so a statement the server cancels answers first."""
+    return settings.pg_statement_timeout_ms / 1000 + 1
 
 
 def _holding_reservation() -> bool:
@@ -685,9 +692,10 @@ async def _pool_for_loop() -> Any:
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
                     # A server process can open the 2 reserved connections, which its
-                    # places use only while LOOM_TENANT_POOL_RESERVE is above 0, one for
-                    # its latch proofs (`latch_proof_place`) and one for its instance
-                    # heartbeat (`heartbeat_place`), which only a server process runs.
+                    # places use only where the tenant reserve is in force
+                    # (`_reserved_now`), one for its latch proofs (`latch_proof_place`) and
+                    # one for its instance heartbeat (`heartbeat_place`), which only a
+                    # server process runs.
                     max_size=settings.pg_pool_max_size
                     + (
                         RESERVED_CONNECTIONS + LATCH_PROOF_CONNECTIONS + HEARTBEAT_CONNECTIONS
@@ -699,7 +707,7 @@ async def _pool_for_loop() -> Any:
                         **_session_settings(settings.pg_statement_timeout_ms),
                         **marker_settings(),
                     },
-                    command_timeout=settings.pg_statement_timeout_ms / 1000 + 1,
+                    command_timeout=command_timeout_s(),
                     reset=_keep_session,
                 )
                 try:
@@ -777,6 +785,12 @@ DEAD_CLIENT_CHECKS = {
     "client_connection_check_interval": "10s",
 }
 
+# Every Loom session counts and renders time in UTC, as Loom's ClickHouse sessions do
+# (`ch.py`, `session_timezone`), whatever zone the server, the database or the role
+# names: a day of an interval is then 24 hours, so a bound of N days in a statement is
+# the window a ClickHouse statement counts for it.
+UTC_SESSION = {"TimeZone": "UTC"}
+
 
 def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
     """The startup parameters of every Loom session, pooled or not."""
@@ -791,6 +805,7 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         # take longer than running it, on every execution.
         "jit": "off",
         **DEAD_CLIENT_CHECKS,
+        **UTC_SESSION,
     }
 
 
@@ -1232,28 +1247,35 @@ async def connect_dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     bind: Callable[[Any], bool] | None = None,
+    dsn: str = "",
+    extra_settings: Mapping[str, str] | None = None,
 ) -> Any:
     """Initialize a session; an explicit owner binds before initialization can wait.
 
     A successful synchronous bind transfers cleanup, including when it returns False
     to refuse initialization. A bind that raises leaves cleanup with this connector.
     Opening it, the deployment check and its codecs are bounded by the statement
-    timeout together; past it the session is an outage.
+    timeout together; past it the session is an outage. `dsn` names another cell's
+    Postgres (`loom cell move`'s source), which its caller checks by the org's tenancy
+    rows in place of this process's deployment check; `extra_settings` are more startup
+    parameters (the text format settings of a move's copy).
     """
     import asyncpg
 
     with _opening_scope() as gate:
-        _require_dsn()
+        if not dsn:
+            _require_dsn()
         conn = None
         owned = False
         try:
             async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
                 conn = await asyncpg.connect(
-                    settings.pg_dsn,
+                    dsn or settings.pg_dsn,
                     command_timeout=None,
                     server_settings={
                         **_session_settings(statement_timeout_ms),
                         **(marker_settings() if marked else {}),
+                        **(extra_settings or {}),
                     },
                 )
                 if bind is not None:
@@ -1262,7 +1284,8 @@ async def connect_dedicated(
                     if not usable:
                         raise retirement.ProcessStopping("Postgres connection owner is closed")
                 _check_unsealed(gate)
-                await _check_deployment(conn)
+                if not dsn:
+                    await _check_deployment(conn)
                 await init_connection(conn)
                 _check_unsealed(gate)
                 return conn

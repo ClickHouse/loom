@@ -334,7 +334,10 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
     }
     asked: list[tuple[str, dict[str, Any]]] = []
 
-    async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+    async def memory_heads(
+        ch: Any, org: str, ns: str, *, history: bool
+    ) -> AsyncIterator[dict[str, Any]]:
+        assert not history
         for r in heads[ns]:
             yield r
 
@@ -347,7 +350,7 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
 
     monkeypatch.setattr(exp, "memory_heads", memory_heads)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    writer = SimpleNamespace(section=lambda name: sink)
+    writer = SimpleNamespace(section=lambda name: sink, with_memory_history=False)
     _, _, left = await exp._memories(writer, _CH(), {"acme": ["team"]}, {})  # type: ignore[arg-type]
     assert [r["memory_key"] for r in sink.rows] == ["plain", "labelled"]
     assert left == [{"kind": "memories_with_items", "org": "acme", "namespace": "team", "n": 3}]

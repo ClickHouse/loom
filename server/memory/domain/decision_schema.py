@@ -8,6 +8,7 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.memory.domain.record_identity import KEY_HEX
 from server.memory.domain.temporal_sql import past_end
@@ -29,6 +30,11 @@ SOURCE_CHANGED_TAG = "source-changed"
 # The tag on a decision recorded as proposed (put forward, not yet chosen or built); its
 # statement reads "Proposed ..." instead of "Decided ...".
 PROPOSED_TAG = "decision:proposed"
+# The prefix of the tag on a decision mined from a copy of a rolling source: the earliest
+# end of the windows of the copies it rests on (`window_tag`), which it is purged before.
+# Reserved (record_kinds.RESERVED): only the decision extractor writes it, and a caller's is
+# dropped and the stored row's kept.
+WINDOW_TAG: Final = "window-expires:"
 # The people tags: a decision row carries `decision:owner:<key>` and `decision:maker:<key>`
 # for each person key of its current record's owner and decision maker. Reserved tags
 # (record_kinds.RESERVED): a caller's are dropped in any case and the stored row's kept.
@@ -63,13 +69,47 @@ DECISION_REMOVALS_MIGRATION: Final = 464
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.
 Stage = Literal["decided", "proposed"]
-# A decision's memory key: `record_identity.canonical_record_key` over category and scenario.
-DECISION_KEY: Final = re.compile(rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}")
+# The hex digits of a list origin's digest a per-item decision's key adds, and of a
+# scope's digest a disambiguated key adds (`decision_scope.item_key`, `disambiguated`).
+ITEM_KEY_HEX: Final = 16
+SCOPE_KEY_HEX: Final = 8
+# A decision's memory key: `record_identity.canonical_record_key` over category and scenario,
+# with a per-item decision's list origin digest and a disambiguated key's scope digest.
+DECISION_KEY: Final = re.compile(
+    rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}(?:~[0-9a-f]{{{ITEM_KEY_HEX}}})?"
+    rf"(?:~s[0-9a-f]{{{SCOPE_KEY_HEX}}})?"
+)
 
 
 def is_decision_key(text: str) -> bool:
     """Whether `text` is a decision key exactly, lower-case hex."""
     return DECISION_KEY.fullmatch(text) is not None
+
+
+# A per-item decision's key carries its list origin's digest after the namespace key.
+_ITEM_KEY: Final = re.compile(rf"~[0-9a-f]{{{ITEM_KEY_HEX}}}(?:~|$)")
+
+
+def is_item_key(text: str) -> bool:
+    """Whether `text` is a per-item decision's key: a decision key with a list origin's
+    digest (`decision_scope.item_key`)."""
+    return is_decision_key(text) and _ITEM_KEY.search(text) is not None
+
+
+# A per-item decision's key where a text holds it, its `:` and `~` as written or
+# percent-encoded: `addresses.decision_address` writes the key's `:` as `%3A`.
+_ITEM_KEY_WITHIN: Final = re.compile(
+    rf"{SCHEMA_NAME}(?::|%3[Aa])[0-9a-f]{{{KEY_HEX}}}(?:~|%7[Ee])[0-9a-f]{{{ITEM_KEY_HEX}}}"
+)
+
+
+def names_item_key(text: str) -> bool:
+    """Whether `text` holds a per-item decision's key (`is_item_key`), whole or within it:
+    the key, a decision's address (`decision:<collection>/decision%3A<hex>~<hex>`), a
+    citation (`memory:<collection>/<key>`) or a text that quotes one. Each carries the
+    digest of the key's list origin. A key spelled in upper case is no key the server
+    writes or reads."""
+    return _ITEM_KEY_WITHIN.search(text) is not None
 
 
 def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:
@@ -79,6 +119,17 @@ def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_sessio
     user, session = named(user_id), named(session_id)
     team = user is None and session is None
     return team or (user == named(writer_user_id) and session in (None, named(writer_session_id)))
+
+
+def window_tag(ends: datetime) -> str:
+    """The `WINDOW_TAG` of a copy whose window ends at `ends`, in UTC to the second, so two
+    of them compare as their times do."""
+    return f"{WINDOW_TAG}{as_aware_utc(ends):%Y-%m-%dT%H:%M:%SZ}"
+
+
+def windowed(tags: Collection[str]) -> bool:
+    """Whether a row's `tags` hold a `WINDOW_TAG`: its text rests on a rolling copy."""
+    return any(t.startswith(WINDOW_TAG) for t in tags)
 
 
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:

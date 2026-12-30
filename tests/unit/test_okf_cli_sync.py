@@ -3754,6 +3754,144 @@ def test_an_import_sends_a_digest_with_its_rows_into_a_session_the_target_did_no
     assert split == (([record], []) if sent else ([], [record]))
 
 
+@pytest.mark.parametrize(
+    ("flags", "digest", "keep", "held", "sent"),
+    [
+        pytest.param(
+            {"agent": "okf-sync"},
+            {"user_id": "al"},
+            _planned("okf-sync", "u1", "s1"),
+            {},
+            True,
+            id="--agent without --user-id, digest of another user, rows under pin",
+        ),
+        pytest.param(
+            {"agent": "okf-sync"},
+            {},
+            _planned("okf-sync", "u1", "s1"),
+            {("okf-sync", "u1", "s1", "later"): _OWN_TRACE},
+            False,
+            id="--agent without --user-id, target holds an own row under pin",
+        ),
+        pytest.param(
+            {},
+            {"user_id": "al"},
+            _planned("ana", "al", "s1"),
+            {},
+            False,
+            id="no --agent, rows planned under another user than the pin",
+        ),
+        pytest.param(
+            {"agent": "okf-sync"},
+            {"user_id": "al"},
+            _planned("okf-sync", "-", "s1"),
+            {},
+            False,
+            id="--agent without --user-id, rows not under pin",
+        ),
+    ],
+)
+def test_split_digests_under_a_pinned_token_matches_the_pinned_user(
+    flags: dict[str, str],
+    digest: dict[str, Any],
+    keep: set[_Row],
+    held: dict[_Row, str],
+    sent: bool,
+) -> None:
+    """Under a token pinned to a user, memory.import_evidence stores digests under the
+    pinned user rather than the digest's own user or `-`. `_split_digests` must match
+    `keep` and `live` against the pinned identity so digests whose source rows land under
+    the pin are sent and digests targeting a session with an own row under the pin are
+    withheld."""
+    base = {
+        "session_id": "s1",
+        "summary_text": "Two.",
+        "agent": "ana",
+        "derived_from": ["k1", "k2"],
+    }
+    record = okf_ev.DigestRecord(**(base | digest))
+    args = argparse.Namespace(**({"agent": None, "user_id": None, "session_id": None} | flags))
+    live = {row: {"source_trace": trace} for row, trace in held.items()}
+    split = cli_okf._split_digests([record], args, live, keep, pinned="u1")
+    assert split == (([record], []) if sent else ([], [record]))
+
+
+def test_a_pinned_token_import_aligns_concepts_and_digests_under_the_pinned_user(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With `--agent` and no `--user-id` under a user-pinned token, `loom import` plans
+    and lists rows under the pinned user so a bundle exported from another user sends its
+    digest, stays idempotent on rerun, and withholds the digest when the target holds an
+    own row in that session under the pinned user."""
+    root = _bundle(tmp_path / "b", [_entry("a", user_id="al", session_id="s1")])
+    digest = okf_ev.DigestRecord(
+        "s1", "Digest of a.", agent="writer-a", user_id="al", derived_from=["a"]
+    )
+    (root / digest.path).parent.mkdir(exist_ok=True)
+    (root / digest.path).write_text(okf_ev.digest_to_file(digest))
+    pinned = _token(read_user_id="u1")
+
+    assert _run(root, "--keep-sessions", agent="okf-sync", token=pinned) == 0
+    assert loom.rows[("okf-sync", "s1", "a")]["user_id"] == "u1"
+    assert _sent_digests(loom) == [("okf-sync", ["s1"])]
+    out = capsys.readouterr().out
+    assert "1/1 session digests re-embedded by the server" in out
+    assert "digest(s) not sent" not in out
+
+    loom.calls.clear()
+    assert _run(root, "--keep-sessions", agent="okf-sync", token=pinned) == 0
+    assert loom.writes() == []
+    capsys.readouterr()
+
+    loom.put("okf-sync", "edited", session_id="s1", user_id="u1", source_trace=_OWN_TRACE)
+    loom.calls.clear()
+    assert _run(root, "--keep-sessions", agent="okf-sync", token=pinned) == 0
+    assert _sent_digests(loom) == []
+    assert "1 digest(s) not sent" in capsys.readouterr().out
+
+
+def test_a_pinned_token_import_without_agent_scopes_list_to_the_pinned_user(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Without `--agent` under a user-pinned token, `_live_rows` keeps `agent: "*"` and
+    scopes `memory.list` to the token's pinned user so the read-scope gate admits it."""
+    from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.memory.api.models_crud import MemoryListInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    root = _bundle(tmp_path / "b", [_entry("a", user_id="source", session_id="s1")])
+    digest = okf_ev.DigestRecord(
+        "s1", "Digest of a.", agent="writer-a", user_id="u1", derived_from=["a"]
+    )
+    (root / digest.path).parent.mkdir(exist_ok=True)
+    (root / digest.path).write_text(okf_ev.digest_to_file(digest))
+
+    loom.calls.clear()
+    assert _run(root, agent=None, token=_token(read_user_id="u1")) == 0
+    assert _sent_digests(loom) == [("writer-a", ["s1"])]
+
+    list_calls = [body for op, body in loom.calls if op == "memory.list"]
+    assert list_calls
+    auth = AuthInfo(
+        subject="sa:bot",
+        org="acme",
+        namespaces=("dst",),
+        roles=("writer",),
+        is_service_account=True,
+        read_user_id="u1",
+    )
+    try:
+        for body in list_calls:
+            parsed = MemoryListInput.model_validate(body)
+            admitted = gates.read_scope(OPERATIONS_BY_NAME["memory.list"], auth, parsed)
+            assert admitted.user_id == "u1"
+            assert admitted.agent == "*"
+    finally:
+        bind_request_read_filters(None, WHOLE_NAMESPACE)
+
+
 def _bundle_with_two_sessions(root: Path) -> Path:
     """A bundle of `writer-a`'s rows `a`, in the default session, and `b`, in session
     `s1`, with a digest of each session that repeats its row."""
@@ -4546,3 +4684,53 @@ def test_an_export_marks_its_links_complete_only_when_it_read_every_one(
     loom.edge_page = {}
     capped = _export(tmp_path / "capped", "--limit", "1", links=True)
     assert "complete" not in capped and "links_complete" not in capped
+
+
+def test_batches_keep_each_users_session_whole() -> None:
+    chunks = [
+        okf_ev.ChunkRecord("shared", index, "text", user_id=user)
+        for index in range(okf_ev.IMPORT_MAX_ITEMS // 2 + 1)
+        for user in ("one", "two")
+    ]
+    batches = cli_okf._session_batches(chunks)
+    assert [{c.user_id for c in batch} for batch in batches] == [{"one"}, {"two"}]
+    assert sum(map(len, batches)) == len(chunks)
+
+
+def test_batches_keep_a_session_together_when_a_pin_can_combine_its_users() -> None:
+    earlier = [okf_ev.ChunkRecord("earlier", i, "text") for i in range(okf_ev.IMPORT_MAX_ITEMS - 1)]
+    shared = [
+        okf_ev.ChunkRecord("shared", 0, "first", user_id="one"),
+        okf_ev.ChunkRecord("shared", 1, "second", user_id="two"),
+    ]
+    batches = cli_okf._session_batches(earlier + shared)
+    assert [len(batch) for batch in batches] == [len(earlier), 2]
+    assert batches[1] == shared
+
+
+def test_an_oversized_session_with_one_text_per_position_stays_in_index_order() -> None:
+    chunks = [
+        okf_ev.ChunkRecord("shared", i, "text", user_id="one" if i == 0 else "two")
+        for i in range(okf_ev.IMPORT_MAX_ITEMS + 1)
+    ]
+    assert cli_okf._session_batches(chunks) == [chunks[:-1], chunks[-1:]]
+
+
+@pytest.mark.parametrize("duplicate", ["text", "another version"])
+def test_a_partial_copy_at_the_end_does_not_separate_the_first_two_chunks(duplicate: str) -> None:
+    chunks = [
+        okf_ev.ChunkRecord("shared", i, "text", user_id="one" if i == 0 else "two")
+        for i in range(okf_ev.IMPORT_MAX_ITEMS)
+    ]
+    extra = okf_ev.ChunkRecord("shared", chunks[-1].chunk_index, duplicate, user_id="one")
+    assert cli_okf._session_batches([*chunks, extra]) == [chunks, [extra]]
+
+
+def test_overlapping_positions_with_different_text_keep_cross_user_neighbours() -> None:
+    chunks = [
+        okf_ev.ChunkRecord("shared", index, f"text by {user}", user_id=user)
+        for index in range(okf_ev.IMPORT_MAX_ITEMS // 2 + 1)
+        for user in ("one", "two")
+    ]
+    batches = cli_okf._session_batches(chunks)
+    assert batches == [chunks[: okf_ev.IMPORT_MAX_ITEMS], chunks[okf_ev.IMPORT_MAX_ITEMS :]]

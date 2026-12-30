@@ -44,7 +44,7 @@ def _keyword(schema: Any, keyword: str, *, _in_properties: bool = False) -> list
     nested = [
         v
         for k, item in schema.items()
-        for v in _keyword(item, keyword, _in_properties=(k == "properties"))
+        for v in _keyword(item, keyword, _in_properties=(k == "properties" and not _in_properties))
     ]
     return own + nested
 
@@ -54,8 +54,8 @@ def _keyword(schema: Any, keyword: str, *, _in_properties: bool = False) -> list
 )
 def test_full_profile_declares_an_output_schema_on_every_tool(toolset: str) -> None:
     """Every tool declares one on the full profile; each but the two with their own
-    requires no field, and none refuses an extra key at its top. The standard profile
-    declares none."""
+    requires no field and holds no title a model generates, and none refuses an extra key
+    at its top. The standard profile declares none."""
     full = listed_tools(toolset, "full", code=True)
     for name, tool in full.items():
         schema = tool.get("outputSchema")
@@ -64,6 +64,7 @@ def test_full_profile_declares_an_output_schema_on_every_tool(toolset: str) -> N
             continue
         assert "properties" in schema, (toolset, name)
         assert _keyword(schema, "required") == [], (toolset, name)
+        assert _keyword(schema, "title") == [], (toolset, name)
         assert schema.get("additionalProperties") is not False, (toolset, name)
     assert not [n for n, t in listed_tools(toolset, code=True).items() if "outputSchema" in t]
 
@@ -72,7 +73,8 @@ def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
     """A deferred item's `found` is null, which a schema folding `bool | None` to `bool`
     would refuse; a field named `required` is a field, not the keyword. A null, empty or
     false default and `additionalProperties: true` say nothing a client would not assume,
-    and go; a continuation takes no key but `tool`, `op` and `arguments`."""
+    and go, as does the title a model generates, from every op's schema; a continuation
+    takes no key but `tool`, `op` and `arguments`."""
     schema = structured_output_schema(KnowledgeGetOutput)
     deferred = FetchItemOut(found=None, source_uri="docs/later.md", deferred=True)
     jsonschema.validate({"found": True, "items": [deferred.model_dump(mode="json")]}, schema)
@@ -86,6 +88,7 @@ def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
         defaults = _keyword(shaped, "default")
         assert not [d for d in defaults if d is None or d is False or d in ("", "-")], op.name
         assert True not in _keyword(shaped, "additionalProperties"), op.name
+        assert _keyword(shaped, "title") == [], op.name
     cut = {"next": {"tool": "loom_fetch", "arguments": {}, "extra": 1}}
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"found": True, "cut": cut}, schema)

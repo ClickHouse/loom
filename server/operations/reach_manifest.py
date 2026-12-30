@@ -510,6 +510,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "decision.purge_orphaned": (
+        "sdk_method",
+        "dashboard",
+    ),
     "decision.record": (
         "sdk_method",
         "sdk_example",
@@ -1020,6 +1024,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.check": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.consolidate": (
         "sdk_method",
         "dashboard",
     ),
@@ -1948,7 +1956,23 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.owner.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.owner.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.plan_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.platform_grants": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.public_grants": (
         "sdk_method",
         "dashboard",
     ),
@@ -1970,6 +1994,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "org.set_model_calls": (
         "sdk_method",
+        "dashboard",
+    ),
+    "org.set_public_grants": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.set_retention": ("sdk_method",),

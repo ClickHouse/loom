@@ -36,12 +36,12 @@ from server.core import org_registry
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
-from server.memory.app import person_identity
+from server.memory.app import decision_mirror, person_identity
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import read_people
 from server.memory.domain.decision_schema import OWNER_TAG
 from server.memory.domain.prompt_fence import WRITER_BASES
-from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, Caller, Entry
+from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, Caller, Entry, holds
 from server.memory.store import decision_owners as store
 from server.memory.store.records import active_decision_records
 from server.settings import settings
@@ -196,21 +196,65 @@ async def owners_inactive(
     left and who owns open decisions in `namespace`, the oldest said decision first, each
     with the count in `open_count`, the oldest decision's said time in `waiting_since`, its
     key, writer agent and id in `target_key`, `agent` and `ref`, and the owner's name as
-    that decision's record quotes it in `label`. An entry names in `source_class` the
-    class that name is read by, by which the MCP fence tells the label: the copied class
-    of a decision copied from outside Loom, and `imported` for an owner a source named.
-    One whose label quotes an owner a writer or a person signed in gave of a decision
-    written in Loom, or no owner, names none. The count is the people's, a floor when the
-    directory held more than one read takes. The decisions are read under the request's
-    label condition, the rows of the namespace's derived shadow it lets in counted with
-    the namespace's, so the kind's read is each caller's own. A directory read that fails
-    fails the kind."""
+    that decision's record quotes it in `label`. An entry names in `source_class` the class
+    that name is read by, by which the MCP fence tells the label: the copied class of a
+    decision copied from outside Loom, and `imported` for an owner a source named. One
+    whose label quotes an owner a writer or a person signed in gave of a decision written
+    in Loom, or no owner, names none. The count is the people's, a floor when the directory
+    held more than one read takes, or when the read of the per-item decisions stopped at
+    its bound and counted one the caller reviews, which makes each count a floor too; a
+    caller it counted none for is not told that more are open. The decisions are read under
+    the request's label condition, the rows of the namespace's derived shadow it lets in
+    counted with the namespace's, so the kind's read is each caller's own. A writer of the
+    namespace counts its own decisions; every caller counts the per-item decisions of the
+    collection's live mirror they review (`decision_review_rights.inactive_owned`), so a
+    person who took part in a private item's decision is listed its owner with read access,
+    the caller's spellings read only when there is such a mirror. A directory read that
+    fails fails the kind."""
+    from server.memory.app import decision_review_rights  # it imports this module
+    from server.memory.app.decision_trust import caller_ids
+    from server.memory.app.provenance import deciding_actor
+
     inactive = await inactive_keys(org)
-    counts = await store.count_by_owner(org, namespace, inactive.owner_tags)
+    writes = holds(caller, "writer")
+    counts = await store.count_by_owner(org, namespace, inactive.owner_tags) if writes else []
+    mirror = await decision_mirror.item_mirror(org, namespace) if inactive.owner_tags else ""
+    capped = inactive.capped
+    if mirror:
+        ids = await caller_ids(org, deciding_actor())
+        per_item, floor = await decision_review_rights.inactive_owned(
+            org,
+            namespace,
+            mirror,
+            inactive.owner_tags,
+            writes=writes,
+            spellings=ids.spellings,
+            keys=ids.keys,
+        )
+        # The mirror read's bound makes a floor only of a count it added to: a caller it
+        # counted nothing for would learn of rows their item lists refuse them.
+        counts, capped = _per_person([*counts, *per_item]), capped or (floor and bool(per_item))
     listed = counts[:limit]
-    quoted = await _quoted_owners(org, namespace, listed) if listed else {}
+    quoted: dict[tuple[str, tuple[str, str, str]], QuotedOwner] = {}
+    for place in sorted({c.namespace for c in listed}):
+        quoted |= await _quoted_owners(org, place, [c for c in listed if c.namespace == place])
     entries = [_entry(c, quoted.get((c.oldest_key, c.oldest_writer))) for c in listed]
-    return len(counts), inactive.capped, entries
+    return len(counts), capped, entries
+
+
+def _per_person(counts: Sequence[store.OwnerCount]) -> list[store.OwnerCount]:
+    """One count per person of `counts` read in several places (a namespace and its
+    mirror), the sum of their decisions named by the oldest, oldest first."""
+    by_person: dict[int, list[store.OwnerCount]] = {}
+    for c in counts:
+        by_person.setdefault(c.person, []).append(c)
+    merged = [
+        min(held, key=lambda c: (c.oldest_at, c.oldest_key, c.oldest_id))._replace(
+            open=sum(c.open for c in held)
+        )
+        for held in by_person.values()
+    ]
+    return sorted(merged, key=lambda c: (c.oldest_at, c.person, c.namespace))
 
 
 def _entry(c: store.OwnerCount, quoted: QuotedOwner | None) -> Entry:

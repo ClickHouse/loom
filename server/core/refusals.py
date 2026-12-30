@@ -252,6 +252,12 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         next_step="An admin of the collection who is also an org admin grants `public`.",
     ),
     *_rows(
+        "public_grants_off",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="An org admin turns the org's public grants on (`org.set_public_grants`).",
+    ),
+    *_rows(
         "alias_taken",
         status=409,
         code="PRECONDITION_FAILED",
@@ -308,6 +314,14 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         next_step="Send a bound of at most `limit` seconds, or a platform admin raises the "
         "setting.",
         carries=("setting", "limit"),
+    ),
+    *_rows(
+        "permission_path_missing",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send `collection_wide_ack` with the dry run's `ack_hash`, or another "
+        "`access` the dry run's `paths` offer.",
+        carries=("paths",),
     ),
     *_rows(
         "run_label_unavailable",

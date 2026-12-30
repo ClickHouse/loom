@@ -198,7 +198,11 @@ def test_erasure_deletes_query_nodes_per_namespace_and_the_saga_includes_it(monk
         names.append(step_name)
         return None
 
+    async def _no_mark(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(erasure, "_do_step", _fake_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     monkeypatch.setattr("server.erasure.app.backends.all_backends", lambda: [])
     asyncio.run(erasure._saga_namespace("o", "ns", completed=set(), row={}))
     assert "query_nodes.delete" in names

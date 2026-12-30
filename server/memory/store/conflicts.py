@@ -54,7 +54,8 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first. `before_version` cursor for pagination.
+    scope admits, newest first, each with the class it stores (`source_class`).
+    `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -82,7 +83,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity, source_class,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -453,7 +454,7 @@ async def settle(
     *,
     namespace: str,
     retire: list[str],
-    activate: list[str],
+    survivors: Mapping[str, tuple[str, list[str]]],
     audit_note: str,
     when: datetime,
     superseded_by: str = "",
@@ -463,7 +464,8 @@ async def settle(
 ) -> list[dict[str, Any]] | None:
     """A resolve's one write to `namespace`: the `retire` rows leave service, with
     `audit_note` appended to source_trace so the resolution-audit trail is queryable, and
-    the `activate` rows are set status='active'. With `superseded_by` (a `revise`, which
+    the surviving rows get the status and links of their remaining comparisons.
+    With `superseded_by` (a `revise`, which
     names the row that wins) each retired row is superseded behind that row, as the
     conflict resolver retires one; without it (a `contract`) each is tombstoned. Every
     head is read current and judged before a row is written, and the rows go in one
@@ -476,11 +478,13 @@ async def settle(
     retired it, for the handler's webhook events; None when nothing was written."""
     import server.memory.store as memory_repo
 
+    activate = list(survivors)
     if set(retire) & set(activate):
         raise ValueError("a row is on both sides of the write")
 
     def keep(row: MemoryRow) -> dict[str, Any]:
-        return {"status": "active"}
+        status, links = survivors[str(row.memory_id)]
+        return {"status": status, "conflict_with": links}
 
     if not retire:
         if not activate:
@@ -843,11 +847,7 @@ async def allowlisted_peers(
     hashes the pair holds: the one kept for `memory_key`, then the one kept for the
     peer. Both are '' on an exception by key. A confirmation that two definitions
     disagree exempts no write and is not read."""
-    if pg.enabled():
-        rows = await pg_conflict_allowlist.peers(org, namespace, memory_key)
-    else:
-        with sequential_reads(), decision_reads():
-            rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
+    rows = await _allowlisted(org, namespace, [memory_key], ch)
     peers: dict[str, tuple[str, str]] = {}
     for r in rows:
         a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])
@@ -858,18 +858,35 @@ async def allowlisted_peers(
     return peers
 
 
-async def _allowlisted_peers_ch(
-    org: str, namespace: str, memory_key: str, ch: _CHClient | None
+async def allowlisted_values(
+    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The sides of live exceptions, including one by key whose hash is empty.
+    The other side can be outside the caller's batch."""
+    rows = await _allowlisted(org, namespace, keys, ch)
+    return {(r["memory_key_a"], r["content_sha256_a"]) for r in rows} | {
+        (r["memory_key_b"], r["content_sha256_b"]) for r in rows
+    }
+
+
+async def _allowlisted(
+    org: str, namespace: str, keys: list[str], ch: _CHClient | None
 ) -> list[dict[str, Any]]:
-    ch = ch or _default_client()
-    return await ch.query_all(
-        """
-        SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
-        FROM loom.conflict_allowlist FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND tombstoned_at IS NULL
-          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
-          AND (memory_key_a = {k:String} OR memory_key_b = {k:String})
-        """,
-        params={"org": org, "ns": namespace, "k": memory_key},
-    )
+    if not keys:
+        return []
+    if pg.enabled():
+        return await pg_conflict_allowlist.peers(org, namespace, keys)
+    with sequential_reads(), decision_reads():
+        return await query_all_sliced(
+            ch or _default_client(),
+            """
+            SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
+            FROM loom.conflict_allowlist FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+              AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
+              AND (memory_key_a IN {keys:Array(String)} OR memory_key_b IN {keys:Array(String)})
+            """,
+            {"org": org, "ns": namespace, "keys": keys},
+            "keys",
+        )

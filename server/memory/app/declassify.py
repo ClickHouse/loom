@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, get_args
 
 from server.auth import authz, namespace_labels
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, governance_journal, label_scope, naming, request_work
 from server.core.datetimes import as_aware_utc, iso_utc_ms, to_naive_utc
@@ -117,10 +117,6 @@ def refuse_bots() -> None:
         raise AuthInsufficientError(BOT_TEXT)
 
 
-def _subject() -> str:
-    return str(getattr(current_auth(), "subject", "") or "")
-
-
 def _reach(org: str) -> namespace_labels.ReachAt:
     """The caller's reach of a namespace at a role, as the declassify role's checks take
     it: each refuses or hides on anything but True, so a verdict whose grant could not be
@@ -138,7 +134,7 @@ def _reach(org: str) -> namespace_labels.ReachAt:
 async def holds_role(org: str, namespace: str, role: str) -> bool:
     """Whether the caller holds `namespace`'s declassify role `role`."""
     return await namespace_labels.holds_declassify_role(
-        org, namespace, role, subject=_subject(), reach=_reach(org)
+        org, namespace, role, subject=caller_in(org), reach=_reach(org)
     )
 
 
@@ -146,7 +142,7 @@ async def declassifies(org: str, namespace: str) -> bool:
     """Whether the caller reads `namespace` and holds its declassify role, with no
     refusal."""
     return await namespace_labels.declassifies_namespace(
-        org, namespace, subject=_subject(), reach=_reach(org)
+        org, namespace, subject=caller_in(org), reach=_reach(org)
     )
 
 

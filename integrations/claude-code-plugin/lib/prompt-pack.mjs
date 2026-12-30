@@ -1,7 +1,7 @@
 // Pure helpers for the loom-prompt-pack UserPromptSubmit hook (unit-tested).
 //
-// One bounded lookup per qualifying prompt: typed names use the corresponding
-// code operation; concepts use search. Render pointers, respect abstention and
+// Typed names use the corresponding code operation. A traceback comparison
+// reads two named definitions under one deadline. Render pointers, respect abstention and
 // confidence, hold each unit of a search answer to the place test on its own,
 // send one pointer for a range and the ranges inside it, and deduplicate only
 // within this response so later edits stay visible.
@@ -161,10 +161,103 @@ const FLOW = new RegExp(
   "i",
 );
 const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const INDIRECT_NAME = /^(?:a|an|the|this|that|these|those|it|my|our|your)$/i;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
+const TRACE_REPLY_CHARS = 4096;
+const EXCEPTION = /^([A-Z]\w{0,63})\((["'])([^"'\\`\r\n]{1,160})\2\)$/u;
+const TRACE_FILE =
+  /^(?:which|what) (?:single |one )?(?:python |source )?file (?:matches(?: (?:that|this|the) (?:physical |reported |traceback )?line(?: number)?)?|(?:has|contains) (?:that|the) raise (?:at|on) (?:that|the) (?:reported |physical )?line)(?:,? (?:counting|including) blank lines(?: from the top of the file)?)?\?$/i;
+
+// Preserve the literal's whitespace. An unsupported comparison must never
+// fall through to a search that sends the traceback as its query.
+function tracebackLookup(prompt, token) {
+  // Preserve ordinary definitions, callers and debugging questions. Only
+  // comparisons can take the two-name route or need its refusal.
+  const compare =
+    /\b(?:(?:candidates|functions)\s*(?:are\b|:)|which\s+(?:one\s+)?of)\s*\S+\s+(?:and|or)\s+\S/iu.test(prompt) ||
+    (/\S\s+or\s+\S/iu.test(prompt) &&
+      /\b(?:either|which|whether|raised|candidates|came from|line\s+\d+)\b|#\d/iu.test(prompt));
+  if (!compare) return undefined;
+  if (!/\b(?:trace\s*back|stack\s*trace|backtrace)s?\b/i.test(prompt))
+    return /\bline\s+\d+\b/i.test(prompt) && /\b(?:raise[ds]?|throws?|threw|exception|[a-z]+Error)\b/i.test(prompt)
+      ? null
+      : undefined;
+  if (prompt.length > 768 || redactSecrets(prompt, token) !== prompt) return null;
+  const report =
+    /^(?:(?:a|the|my|our) )?(?:python )?(?:traceback|stack trace)(?: (?:says|reports|shows|points to))?:? (?:that )?([\s\S]+)\.\s+([^.]+\?)$/i.exec(
+      prompt,
+    );
+  if (!report || !TRACE_FILE.test(report[2])) return null;
+  const choices =
+    /^(.+)(?:\.\s+it (?:came from|comes from|could be(?: from)?|was) (?:either )?|(?:\.\s+| in )either )(\S+) or (\S+)$/i.exec(
+      report[1],
+    ) ?? /^(.+)\.\s+(?:the )?(?:possible )?(?:candidates|functions) are (\S+) and (\S+)$/i.exec(report[1]);
+  if (!choices) return null;
+  const first = /^line ([1-9]\d{0,8})(?: (?:raised|raises|threw|throws)|:) (.+)$/i.exec(choices[1]);
+  const last = /^(.+) (?:on|at) line ([1-9]\d{0,8})$/i.exec(choices[1]);
+  if (!first && !last) return null;
+  const literal = first ? first[2] : last[1];
+  const error = EXCEPTION.exec(literal.replace(/^`(.+)`$/, "$1").replace(/^raise +/, ""));
+  if (!error) return null;
+  const [name, other] = choices.slice(2).map((word) => word.replace(/^`(.+)`$/, "$1"));
+  if (name === other) return null;
+  for (const candidate of [name, other]) {
+    if (candidate === error[1] || candidate === error[3]) return null;
+    if (!/^[A-Za-z_]\w{0,127}$/.test(candidate) || !validName(candidate, token)) return null;
+  }
+  const traceback = { line: Number(first ? first[1] : last[2]), kind: error[1], message: error[3] };
+  return { op: "code.edit_context", compact: true, name, other, traceback };
+}
+
+// A path can name many definitions. Only treat a second sentence as
+// part of this lookup if it describes which steps to include.
+const DEFINITION_PATH =
+  /^(?:what(?:'s| is) (?:the |a )?|(?:which|what) files? (?:define|contain) (?:the )?(?:functions|methods) (?:on|in) (?:the |a )?|(?:(?:what|which) (?:functions|methods) are|(?:list|show)(?: me)? (?:the )?(?:functions|methods)) (?:on|in) (?:the |a )?)call (?:chain|path) from (\S+) to (\S+?)$/i;
+const PATH_DETAIL =
+  /^(?:include|show|list) (?:both endpoints(?: and )?)?(?:(?:all|every|each) (?:intermediate )?(?:functions?|methods?|steps?|calls?|hops?))?(?:,? (?:in (?:call )?order|starting (?:with|from) the entry point))?[.!]?$/i;
+
+function definitionPath(query, token) {
+  if (query.length > 768) return undefined;
+  const [head, detail, extra] = query.split(/(?<=[.?!]) /u);
+  if (extra || (detail && !PATH_DETAIL.test(detail))) return undefined;
+  const q = head.replace(/[.?!]$/, "");
+  const route = DEFINITION_PATH.exec(q);
+  const match = route ?? /^how does (\S+) (?:reach|call) (\S+)$/i.exec(q);
+  if (!match) return undefined;
+  const clean = (text) => text.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  const flowTo = clean(match[2]);
+  if (!route && ![match[1], match[2]].every((word) => CODE_SHAPE.test(word) || word.startsWith("`"))) return undefined;
+  if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+  return { op: "code.edit_context", name, flowTo, compact: true, definitions: true };
+}
+
 export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
+
+const DISPATCH_FILES =
+  /^(?:(?:which|what) (?:three )?(?:source )?files (?:define|contain)|(?:list|show|give)(?: me)? (?:the )?(?:three )?(?:source )?files (?:for|defining|containing)) the (?:immediate|direct) caller of ([^\s,]+), (?:the dispatcher|([^\s,]+))(?: itself)?,? and (?:(?:its|the) selected handler|the handler (?:it|the dispatcher) (?:actually )?(?:selects|chooses))(?:,? in (?:that|call) order)?[.?!]?$/i;
+const DISPATCH_ORDER =
+  /^(?:show|list|give)(?: me)? (?:them|the files) in (?:that|call) order(?:,? and (?:leave out|omit|exclude|skip) (?:(?:unused|other|unselected) handlers|handlers that (?:never run|are never called)(?: on this route)?))?[.!]?$/i;
+
+// A partial match could ask for a different order or exclude a file.
+function dispatchLookup(text, token) {
+  if (
+    !/\bfiles (?:for|define|contain|defining|containing) the (?:direct|immediate) caller of \S+,/iu.test(text) ||
+    !/\band (?:the |its |all )?(?:possible |selected )?handlers?\b/iu.test(text)
+  )
+    return undefined;
+  if (text.length > 768) return null;
+  const [question, order, extra] = text.split(/(?<=[.?!]) /u);
+  if (extra || (order && !DISPATCH_ORDER.test(order))) return null;
+  const match = DISPATCH_FILES.exec(question);
+  if (!match) return null;
+  const clean = (word) => word.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  if (INDIRECT_NAME.test(name) || !validName(name, token) || (match[2] && clean(match[2]) !== name)) return null;
+  return { op: "code.callers", compact: true, name, dispatch: true };
+}
 
 // Rechecks keep the ordinary ranking even when the question doesn't name a file.
 export function requestsRecheck(text) {
@@ -180,6 +273,16 @@ const TEST_REQUEST =
 
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
+  // Answer instructions can reverse the requested order or limit the files.
+  const whole = prompt.trim();
+  const wrapper = /^<(question|task|issue|request|problem)>([^<>]+)<\/\1>$/iu.exec(whole);
+  const question = wrapper?.[2].trim() ?? whole;
+  const traceback = tracebackLookup(question, token);
+  if (traceback !== undefined) return traceback;
+  const chain = definitionPath(oneLine(question), token);
+  if (chain !== undefined) return chain;
+  const selected = dispatchLookup(oneLine(question), token);
+  if (selected !== undefined) return selected;
   const flow = FLOW.exec(query);
   if (flow) {
     const [, name, flowTo] = flow;
@@ -235,7 +338,7 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
       if (!match) continue;
       const name = match[1];
       if (name.length > 256 || redactSecrets(name, token) !== name) return null;
-      if (/^(?:a|an|the|this|that|these|those|it|my|our|your)$/i.test(name)) continue;
+      if (INDIRECT_NAME.test(name)) continue;
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
@@ -285,9 +388,36 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (lookup.traceback) {
+    if (
+      !lookup.compact ||
+      lookup.op !== "code.edit_context" ||
+      name === lookup.other ||
+      !validName(lookup.other, token)
+    )
+      return null;
+    // A single batch keeps both candidate lists together. A cut disqualifies
+    // the comparison, even if both numbered bodies survived.
+    return {
+      org: repo.org,
+      namespace: repo.namespace,
+      consumer: body.consumer,
+      include_lessons: false,
+      names: [name, lookup.other],
+      source_mode: "numbered",
+      include_related_source: false,
+      reply_chars: 2 * TRACE_REPLY_CHARS,
+    };
+  }
   if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
   if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
-    return { ...body, flow_to: lookup.flowTo, token_budget: 900, include_related_source: false };
+    return {
+      ...body,
+      flow_to: lookup.flowTo,
+      token_budget: 900,
+      include_related_source: false,
+      ...(lookup.definitions ? { source_mode: "local_read" } : {}),
+    };
   if (lookup.op === "code.symbol")
     return {
       ...body,
@@ -602,13 +732,10 @@ const DEFINITION_SOURCE_RE =
 // is. A file indexed as text (by a server without the lane, or before it and
 // not re-read since) is line windows, all `other`, with no header.
 const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
-// or test data (`test-data`, `testdata`, `test_data`) directory, or a
-// test-named file in any language. The index's ranking demotes test
-// directories and C++ test files only, and examples, fuzzers and benchmarks
-// with them.
+// Only TypeScript files count by their test-d/ directory. Check the
+// directory and extension once each, even with repeated components.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$|^(?=(?:.*\/)?test-d\/).*[.](?:[cm]?ts|tsx)$/;
 // HTML outside a published documentation tree can be a template or an application page.
 // CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [
@@ -1025,6 +1152,534 @@ export function checkPointer(pointers, prompt) {
   const named = (pointers || []).find((unit) => namesDefinition(text, unit));
   const path = String(named?.path || "");
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+}
+
+function flowNames(symbol, token) {
+  const { name, path } = symbol;
+  if (typeof name !== "string" || name.length > 512) return [];
+  const parts = name.split("::");
+  if (parts[0].startsWith("/")) {
+    if (parts[0] !== "/" + path || path.includes("/") || !path.endsWith(".py")) return [];
+    parts[0] = path.slice(0, -3);
+  }
+  if (!parts.every((p) => validName(p, token))) return [];
+  const forms = [parts.join("::")];
+  if (path.endsWith(".py") && parts.length > 1) {
+    forms.push(parts.join("."));
+    // The package initializer is implicit only at module scope.
+    if (path.endsWith("/__init__.py") && parts[0].endsWith(".__init__")) {
+      forms.push([parts[0].slice(0, -9), ...parts.slice(1)].join("."));
+    }
+  }
+  return forms;
+}
+
+// Check a narrow subset of Python. A continued statement or a multiline
+// string can make text that looks like a raise part of another expression.
+function physicalLines(unit, name) {
+  if (typeof unit.body !== "string" || unit.body.length > TRACE_REPLY_CHARS || /'''|"""/u.test(unit.body)) return null;
+  const lines = unit.body.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
+  if (lines.length !== unit.end_line - unit.start_line + 1 || lines.length < 2 || lines.length > 256) return null;
+  const closing = { "(": ")", "[": "]", "{": "}" };
+  let indent = "";
+  let statement = false;
+  for (const [i, numbered] of lines.entries()) {
+    const prefix = unit.start_line + i + "\t";
+    if (!numbered.startsWith(prefix) || numbered.length > 2048 || /[\r\f\v]/u.test(numbered)) return null;
+    const line = numbered.slice(prefix.length).replace(/[ \t]+$/u, "");
+    const code = line.replace(/"[^"\\]*"|'[^'\\]*'|#.*$/gu, "");
+    if (/['"\\]/u.test(code)) return null;
+    const stack = [];
+    for (const c of code) {
+      if (closing[c]) stack.push(closing[c]);
+      if (")]}".includes(c) && stack.pop() !== c) return null;
+    }
+    if (stack.length) return null;
+    if (!i) {
+      const opening = /^([ \t]*)(?:async +)?def +(\w+)[ \t]*\(.*\)(?: *-> *[^:]+)?: *$/u.exec(code);
+      if (!opening || opening[2] !== name) return null;
+      indent = opening[1];
+    } else if (code.trim()) {
+      if (
+        !line.startsWith(indent) ||
+        !/^[ \t]/.test(line.slice(indent.length)) ||
+        /^\s*(?:async\s+)?(?:def|class)\b/.test(code)
+      )
+        return null;
+      statement = true;
+    }
+    lines[i] = line;
+  }
+  return statement ? lines : null;
+}
+
+export function tracebackEvidence({ name, traceback }, reply, repo, token) {
+  const unit = reply?.definitions?.[0];
+  const state = reply?.as_of;
+  if (
+    !unit ||
+    !Array.isArray(reply.definitions) ||
+    reply.definitions.length !== 1 ||
+    reply.ambiguous ||
+    reply.candidates?.length ||
+    reply.resolved_by ||
+    reply.abstain ||
+    reply.partial ||
+    reply.truncated ||
+    reply.coverage?.complete === false ||
+    reply.set_changed ||
+    reply.degraded ||
+    reply.stale ||
+    reply.overlay ||
+    reply.epistemic === "partial" ||
+    reply.ignored_args?.length ||
+    reply.next_cursor ||
+    reply.cut != null ||
+    !repo.asOf ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf) ||
+    state?.stale ||
+    state?.memo_stale ||
+    state?.page_stale ||
+    state?.page_fallback ||
+    state?.lag_commits ||
+    state?.failing_tiers?.length ||
+    (state?.status && state.status !== "fresh") ||
+    (state?.commit && state.commit !== repo.asOf) ||
+    (unit.indexed_commit && unit.indexed_commit !== repo.asOf) ||
+    (unit.namespace && unit.namespace !== repo.namespace) ||
+    unit.kind !== "symbol" ||
+    !["treesitter", "scip"].includes(unit.tier) ||
+    typeof unit.unit_id !== "string" ||
+    !unit.unit_id ||
+    unit.elided !== false ||
+    unit.truncated ||
+    (unit.granularity && unit.granularity !== "unit") ||
+    unit.next ||
+    typeof unit.path !== "string" ||
+    unit.path.length > 256 ||
+    !unit.path.endsWith(".py") ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    !LOCATION.test(unit.path + ":" + unit.start_line) ||
+    redactSecrets(unit.path, token) !== unit.path
+  )
+    return null;
+  const module = unit.path.slice(0, -3).replaceAll("/", ".");
+  const [qualified] = flowNames({ path: unit.path, name: unit.symbol }, token);
+  if (!qualified?.startsWith(module + "::") || !qualified.endsWith("::" + name)) return null;
+  const lines = physicalLines(unit, name);
+  if (!lines) return null;
+  const line = lines[traceback.line - unit.start_line] ?? "";
+  const literal = /^[ \t]+raise[ \t]+(.+)$/u.exec(line);
+  const error = literal && EXCEPTION.exec(literal[1]);
+  if (!error && /\braise\b/u.test(line)) return null;
+  const matches = error?.[1] === traceback.kind && error[3] === traceback.message;
+  return { id: unit.unit_id, path: unit.path, name, matches };
+}
+
+function tracebackLocation(lookup, response, repo, token) {
+  const units = response?.definitions;
+  const targets = response?.edit_targets;
+  if (
+    !Array.isArray(units) ||
+    units.length !== 2 ||
+    !Array.isArray(targets) ||
+    targets.length !== 2 ||
+    response.names_not_read?.length ||
+    response.names_not_listed
+  )
+    return null;
+  const names = [lookup.name, lookup.other];
+  const matches = [];
+  const indices = new Set();
+  for (const [i, target] of targets.entries()) {
+    const ids = target?.definition_indices;
+    if (
+      target?.name !== names[i] ||
+      target?.status !== "resolved" ||
+      target?.picked_by ||
+      target?.resolved_by ||
+      target?.ambiguous ||
+      target?.candidates?.length ||
+      target?.truncated ||
+      target?.partial ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      ![0, 1].includes(ids[0]) ||
+      indices.has(ids[0])
+    )
+      return null;
+    indices.add(ids[0]);
+    const evidence = tracebackEvidence(
+      { ...lookup, name: names[i] },
+      { ...response, definitions: [units[ids[0]]] },
+      repo,
+      token,
+    );
+    if (!evidence) return null;
+    matches.push(evidence);
+  }
+  const [first, second] = matches;
+  if (first.id === second.id || first.path === second.path || first.matches === second.matches) return null;
+  const hit = first.matches ? first : second;
+  return { name: hit.name, path: hit.path, line: lookup.traceback.line };
+}
+
+export function tracebackText(lookup, response, repo, token) {
+  const location = tracebackLocation(lookup, response, repo, token);
+  if (!location) return "";
+  return (
+    "Loom numbered source. One of two definitions matches this exception at the reported line.\n" +
+    JSON.stringify(location)
+  );
+}
+
+const FLOW_REVISION = /^(?!0{40}$)[a-f0-9]{40}$/u;
+
+function currentFlowEvidence(part, repo) {
+  return (
+    part &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    (part.org === undefined || part.org === repo.org) &&
+    (part.namespace === undefined || part.namespace === repo.namespace) &&
+    (part.repo === undefined || part.repo === repo.repo) &&
+    (part.branch === undefined || part.branch === repo.branch) &&
+    (part.head === undefined || part.head === repo.asOf) &&
+    (part.epistemic === undefined || part.epistemic === "lower_bound") &&
+    !part.ambiguous &&
+    !part.abstain &&
+    !part.partial &&
+    !part.truncated &&
+    !part.degraded &&
+    !part.candidates?.length &&
+    !part.overlay &&
+    !part.overlay_head_sha &&
+    !part.overlay_note &&
+    !part.stale &&
+    !part.stale_reason &&
+    !part.memo_stale &&
+    !part.page_stale &&
+    !part.page_fallback &&
+    (part.lag_commits === undefined || part.lag_commits === 0) &&
+    (part.failing_tiers === undefined || (Array.isArray(part.failing_tiers) && !part.failing_tiers.length))
+  );
+}
+
+// The published head covers the walk. Each file can have an older
+// revision, but all its definitions must come from that same revision.
+function definitionLocations(lookup, response, repo, token) {
+  const flow = response?.flow;
+  const state = response?.as_of;
+  const status = repo?.status;
+  const prefixes = repo?.prefixes ?? [];
+  if (
+    typeof flow?.head !== "string" ||
+    !FLOW_REVISION.test(flow.head) ||
+    flow.head !== repo?.asOf ||
+    !currentFlowEvidence(status, repo) ||
+    status.fetch_overdue ||
+    status.git_head !== flow.head ||
+    !Array.isArray(prefixes) ||
+    !currentFlowEvidence(response, repo) ||
+    !currentFlowEvidence(flow, repo) ||
+    (state != null &&
+      (!currentFlowEvidence(state, repo) ||
+        (state.status !== undefined && state.status !== "fresh") ||
+        (state.commit !== undefined && state.commit !== flow.head))) ||
+    response.at_commit ||
+    response.ignored_args?.length ||
+    response.coverage?.complete === false ||
+    response.set_changed ||
+    response.next_cursor ||
+    response.cut != null ||
+    flow.status !== "found" ||
+    flow.epistemic !== "lower_bound" ||
+    (flow.shortest !== undefined && flow.shortest !== true) ||
+    flow.stop
+  )
+    return null;
+  const { symbols, hops } = flow;
+  if (
+    !Array.isArray(symbols) ||
+    !Array.isArray(hops) ||
+    !hops.length ||
+    symbols.length !== hops.length + 1 ||
+    symbols.length > 32
+  )
+    return null;
+  const locations = [];
+  const ids = new Set();
+  const revisions = new Map();
+  for (const [i, s] of symbols.entries()) {
+    if (
+      !currentFlowEvidence(s, repo) ||
+      typeof s.id !== "string" ||
+      !s.id ||
+      ids.has(s.id) ||
+      typeof s.path !== "string" ||
+      s.path.length > 480 ||
+      (prefixes.length && !prefixes.some((p) => typeof p === "string" && s.path.startsWith(p))) ||
+      !Number.isSafeInteger(s.start_line) ||
+      !Number.isSafeInteger(s.end_line) ||
+      s.end_line < s.start_line ||
+      !LOCATION.test(s.path + ":" + s.start_line) ||
+      redactSecrets(s.path, token) !== s.path ||
+      typeof s.indexed_commit !== "string" ||
+      !FLOW_REVISION.test(s.indexed_commit) ||
+      (revisions.has(s.path) && revisions.get(s.path) !== s.indexed_commit)
+    )
+      return null;
+    ids.add(s.id);
+    revisions.set(s.path, s.indexed_commit);
+    const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
+    const names = flowNames(s, token);
+    if (
+      !names.length ||
+      (endpoint &&
+        !names.some((name) => name === endpoint || name.endsWith("." + endpoint) || name.endsWith("::" + endpoint)))
+    )
+      return null;
+    const label = names[0].split(/::|\./u).at(-1);
+    if (i < hops.length) {
+      const step = hops[i];
+      if (
+        !currentFlowEvidence(step, repo) ||
+        !["treesitter", "scip"].includes(step.tier) ||
+        !Number.isFinite(step.confidence) ||
+        step.confidence > 1 ||
+        step.confidence < (step.tier === "scip" ? 1 : 0.8) ||
+        step.caller !== s.id ||
+        step.callee !== symbols[i + 1]?.id ||
+        step.path !== s.path ||
+        !Number.isSafeInteger(step.line) ||
+        step.line < s.start_line ||
+        step.line > s.end_line
+      )
+        return null;
+    }
+    const location = { name: label, path: s.path, line: s.start_line };
+    if (i < hops.length) location.calls_at = hops[i].line;
+    locations.push(location);
+  }
+  return locations;
+}
+
+export function definitionPathPointer(lookup, response, repo, token) {
+  const locations = definitionLocations(lookup, response, repo, token);
+  if (!locations) return "";
+  // Keep definition lines distinct from call sites. One path never
+  // proves that the index found every route between the endpoints.
+  const detail = JSON.stringify({ static_call_path: locations, epistemic: "lower_bound" });
+  const summary = "Loom indexed definitions in call order. Static evidence only.\n" + detail;
+  if (Buffer.byteLength(summary) <= 480) return summary;
+  const steps = locations.map(
+    ({ name, path, line, calls_at }) =>
+      name + " " + path + ":" + line + (calls_at ? " (calls at " + calls_at + ")" : ""),
+  );
+  return "Loom static call path in order. Each location is a candidate definition.\n- " + steps.join(" -> ");
+}
+
+function dispatchSymbol(name, path, token, requested) {
+  const forms = flowNames({ name, path }, token);
+  const [module, ...parts] = forms[0]?.split("::") ?? [];
+  if (module !== path.slice(0, -3).replaceAll("/", ".") || !parts.every((s) => /^[A-Za-z_]\w*$/.test(s))) return "";
+  const label = parts.at(-1);
+  if (requested && requested !== label && !forms.includes(requested)) return "";
+  return label;
+}
+
+// A parser-only index can show a specific call without establishing a
+// complete caller count. A cut walk or another cause cannot support the list.
+function singleDispatch(reply) {
+  const { causes, epistemic, by_hop_counts: counts } = reply;
+  if (!Array.isArray(causes)) return false;
+  if (epistemic === "lower_bound") {
+    if (reply.counts_floor !== true || causes.length !== 1 || causes[0] !== "treesitter_only_files") return false;
+  } else if (epistemic !== "exact" || causes.length) return false;
+  return (
+    reply.ambiguous === false &&
+    reply.truncated === false &&
+    reply.unresolved_calls === 0 &&
+    reply.ambiguous_calls === 0 &&
+    counts?.[1] === 1 &&
+    Object.keys(counts).length === 1 &&
+    [reply.seed_symbols, reply.edges, reply.boundaries].every((list) => Array.isArray(list) && list.length === 1) &&
+    !reply.boundaries_more &&
+    [reply.candidates, reply.dispatch_seeds].every((list) => Array.isArray(list) && !list.length) &&
+    !reply.candidate_sites &&
+    !reply.cross_repo &&
+    !reply.note &&
+    !reply.registrations?.length &&
+    !reply.registrations_more &&
+    (!reply.resolved_by || reply.resolved_by === "python_module")
+  );
+}
+
+// Never infer a handler path from a selected name or copy a source snippet.
+// Only the server can join the dispatch key to its imported definition.
+function dispatchLocations(lookup, reply, repo, token) {
+  if (
+    !reply ||
+    !singleDispatch(reply) ||
+    reply.abstain ||
+    reply.partial ||
+    reply.degraded ||
+    reply.overlay ||
+    reply.cut ||
+    reply.ignored_args?.length ||
+    reply.coverage?.complete === false ||
+    (reply.applied &&
+      (!Array.isArray(reply.applied) || reply.applied.some((a) => a?.field !== "include_per_item" || a.left_out))) ||
+    reply.as_of?.stale ||
+    (reply.as_of?.status && reply.as_of.status !== "fresh") ||
+    (reply.as_of?.commit && reply.as_of.commit !== repo.asOf) ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf)
+  )
+    return null;
+  const [edge] = reply.edges;
+  const [site] = reply.boundaries;
+  const selection = site?.selection;
+  const target = selection?.candidate;
+  const line = (n) => Number.isSafeInteger(n) && n > 0 && n < 1e9;
+  if (
+    edge?.edge_kind !== "calls" ||
+    edge.via ||
+    edge.via_override ||
+    (edge.resolved !== undefined && edge.resolved !== true) ||
+    !["treesitter", "scip"].includes(edge.tier) ||
+    edge.confidence !== 1 ||
+    edge.to_symbol !== reply.seed_symbols[0] ||
+    edge.from_symbol_id === edge.to_symbol_id ||
+    ![edge.from_symbol_id, edge.to_symbol_id].every((id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) ||
+    site?.form !== "keyed_dispatch" ||
+    site.owner !== edge.to_symbol_id ||
+    typeof site.key !== "string" ||
+    !/^[A-Za-z0-9_][\w-]{0,63}$/.test(site.key) ||
+    redactSecrets(site.key, token) !== site.key ||
+    !target ||
+    typeof target.head !== "string" ||
+    !/^[a-f0-9]{40}$/.test(target.head) ||
+    target.head !== repo.asOf ||
+    !line(target.import_line) ||
+    !line(selection.line) ||
+    !validName(selection.name, token) ||
+    !/^[A-Za-z_]\w{0,127}$/.test(selection.name)
+  )
+    return null;
+  const sites = [edge, site, target];
+  for (const point of sites) {
+    const path = point.path;
+    if (
+      typeof path !== "string" ||
+      path.length > 256 ||
+      !path.endsWith(".py") ||
+      !line(point.line) ||
+      !LOCATION.test(path + ":" + point.line) ||
+      redactSecrets(path, token) !== path
+    )
+      return null;
+  }
+  if (new Set(sites.map((s) => s.path)).size !== 3) return null;
+  const caller = dispatchSymbol(edge.from_symbol, edge.path, token);
+  const dispatcher = dispatchSymbol(edge.to_symbol, site.path, token, lookup.name);
+  if (!caller || !dispatcher) return null;
+  const files = {
+    immediate_caller: { name: caller, path: edge.path, call_line: edge.line },
+    dispatcher: {
+      name: dispatcher,
+      path: site.path,
+      key: site.key,
+      dispatch_line: site.line,
+      selection_line: selection.line,
+      import_line: target.import_line,
+    },
+    selected_handler: { name: selection.name, path: target.path, definition_line: target.line },
+  };
+  return files;
+}
+
+export function dispatchPointer(lookup, reply, repo, token) {
+  const files = dispatchLocations(lookup, reply, repo, token);
+  if (!files) return "";
+  const floor = reply.epistemic === "lower_bound" ? " Other callers may exist." : "";
+  return "Loom indexed files in call order. Static candidates only." + floor + "\n" + JSON.stringify(files);
+}
+
+// An explicit location request can use the same evidence as a pointer
+// without asking another reader to parse the displayed text.
+export function codeLocations(lookup, response, repo, token) {
+  if (
+    !response ||
+    response.abstain ||
+    response.ambiguous ||
+    response.partial ||
+    response.epistemic === "partial" ||
+    response.degraded ||
+    response.overlay ||
+    response.stale ||
+    response.ignored_args?.length ||
+    response.set_changed ||
+    response.coverage?.complete === false ||
+    response.next_cursor ||
+    response.truncated ||
+    response.cut != null ||
+    !repo ||
+    typeof repo.asOf !== "string" ||
+    !FLOW_REVISION.test(repo.asOf) ||
+    repo.status?.git_head !== repo.asOf ||
+    repo.status.fetch_overdue ||
+    !currentFlowEvidence(repo.status, repo) ||
+    (response.org != null && response.org !== repo.org) ||
+    (response.namespace != null && response.namespace !== repo.namespace)
+  )
+    return null;
+  const state = response.as_of;
+  if (
+    state != null &&
+    (!currentFlowEvidence(state, repo) ||
+      (state.status !== undefined && state.status !== "fresh") ||
+      (state.commit !== undefined && state.commit !== repo.asOf))
+  )
+    return null;
+  let kind, locations;
+  if (lookup.definitions) {
+    const chain = definitionLocations(lookup, response, repo, token);
+    if (!chain) return null;
+    kind = "static_call_path";
+    locations = chain.map((step) => ({ role: "definition", ...step }));
+  } else if (lookup.dispatch) {
+    const chosen = dispatchLocations(lookup, response, repo, token);
+    if (!chosen) return null;
+    kind = "keyed_dispatch";
+    const { name, path, dispatch_line, selection_line, import_line } = chosen.dispatcher;
+    locations = [
+      { role: "immediate_caller", ...chosen.immediate_caller },
+      { role: "dispatcher", name, path, dispatch_line, selection_line, import_line },
+      { role: "selected_handler", ...chosen.selected_handler },
+    ];
+  } else if (lookup.traceback) {
+    const hit = tracebackLocation(lookup, response, repo, token);
+    if (!hit) return null;
+    kind = "traceback";
+    locations = [{ role: "exception", ...hit }];
+  } else return null;
+  const prefixes = repo.prefixes ?? [];
+  const evidence = lookup.traceback ? response.definitions : locations;
+  if (
+    !Array.isArray(prefixes) ||
+    (prefixes.length && evidence.some(({ path }) => !prefixes.some((p) => typeof p === "string" && path.startsWith(p))))
+  )
+    return null;
+  return {
+    status: "found",
+    kind,
+    commit: repo.asOf,
+    epistemic: lookup.traceback ? "numbered_source" : "lower_bound",
+    locations,
+  };
 }
 
 // Only a local-read card can supply a range. An older server might

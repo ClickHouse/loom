@@ -29,6 +29,8 @@ PAGES = (
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
 # `loom call` reads the file, and the page names it without showing it.
 DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
+# What an example's `<hash>` stands for: a digest the call before it answered.
+HASH, A_HASH = "<hash>", "0" * 64
 # What each file an example reads into a field with `name=@<file>` or `name:=@<file>`
 # holds, as its page describes it: `loom call` opens the file itself, from the working
 # directory.
@@ -111,6 +113,7 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
         if named and value[1:] not in FIELD_FILES:
             raise LookupError(f"{value[1:]}: add what its page says it holds to FIELD_FILES")
     sent = build_body(args.target, tokens, data)
+    sent = {name: A_HASH if value == HASH else value for name, value in sent.items()}
     return args.target, {"org": "acme", "namespace": args.namespace or "pub", **sent}
 
 

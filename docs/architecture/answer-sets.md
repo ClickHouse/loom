@@ -114,6 +114,89 @@ an unknown name and an unreadable one leave the same answer, and an answer never
 confirms that a namespace the asker cannot read exists. A home namespace the delegation
 cannot carry refuses the answer, 403 `AUTH_INSUFFICIENT`, reason `no_read`.
 
+### What the audience cut
+
+A candidate, named by the request or taken from the default set, that the asker reads
+and a narrowed audience does not is the answer's cut
+(`server.assistant.app.runtime._audience_cut`). The gate's audience step notes such a
+name once the asker's grants admit it (`server.auth.reach.withheld_namespaces`), before
+the gate's label step, so the whole gate, its label step included, checks each noted
+name again for the asker alone (`server.auth.reach.caller_only`): a name whose default
+label the asker cannot read is not cut. A cut name is left out and counted as any other
+name, and the answer's token serves nothing of it.
+
+Each tool call of the answer holds the cut
+(`server.knowledge.app.coverage_tally.AnswerCut`), and a document or memory search made
+with the answer's token ranks the cut's candidates beside its page in a read of its own,
+by each ranking that built the page: for documents the vector ranking, the word ranking
+of a `search_mode: lexical` or `hybrid` search and the date order of an `order: recent`
+search, with or without a literal (`contains`); for memories the fact leg.
+
+A row of the set whose label set names a namespace of the cut is left out by the token's
+label check, which refuses that namespace, though the asker reads it. Beside the cut's
+read, each such search ranks those rows in a second read of its own: the call's label
+sets are judged again with the cut's names counted as entries the asker holds
+(`server.auth.namespace_labels.judged_for_asker`), and the rows of each set the asker
+then holds and the token does not are ranked the same way over those rows alone. A set
+that names no namespace of the cut, or one the asker does not read, is not among them.
+
+Those reads run apart from the call (`coverage_tally.apart`): their label scopes, gate
+checks and item loads use memos of their own, with the whole item budget, they serve,
+pool and note nothing, and a check in one that could not verify counts nothing and
+leaves the call's answer verified. The counts beside the legs of one document search,
+which run at once, build each label scope once between them and share its gate checks
+(`namespace_labels.counts_share_scopes`, `shared_scope`): the token's own scope over the
+cut, and the one judged for the asker, each with one gate check per label namespace and
+one read of their incarnations. Each count still loads items in a memo of its own. A
+count that takes a scope another count built counts nothing when that build could not
+verify a check or read the label state, as the count that built it does. Each count
+ranks as many candidates as the page holds, and those ranked at or ahead of the row at
+the page's size in the same ranking, or every one when that ranking holds fewer rows,
+are counted into the answer alone, never into a result the model reads. Each leg of a
+fused (`hybrid`) document search reads three times the page, and at least twenty rows,
+and its counts still rank against the page's size (`HybridSearchQuery.page_k`): a
+candidate the leg ranks past the page is not counted, though fusion may still leave out
+one it ranks within it. A document search that fetches again, deeper, after leaving out
+stale rows counts nothing again. The answer's coverage counts the cut's candidates under
+`withheld.audience` and the labelled rows under `withheld.label`.
+
+When the cut holds a ready live source with an approved spec, the coverage's leg named
+`live` reads skipped for the audience, or partly searched where a search's live section
+searched it whole, unless the request sent `live: false`. A `live` leg in any other state
+(failed, refused for load, skipped or partly searched for another reason) keeps its
+state and reason, and the legs of `live.query`, each named for its source, stay as they
+read. No live source is read for the cut, so this note says that such a source exists,
+not that it matched the question: where the answer's `live` leg is absent, searched
+whole, or already skipped or partly searched for the audience, it is the one note an
+asker whose cut matched nothing still gets. Either note tells the asker that the
+audience withheld something (`loom.audience.asker_note`), and neither names a namespace,
+source or title. The count makes the coverage incomplete, and its summary says only that
+an empty result is no evidence of absence.
+
+A name whose check was refused, failed or could not run is never cut. A count that the
+pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`
+counts nothing and marks nothing, and a memory search under `entity_type` counts nothing
+of the cut. A document list, line search or count (`knowledge.list`, `knowledge.grep`,
+`knowledge.query`) reads only the answer's home namespace, as it would for the asker
+alone, so no namespace of the cut is in its scope, and it counts none of the rows its
+label check leaves out. A read of the cut's live registrations that fails adds no live
+note. An answer whose cut ranked nothing onto a page, holds no labelled row ranked onto
+one and holds no live source that marks the `live` leg answers as one with no cut.
+
+The counts of the cut and of the rows labelled with it are the two reads an answer's tool
+calls make outside what its token reads. They are bounded three ways: they return counts
+only, and serve no row, title or name; they run only for a request made with this
+answer's token, in the process running the answer, inside the tool call the answer holds
+the cut around (`coverage_tally.carried`); and the only names they take for the asker
+beyond what the token holds are those the whole gate admitted for it when the answer
+opened: a label set is judged for the asker by the token's own entries, the person
+entries of the person the token reads as, without its audience, and those names. Their
+cost: the asker's access to a cut name is not checked again, so access lost during the
+answer (a grant revoked, a default label added) is still counted until it ends. The
+alternatives cost more. A token that carried the cut would let every tool call read it
+and serve its rows to the model. A check before each count would add a gate read to
+every search of the answer for a number the asker could read a moment earlier.
+
 ## The answer's token
 
 The answer's token is a viewer on exactly the set: delegated from the asker's token, or
@@ -138,9 +221,12 @@ with `retry_after_s` 30. The reach read that fact when it was resolved
 heartbeat of its own. An answer read as the asker waits for nothing.
 `ops.capabilities.assistant_audience` reads `enforced`.
 
-An answer under an audience reads no mirrored document: a mirror read takes the plain
-plan under a narrowed reach (`server.knowledge.app.source_access.prepare`), so the
-answer is never marked as mirrored.
+An answer under an audience is marked as mirrored as an answer for the asker alone is,
+when its set holds a namespace with an active mirrored source. Which copies it reads is
+the read plan's call for each tool call under the answer's token
+(`server.knowledge.app.source_access.prepare`): under a narrowed reach, only those an
+[audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits for the bot that asks, and none unless the request declared session protection.
 
 An answer under an audience offers the model only the tools and inputs that audience's
 gate serves. An op whose answer holds content and cannot keep it inside the audience's
@@ -197,6 +283,10 @@ only within the set.
 | Chat route, whole answer | The same fields on the response                                                                                                 |
 | Chat route, stream       | The same fields on the `loom.citations` event                                                                                   |
 
+Each surface carries the answer's `coverage`, which counts the candidates of the cut that
+matched under `withheld.audience` and the rows of the set labelled with a namespace of
+the cut under `withheld.label` ([what the audience cut](#what-the-audience-cut)).
+
 The answer's ledger row, on either surface, records `out_namespaces_read`, the size of
 the set, `out_namespaces_skipped`, the count left out, and `out_audience`, the kind of
 audience it read for (`self` when none narrowed it): counts and a kind, never a name
@@ -242,7 +332,14 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 - `server/identity/domain/answer_defaults.py` (`normalized`) and
   `server/identity/app/answer_defaults.py` (`admit`, `served`, `stored`): the default
   set's bound, fleet gate and reach-filtered reads.
-- `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
+- `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `_audience_cut`,
+  `_cut_live`, `read_echo`).
+- `server/knowledge/app/coverage_tally.py` (`AnswerCut`, `carrying`, `carried`,
+  `rank_withheld`, `apart`), `server/knowledge/app/search.py` (`_count_cut`,
+  `answer_counted`, `_asker_labelled`) and `server/memory/app/search/audience_count.py`
+  (`_carried_reads`, `_asker_labelled`): the counts of the cut and of the rows labelled
+  with it; `server/auth/namespace_labels.py` (`judged_for_asker`, `counts_share_scopes`,
+  `shared_scope`): the label scopes those counts judge for the asker and share.
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
   `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
 - `server/assistant/app/agent.py` (`_mode`, `_guides`): the catalogue and guide reads
@@ -255,8 +352,12 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 
 ## Invariants
 
-- An answer's token reads exactly its set, and no tool call names a namespace outside it.
+- An answer's token serves exactly its set, and no tool call names a namespace outside
+  it. The two reads outside the set, the counts of the answer's cut and of the rows
+  labelled with it, serve nothing ([what the audience cut](#what-the-audience-cut)).
 - A namespace left out is never named: not in the answer, a refusal or a tool error.
+- Nothing of the answer's cut reaches its model or its text: only its coverage counts
+  what matched.
 - The asker's reach, audience included, bounds every namespace of the set.
 - A request over the limit is refused whole, never cut.
 - A setting never names, to a reader who does not administer the namespace, a namespace

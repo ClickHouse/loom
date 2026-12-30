@@ -53,7 +53,9 @@ class AuditListInput(ReplyResume):
     until: datetime | None = None  # only rows ts < until
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
-    cursor: str | None = None  # opaque token from prior page
+    # The `next_cursor` of the previous page, sent with the same `since`, `until` and filters
+    # as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
+    cursor: str | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
@@ -109,9 +111,10 @@ class AuditListRow(ProjectedRow):
     # the rule's source namespace are withheld from a caller who does not read that
     # source, and the subject then carries `source_counts: "withheld"`. The labels of the
     # labelled rows a subject names (`row_labels`) are never returned, and a row whose
-    # labels the caller's label scope does not admit is not listed. `row_hash` covers the
-    # stored row, not the returned one: the stored subject, and for a `mirror` row the
-    # mirror's own name, which no answer carries.
+    # labels the caller's label scope does not admit is not listed, nor the read of a
+    # per-item decision by a caller the item's current list does not admit. `row_hash`
+    # covers the stored row, not the returned one: the stored subject, and for a `mirror`
+    # row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
     # '' beside a subject that leaves a name, a count or an error's text out; a row

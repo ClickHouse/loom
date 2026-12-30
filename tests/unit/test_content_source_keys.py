@@ -19,7 +19,7 @@ import pytest
 
 from server.core import content_keys as core_keys
 from server.core import election_fence
-from server.core.content_keys import RETIRED_KEY_TABLES
+from server.core.content_keys import HOLD_WRAPPED_TABLES, RETIRED_KEY_TABLES
 from server.erasure.store import key_retirement
 from server.erasure.store.key_retirement import Cost, Retirement, TablePage
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
@@ -27,6 +27,7 @@ from server.erasure.workers import content_key_retire
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, SpeakerKey
 from server.knowledge.store import source_keys
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.test_content_key_retirement import wraps_read_once
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = uuid.UUID(int=9)
@@ -178,9 +179,10 @@ def _created(sql: str) -> dict[str, str]:
 
 
 def test_every_content_key_table_in_the_migrations_is_retired() -> None:
-    """A `loom.content_*keys` table is `loom.content_keys` (the walk's) or a table of
-    `RETIRED_KEY_TABLES`; a planted one fails."""
-    retired = {t.table for t in RETIRED_KEY_TABLES}
+    """A `loom.content_*keys` table is `loom.content_keys` (the walk's), a table of
+    `RETIRED_KEY_TABLES` or one under a hold's key (`HOLD_WRAPPED_TABLES`); a planted one
+    fails."""
+    retired = {t.table for t in RETIRED_KEY_TABLES} | set(HOLD_WRAPPED_TABLES)
 
     def unretired(sql: str) -> set[str]:
         tables = set(_created(sql))
@@ -273,7 +275,12 @@ def test_a_table_page_reads_a_range_of_the_primary_key_past_its_cursor() -> None
 
 
 def test_the_key_tables_hold_no_memory_content_and_say_why() -> None:
-    for table in ("loom.content_source_keys", "loom.content_speaker_keys"):
+    for table in (
+        "loom.content_source_keys",
+        "loom.content_speaker_keys",
+        "loom.content_hold_keys",
+        "loom.content_hold_source_keys",
+    ):
         assert "wrapped key material" in PG_NO_MEMORY_CONTENT[table]
 
 
@@ -346,12 +353,13 @@ async def test_the_table_pass_pages_each_table_past_its_cursor_and_ends_after_th
     assert (page.table, page.after, page.last, page.held) == (first, after, LAST, 2)
     assert conn.sent[0][1] == ("acme", *after)
     assert conn.sent[-1] == (key_retirement._STEPPED, ("acme", 4))
-    # A cursor in a later table reads no earlier one.
-    r = Retirement("acme", 4, 0, None, None, None, second.table, [])
-    conn = page_conn({second.table: (0, 0)})
+    # A cursor in the last table reads no earlier one.
+    last = RETIRED_KEY_TABLES[-1]
+    r = Retirement("acme", 4, 0, None, None, None, last.table, [])
+    conn = page_conn({last.table: (0, 0)})
     assert (await key_retirement.table_page(r)).table is None
     measured = [sql for sql, _ in conn.sent if sql.startswith(key_retirement._EXPLAIN)]
-    assert measured and all(f" {second.table} " in sql for sql in measured)
+    assert measured and all(f" {last.table} " in sql for sql in measured)
 
 
 @pytest.fixture
@@ -432,3 +440,12 @@ def test_every_retired_statement_rewraps_only_the_retired_generation_of_one_org(
             assert "FOR UPDATE SKIP LOCKED" in page
             held = key_retirement._table_rewrap(t, after, key_retirement._WAIT_HELD)
             assert "k.generation = $2" in held and "SKIP LOCKED" not in held
+
+
+def test_each_table_rewrap_reads_the_two_wraps_once_a_statement() -> None:
+    """A table page, its held rows skipped or waited for, reads the org's two wraps once,
+    not once for each row it re-wraps."""
+    for t in RETIRED_KEY_TABLES:
+        for after in (None, ["x"] * len(t.ids)):
+            for lock in (key_retirement._SKIP_HELD, key_retirement._WAIT_HELD):
+                wraps_read_once(key_retirement._table_rewrap(t, after, lock), "$2", "page, w")
