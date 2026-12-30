@@ -26,6 +26,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.observability import degradations
 from tests.unit.checked_pack_fakes import install_pack_target
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.principals import acting_as, principal
 
 HOME = "home"
@@ -316,6 +317,56 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     assert "rules/review" in section and "rules/lint" not in section
     monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "codex")
     assert "rules/lint" in world.pack().sections["other_namespaces"]
+
+
+def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_count(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A startup pack's first read of the repository's refs reads every namespace of the
+    org, including those the caller does not read. Its sections, the statements it counts,
+    its ledger columns and its `Server-Timing` are the same with or without a ref in a
+    namespace the caller does not read, beside a ref in one it reads or none. The refs read
+    counts nowhere, nor would a probe of the org, and the statement noted once the hide
+    returns counts. Fails when the request counts a read of the org's refs, or none past
+    the hide."""
+    from server.core import request_work
+    from server.memory.app import instruction_hide
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    stated = "a" * 64
+    world.take_up(
+        "team",
+        rows=[
+            _row("team", "rules/lint", "Run make lint before a push.", content_sha256=stated),
+            _row("team", "rules/review", "Every change has a reviewer.", day=2),
+        ],
+    )
+    refs = CountedRefs(monkeypatch)
+    monkeypatch.setattr(instruction_hide, "current_request_repo", lambda: "0123456789")
+    monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
+
+    async def _counted() -> tuple[Any, ...]:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            out = await handle_context_pack(
+                ContextPackInput(org="o", namespace=HOME, agent="a", mode="startup")
+            )
+            header = server_timing_header(0, 0, narrowed=False)
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        return out.sections, work, request_work_columns(bag), header
+
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for shown in ([], [ref_row("team", "rules/lint", sha8=stated[:8], agent="claude-code")]):
+        hide = [ref_row("platform", "rules/lint", sha8=stated[:8], agent="claude-code")]
+        for hidden in ([], hide):
+            refs.hold(*shown, *hidden)
+            seen[(len(shown), len(hidden))] = asyncio.run(_counted())
+            assert seen[(len(shown), len(hidden))][1] == (1, 0, 0) and refs.served == 1
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert "rules/lint" in seen[(0, 0)][0]["other_namespaces"]
+    assert "rules/lint" not in seen[(1, 0)][0]["other_namespaces"]
 
 
 def test_a_namespace_the_helper_leaves_out_is_not_served(world: _World) -> None:

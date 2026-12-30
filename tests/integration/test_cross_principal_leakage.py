@@ -19836,7 +19836,9 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
     narrowed to an audience that reads the collection, named in the body or in the
     header, answer the meeting and its participant with no address, the source and its
     card with the fields that reader is answered and no other, and `lint` in the
-    catalogue's `ignored_args`."""
+    catalogue's `ignored_args`. The same person's card update narrowed to that audience in
+    the header answers the card as that reader's inspect shows it: no finding, item map or
+    owner webhook."""
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _lineage as lineage
 
@@ -19913,6 +19915,32 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
         assert ignored == ["lint"], how
         for op, paths in as_reader.items():
             assert narrowed[op] == paths, f"{how} {op}: {sorted(narrowed[op] ^ paths)}"
+
+    # A card update's answer, after the reads above, which compare the card as seeded.
+    admins_alone = ("card_lint", "item_descriptions", "item_tags", "owner_webhook")
+    item, said = f"meeting:{uuid.uuid4().hex[:10]}", "Weekly planning notes"
+    tagged = {"name": "calls", "tags": ["team:a"]}
+
+    # The control: the maker administers the collection and is answered the item map sent.
+    own = call("knowledge.source.update", {**tagged, "item_descriptions": {item: said}})
+    assert own.status_code == 200, own.text[:300]
+    card = own.json()["card"]
+    assert isinstance(card["card_lint"], list), card
+    assert (card["item_descriptions"], card["owner_webhook"]) == ({item: said}, ""), card
+
+    # An audience in the body is a field of the update, and a card field is sent alone.
+    beside = call("knowledge.source.update", {**tagged, "audience": "everyone"})
+    assert beside.status_code == 422, beside.text[:300]
+    assert beside.json()["detail"]["reason"] == "card_alone", beside.text[:300]
+
+    in_header = call("knowledge.source.update", {**tagged, "tags": ["team:c"]}, header="everyone")
+    assert in_header.status_code == 200, in_header.text[:300]
+    card = in_header.json()["card"]
+    assert card["tags"] == ["team:c"], card
+    assert [f for f in admins_alone if card.get(f) is not None] == [], card
+    assert said not in in_header.text, in_header.text[:900]
+    shown = call("knowledge.source.inspect", {"name": "calls"}, token=reader).json()["card"]
+    assert {f: card.get(f) for f in admins_alone} == {f: shown.get(f) for f in admins_alone}
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(

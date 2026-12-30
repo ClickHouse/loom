@@ -480,10 +480,10 @@ async def repos_of_namespaces(
     )
     admitted = ""
     if not scope.plain:
-        documents = label_scope.namespaces_sql(scope, params, prefix="rd")
+        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
         admitted = (
             " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {documents} AND (namespace, source_uri) IN"
+            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
             f" (SELECT namespace, source_uri {scoped}))"
         )
     rows = await (ch or _default_client()).query_all(

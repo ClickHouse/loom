@@ -1,0 +1,393 @@
+{
+  "cases": [
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": "CLAUDE.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": "AGENTS.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": "AGENTS.override.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": "GEMINI.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".cursorrules"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/copilot-instructions.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/instructions/style.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/instructions/nested/style.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/agents/review.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/skills/review.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".github/prompts/review.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".claude/skills/review/SKILL.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".cursor/rules/style.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".cursor/rules/style.mdc"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".agent/guide.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".agents/guide.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": ".agents/nested/guide.md"
+    },
+    {
+      "expect": true,
+      "op": "is_instruction_file",
+      "path": "skills/review/SKILL.md"
+    },
+    {
+      "expect": false,
+      "op": "is_instruction_file",
+      "path": "README.md"
+    },
+    {
+      "expect": false,
+      "op": "is_instruction_file",
+      "path": "src/Interpreters/executeQuery.cpp"
+    },
+    {
+      "expect": false,
+      "op": "is_instruction_file",
+      "path": "skills/nested/review/SKILL.md"
+    },
+    {
+      "expect": false,
+      "op": "is_instruction_file",
+      "path": ".claude/notes.txt"
+    },
+    {
+      "expect": false,
+      "op": "is_instruction_file",
+      "path": "docs/guide.md"
+    },
+    {
+      "expect": [
+        ".claude/CLAUDE.md",
+        ".claude/skills/review/SKILL.md",
+        ".github/copilot-instructions.md",
+        "CLAUDE.md"
+      ],
+      "op": "find_instruction_files",
+      "tree": [
+        "CLAUDE.md",
+        ".claude/CLAUDE.md",
+        ".claude/skills/review/SKILL.md",
+        ".github/copilot-instructions.md",
+        "src/Interpreters/executeQuery.cpp",
+        "src/Core/Settings.cpp",
+        "ci/jobs/scripts/private_sync_pr.py",
+        "tests/ci/release.py",
+        "README.md"
+      ]
+    },
+    {
+      "expect": [
+        {
+          "in_code_block": false,
+          "kind": "path",
+          "line": 1,
+          "value": "src/Core/Settings.cpp"
+        },
+        {
+          "in_code_block": false,
+          "kind": "path",
+          "line": 1,
+          "value": "src/Interpreters/executeQuery.cpp"
+        },
+        {
+          "in_code_block": true,
+          "kind": "path",
+          "line": 6,
+          "value": "ci/jobs/private_sync_pr.py"
+        },
+        {
+          "in_code_block": false,
+          "kind": "symbol",
+          "line": 8,
+          "value": "DB::IColumn::insert"
+        },
+        {
+          "in_code_block": false,
+          "kind": "symbol",
+          "line": 8,
+          "value": "DB::Settings"
+        }
+      ],
+      "op": "extract_refs",
+      "symbols": true,
+      "text": "Read src/Core/Settings.cpp and `./src/Interpreters/executeQuery.cpp`.\nSee https://github.com/x/y/blob/main/docs/guide.md for more.\nEdit src/path/File.cpp or path/to/thing.py \u2014 illustrative.\nVersion 26.1.2 is current.\n```bash\npython ci/jobs/private_sync_pr.py --check\n```\n`DB::IColumn::insert()` and `DB::Settings` are symbols."
+    },
+    {
+      "expect": [
+        {
+          "in_code_block": false,
+          "kind": "path",
+          "line": 1,
+          "value": "src/Core/Settings.cpp"
+        },
+        {
+          "in_code_block": false,
+          "kind": "path",
+          "line": 1,
+          "value": "src/Interpreters/executeQuery.cpp"
+        },
+        {
+          "in_code_block": true,
+          "kind": "path",
+          "line": 6,
+          "value": "ci/jobs/private_sync_pr.py"
+        }
+      ],
+      "op": "extract_refs",
+      "symbols": false,
+      "text": "Read src/Core/Settings.cpp and `./src/Interpreters/executeQuery.cpp`.\nSee https://github.com/x/y/blob/main/docs/guide.md for more.\nEdit src/path/File.cpp or path/to/thing.py \u2014 illustrative.\nVersion 26.1.2 is current.\n```bash\npython ci/jobs/private_sync_pr.py --check\n```\n`DB::IColumn::insert()` and `DB::Settings` are symbols."
+    },
+    {
+      "expect": {
+        "refs": 3,
+        "stale": [
+          {
+            "in_code_block": false,
+            "kind": "path",
+            "line": 1,
+            "suggestions": [
+              "ci/jobs/scripts/private_sync_pr.py"
+            ],
+            "value": "ci/jobs/private_sync_pr.py"
+          },
+          {
+            "in_code_block": false,
+            "kind": "path",
+            "line": 1,
+            "suggestions": [],
+            "value": "tests/ci/auto_release.py"
+          }
+        ]
+      },
+      "op": "lint_text",
+      "path": "CLAUDE.md",
+      "text": "Run ci/jobs/private_sync_pr.py then tests/ci/auto_release.py; see src/Core/Settings.cpp.",
+      "tree": [
+        "CLAUDE.md",
+        ".claude/CLAUDE.md",
+        ".claude/skills/review/SKILL.md",
+        ".github/copilot-instructions.md",
+        "src/Interpreters/executeQuery.cpp",
+        "src/Core/Settings.cpp",
+        "ci/jobs/scripts/private_sync_pr.py",
+        "tests/ci/release.py",
+        "README.md"
+      ]
+    },
+    {
+      "expect": {
+        "refs": 3,
+        "stale": [
+          {
+            "in_code_block": false,
+            "kind": "symbol",
+            "line": 1,
+            "suggestions": [],
+            "value": "DB::Gone::away"
+          }
+        ]
+      },
+      "op": "lint_text",
+      "path": "AGENTS.md",
+      "symbol_exists": {
+        "DB::Gone::away": false,
+        "DB::IColumn::insert": true
+      },
+      "text": "Call `DB::IColumn::insert` not `DB::Gone::away`; `Other::thing` unknown.",
+      "tree": [
+        "CLAUDE.md",
+        ".claude/CLAUDE.md",
+        ".claude/skills/review/SKILL.md",
+        ".github/copilot-instructions.md",
+        "src/Interpreters/executeQuery.cpp",
+        "src/Core/Settings.cpp",
+        "ci/jobs/scripts/private_sync_pr.py",
+        "tests/ci/release.py",
+        "README.md"
+      ]
+    },
+    {
+      "expect": {
+        "refs": 4,
+        "stale": [
+          {
+            "in_code_block": false,
+            "kind": "path",
+            "line": 1,
+            "suggestions": [],
+            "value": "scripts/gone.py"
+          }
+        ]
+      },
+      "op": "lint_text",
+      "path": ".claude/skills/perf/SKILL.md",
+      "text": "Run scripts/perf_api.py, read references/ci-api.md, then scripts/gone.py.\nOutput lands in tmp/perf-output.tsv and left/server.log.\n```\ncmake -DFOO=ON -Dcmake/CMakeLists.txt src/Core/Settings.cpp\n```",
+      "tree": [
+        ".claude/skills/perf/SKILL.md",
+        ".claude/skills/perf/scripts/perf_api.py",
+        ".claude/skills/perf/references/ci-api.md",
+        "src/Core/Settings.cpp",
+        "cmake/CMakeLists.txt"
+      ]
+    },
+    {
+      "expect": [
+        "a/b/x.py",
+        "a/x.py"
+      ],
+      "limit": 2,
+      "missing": "a/b/c/x.py",
+      "op": "suggest_paths",
+      "tree": [
+        "a/b/x.py",
+        "z/x.py",
+        "a/x.py",
+        "q/r/s/x.py"
+      ]
+    },
+    {
+      "expect": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py"
+      ],
+      "limit": 3,
+      "missing": "a/b/c/x.py",
+      "op": "suggest_paths",
+      "tree": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py",
+        "a/b/x.py",
+        "a/x.py",
+        "z/x.py"
+      ]
+    },
+    {
+      "expect": [
+        "m/b/c/x.py"
+      ],
+      "limit": 1,
+      "missing": "a/b/c/x.py",
+      "op": "suggest_paths",
+      "tree": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py",
+        "a/b/x.py",
+        "a/x.py",
+        "z/x.py"
+      ]
+    },
+    {
+      "expect": [],
+      "op": "extract_refs",
+      "symbols": false,
+      "text": "\u89c1src/Missing.cpp"
+    },
+    {
+      "expect": [],
+      "op": "extract_refs",
+      "symbols": false,
+      "text": "\u53c2\u7167\u3059\u308bsrc/Missing.cpp\u3067\u3059"
+    }
+  ],
+  "instruction_file_patterns": [
+    "^CLAUDE\\.md$",
+    "^AGENTS\\.md$",
+    "^AGENTS\\.override\\.md$",
+    "^GEMINI\\.md$",
+    "^\\.cursorrules$",
+    "^\\.github/copilot-instructions\\.md$",
+    "^\\.github/instructions/.*\\.md$",
+    "^\\.github/(agents|skills|prompts)/.*\\.md$",
+    "^\\.claude/.*\\.md$",
+    "^\\.cursor/rules/.*\\.mdc?$",
+    "^\\.agents?/.*\\.md$",
+    "^skills/[^/]+/SKILL\\.md$"
+  ],
+  "path_re": "(?<![\\w/@:.-])(?:\\./)?((?:[A-Za-z0-9_.][A-Za-z0-9_.-]*/)+[A-Za-z0-9_.][A-Za-z0-9_.-]*\\.[A-Za-z0-9]{1,8})(?![\\w/])",
+  "placeholder_chars": "[<>{}$*|]",
+  "placeholder_parts": [
+    "bar",
+    "baz",
+    "example",
+    "examples",
+    "file",
+    "foo",
+    "module",
+    "my",
+    "n",
+    "name",
+    "nn",
+    "path",
+    "some",
+    "to",
+    "xxx",
+    "your",
+    "yyy"
+  ],
+  "source": "server/code/app/index/instructions_lint.py",
+  "symbol_re": "`((?:[A-Za-z_]\\w*::)+[A-Za-z_]\\w*)(?:\\([^)`]*\\))?`",
+  "versionish": "^\\d+(\\.\\d+)+$"
+}

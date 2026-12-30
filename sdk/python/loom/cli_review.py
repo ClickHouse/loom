@@ -66,7 +66,10 @@ for, the quote with its speaker, offset and UTC time, its decision maker, owner 
 date with how each is known, its confirmation, one `Check …` line for each word of a
 meeting decision no person checked yet (where to listen in which recording file, as the
 server serves it), its proposed revision (its id, source, changes and quotes), and the
-full content_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.
+full content_sha256. `--save FILE` writes the ID, namespace, hash and the versions of
+the row and assignment record when available. `--from FILE` checks each saved field.
+A change to the owner, due date or decision maker can change just the record.
+A hash alone checks the statement.
 `--history` adds the review records, oldest first: who confirmed, corrected, marked it
 wrong or withdrew, when, and for a correction the text before and after it. A reject's
 reason and a reviewer's note are printed to writers of the namespace only. When the
@@ -108,15 +111,14 @@ withdraw reopens a decision another person marked wrong.
 and prints the hash a purge takes; with --sha256 HASH --apply it deletes that set in the
 background (`loom review purge-orphaned --help`).
 
-Exit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the
-read or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision
-with that id can be read, 2 when the server refused the read or could not be reached. Of
-`confirm`, `correct`, `reject`, `accept`, `decline` and `withdraw`: 0 for a review sent,
-or without --apply its arguments printed; 1 when the server answered the review with an
-error (its sentence printed, a stale revision's or a rollout's among them), nothing was
-sent, no decision with that id can be read at a terminal, or --from FILE holds no hash;
-2 when the server refused the read or could not be reached, a review naming a hash is
-sent off a terminal without one, or `correct` both sets and clears a field.
+Exit codes for `list` are 0 for a list printed, even if empty, and 2 for a failed read.
+For `show`, 0 means the decision was printed and any requested file saved. A missing
+decision or a file that --save cannot write returns 1. A refused read or a server that
+cannot be reached returns 2.
+For `confirm`, `correct`, `reject`, `accept`, `decline` and `withdraw`, 0 means a review was
+sent or its arguments printed without --apply. A refused review, missing decision or
+unusable --from file returns 1. A failed read, a missing hash off a terminal or an
+attempt to set and clear the same field returns 2.
 """
 
 from __future__ import annotations
@@ -129,6 +131,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _session_options
@@ -360,7 +363,10 @@ def add_parser(sub: Any) -> None:
     show.add_argument(
         "--save",
         metavar="FILE",
-        help="write the decision's memory_id, namespace and content_sha256 to FILE as JSON",
+        help=(
+            "save the decision ID, namespace, hash and versions of the row "
+            "and record to FILE as JSON"
+        ),
     )
     show.add_argument("--history", action="store_true", help="add the review records, oldest first")
     show.add_argument("--json", action="store_true", help="print the server's answer")
@@ -458,7 +464,7 @@ def add_parser(sub: Any) -> None:
                 "--from",
                 dest="from_file",
                 metavar="FILE",
-                help="read the content_sha256 from a file `loom review show --save` wrote",
+                help="use the hash and versions saved by `loom review show --save`",
             )
         p_action.add_argument("--note", default="", help="a note kept with the review")
         add_apply_flags(p_action, sends="send decision.review")
@@ -1038,27 +1044,36 @@ async def _read(args: argparse.Namespace, base_url: str | None) -> dict[str, Any
     body: dict[str, Any] = {"memory_id": args.memory_id}
     if args.history:
         body["include_reviews"] = True
+    if args.save:
+        body["include_review_text"] = True
     try:
         async with person_session(args, base_url) as agent:
             if (code := await require_op(agent, "review", OP)) is not None:
                 return code
-            return dict(await agent.call(OP, body))
+            answer = dict(await agent.call(OP, body))
+            if args.save:
+                # The edit read pairs the version with its owner. Keep show's usual output.
+                answer.pop("review_text", None)
+            return answer
     except LoomError as e:
         return refused("review", e)
 
 
 def _show(args: argparse.Namespace, answer: dict[str, Any]) -> int:
+    stamp = answer.pop("review_record_version", None) if args.save else None
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-        print_notes(answer)
-        return 0 if answer.get("found") else 1
+        if not args.save:
+            print_notes(answer)
+            return 0 if answer.get("found") else 1
     if not answer.get("found") or answer.get("memory_type") != "decision":
         print(
             _escaped(f"loom review show: no decision {args.memory_id} that you can read"),
             file=sys.stderr,
         )
         return 1
-    print(line("\n".join(render_show(answer, history=args.history))))
+    if not args.json:
+        print(line("\n".join(render_show(answer, history=args.history))))
     if args.save:
         memory_id = str(answer.get("memory_id") or args.memory_id)
         namespace = str(answer.get("namespace") or "")
@@ -1067,12 +1082,21 @@ def _show(args: argparse.Namespace, answer: dict[str, Any]) -> int:
             "namespace": namespace,
             "content_sha256": str(answer.get("content_sha256") or ""),
         }
-        Path(args.save).write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
-        confirm = ["loom", "review", "confirm", memory_id, *option("--namespace", namespace)]
-        then = printed_command(
-            [*confirm, *option("--from", str(args.save)), "--apply"], session_words(args)
-        )
-        print(line(f"Saved {args.save}. Confirm with: {then}"))
+        if answer.get("version_text") is not None:
+            saved["version_text"] = str(answer["version_text"])
+        if stamp is not None:
+            saved["review_record_version"] = str(stamp)
+        try:
+            Path(args.save).write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(_escaped(f"loom review: cannot save {args.save}: {exc}"), file=sys.stderr)
+            return 1
+        if not args.json:
+            confirm = ["loom", "review", "confirm", memory_id, *option("--namespace", namespace)]
+            then = printed_command(
+                [*confirm, *option("--from", str(args.save)), "--apply"], session_words(args)
+            )
+            print(line(f"Saved {args.save}. Confirm with: {then}"))
     print_notes(answer)
     return 0
 
@@ -1102,7 +1126,7 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
     if args.action == "reject" and args.reason:
         body["reason"] = args.reason
     if args.action in HASHED:
-        given = _given_hash(args)
+        given = _given_match(args)
         if isinstance(given, int):
             return given
         if not given and not sys.stdin.isatty():
@@ -1112,8 +1136,7 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
                 file=sys.stderr,
             )
             return 2
-        if given:
-            body["if_match_sha256"] = given
+        body.update(given)
     if "if_match_sha256" not in body and args.action in HASHED:
         return asyncio.run(_asked(args, base_url, body))
     if args.dry_run:
@@ -1162,23 +1185,48 @@ def _due(text: str) -> str:
     return text
 
 
-def _given_hash(args: argparse.Namespace) -> str | int:
-    """The hash --sha256 names or --from FILE holds; '' for neither; 1, with why
-    printed, for a file without one."""
+def _match(sha: str, read: Mapping[str, Any]) -> dict[str, Any]:
+    """The text hash and, for a saved or interactive review, the version shown."""
+    match: dict[str, Any] = {"if_match_sha256": sha}
+    version = read.get("version_text", read.get("version"))
+    if version is not None:
+        match["if_version"] = version
+    if read.get("review_record_version") is not None:
+        match["if_record_version"] = read["review_record_version"]
+    return match
+
+
+def _same_decision(saved_id: object, asked_id: str) -> bool:
+    """A read returns the canonical UUID even when the caller left out the dashes."""
+    if not isinstance(saved_id, str):
+        return False
+    try:
+        return UUID(saved_id) == UUID(asked_id)
+    except ValueError:
+        return False
+
+
+def _given_match(args: argparse.Namespace) -> dict[str, Any] | int:
+    """The preconditions given by --sha256 or --from FILE, or a file error."""
     if args.sha256:
-        return str(args.sha256)
+        return _match(str(args.sha256), {})
     if not args.from_file:
-        return ""
+        return {}
     try:
         saved = json.loads(Path(args.from_file).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         print(_escaped(f"loom review: cannot read {args.from_file}: {e}"), file=sys.stderr)
         return 1
-    sha = saved.get("content_sha256") if isinstance(saved, dict) else None
-    if not sha:
+    if not isinstance(saved, dict) or not saved.get("content_sha256"):
         print(_escaped(f"loom review: {args.from_file} holds no content_sha256"), file=sys.stderr)
         return 1
-    return str(sha)
+    if "memory_id" in saved and not _same_decision(saved["memory_id"], args.memory_id):
+        print("loom review: the saved file belongs to a different decision", file=sys.stderr)
+        return 1
+    if args.namespace and saved.get("namespace") and saved["namespace"] != args.namespace:
+        print("loom review: the saved file belongs to a different namespace", file=sys.stderr)
+        return 1
+    return _match(str(saved["content_sha256"]), saved)
 
 
 def _would_send(args: argparse.Namespace, body: Mapping[str, Any]) -> None:
@@ -1199,9 +1247,7 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
         async with person_session(args, base_url) as agent:
             if (code := await require_op(agent, "review", OP, REVIEW)) is not None:
                 return code
-            read: dict[str, Any] = {"memory_id": args.memory_id}
-            if "fields" in body:
-                read["include_review_text"] = True
+            read: dict[str, Any] = {"memory_id": args.memory_id, "include_review_text": True}
             answer = dict(await agent.call(OP, read))
             sha = str(answer.get("content_sha256") or "")
             if not answer.get("found") or answer.get("memory_type") != "decision" or not sha:
@@ -1228,7 +1274,7 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
             if not _yes(f"Send {args.action} for this text? [y/N] "):
                 print(NOTHING_SENT, file=sys.stderr)
                 return 1
-            return await _sent(args, agent, {**body, "if_match_sha256": sha})
+            return await _sent(args, agent, {**body, **_match(sha, answer)})
     except LoomError as e:
         return refused("review", e)
 
@@ -1283,6 +1329,13 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
         answer = await agent.call(REVIEW, body)
     except LoomError as e:
         print(refusal("review", e), file=sys.stderr)
+        if (
+            "if_version" in body or "if_record_version" in body
+        ) and e.code == "PRECONDITION_FAILED":
+            print(
+                "Read the decision again and check the current details before retrying.",
+                file=sys.stderr,
+            )
         return 1
     if args.json:
         print(json.dumps(dict(answer), indent=2, default=str))

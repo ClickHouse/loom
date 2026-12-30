@@ -314,11 +314,17 @@ async def test_a_refused_governance_record_answers_its_reason_and_defers_nothing
     async def refused(rows, **kwargs):
         raise OSError("outbox down")
 
-    tombstone, emitted = AsyncMock(), AsyncMock()
+    sent = []
+
+    async def fenced(rows, read, *, before_write, **kwargs):
+        await before_write()  # the fence's checks passed: the record, then the check
+        sent.append(rows)
+
+    emitted = AsyncMock()
     monkeypatch.setattr(handlers.key_write_lock.key_write_locks, "hold", held)
     monkeypatch.setattr(settings, "governance_journal_store", "bucket")
     monkeypatch.setattr(governance_outbox, "insert_ch", refused)
-    monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
+    monkeypatch.setattr(store, "insert_versions_over_heads", fenced)
     monkeypatch.setattr(audit, "emit", emitted)
     fields = {"checked", "tombstone", "checked_state_sha256"}
     delete = MemoryDeleteVersionInput(
@@ -328,7 +334,7 @@ async def test_a_refused_governance_record_answers_its_reason_and_defers_nothing
         await handlers.handle_memory_delete_version(delete)
     assert raised.value.extra["reason"] == "governance_outbox_unavailable"
     store.record_delete_check.assert_not_awaited()
-    tombstone.assert_not_awaited()
+    assert sent == []
     emitted.assert_not_awaited()
 
 
@@ -351,8 +357,8 @@ async def test_the_recovery_after_a_refused_tombstone_runs_inside_its_removal(
     async def insert_pg(rows, *, conn):
         written.extend(f"{r['kind']}{' in tx' if conn is not None else ''}" for r in rows)
 
-    async def rerun(check, *, owes_job=False):
-        assert owes_job and ch.quorum_writes_var.get() is True
+    async def rerun(check, *, owes_check=False):
+        assert owes_check and ch.quorum_writes_var.get() is True
         assert "loom.memory" in governance_journal.scope_tables()
         if not recovered:
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
@@ -437,9 +443,12 @@ async def test_the_removal_record_names_a_withdrawal_and_a_deletes_is_unchanged(
     async def insert_ch(rows, **kwargs):
         recorded.extend(rows)
 
+    async def fenced(rows, read, *, before_write, **kwargs):
+        await before_write()  # the fence's checks passed: the record, then the check
+
     monkeypatch.setattr(settings, "governance_journal_store", "bucket")
     monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
-    monkeypatch.setattr(handlers, "_write_tombstone_row", AsyncMock())
+    monkeypatch.setattr(store, "insert_versions_over_heads", fenced)
     stands = MemoryDeleteVersionOutput(tombstoned=True, version=20)
     monkeypatch.setattr(handlers, "finish_delete_check", AsyncMock(return_value=stands))
     out = await handlers._delete_version_locked(
@@ -468,8 +477,8 @@ async def test_the_first_tombstone_carries_the_calls_choice_and_the_head_compare
     )
     sent = write.call_args.kwargs
     assert (sent["refuse_value"], sent["exact"]) == (not withdraw, True)
-    recorded = store.record_delete_check.call_args.args[0]
-    assert recorded["refuse_value"] is (not withdraw)
+    # The check the tombstone owes, which it records right after the removal's record.
+    assert sent["owed"]["refuse_value"] is (not withdraw)
 
 
 def test_a_build_without_the_field_reads_it_as_a_misspelling_of_version() -> None:
@@ -532,8 +541,8 @@ async def test_a_tombstone_refused_over_the_other_choices_answers_not_found(
     a removal record that names no withdrawal, and a withdrawal would answer for a version
     whose text is refused. Fails too when it writes a tombstone of its own, copies the
     other's under its own marker, retires what the version derived or leaves its check
-    open. Under the ClickHouse authority the record is written before the tombstone and
-    stays: the journal holds one record of the call, which names its own choice."""
+    open, or when either authority keeps a removal record of the call: the refusal came
+    before the record and the check, and the call removed nothing."""
     from server.core import pg
     from server.core.store import governance_outbox
     from server.memory.store import pg_delete_checks
@@ -577,9 +586,9 @@ async def test_a_tombstone_refused_over_the_other_choices_answers_not_found(
     assert refused.call_args.kwargs["refuse_values"] is (not withdraw)
     copy.assert_not_awaited()
     retire.assert_not_awaited()
+    # Nothing was removed by this call: the record its tombstone would carry is dropped.
+    assert records == [] and kept == []
     if authority == "postgres":
-        # Nothing was removed by this call: the record its commit would carry is dropped.
-        assert records == []
         # The close is sent once, under the name of this call's own check: the job of
         # the removal that won, ready and not yet run, is not one it deletes.
         ((sql, org, _bound, name),) = closes
@@ -587,14 +596,9 @@ async def test_a_tombstone_refused_over_the_other_choices_answers_not_found(
         assert name == pg_delete_checks.dedup_key(_check(refuse_value=not withdraw))
         assert name != pg_delete_checks.job(_check(refuse_value=withdraw)).dedup_key
     else:
-        assert store.record_delete_check.call_args.kwargs == {"done": True}
-        # The record went to the outbox before the tombstone was sent, and nothing takes
-        # it back: one record of the call, whose body holds `withdrawn` for a withdrawal
-        # and no such key for a delete.
-        (record,) = kept
-        body = {"ids": [_head().memory_id], "version": 10}
-        assert record["kind"] == "memory.delete_version"
-        assert json.loads(record["body"]) == ({**body, "withdrawn": True} if withdraw else body)
+        # No check was owed, and the one the call names is closed.
+        (closed,) = store.record_delete_check.await_args_list
+        assert closed.kwargs == {"done": True}
 
 
 @pytest.mark.asyncio

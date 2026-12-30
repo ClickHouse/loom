@@ -529,6 +529,168 @@ async def test_no_wait_where_nothing_lengthens_the_memory_or_search_document_def
     assert ttl.states == (0 if postgres else 1)
 
 
+async def test_an_erasure_in_the_destination_invalidates_the_reviewed_plan(monkeypatch):
+    from server.cli import instance_export
+
+    rows = [dict(org="acme", id="first", state="completed", scope_type="user_id")]
+
+    async def read(ch, orgs):
+        assert orgs == ["acme"]
+        return rows
+
+    monkeypatch.setattr(instance_export, "_erasures", read)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    p = Plan(
+        "b",
+        {"west": "acme"},
+        [
+            NsDecision("west", "n", "acme", "n", "merge"),
+            NsDecision("east", "n", "skipped", "n", "skip"),
+        ],
+        [],
+        [],
+        {},
+    )
+    p.erasures = await imp._destination_erasures(None, p)
+    reviewed = p.digest
+    await imp._check_erasures(None, p)
+    rows.append(dict(org="acme", id="later", state="in_progress", scope_type="namespace"))
+    with pytest.raises(TransferRefused, match="not completed on the destination"):
+        await imp._check_erasures(None, p)
+    rows[-1]["state"] = "completed"
+    with pytest.raises(TransferRefused, match="since the import was planned"):
+        await imp._check_erasures(None, p)
+    p.erasures = await imp._destination_erasures(None, p)
+    assert p.digest != reviewed
+    rows.reverse()
+    await imp._check_erasures(None, p)
+    assert await imp._destination_erasures(None, p) == p.erasures
+
+
+async def test_a_registered_erasure_scans_after_the_earlier_import_stops(monkeypatch):
+    import asyncio
+
+    from server.cli.instance_bundle import DestinationErasure
+    from server.core import leases
+    from server.erasure.app import import_guard, saga
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    p = Plan("b", {"west": "acme"}, [_create("team")], [], [], {})
+    started, waiting = asyncio.Event(), asyncio.Event()
+    events = []
+    real = leases.has_live_holder
+
+    async def held(name, **kwargs):
+        answer = await real(name, **kwargs)
+        if answer:
+            waiting.set()
+        return answer
+
+    async def write(*args, **kwargs):
+        events.append("first write")
+        started.set()
+        await waiting.wait()
+        events.append("last write")
+        raise DestinationErasure("pending")
+
+    async def steps(run, residue):
+        events.append("scan")
+
+    async def finish(run):
+        return "completed"
+
+    monkeypatch.setattr(leases, "has_live_holder", held)
+    monkeypatch.setattr(imp, "_apply", write)
+    monkeypatch.setattr(saga, "_run_steps", steps)
+    monkeypatch.setattr(saga, "_record_completed", finish)
+    async with asyncio.timeout(10):
+        writer = asyncio.create_task(imp.apply(None, None, p, {}))
+        await started.wait()
+        assert await import_guard.drained("other")
+        outcome = await saga.run_saga(
+            input=SimpleNamespace(org="acme", scope_type="namespace", scope_value="team"),
+            row={},
+            erasure_id="request",
+            requested_at=datetime.now(),
+            previously_completed=set(),
+        )
+        with pytest.raises(DestinationErasure):
+            await writer
+    assert outcome == "completed"
+    assert events == ["first write", "last write", "scan"]
+
+
+async def test_an_interrupted_import_keeps_its_lease_until_expiry(
+    monkeypatch, memory_insert_keeper
+):
+    from server.core import rmt_carry
+    from server.erasure.app import import_guard
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 180)
+    bound = rmt_carry.send_bound_s()
+    with pytest.raises(ConnectionError):
+        async with import_guard.writing(None, ["west", "east", "west"]):
+            assert rmt_carry.sent_under_lease()
+            assert rmt_carry.lease_end() is not None
+            raise ConnectionError
+    assert not rmt_carry.sent_under_lease()
+    assert len(memory_insert_keeper.keys) == 2
+    monkeypatch.setattr(import_guard, "_WAIT_S", 0)
+    memory_insert_keeper.advance(int(bound))
+    assert not await import_guard.drained("east")
+    assert await import_guard.drained("other")
+    memory_insert_keeper.advance(int(bound) + 2)
+    assert await import_guard.drained("east")
+
+
+async def test_a_large_import_bounds_renewals_and_holds_every_receiving_org(
+    monkeypatch, memory_insert_keeper
+):
+    from server.erasure.app import import_guard
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(import_guard, "_WAIT_S", 0)
+    orgs = [f"org-{i}" for i in range(10_000)]
+    async with import_guard.writing(None, orgs):
+        assert len(memory_insert_keeper.keys) == 32
+        for org in orgs[::100]:
+            assert not await import_guard.drained(org)
+    assert not memory_insert_keeper.keys
+
+
+async def test_an_unanswered_send_holds_back_a_retry_and_the_erasure(monkeypatch):
+    from server.cli.instance_bundle import ImportBusy
+    from server.core import rmt_carry
+    from server.erasure.app import import_guard
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(import_guard, "_WAIT_S", 0)
+    async with import_guard.writing(None, ["acme"]):
+        rmt_carry.note_send("unanswered")
+    assert not await import_guard.drained("acme")
+    p = Plan("b", {"west": "acme"}, [_create("team")], [], [], {})
+    with pytest.raises(ImportBusy):
+        await imp.apply(None, None, p, {})
+
+
+async def test_an_unreadable_import_lease_defers_the_erasure(monkeypatch):
+    from server.core import leases
+    from server.erasure.app import import_guard
+
+    async def unavailable(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(leases, "has_live_holder", unavailable)
+    assert not await import_guard.drained("acme")
+
+
 async def test_the_apply_writes_memories_only_after_the_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -575,7 +737,17 @@ async def test_the_apply_writes_memories_only_after_the_wait(
         problems=[],
         proposals={},
     )
+
+    async def ledger(ch: Any, orgs: list[str]) -> set[tuple[str, str]]:
+        assert orgs == ["acme"]
+        events.append("ledger")
+        return set()
+
+    monkeypatch.setattr(imp, "target_erasures", ledger)
     await imp.apply(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY}, owns_store=True)
+    assert events[0] == "ledger"
+    at = events.index("_deletion_refusals") + 1
+    assert events[at : at + 2] == ["ledger", "audit"]
     at = events.index("wait [('long', 365)] True")
     assert events.index("land plain") < at < events.index("_memories")
 
