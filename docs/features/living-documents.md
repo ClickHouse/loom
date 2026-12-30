@@ -505,8 +505,9 @@ person's kept version and the shared one each show the anchors, open marks and e
 stored under the name that holds it
 ([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
 address, a document you read and earlier a document you cannot, so each closed episode
-there is shown only to the readers of the document version it belongs to, and an episode
-of a version of another label that a later write closed is shown to nobody. When a write
+there is shown only to the readers of the document version it belongs to. An episode of
+a version of another label that a later write closed, and one raised from the replaced
+version before the new version's sections were read, are shown to nobody. When a write
 moved the document between the namespace and its shadow, its history also lists the
 episodes it left under the other name.
 

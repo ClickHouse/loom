@@ -125,11 +125,11 @@ TURN_PER_ITEM_MIGRATION: Final = 499
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
 CAPTURE_TURNS_MIGRATION: Final = 507
-# The migration that adds the label columns to the mark episodes
+# The migration that adds the label columns and `withheld` to the mark episodes
 # (schemas/migrations/533_document_mark_labels.sql). Its build stamps a derived shadow's
-# episodes with their head's label and takes those a label namespace's erasure reaches,
-# so that erasure starts only once every live build runs it: a saga an older build resumes
-# would complete leaving them.
+# episodes with the label of the document version each describes and takes those a label
+# namespace's erasure reaches, so that erasure starts only once every live build runs it:
+# a saga an older build resumes would complete leaving them.
 EPISODE_LABEL_MIGRATION: Final = 533
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
@@ -185,8 +185,9 @@ DEPENDENT_TABLES: Final = frozenset(
 # the label scope; `carries_removals`, it holds text of its own and carries the removals
 # of its sources (`DEPENDENT_COLUMNS_DDL`), read through `where`. A row derived from heads
 # carries their removals and a `label_set_id` of 0, since a derivation never reads a shadow
-# row (`labels.derivable`); an item's links, facets and derivation record, and a shadow
-# document's mark episodes, copy their head's label columns, its set id included.
+# row (`labels.derivable`); an item's links, facets and derivation record copy their
+# head's label columns, its set id included, and a shadow document's mark episodes carry
+# those of the document version each describes.
 DerivedRule = Literal["resolves_source", "carries_removals"]
 # A derived table another plane adds registers here in its own change
 # (`tests/unit/test_derived_tables.py`).
@@ -244,8 +245,9 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         # A link's target check: the link row's removals, and in `holder_removed` those of
         # the rows that hold its target, which decide per reader whether it resolves.
         "loom.link_target_checks": "carries_removals",
-        # A shadow document's mark episodes, each with the label columns of the head it was
-        # written under (`mark_writes.write_wave`); a target's carry 0 and [].
+        # A shadow document's mark episodes, each with the label columns of the document
+        # version it describes and `withheld` (`mark_writes.write_wave`); a target's carry
+        # 0 and [].
         "loom.document_marks": "carries_removals",
     }
 )

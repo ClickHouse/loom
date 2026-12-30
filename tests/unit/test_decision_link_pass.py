@@ -1070,11 +1070,12 @@ async def test_settle_scrubs_a_page_whose_address_is_in_an_episode_alone(docs: D
     assert row["tombstoned_at"] == tombstoned["tombstoned_at"] and addr not in row["parts"]
 
 
-async def test_a_scrubbed_episode_keeps_the_label_it_was_written_under(docs: Docs) -> None:
+async def test_a_scrubbed_episode_keeps_the_label_it_carries(docs: Docs) -> None:
     """A closed episode of a document stored in a derived shadow carries the label of the
-    head it was written under; its scrubbed version carries the same, and the scrubbed open
-    row holds no label. Fails when the scrub writes the episode with no label, which would
-    withhold it from the readers of its document, or with another one."""
+    document version it describes, withheld here; its scrubbed version carries the same,
+    and the scrubbed open row holds no label. Fails when the scrub writes the episode with
+    no label, which would withhold it from the readers of its document, with another one,
+    or serves a withheld episode."""
     addr = f"{NS}/{D}"
     old = _opened_mark(PAGE, addr, at=NOW - timedelta(days=3))
     shut = marks.close_parts(
@@ -1086,15 +1087,15 @@ async def test_a_scrubbed_episode_keeps_the_label_it_was_written_under(docs: Doc
     tombstoned, episode = _rows_of(shut, version=100)
     removed = [f"{NS}#1:user:kim:shared"]
     docs.open_rows = [tombstoned]
-    docs.episodes = [{**episode, "label_set_id": 7, "reach_removed": removed}]
+    docs.episodes = [{**episode, "label_set_id": 7, "reach_removed": removed, "withheld": 1}]
     docs.states = {addr: _gone(D)}
     await dlp.settle_documents(ORG, [PAGE])
     (wave,) = docs.waves
     (ep,) = wave.episodes
     assert "erased:0" in ep["parts"]
-    assert (ep["label_set_id"], ep["reach_removed"]) == (7, removed)
+    assert (ep["label_set_id"], ep["reach_removed"], ep["withheld"]) == (7, removed, 1)
     (row,) = wave.open_rows
-    assert "label_set_id" not in row and "reach_removed" not in row
+    assert not {"label_set_id", "reach_removed", "withheld"} & set(row)
 
 
 async def test_a_focus_of_documents_without_decision_marks_claims_nothing(docs: Docs) -> None:

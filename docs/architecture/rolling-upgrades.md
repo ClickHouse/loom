@@ -28259,35 +28259,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1103. **A closed mark episode of a document stored in a derived shadow is served to the
       readers of the document version it belongs to** (migration
-      `533_document_mark_labels.sql`: `label_set_id` and `reach_removed` on
+      `533_document_mark_labels.sql`: `label_set_id`, `reach_removed` and `withheld` on
       `loom.document_marks`, metadata only; no setting, no wire field;
       `mark_writes.write_wave`, `document_marks.history_reads`). N writes each episode
-      version of a shadow document with the label set and removals of the document's head,
-      read under the wave's claims at sequential consistency (`documents.mark_label_heads`),
-      when the episode's newest stored version carries that label, or when the episode has
-      no stored version, the write opens it and the document's parse in force, the one the
-      wave writes or else the stored one, was taken from the head's text; otherwise with
-      none (`mark_writes._episode_label`). A scrub keeps the row's own, and a target's
-      episodes carry 0 and []. N's `knowledge.inspect` history reads a shadow's episodes
-      under the caller's label condition and a target's under the condition without the
-      shadows. N-1 writes no label column, so an episode version it writes in a shadow (an
-      open, a close, a scrub, a reopen) carries 0, which no label set is, and every version
-      N writes of it after carries 0 too: N serves it to no reader, as N-1 serves no shadow
-      episode. No pass labels an episode written before the rollout or by N-1. A target's
-      episodes carry 0 on both builds and N's condition admits each to every reader of the
-      target, so both builds serve them alike. On N the label upkeep and `loom reconcile`
-      read the removals the table carries. N's reach erasure takes, in a derived shadow
-      after its documents, every version of each episode with a reached version its plan
-      admits whose label no version left at its address carries
-      (`label_reach._erase_episodes`), and its release those of a taken version's label
-      (`label_reach.release_reached`); an address a hold covers keeps its episodes, counted
-      as left. A namespace erasure whose plan reaches a row waits for every live build to
-      run N (`label_reach.plan_detail`, 503 `rollout_incomplete`), since a saga N-1 resumed
-      would complete leaving them. `loom doctor --rollback-to` counts no episode, since no
-      earlier build reads a shadow document's episodes. A rollback leaves the columns, which
-      N-1 neither reads nor writes, and N-1 serves a shadow document's open marks alone
-      again. `tests/unit/test_mark_writes.py`,
-      `tests/unit/test_document_marks_reads_sql.py`,
+      version of a shadow document with the label set and removals of the document version
+      it describes, read under the wave's claims: the head's
+      (`documents.mark_label_heads`) for a new episode raised from the head's parse, the
+      label its newest stored version carries for one stored, and for a new one raised
+      from another text's parse the label of the version that parse was taken from
+      (`documents.labels_of_versions`, from that version's row or else its chunks). It
+      sets `withheld`, which no reader's condition admits, on a version of an episode
+      whose stored label is not the head's or is withheld, one written while another
+      text's parse is in force, one whose open mark outlived its stored versions and one
+      raised from another text's parse (`mark_writes._episode_label`). A scrub keeps the
+      row's own, and a target's episodes carry 0, [] and 0. N's `knowledge.inspect`
+      history reads a shadow's episodes under the caller's label condition and a target's
+      under the condition without the shadows. N-1 writes no label column, so an episode
+      version it writes in a shadow (an open, a close, a scrub, a reopen) carries 0, which
+      no label set is, and every version N writes of it after carries 0 too, withheld: N
+      serves it to no reader, as N-1 serves no shadow episode, and a reach erasure finds
+      it only through a labelled version a merge has not taken. No pass labels an episode
+      written before the rollout or by N-1. A target's episodes carry 0 on both builds and
+      N's condition admits each to every reader of the target, so both builds serve them
+      alike. On N the label upkeep and `loom reconcile` read the removals the table
+      carries. N's reach erasure takes, in a derived shadow after its documents, every
+      version and the open row of each episode with a reached version its plan admits
+      whose label no version left at its address carries (`label_reach._erase_episodes`),
+      and its release those of a taken version's label (`label_reach.release_reached`); an
+      address a hold covers keeps its episodes, uncounted. A namespace erasure whose plan
+      reaches a row waits for every live build to run N (`label_reach.plan_detail`, 503
+      `rollout_incomplete`), since a saga N-1 resumed would complete leaving them. A reach
+      erasure N-1 starts and completes under its own gate leaves the episodes N labelled
+      with the versions it takes, uncounted: their label names the erased name's earlier
+      incarnation, which no reader holds, and a later erasure of the name takes them.
+      `loom doctor --rollback-to` counts no episode, since no earlier build reads a shadow
+      document's episodes. A rollback leaves the columns, which N-1 neither reads nor
+      writes, and N-1 serves a shadow document's open marks alone again.
+      `tests/unit/test_mark_writes.py`, `tests/unit/test_document_marks_reads_sql.py`,
       `tests/unit/test_inspect_shadow_sections.py` and
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.

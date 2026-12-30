@@ -22,7 +22,7 @@ from server.knowledge.domain.marks import PartChange
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec, view
 from tests.unit.withheld_copies import SOURCE_ID
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -371,17 +371,19 @@ async def _episode(
     removed: tuple[str, ...] = (),
     opened: timedelta = timedelta(0),
     version: int = 1,
+    withheld: int = 0,
 ) -> None:
-    """One version of a closed episode of `doc://a.md`, written under a head of `label`
-    with the removals `removed`."""
+    """One version of a closed episode of `doc://a.md` that carries the label `label` with
+    the removals `removed`, withheld from every reader when `withheld`."""
     at = T0 + opened
     await ch.execute(
         "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause,"
         " mark_id, open, worst_state, opened_at, changed_at, closed_at, closed_how, version,"
-        " label_set_id, reach_removed) VALUES"
+        " label_set_id, reach_removed, withheld) VALUES"
         f" ('acme', '{namespace}', 'doc://a.md', 's{n}', 'code', '{MARK.format(n)}', 0,"
         f" 'changed', toDateTime64('{at}', 3), toDateTime64('{at}', 3),"
-        f" toDateTime64('{at}', 3), 'document_deleted', {version}, {label}, {list(removed)})"
+        f" toDateTime64('{at}', 3), 'document_deleted', {version}, {label}, {list(removed)},"
+        f" {withheld})"
     )
 
 
@@ -390,10 +392,10 @@ async def test_a_history_reads_each_episode_under_the_label_of_the_head_it_was_w
 ) -> None:
     """One shadow address held in turn by documents of label sets 7, which the reader reads,
     and 9, which it does not: the reader's history of the address serves the episodes whose
-    newest version was written under a head of set 7 and carries no removal its scope
-    leaves out, newest first, and its limit counts those alone. The target's episodes at
-    the address are read under the target's name alone. Fails when an episode of set 9, of
-    no set (an older build's), of a removal the reader does not hold or of the other name is
+    newest version carries set 7, no removal its scope leaves out and is not withheld,
+    newest first, and its limit counts those alone. The target's episodes at the address
+    are read under the target's name alone. Fails when an episode of set 9, of no set (an
+    older build's), of a removal the reader does not hold, withheld or of the other name is
     read, or when the label is judged on an older version than the newest."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -412,6 +414,9 @@ async def test_a_history_reads_each_episode_under_the_label_of_the_head_it_was_w
     await _episode(ch, 6, label=7, removed=(LAPSED,), opened=timedelta(hours=6))
     await _episode(ch, 7, label=9, opened=timedelta(hours=7))
     await _episode(ch, 8, namespace="docs", opened=timedelta(hours=8))
+    # Set 7, withheld from every reader by its newest version.
+    await _episode(ch, 9, label=7, opened=timedelta(hours=9))
+    await _episode(ch, 9, label=7, opened=timedelta(hours=9), version=2, withheld=1)
 
     async def history(namespace: str, limit: int) -> list[str]:
         reads = await document_marks.history_reads(
@@ -469,13 +474,15 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
 ) -> None:
     """A document of set 9 opens a mark at a shadow address; a document of set 7 is then
     stored there while the first one's open mark stays (its removal refused), and its wave
-    closes that mark and opens one of its own. The closed episode carries no label: neither
-    a reader of set 7 nor one of set 9 reads it, while the reader of set 7 reads the new
-    document's episode. A document of set 5 is stored last, and a pass opens an episode
+    closes that mark and opens one of its own. The closed episode keeps set 9, withheld:
+    neither a reader of set 7 nor one of set 9 reads it, while the reader of set 7 reads the
+    new document's episode. A document of set 5 is stored last, and a pass opens an episode
     before its parse lands, from the stored parse of the set 7 document's text: that
-    episode carries no label either. Each write's wave writes its parse. Fails when the
-    closed episode or the pass's takes the head's label, which would serve another
-    document's history to the head's readers for good."""
+    episode carries set 7, the label of the version its parse was taken from, read from
+    that version's row, and is withheld too. Each write's wave writes its parse. Fails when
+    the closed episode or the pass's is served the head's readers, which would serve
+    another document's history to them for good, or loses the label of the version it
+    describes."""
     head = {"label_set_id": 9, "reach_removed": [], "version": 1, "content_sha256": "text-1"}
     reader: list[int] = []
 
@@ -488,11 +495,20 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={SHADOW: tuple(reader)})
 
-    monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
-    monkeypatch.setattr(document_parses, "_default_client", lambda: ch)
+    for module in (document_marks, document_parses, documents_repo):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
     monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads)
     monkeypatch.setattr(mark_writes, "_wave_body_marks", no_options)
     monkeypatch.setattr(label_scope, "_loader", load)
+    ch.create(ddl_less_vector_codec("chunks"))
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES"
+        # A month apart: no merge or insert keeps one version over another.
+        f" ('acme', '{SHADOW}', 'doc://a.md', 'x', 1, '2026-01-05 00:00:00', 9),"
+        f" ('acme', '{SHADOW}', 'doc://a.md', 'y', 2, '2026-02-05 00:00:00', 7),"
+        f" ('acme', '{SHADOW}', 'doc://a.md', 'z', 3, '2026-03-05 00:00:00', 5)"
+    )
     hidden = _open_mark("s1", T0)
     first = WavePlan(parses=[_parse(1)])  # type: ignore[list-item]
     first.marks.add("acme", IDENTITY, before=None, after=hidden, actor="human:hal")
@@ -525,4 +541,41 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
     assert await history(5) == []
     keys = [("acme", SHADOW, "doc://a.md", "code", m.mark_id) for m in (hidden, own, raised)]
     stored = await document_marks.episode_labels(keys)
-    assert stored == dict(zip(keys, [(0, ()), (7, ()), (0, ())], strict=True))
+    assert stored == dict(
+        zip(
+            keys,
+            [
+                document_marks.EpisodeLabel((9, ()), withheld=True),
+                document_marks.EpisodeLabel((7, ()), withheld=False),
+                document_marks.EpisodeLabel((7, ()), withheld=True),
+            ],
+            strict=True,
+        )
+    )
+
+
+async def test_a_versions_label_is_read_from_its_row_or_else_from_its_chunks(
+    tmp_path: Path,
+) -> None:
+    """The label of each named version of a shadow document: from its row of
+    `loom.documents` while one is stored, which a relabel's chunks do not override; once a
+    merge took the row, from the chunks written with it. A version with neither is absent.
+    Fails when a merged-away version reads no label, so the episode a pass raises from its
+    parse carries none, or when a chunk's label wins over the version's own row."""
+    local = KeptCH(tmp_path, ddl("documents"), ddl_less_vector_codec("chunks"))
+    await local.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        f" label_set_id) VALUES ('acme', '{SHADOW}', 'doc://a.md', 'x', 2, '{T0}', 7)"
+    )
+    await local.execute(
+        "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx,"
+        " doc_version, label_set_id, reach_removed) VALUES"
+        f" ('acme', '{SHADOW}', 'm', 'doc://a.md', 0, 1, 9, ['{LAPSED}']),"
+        f" ('acme', '{SHADOW}', 'm', 'doc://a.md', 1, 1, 9, ['{LAPSED}']),"
+        f" ('acme', '{SHADOW}', 'm', 'doc://a.md', 0, 2, 4, [])"
+    )
+    keys = [(SHADOW, "doc://a.md", v) for v in (1, 2, 3)]
+    assert await documents_repo.labels_of_versions("acme", keys, ch=local) == {
+        (SHADOW, "doc://a.md", 1): (9, (LAPSED,)),
+        (SHADOW, "doc://a.md", 2): (7, ()),
+    }

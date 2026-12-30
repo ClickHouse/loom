@@ -3404,7 +3404,8 @@ CREATE TABLE IF NOT EXISTS loom.document_marks
     `closed_channel` LowCardinality(String) DEFAULT '',
     `version` UInt64,
     `label_set_id` UInt64 DEFAULT 0,
-    `reach_removed` Array(String) DEFAULT []
+    `reach_removed` Array(String) DEFAULT [],
+    `withheld` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, cause, mark_id)

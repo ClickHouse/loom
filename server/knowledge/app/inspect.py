@@ -1403,9 +1403,9 @@ class _Inspect:
         revisions take them): a document a write moved between the namespace and its
         derived shadow keeps the episodes it left under the other name. A shadow address
         holds in turn documents of label sets the caller may not read, so each of its
-        episodes carries the label of the document head it was written under and is read
-        under the caller's label condition (`document_marks.history_reads`). Left null when
-        what each name holds could not be read."""
+        episodes carries the label of the document version it describes and is read under
+        the caller's label condition (`document_marks.history_reads`). Left null when what
+        each name holds could not be read."""
         # not served: the row's owner alone
         if names is None:
             return

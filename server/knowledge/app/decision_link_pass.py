@@ -53,7 +53,13 @@ from server.knowledge.domain.marks import Close, Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_links, document_marks
 from server.knowledge.store.document_links import RESTS_ON, LinkRow
-from server.knowledge.store.document_marks import DocIdentity, DocRow, MarkRow, OpenMarkRow
+from server.knowledge.store.document_marks import (
+    DocIdentity,
+    DocRow,
+    EpisodeLabel,
+    MarkRow,
+    OpenMarkRow,
+)
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState
 from server.memory.domain.upstream import ChangeCursor, DecisionLapses, LapseCursor
@@ -872,21 +878,22 @@ def _scrubbed(
     org: str, row: MarkRow | OpenMarkRow, gone: Collection[str], at: datetime
 ) -> tuple[Mark, DocRow] | None:
     """The mark of a stored row with the addresses of `gone` scrubbed, and the identity,
-    version and label its new row takes: an episode keeps the label set and removals its
-    row carries; an open row carries none. None when it names none of them."""
+    version and label its new row takes: an episode keeps the label columns its row
+    carries, `withheld` included; an open row carries none. None when it names none of
+    them."""
     mark = document_marks.mark_of(row)
     scrubbed = marks.scrub_addresses(mark, gone)
     if scrubbed is mark:
         return None
     stored = cast(Mapping[str, Any], row)  # an open row holds no label column
+    label = (int(stored.get("label_set_id") or 0), tuple(stored.get("reach_removed") or ()))
     w = DocRow(
         org,
         document_marks.identity_of(row),
         marks.WORKER_ACTOR,
         {},
         version_after(int(row["version"]), at),
-        int(stored.get("label_set_id") or 0),
-        tuple(stored.get("reach_removed") or ()),
+        EpisodeLabel(label, withheld=bool(stored.get("withheld"))),
     )
     return scrubbed, w
 

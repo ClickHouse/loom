@@ -8,7 +8,7 @@ person's kept document and the shared one at its address each show their own, an
 caller whose labels do not admit the shadow's row is served the shared one and reads
 every section as when the shadow holds nothing. A shadow address holds in turn documents
 of label sets a caller may not read, so each episode carries the label of the document
-head it was written under and a history reads a shadow's episodes under the caller's
+version it describes and a history reads a shadow's episodes under the caller's
 label condition: a document stored there shows its closed episodes the caller reads, and
 the episodes it left under the other name when a write moved it from there. An edge row
 holds no label, so a shadow's ended edges are not read.
@@ -243,10 +243,10 @@ async def test_a_documents_mark_history_follows_it_out_of_the_target(
 # The shadow address in turn: the caller's kept document (an episode closed when another
 # person's write removed it), that person's kept document of a set the caller does not read
 # (its episodes, closed when the caller's write removed it), and the caller's kept document
-# again, with one open mark. Each episode carries the label set of the head it was written
-# under.
+# again, with one open mark. Each episode carries the label set of the document version it
+# describes.
 def _closed(mark_id: str, label: int) -> Any:
-    """An episode a delete closed, written under a head of set `label`."""
+    """An episode a delete closed, of a document version of set `label`."""
     read = _read(
         replace(_mark(mark_id=mark_id), open=False, closed_at=T1, closed_how="document_deleted")
     )

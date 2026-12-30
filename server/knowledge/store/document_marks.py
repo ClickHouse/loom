@@ -5,10 +5,11 @@ now), `loom.document_marks` (every version of every episode: history) and
 This module builds their rows and holds their statements. `mark_writes.write_wave` is
 the one caller of the inserts, so every mark version lands in one wave under the claims
 of its documents. An episode version of a document stored in a derived shadow carries the
-label set and removals of the head it was written under (`DocRow`), and a history reads
-the episodes under the reader's label condition (`history_reads`): one shadow address
-holds in turn the documents of label sets a reader may not read. The erasure statements
-live in `server/erasure/store/steps_living_documents.py`.
+label set and removals of the document version it describes, withheld from every reader
+when it holds another version's text (`DocRow`), and a history reads the episodes under
+the reader's label condition (`history_reads`): one shadow address holds in turn the
+documents of label sets a reader may not read. The erasure statements live in
+`server/erasure/store/steps_living_documents.py`.
 """
 
 from __future__ import annotations
@@ -80,7 +81,8 @@ class _MarkCols(TypedDict):
 
 class MarkRow(_MarkCols):
     """A row of `loom.document_marks`, with the label set and removals of the document
-    head it was written under: a target document's 0 and []."""
+    version it describes and whether it is withheld from every reader: a target
+    document's 0, [] and 0."""
 
     open: int
     closed_at: datetime | None
@@ -89,6 +91,7 @@ class MarkRow(_MarkCols):
     closed_channel: str
     label_set_id: int
     reach_removed: list[str]
+    withheld: int
 
 
 class OpenMarkRow(_MarkCols):
@@ -131,19 +134,30 @@ def _naive(at: datetime) -> datetime:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo is not None else at
 
 
+class EpisodeLabel(NamedTuple):
+    """The label columns of an episode version: the label set and removals of the document
+    version it describes, and whether no reader is served it."""
+
+    label: label_scope.RowLabel
+    withheld: bool
+
+
+# A target document's episode version: no label, served to every reader of the target.
+UNLABELLED: Final = EpisodeLabel((0, ()), withheld=False)
+
+
 class DocRow(NamedTuple):
     """What a mark row carries beyond the mark: its document's org and identity, who
     wrote the version, the options its flags follow and its version, and for an episode
-    version the label set and removals of the document head it is written under (those of
-    a document stored in a derived shadow; none for a target's)."""
+    version its label columns (those of a document stored in a derived shadow; none for a
+    target's)."""
 
     org: str
     identity: DocIdentity
     actor: str
     body_marks: BodyMarks
     version: int
-    label_set_id: int = 0
-    reach_removed: tuple[str, ...] = ()
+    label: EpisodeLabel = UNLABELLED
 
 
 def _cols(mark: Mark, w: DocRow) -> _MarkCols:
@@ -176,7 +190,7 @@ def _cols(mark: Mark, w: DocRow) -> _MarkCols:
 
 
 def mark_row(mark: Mark, w: DocRow) -> MarkRow:
-    """One episode version of `mark`, with `w`'s label set and removals."""
+    """One episode version of `mark`, with `w`'s label columns."""
     return MarkRow(
         **_cols(mark, w),
         open=int(mark.open),
@@ -184,8 +198,9 @@ def mark_row(mark: Mark, w: DocRow) -> MarkRow:
         closed_how=mark.closed_how,
         closed_by=mark.closed_by,
         closed_channel=mark.closed_channel,
-        label_set_id=w.label_set_id,
-        reach_removed=list(w.reach_removed),
+        label_set_id=w.label.label[0],
+        reach_removed=list(w.label.label[1]),
+        withheld=int(w.label.withheld),
     )
 
 
@@ -371,9 +386,9 @@ async def open_key_versions(
 
 async def episode_labels(
     keys: Sequence[EpisodeKey], *, ch: _CHClient | None = None
-) -> dict[EpisodeKey, label_scope.RowLabel]:
-    """The label set and removals of the newest stored version of each episode of `keys`;
-    an episode with no stored version is absent. Point ranges of the whole episode key, one
+) -> dict[EpisodeKey, EpisodeLabel]:
+    """The label columns of the newest stored version of each episode of `keys`; an
+    episode with no stored version is absent. Point ranges of the whole episode key, one
     statement for each org, the keys bound a slice at a time. A decision statement read
     sequentially consistent: the label decides who reads the episode version written next
     (`mark_writes.write_wave`), and a replica behind the newest version reads none or an
@@ -381,13 +396,13 @@ async def episode_labels(
     by_org: dict[str, list[tuple[str, ...]]] = defaultdict(list)
     for k in sorted(set(keys)):
         by_org[k[0]].append(k[1:])
-    out: dict[EpisodeKey, label_scope.RowLabel] = {}
+    out: dict[EpisodeKey, EpisodeLabel] = {}
     with decision_reads(), sequential_reads():
         for org, wanted in by_org.items():
             rows = await query_all_sliced(
                 ch or _default_client(),
                 "SELECT namespace, source_uri, cause, mark_id,"
-                " argMax((label_set_id, reach_removed), version) AS label"
+                " argMax((label_set_id, reach_removed, withheld), version) AS label"
                 f" FROM {EPISODES} WHERE org = {{org:String}}"
                 " AND (namespace, source_uri, cause, mark_id)"
                 " IN {keys:Array(Tuple(String, String, String, UUID))}"
@@ -397,7 +412,10 @@ async def episode_labels(
             )
             for r in rows:
                 key = (org, str(r["namespace"]), str(r["source_uri"]), str(r["cause"]))
-                out[(*key, str(r["mark_id"]))] = (int(r["label"][0]), tuple(r["label"][1]))
+                set_id, removed, withheld = r["label"]
+                out[(*key, str(r["mark_id"]))] = EpisodeLabel(
+                    (int(set_id), tuple(removed)), withheld=bool(withheld)
+                )
     return out
 
 
@@ -710,10 +728,11 @@ async def history_reads(
     stores, newest first, ties by id, at most `limit`: one key per episode, so a relocated
     episode reads once. Each is judged on its newest version by the request's label
     condition over the name's target (`label_scope.namespaces_sql`): a derived shadow's
-    alone for a shadow, whose episodes carry the label of the head each was written under,
-    so one written under a set the reader does not read, or by a build that wrote none, is
-    neither served nor counted against `limit`; the target's own for a target. The
-    condition binds the name, so the statement reads a prefix of the episode key."""
+    alone for a shadow, whose episodes carry the label of the document version each
+    describes, so one of a set the reader does not read, one withheld, or one a build that
+    wrote no label wrote, is neither served nor counted against `limit`; the target's own
+    for a target. The condition binds the name, so the statement reads a prefix of the
+    episode key."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     shadow = naming.is_shadow(namespace)
     held = scope if shadow else label_scope.without_shadows(scope)
@@ -721,7 +740,8 @@ async def history_reads(
     names = label_scope.namespaces_sql(held, params, shadows_only=shadow)
     rows = await (ch or _default_client()).query_all(
         f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}} AND {names}"
-        " AND source_uri = {uri:String} ORDER BY opened_at DESC, mark_id LIMIT {limit:UInt32}",
+        " AND source_uri = {uri:String} AND withheld = 0"
+        " ORDER BY opened_at DESC, mark_id LIMIT {limit:UInt32}",
         params,
     )
     return [

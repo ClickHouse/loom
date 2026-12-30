@@ -127,10 +127,11 @@ document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `do
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
 skip index reads it. The five that carry removals on the cell (`document_facets`,
 `document_marks`, `item_derivations`, `item_links` and `item_link_ends`,
-`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`. A shard serves
-the rows of the other four only through their head, which carries the label. A mark episode
-carries the label of the head it was written under, which a later head at its address need
-not carry, so a shard serves no episode until its copy carries the label columns. A table
+`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`, and
+`document_marks` leaves out `withheld` too. A shard serves the rows of the other four only
+through their head, which carries the label. A mark episode carries the label of the
+document version it describes, which a later head at its address need not carry, so a shard
+serves no episode until its copy carries the label columns and `withheld`. A table
 whose key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom filter, so a
 document's rows are found without reading the namespace's range; no skip index reads the
 document's address.

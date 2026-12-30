@@ -1985,10 +1985,10 @@ carry its head's label:
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row
   ([links](links.md#target-checks)). A shadow document's mark episodes
-  (`document_marks`) copy the label columns of the head each was written under, and a
-  target's carry `label_set_id = 0` and no removals
-  ([reading a shadow](#reading-a-shadow)). These nine tables are the `carries_removals`
-  tables.
+  (`document_marks`) carry the label columns of the document version each describes, and
+  `withheld`, which keeps a version from every reader; a target's carry
+  `label_set_id = 0` and no removals ([reading a shadow](#reading-a-shadow)). These nine
+  tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's
@@ -2360,31 +2360,38 @@ caller whose labels do not admit the shadow's row is served the target's and rea
 target's sections alone, with the statements of an address the shadow holds nothing at.
 One shadow address holds in turn the documents of label sets a caller may not read: a
 write over a document its writer is not served removes it and stores its own. So each
-episode version of a shadow document carries the label set and removals of the head it was
-written under, read under the wave's claims (`mark_writes.write_wave`), and a history
-reads the shadow's episodes under the caller's label condition
+episode version of a shadow document carries the label set and removals of the document
+version it describes (`mark_writes.write_wave`), and a history reads the shadow's episodes
+under the caller's label condition, each judged on its newest version
 (`document_marks.history_reads`): a reader is served the closed episodes of the document
 versions it reads, and none of a document it is not served. An open mark of a document its
 writer was not served can stay at the address (a removal refused or not yet published,
 delete effects deferred), and the next document's wave may close or carry it; until the
 head's parse lands, a pass reads the anchors and sections of the document the head
-replaced. So an episode whose newest stored version carries another label than the head's,
-or that has no stored version while its mark is open, takes none, and so does a new one
-raised from a parse of another text than the head's (`mark_writes._episode_label`): no
-reader reads it again. The heads, the episodes' stored labels and the parses are read at
-sequential consistency. A target's episodes carry neither, and its history reads them
-under the condition without the shadows. An edge row holds no label column, so a history
-reads a shadow's live edges alone, never its ended ones. A document's history takes the
-episodes the other name holds when a write moved it between the two, and the target's
-ended edges when it moved from there (`serving.in_history_of`), as its revisions do. The
-notes are worded from the row stored under that name when the condition admits it, by the
-target's review rules, and a code document's redraft command names the target, in every
-reader's notes (`text_owner.text_owner`). The open marks and live edges under the stored
-name are those every reader of the document's marks and links reads (`knowledge.get` among
-them), including what the write path leaves there: a write over a document its writer is
-not served decides and stores its own as over none, so the `derived_from` edges that
-document left stay live unless the write sends its own, and a removal refused for a legal
-hold, for holds that cannot be read, or for a head moved or not yet published
+replaced, as it does when the head's write stored its marks and failed before its parse.
+Such a version keeps the label of the version the episode describes and sets `withheld`,
+which no reader's condition admits: one of an episode whose newest stored version carries
+another label than the head's or is withheld, one written while another text's parse is in
+force, one whose open mark outlived its stored versions, and a new one raised from a parse
+of another text, which takes the label of the version that parse was taken from, read from
+that version's row or, once a merge took the row, from its chunks, and none when neither
+is stored (`mark_writes._episode_label`). No reader reads such an episode again, and a
+reach erasure of its label still finds it once its versions merge. The heads are read as a
+write reads its own, and the episodes' stored labels, the parses and the versions' labels
+at sequential consistency. A target's episodes carry neither label column and are never
+withheld, and its history reads them under the condition without the shadows. An edge row
+holds no label column, so a history reads a shadow's live edges alone, never its ended
+ones. A document's history takes the episodes the other name holds when a write moved it
+between the two, and the target's ended edges when it moved from there
+(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+under that name when the condition admits it, by the target's review rules, and a code
+document's redraft command names the target, in every reader's notes
+(`text_owner.text_owner`). The open marks and live edges under the stored name are those
+every reader of the document's marks and links reads (`knowledge.get` among them),
+including what the write path leaves there: a write over a document its writer is not
+served decides and stores its own as over none, so the `derived_from` edges that document
+left stay live unless the write sends its own, and a removal refused for a legal hold, for
+holds that cannot be read, or for a head moved or not yet published
 (`writes._head_after_removing_unserved`) leaves that document's open marks and edges at
 the address.
 
@@ -5026,25 +5033,29 @@ left holds, through the purge of named revisions (`speaker_documents.purge_revis
 its parse, turn map, held values, anchors, datasets, extractor audit samples and published
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
-versions from them. In a derived shadow, once its documents went, so does every version of
-each episode with a reached version the plan admits whose label no version left at its
-address carries (`label_reach._erase_episodes`): the step took that version, or a
-tombstone or retired-version purge took it before, and a version of no label after it can
-hold its section and parts. An episode a version that stays carries stays, since no
-episode carries both a taken label and a kept one (`mark_writes._episode_label`), and a
-version of no label is served to nobody. A held address keeps its episodes, counted as
-left, but at a held document its release takes whole. A document a hold covers stays, with
-a `label_reached` wait row of the erasure that carries the erasure's reference and whose
-`decision_keys` name the versions the step would take (`version:<n>`; such a row names no
-decision). A derived shadow holds no hold of its own: every target of its target's holds
-keeps its documents, here as in the target's own erasure ([legal holds](legal-holds.md)).
-Once no hold keeps the document, the release leg reads its stored versions and takes the
-named ones (`label_reach.release_reached`): the whole document when no other version is
-stored, and the named versions alone when it was written again during the hold, since the
-release cannot judge a version the step never read; a version written after the release's
-read goes with a whole document. In a derived shadow the versions it takes alone take the
-episodes of their labels that no version left carries. Their vector copies go at the leg's
-index rebuild, which keeps the row waiting until they are gone, as for every other runner.
+versions from them. In a derived shadow, once its documents went, so does every version
+and the open row of each episode with a reached version the plan admits whose label no
+version left at its address carries (`label_reach._erase_episodes`): the step took that
+version, a tombstone or retired-version purge took it before, or a merge kept a newer one.
+Each episode version carries the label of the document version the episode describes,
+withheld or served, so the version a merge keeps still names it. An episode a version that
+stays carries stays. Left alone are an episode whose newest version an earlier build
+wrote, which carries no label, once a merge took its labelled versions, and the episodes
+at an address a hold covers, which the step neither takes nor counts outside the
+requester's reach. A document a hold covers stays, with a `label_reached` wait row of the
+erasure that carries the erasure's reference and whose `decision_keys` name the versions
+the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
+no hold of its own: every target of its target's holds keeps its documents, here as in the
+target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the document, the
+release leg reads its stored versions and takes the named ones
+(`label_reach.release_reached`): the whole document when no other version is stored, and
+the named versions alone when it was written again during the hold, since the release
+cannot judge a version the step never read; a version written after the release's read
+goes with a whole document. A document it takes whole takes every episode at its address.
+In a derived shadow the versions it takes alone take, with their open rows, the episodes
+of their labels that no version left carries, and an episode there whose label neither a
+stored version nor a taken one carries stays. Their vector copies go at the leg's index
+rebuild, which keeps the row waiting until they are gone, as for every other runner.
 Meanwhile the receipt counts the document in `held_skipped` and `waiting_on_holds` for a
 caller who reads the holds of its namespace, a shadow's document under its target. The
 memory index of each namespace that lost a row, and the document index of each that lost a
@@ -5062,10 +5073,11 @@ The reached rows a scoped plan does not admit stay, and are counted into `detail
 `label_outside`: each version its table keeps once merged (a key's versions in one
 partition count as their newest, a document's versions of other months each), each link
 once, in `item_links`, less the versions a held document's wait row names, which its
-release takes. `erasure.status` answers the count as `derived_outside_scope`. An org
-admin's later erasure of the name erases those rows. A rerun recomputes the same rows
-whatever merged since, and the residue census counts the scope alone, since those rows live
-outside it.
+release takes. An episode a hold keeps at its address is not counted: the requester
+reaches it. `erasure.status` answers the count as `derived_outside_scope`. An org admin's
+later erasure of the name erases those rows. A rerun recomputes the same rows whatever
+merged since, and the residue census counts the scope alone, since those rows live outside
+it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a

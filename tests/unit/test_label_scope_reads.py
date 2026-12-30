@@ -247,6 +247,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:copies_under",
             "server.knowledge.store.documents:fields_under",
             "server.knowledge.store.documents:holds_protected",
+            "server.knowledge.store.documents:labels_of_versions",
             "server.knowledge.store.documents:protected_in",
             "server.knowledge.store.documents:revision_by_ingestion",
             "server.knowledge.store.documents:written_outside",
