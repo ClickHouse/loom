@@ -25,7 +25,7 @@ vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return { ...actual, browseNamespaces: vi.fn(async () => []) };
 });
-vi.mock("../lib/sharedReads", () => ({ sharedMine: () => Promise.resolve(mine) }));
+vi.mock("../lib/sharedReads", () => ({ currentMine: () => true, sharedMine: () => Promise.resolve(mine) }));
 
 describe("Browse: code indexes you manage", () => {
   beforeEach(() => {

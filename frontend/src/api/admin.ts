@@ -131,7 +131,7 @@ export interface NamespaceAuditResult {
   skipped: string[];
   // The rules that ran and were skipped; absent from a server one release older.
   coverage?: { rules_run: string[]; rules_skipped: string[]; complete: boolean };
-  // No critical finding.
+  // No critical finding, and every rule that could find one ran (`coverage`).
   healthy: boolean;
   criticals: number;
   warnings: number;

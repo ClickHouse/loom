@@ -1,11 +1,15 @@
 """A narrowing on the real schema: the unreviewed decision mined from the source's
 documents retires in the collection; the one a person pinned, which two documents of the
-source state, leaves the collection as one decision of the mirror per document: one
-keeps its memory id and key, the other is a new decision under its document's key, each
-pinned, its record scoped to the address its document's copy takes in the mirror, whose
-list governs who reads it, and holding that document's edge: a person that list names
-reads it as a precedent of the collection, and a reader of the collection no list names
-reads none of its versions; a decision of another source stays. A version another source
+source state, leaves the collection as one decision of the mirror per document, each at
+the collection decision's key under its document's copy: one keeps its memory id, the
+other is a new decision, each pinned, its record scoped to the address its document's
+copy takes in the mirror, whose list governs who reads it, and holding that document's
+edge: a person that list names reads it as a precedent of the collection, and a reader of
+the collection no list names reads none of its versions; a decision of another source
+stays. A decision that moves whole takes along every row its memory id or key names (a
+change request, a code link, event and instruction references, belief sources, its
+reinforcement) and a writer's own edit, and a link another decision holds to it names it
+in the mirror. A version another source
 supports stays in the collection's decision, and the mirror's copy of the version that
 leaves, said later, revises it; parts with no version in common each become a new
 decision and the collection's is purged, a version the extractor retired before the
@@ -19,18 +23,21 @@ the edge another document of the source gave it; a copy cut off after its first 
 goes on from it; a version another source states again is queued under the change, and
 its row ends `moved` past the change's cap or its deadline, or, once stated again, lists
 the decision `returned` to the person who confirmed it; a new decision of the whole
-collection whose key a moved one holds takes another key.
+collection with a narrowed one's category and scenario keeps the key it derives, which no
+mirror holds.
 
 A defect these fail on: a kept decision left readable to the whole collection, a part
 moved under the wrong scope or with another document's edge or proposal, a moved
 decision the reader its document's copy lists cannot read, a copy that loses the pin a
 person made or a version, a cut-off copy that blocks every later run, a moved decision
-under a new id, a decision of another source moved or retired, a version another source
-supports taken from the collection, a version left in the collection that only an item
-gave its words or whose re-derivation ended unwritten, an unreviewed decision left
-holding an item's words or gone from the collection with no mining asked to state it
-again, a returned decision its confirmer is not told of, a decision left `edited` for a
-version the extractor retired, or two decisions of one collection under one key.
+under a new id, a mirror holding a key of the whole collection, a row of a moved decision
+or a link to it lost, a writer's edit left readable to the whole collection, a decision
+of another source moved or retired, a version another source supports taken from the
+collection, a version left in the collection that only an item gave its words or whose
+re-derivation ended unwritten, an unreviewed decision left holding an item's words or
+gone from the collection with no mining asked to state it again, a returned decision its
+confirmer is not told of, a decision left `edited` for a version the extractor retired,
+or a collection key that depends on what a mirror holds.
 Documents, mining, reads and the re-derivation worker run in-process with the fleet gates
 open. Skips without LOOM_CH_HOST.
 """
@@ -50,7 +57,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.ch import get_client
-from server.core.datetimes import utc_now
+from server.core.datetimes import naive_utc_now, utc_now
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, stored_uri
@@ -59,6 +66,7 @@ from server.knowledge.store import sources
 from server.memory.api.models_decision import DecisionPrecedentsInput, DecisionRow, ReturnedOut
 from server.memory.app import (
     decision_current,
+    decision_lineage_links,
     decision_mirror,
     decision_moves,
     decision_narrowing,
@@ -67,8 +75,11 @@ from server.memory.app import (
 from server.memory.app.decision import handle_decision_precedents
 from server.memory.app.provenance import acting_as
 from server.memory.domain import decision_rederive as rd
+from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_scope import under_origin
 from server.memory.domain.lineage import EXTRACTOR_AGENT, extractor_key
-from server.memory.store import decision_proposals, decision_sources
+from server.memory.domain.protection import RefusedChange
+from server.memory.store import change_requests, decision_proposals, decision_sources
 from server.memory.store import decision_rederivations as rederivations
 from server.memory.store.decision_rederivations import Rederivation
 from server.operations.base import Role
@@ -135,15 +146,16 @@ async def test_a_narrowing_moves_a_kept_decision_by_document_and_retires_the_unr
     assert left[w.other]["tombstoned_at"] is None
     assert {e["state"] for e in await lineage.edges(org, memory_key=w.other)} == {"live"}
 
-    # The mirror holds one pinned decision per document: the kept one under its id and
-    # key, and a copy under a new key, each scoped to its document's copy there and
-    # holding that document's edge.
+    # The mirror holds one pinned decision per document, at the kept decision's key under
+    # its document's copy there, scoped to that copy and holding that document's edge: one
+    # keeps the kept decision's id, the other is a copy under a new one.
     held = await lineage.rows(org, dm.STORE)
-    (copy,) = set(held) - {w.kept}
-    assert held[w.kept]["memory_id"] == w.ids[w.kept]
-    assert held[w.kept]["pinned"] and held[copy]["pinned"]
+    assert set(held) == {under_origin(w.kept, dm.copy_of(i)) for i in w.items}
+    (kept,) = [k for k, r in held.items() if r["memory_id"] == w.ids[w.kept]]
+    (copy,) = set(held) - {kept}
+    assert held[kept]["pinned"] and held[copy]["pinned"]
     scoped: dict[str, str] = {}
-    for key in (w.kept, copy):
+    for key in (kept, copy):
         records = await dm.records(org, dm.STORE, key)
         assert records
         (scope,) = {str(r["record"]["scope"]) for r in records.values()}
@@ -156,6 +168,7 @@ async def test_a_narrowing_moves_a_kept_decision_by_document_and_retires_the_unr
         assert [(dm.copy_of(e["source_uri"]), e["memory_id"]) for e in live] == [
             (scope, str(held[key]["memory_id"]))
         ]
+        assert key == under_origin(w.kept, scope)
         scoped[key] = scope
     # Each is read through its document's copy in the mirror, which holds its list.
     assert sorted(scoped.values()) == sorted(dm.copy_of(i) for i in w.items)
@@ -308,7 +321,8 @@ async def test_a_repeat_after_the_copy_reuses_it(org: str, monkeypatch: pytest.M
     monkeypatch.setattr(decision_narrowing.decision_moves, "move", move)
     again = await dm.narrow(org)
     assert (again.moved, again.left) == ([w.kept], {})
-    assert set(await lineage.rows(org, dm.STORE)) == {w.kept, *copies}
+    held = set(await lineage.rows(org, dm.STORE))
+    assert held == {under_origin(w.kept, dm.copy_of(i)) for i in w.items} and copies < held
 
 
 async def _memory_id(org: str, key: str) -> str:
@@ -467,19 +481,21 @@ async def test_a_part_of_two_versions_is_copied_oldest_first_and_the_first_item_
     out = await dm.narrow(org)
     assert (out.moved, out.split, out.left) == ([key], [], {})
 
-    # The item that said the decision first keeps its id and key; the other item's copy
-    # holds both versions, the later one current, each pinned.
+    # The item that said the decision first keeps its id, at the key under its copy; the
+    # other item's copy holds both versions at the key under its own, the later one
+    # current, each pinned.
     held = await lineage.rows(org, dm.STORE)
-    (copy,) = set(held) - {key}
-    assert str(held[key]["memory_id"]) == memory_id
-    assert held[key]["pinned"] and held[copy]["pinned"]
-    kept = await dm.records(org, dm.STORE, key)
+    at, copy = (under_origin(key, dm.copy_of(item)) for item in (first, second))
+    assert set(held) == {at, copy}
+    assert str(held[at]["memory_id"]) == memory_id
+    assert held[at]["pinned"] and held[copy]["pinned"]
+    kept = await dm.records(org, dm.STORE, at)
     assert {str(r["record"]["scope"]) for r in kept.values()} == {dm.copy_of(first)}
     copied = await dm.records(org, dm.STORE, copy)
     assert len(copied) == 2
     assert {str(r["record"]["scope"]) for r in copied.values()} == {dm.copy_of(second)}
     assert "five times" in v.statement(copied[v.active(copied)])
-    assert sorted(await _live(org, key)) == [(dm.STORE, first)]
+    assert sorted(await _live(org, at)) == [(dm.STORE, first)]
     assert sorted(await _live(org, copy)) == [(dm.STORE, second)]
 
 
@@ -502,14 +518,15 @@ async def test_a_version_no_source_can_state_again_leaves_with_its_item(
 
     # No person of the other source was told a model reads it, so the version is not
     # stated again from its words: it leaves with the item, which holds every version and
-    # so keeps the decision's id and key; the other source's edge is dropped, for the
-    # collection's next mining to place its document again.
+    # so keeps the decision's id, at the key under its copy; the other source's edge is
+    # dropped, for the collection's next mining to place its document again.
     out = await dm.narrow(org)
     assert (out.moved, out.split, out.left) == ([key], [], {})
     assert key not in await lineage.rows(org, dm.COLLECTION)
     held = await lineage.rows(org, dm.STORE)
-    assert set(held) == {key} and str(held[key]["memory_id"]) == memory_id
-    assert await _live(org, key) == [(dm.STORE, item)]
+    at = under_origin(key, dm.copy_of(item))
+    assert set(held) == {at} and str(held[at]["memory_id"]) == memory_id
+    assert await _live(org, at) == [(dm.STORE, item)]
 
 
 async def test_the_decision_that_keeps_its_id_leaves_without_what_another_document_gave_it(
@@ -527,10 +544,138 @@ async def test_the_decision_that_keeps_its_id_leaves_without_what_another_docume
     out = await dm.narrow(org)
     assert (out.moved, out.split, out.left) == ([key], [], {})
     held = await lineage.rows(org, dm.STORE)
-    assert set(held) == {key} and str(held[key]["memory_id"]) == memory_id
-    edges = await lineage.edges(org, memory_key=key, namespace=dm.STORE)
+    at = under_origin(key, dm.copy_of(ITEM))
+    assert set(held) == {at} and str(held[at]["memory_id"]) == memory_id
+    edges = await lineage.edges(org, memory_key=at, namespace=dm.STORE)
     assert [str(e["source_uri"]) for e in edges if e["state"] != "deleted"] == [ITEM]
-    assert not (await decision_proposals.stored_of(org, dm.STORE, [key])).get(key)
+    assert not (await decision_proposals.stored_of(org, dm.STORE, [at])).get(at)
+
+
+# The tables a decision that moves whole carries by its memory id or key besides its
+# versions, records, edges and reviews: one row each, written by `_named_rows`.
+_NAMED = (
+    "memory_change_requests",
+    "memory_code_links",
+    "memory_event_refs",
+    "memory_instruction_refs",
+    "memory_belief_sources",
+    "memory_reinforcement",
+)
+
+
+async def _named_rows(org: str, key: str, memory_id: str) -> None:
+    """The row `memory.suggest_change` files for a writer on the decision `key` of
+    COLLECTION, and a code link, an event and an instruction reference, a belief source
+    and the reinforcement row of the decision, each under `memory_id`."""
+    asked = "human:ana@example.com"
+    change = RefusedChange(
+        org=org,
+        namespace=dm.COLLECTION,
+        memory_id=memory_id,
+        memory_key=key,
+        version=1,
+        action="text",
+        value="We retry twice.",
+    )
+    await change_requests.put(
+        [
+            change_requests.ask_row(
+                change,
+                fingerprint="f" * 64,
+                requester=asked,
+                identity={"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"},
+                reason="Twice is enough.",
+                base_sha256="",
+                asked_by=asked,
+                asked_agent="",
+                asked_session="",
+                now=naive_utc_now(),
+            )
+        ]
+    )
+    base = {"org": org, "namespace": dm.COLLECTION, "memory_id": memory_id, "memory_key": key}
+    own = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+    ch = get_client()
+    code = {"code_namespace": "code", "path": "retry.py", "qualified_name": "retry"}
+    await ch.insert("loom.memory_code_links", [base | code | {"version": 1}])
+    event = {"code_namespace": "code", "ref": "12", "inputs_hash": "h"}
+    await ch.insert(
+        "loom.memory_event_refs",
+        [base | own | event | {"written_at": naive_utc_now(), "version": 1}],
+    )
+    await ch.insert(
+        "loom.memory_instruction_refs", [base | own | {"repo_id": "repo-1", "version": 1}]
+    )
+    await ch.insert("loom.memory_belief_sources", [base | {"evidence_id": str(uuid.uuid4())}])
+    await ch.insert("loom.memory_reinforcement", [base | {"agent": EXTRACTOR_AGENT}])
+
+
+async def _named_at(org: str, namespace: str, memory_id: str) -> dict[str, list[str]]:
+    """table -> the keys its rows of `memory_id` in `namespace` name, of each table of
+    `_NAMED` that holds one."""
+    out: dict[str, list[str]] = {}
+    for table in _NAMED:
+        rows = await get_client().query_all(
+            f"SELECT memory_key FROM loom.{table} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND toString(memory_id) = {id:String}",
+            {"org": org, "ns": namespace, "id": memory_id},
+        )
+        if rows:
+            out[table] = sorted(str(r["memory_key"]) for r in rows)
+    return out
+
+
+async def test_a_decision_that_moves_whole_keeps_its_rows_and_the_links_to_it(org: str) -> None:
+    key, _ids = await dm.versioned(org, "retries", [("We retry three times.", [(dm.SOURCE, ITEM)])])
+    memory_id = await _memory_id(org, key)
+    await _named_rows(org, key, memory_id)
+    # Another source's decision, which stays, restates this one.
+    holder, _ = await dm.versioned(org, "quotas", [("We cap quotas.", [(dm.OTHER, WIDE)])])
+    held = decision_lineage_links.Held(org, dm.COLLECTION, holder, await _memory_id(org, holder))
+    await held.send(add=[ScopeLink("restates", decision_address(dm.COLLECTION, key))])
+
+    # ITEM's part holds every version, so the decision moves whole, at the key under
+    # ITEM's copy: every row its id names goes with it, renamed to that key, none is left
+    # in the collection, and the holder's link names it in the mirror.
+    out = await dm.narrow(org)
+    assert (out.moved, out.split, out.left) == ([key], [], {})
+    at = under_origin(key, dm.copy_of(ITEM))
+    assert set(await lineage.rows(org, dm.STORE)) == {at}
+    assert await _named_at(org, dm.STORE, memory_id) == {t: [at] for t in _NAMED}
+    assert await _named_at(org, dm.COLLECTION, memory_id) == {}
+    restates = (await v.links_of(org, dm.COLLECTION, holder)).get("restates", [])
+    owner = decision_address(dm.COLLECTION, holder)
+    assert (owner, decision_address(dm.STORE, at)) in restates
+    assert (owner, decision_address(dm.COLLECTION, key)) not in restates
+
+
+async def test_a_writers_own_edit_moves_with_the_decision_and_leaves_the_collection(
+    org: str,
+) -> None:
+    key, _ids = await dm.versioned(org, "retries", [("We retry three times.", [(dm.SOURCE, ITEM)])])
+    memory_id = await _memory_id(org, key)
+    await lineage.freeze(org, dm.COLLECTION, key, memory_id, "edited")
+    edited = str((await v.head(org, dm.COLLECTION, key)).value)
+    assert "Kept for an hour." in edited
+
+    # The edit is the decision's head, and ITEM's part holds every version: the decision
+    # moves whole, the edit with it, read through ITEM's copy alone; the collection keeps
+    # no row or version of it.
+    out = await dm.narrow(org)
+    assert (out.moved, out.split, out.left) == ([key], [], {})
+    assert key not in await lineage.rows(org, dm.COLLECTION)
+    versions = await get_client().query_one(
+        "SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND toString(memory_id) = {id:String}",
+        {"org": org, "ns": dm.COLLECTION, "id": memory_id},
+    )
+    assert int((versions or {}).get("n") or 0) == 0
+    at = under_origin(key, dm.copy_of(ITEM))
+    held = await lineage.rows(org, dm.STORE)
+    assert set(held) == {at} and str(held[at]["memory_id"]) == memory_id
+    assert str((await v.head(org, dm.STORE, at)).value) == edited
+    records = await dm.records(org, dm.STORE, at)
+    assert {str(r["record"]["scope"]) for r in records.values()} == {dm.copy_of(ITEM)}
 
 
 async def test_a_copy_cut_off_after_its_first_version_goes_on_from_it(
@@ -565,7 +710,7 @@ async def test_a_copy_cut_off_after_its_first_version_goes_on_from_it(
     monkeypatch.setattr(decision_narrowing, "copy_version", copy_version)
     again = await dm.narrow(org)
     assert (again.moved, again.left) == ([key], {})
-    assert set(await lineage.rows(org, dm.STORE)) == {key, copy}
+    assert set(await lineage.rows(org, dm.STORE)) == {under_origin(key, dm.copy_of(ITEM)), copy}
     copied = await dm.records(org, dm.STORE, copy)
     assert len(copied) == 2
     assert "five times" in v.statement(copied[v.active(copied)])
@@ -704,7 +849,7 @@ async def test_a_confirmed_version_stated_again_is_returned_to_its_confirmer(
         assert listed.returned == ReturnedOut(confirmed_by=f"human:{rv.WRITER}", by_you=by_you)
 
 
-async def test_a_new_decision_of_the_collection_takes_another_key_than_a_moved_one(
+async def test_a_new_decision_of_the_collection_keeps_its_key_beside_a_narrowed_one(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.knowledge.app import mirrors
@@ -717,16 +862,18 @@ async def test_a_new_decision_of_the_collection_takes_another_key_than_a_moved_o
     async def every_mirror(_org: str, namespace: str) -> list[str]:
         return [dm.STORE] if namespace == dm.COLLECTION else []
 
-    # A decision of the whole collection with the moved one's category and scenario
-    # derives its key, which the mirror holds: it is stored under another key.
-    # The mirrors are asked for only once every replica reads a scoped key.
+    # A decision of the whole collection with the narrowed one's category and scenario
+    # derives the key the narrowed one had in the collection, which no mirror holds: it is
+    # stored under it, so the key a writer is answered says nothing of the mirror. The
+    # mirrors are asked for only once every replica reads a scoped key.
     monkeypatch.setattr(mirrors, "every_mirror", every_mirror)
     monkeypatch.setattr(decision_gates, "scope_ready", AsyncMock(return_value=True))
     again = await lineage.record_as_extractor(
         org, dm.COLLECTION, f"knowledge:{dm.COLLECTION}/{WIDE}#retries", "retries", "Retry."
     )
-    assert again != w.kept and again.startswith(f"{w.kept}~s")
+    assert again == w.kept
     held, moved = await lineage.rows(org, dm.COLLECTION), await lineage.rows(org, dm.STORE)
-    assert w.kept not in held
-    assert str(moved[w.kept]["memory_id"]) == w.ids[w.kept]
-    assert str(held[again]["memory_id"]) != w.ids[w.kept]
+    assert set(moved) == {under_origin(w.kept, dm.copy_of(i)) for i in w.items}
+    assert w.ids[w.kept] in {str(r["memory_id"]) for r in moved.values()}
+    ids = {w.ids[w.kept], *(str(r["memory_id"]) for r in moved.values())}
+    assert str(held[again]["memory_id"]) not in ids
