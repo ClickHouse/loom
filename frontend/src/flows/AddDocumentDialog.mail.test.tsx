@@ -125,7 +125,9 @@ describe("AddDocumentDialog mail files", () => {
     const { dialog } = mount();
     const user = await pick(dialog, "help.mbox");
     expect(within(dialog).getByRole("radio", { name: "Your own thread" })).toBeChecked();
-    expect(within(dialog).getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("This place's other readers do not see a thread uploaded as your own"),
+    ).toBeInTheDocument();
     expect(await within(dialog).findByRole("radio", { name: "For mailbox" })).toBeInTheDocument();
     expect(await axeViolations(dialog)).toEqual([]);
     await user.upload(within(dialog).getByLabelText("Choose a file to upload"), new File(["notes"], "notes.txt"));
