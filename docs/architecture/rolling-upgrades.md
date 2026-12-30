@@ -28450,16 +28450,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       attestation columns N-1 wrote for it, which readers fold as that person's confirmation
       while no record they fold is newer. Those columns are no record of theirs: N decides a
       repeat on the stored records it folds (`decision_review._answered`,
-      `decision_review._held`), so when that person confirms again on N the confirm records
-      anew rather than finding the record N-1 wrote or the columns, and their withdraw takes
-      back the record N-1 wrote. A mark N-1 recorded on such a decision leaves it
-      `rejected`, since N-1 wrote its status and N's write path reads every record: on N it
-      reads `rejected` with no `marked_wrong`, its marker's withdraw finds no mark of
-      theirs, and only a namespace admin can reopen it. A decision move N-1 runs copies the
-      records whole (`INSERT ... SELECT *`), the column included. After a rollback the
-      column stays and N-1 writes and reads beside it; once N serves again, the records N-1
-      wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator
-      step is needed. `tests/unit/test_decision_trust_reviews.py`,
+      `decision_review._Answered.held`), so when that person confirms again on N the confirm
+      records anew rather than finding the record N-1 wrote or the columns, and their
+      withdraw takes back the record N-1 wrote. A mark N-1 recorded on such a decision
+      leaves it `rejected`, since N-1 wrote its status and N's write path reads every
+      record: on N it reads `rejected` with no `marked_wrong`, its marker's withdraw finds
+      no mark of theirs, and only a namespace admin can reopen it. A decision move N-1 runs
+      copies the records whole (`INSERT ... SELECT *`), the column included. After a
+      rollback the column stays and N-1 writes and reads beside it; once N serves again, the
+      records N-1 wrote meanwhile fold on no shadow-stored decision until reviewed again. No
+      operator step is needed. `tests/unit/test_decision_trust_reviews.py`,
       `tests/unit/test_decision_reviews_store.py`,
       `tests/unit/test_conflicts_stored_rows.py`, `tests/unit/test_decision_review.py` and
       `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
@@ -28469,8 +28469,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespace's derived shadow** (no migration, no wire change, no stored form). A
       labelled write can store a decision's or a pin's row in the shadow. N's
       `decision.review_queue` lists such a decision to a caller whose label scope reads
-      its row. It reads the decision's review records under the name its row is stored in,
-      as `decision.review`, the trust fields and the cascade read them. It names the
+      its row. Once it read the heads, it reads the decision's review records under the name
+      its row is stored in, and of such a decision only those made on the version it serves
+      or on one of the row's versions the caller's label scope admits, as `decision.review`
+      and the trust fields read them; its page statements count a record of such a decision
+      by the same test (`store.review_queue._counted`), so no record of a version the caller
+      does not read lists, filters, counts or offers to withdraw such a decision, and none
+      N-1 wrote, which names version 0 (rule 1109). It names the
       decision's pending proposed revision, which both builds store under the namespace's
       name, since the extractor proposes over the namespace's own rows alone. N's
       `decision.review` of such a decision reads its grants on the namespace, and its

@@ -328,9 +328,9 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
     assert "actor = {caller:String}" in g
     assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
     # Under the names the request reads, each record for the row stored under its name: a
-    # review is recorded under its row's own name.
+    # review is recorded under its row's own name. The confirmations, and the withdraws.
     assert (
-        g.count(f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND actor = {{caller:String}}") == 1
+        g.count(f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND actor = {{caller:String}}") == 2
     )
     assert "SELECT namespace, toString(memory_id) FROM loom.decision_reviews" in g
     assert "namespace = {ns:String}" not in g

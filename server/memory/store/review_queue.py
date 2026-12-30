@@ -43,7 +43,10 @@ select records among those, and the edge, proposal, review and turn tables hold 
 column. A review record counts for a decision row stored under the record's own name, the
 name decision.review records it under (the namespace or its derived shadow), as every
 other reader of the records takes it; the records are read under the request's names
-alone (`label_scope.key_sql`). S-Q2 lists a decision only while the request's namespace
+alone (`label_scope.key_sql`), and one of the derived shadow only where made on a version of
+its row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
+`decision_reviews.records_of` reads them, so no filter or count rests on a record of a
+version the request may not read. S-Q2 lists a decision only while the request's namespace
 condition keeps its rejected row, so its count names no row the request may not read.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
@@ -59,6 +62,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import label_scope
+from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_filters import not_proposal_sql
@@ -104,29 +108,56 @@ _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:Str
 _KEY_NAMES: Final = "/*key_names*/"
 
 
-def _recorded(where: str) -> str:
-    """Whether a row of `u` holds a review record `where` keeps under its own name."""
+def _counted(where: str, narrow: str) -> str:
+    """The condition on `loom.decision_reviews` of the records `where` names that a page counts:
+    under the request's names alone (`_KEY_NAMES`), any of the namespace's own name, and one of
+    its derived shadow (`{shadow:String}`) only where made on a version of its own row (its key
+    and id) the request's namespace condition reads (`/*names*/` over `loom.memory_versions`,
+    which holds the head the page lists too), as `decision_reviews.records_of` reads them.
+    `narrow`, a condition each such record meets, keys that history read by the records' row
+    keys and ids. Version 0, which a build before migration 533 stores, names no version."""
+    shadow = (
+        "FROM loom.decision_reviews"
+        f" WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {narrow}"
+    )
+    return f"""org = {{org:String}} AND {_KEY_NAMES} AND {where}
+            AND (namespace != {{shadow:String}}
+                OR (agent, user_id, session_id, memory_key, memory_id, reviewed_version) IN (
+                SELECT agent, user_id, session_id, memory_key, memory_id, version
+                FROM loom.memory_versions FINAL
+                WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND /*names*/
+                  AND (agent, user_id, session_id, memory_key)
+                      IN (SELECT agent, user_id, session_id, memory_key {shadow})
+                  AND memory_id IN (SELECT memory_id {shadow})))"""
+
+
+def _recorded(where: str, narrow: str) -> str:
+    """Whether a row of `u` holds a review record `where` keeps under its own name that the
+    page counts (`_counted`)."""
     return (
         "(row_namespace, mid) IN (SELECT namespace, toString(memory_id)"
-        f" FROM loom.decision_reviews WHERE org = {{org:String}} AND {_KEY_NAMES} AND {where})"
+        f" FROM loom.decision_reviews WHERE {_counted(where, narrow)})"
     )
 
 
 # The decisions with a steward's request for evidence on record.
-_EVIDENCE: Final = _recorded("action = 'needs_evidence'")
+_NEEDS_EVIDENCE: Final = "action = 'needs_evidence'"
+_EVIDENCE: Final = _recorded(_NEEDS_EVIDENCE, _NEEDS_EVIDENCE)
 # A decision row whose people tags name the caller as its owner or decision maker.
 _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 # An edge whose outcome quote the caller said.
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
-# as a confirmation of an earlier text still counts here.
+# as a confirmation of an earlier text still counts here. A withdraw is counted as the
+# confirmation it takes back is.
+_CALLER: Final = "actor = {caller:String}"
 _CONFIRMED: Final = _recorded(
-    f"""actor = {{caller:String}} AND action IN ('confirm', 'correct')
+    f"""{_CALLER} AND action IN ('confirm', 'correct')
           AND review_id NOT IN (
               SELECT withdraws FROM loom.decision_reviews
-              WHERE org = {{org:String}} AND {_KEY_NAMES}
-                AND actor = {{caller:String}} AND action = 'withdraw'
-          )"""
+              WHERE {_counted(f"{_CALLER} AND action = 'withdraw'", _CALLER)}
+          )""",
+    _CALLER,
 )
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
@@ -491,6 +522,7 @@ def queue_keys_params(
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
+        "shadow": shadow_of(namespace),
         "privacy": list(PRIVACY_CAUSES),
         "origins": list(f.origins),
         "all": 1 if f.since is None else 0,
@@ -574,7 +606,8 @@ async def queue_keys(
 
 def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool) -> str:
     """S-Q2: the decisions with a reject record under the names `key_names` holds (the
-    namespace and the derived shadow the request reads, `label_scope.key_sql`) whose
+    namespace and the derived shadow the request reads, `label_scope.key_sql`), one of the
+    shadow only where made on a version of its row `names` reads (`_counted`), whose
     rejected shared row the namespace condition `names` keeps under the record's name and
     identity, newest mark first, but those whose remaining sources are stating a version
     again (`_SETTLED`) unless the `memory_key` filter names one. A record pairs with the
@@ -583,11 +616,13 @@ def marked_keys_sql(names: str, key_names: str, *, memory_key: bool, after: bool
     names and identities the records name, a prefix of `loom.memory`'s sort key. A
     superset: a withdrawn mark is dropped by the handler."""
     key = _KEY if memory_key else _SETTLED
-    rejects = f"org = {{org:String}} AND {key_names} AND action = 'reject'"
+    reject = "action = 'reject'"
+    rejects = f"org = {{org:String}} AND {key_names} AND {reject}"
+    counted = _counted(reject, reject).replace("/*names*/", names).replace(_KEY_NAMES, key_names)
     return f"""SELECT toString(memory_id) AS mid, max(at) AS marked_at,
        count() OVER () AS total
 FROM loom.decision_reviews
-WHERE {rejects}{key}
+WHERE {counted}{key}
   AND (namespace, memory_id, agent, user_id, session_id, memory_key) IN (
       SELECT namespace, memory_id, agent, user_id, session_id, memory_key
       FROM loom.memory FINAL
@@ -615,7 +650,12 @@ async def marked_keys(
 ) -> MarkedPage:
     """One page of S-Q2 after the `(marked_at, mid)` position `after`; `total` covers
     every page, and a page with no row counts nothing."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit_plus_one": limit + 1}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "shadow": shadow_of(namespace),
+        "limit_plus_one": limit + 1,
+    }
     if memory_key:
         params["memory_key"] = memory_key
     if after is not None:

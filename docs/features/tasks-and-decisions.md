@@ -787,8 +787,9 @@ attestation columns, though, and every reader of the revision folds those column
 version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
 `decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
 one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
-where the attestation columns still name them too: the confirmation readers fold from those columns is stored as no
-record, so it is no repeat, and their withdraw takes back the record behind it. A mark that
+where the attestation columns still name them too: the confirmation readers fold from those columns stands on no
+record their read holds, at most a confirm or an upgrade record stored on a version they do not read, so it is no
+repeat, and their withdraw takes back the record behind it. A mark that
 folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected`
 with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a namespace admin can reopen it.
 When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
@@ -1139,6 +1140,10 @@ the per-item decisions the caller reviews, none when it holds none, and a reader
 `owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
 under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
 `decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone.
+Its review records count toward its row's filters (`needs_evidence`, `participant_mine`), confirmation, actions,
+marked view and `total` only where made on the version it is served or on another version of its row the caller's
+labels let them read, as every other read of the decision folds them
+([where a decision came from](#where-a-decision-came-from)).
 A recorded decision is listed for its people, an owner or decision maker sent with no
 support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
 to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check

@@ -2543,26 +2543,31 @@ and folds for no such row. A review's own answer folds the same records
 answer folds leaves the caller's action to store its own. Nor is a confirmation folded from
 the row's attestation columns alone a repeat: where only a record the answer does not fold
 explains those columns (an older build's, or one on a kept version a share or relabel
-carried them from), the answer adopts a confirmation that is stored nowhere, and its
-actor's confirm records anew (`decision_review._held`), while their withdraw takes back the
-record behind it. The projection a review writes into the row's attestation columns, and
-the reads behind a review's own writes other than its repeats, read every record of the
-id: the upgrade record a review stores for an attestation no record explains, the record a
-withdraw takes back (`own_standing`), which can be the caller's own on a version they no
-longer read, the next record's `at`, whether a confirmation stands to clear
+carried them from), the answer adopts a confirmation its read holds no record of, and its
+actor's confirm records anew (`decision_review._Answered.held`, the folded records the read
+holds, over which a confirm is both offered and judged a repeat), while their withdraw takes
+back the record behind it. The review queue folds the same records: it reads them once its
+heads name the version of each row it serves (`review_queue._stored_records`), and its page
+statements count a record of a row stored in a shadow toward a filter, the marked view or a
+count only where made on a version of that row the request reads
+(`store.review_queue._counted`). The projection a review writes into the row's attestation
+columns, and the reads behind a review's own writes other than its repeats, read every
+record of the id: the upgrade record a review stores for an attestation no record explains,
+the record a withdraw takes back (`own_standing`), which can be the caller's own on a
+version they no longer read, the next record's `at`, whether a confirmation stands to clear
 (`review_state.stands_at`, which decides the `cleared` record and `memory.verify`'s answer
 to a revoke), and the count of the decision's records a review is refused
 `review_history_full` past. The trust read answers by id, so `conflicts.list` reads a page
 that lists a person's kept version beside the shared row, which keeps that row's id, in one
 call per name, side by side within the page's one budget. A row read without the head's
-columns, as a `conflicts.list` row is, has its records
-read beside its head, with its own version, and again with its head's only when the head is
-another version. `conflicts.list` fetches each row's value by its name, id and version: each
-takes its own value, review records, attestation and confirmation. Search reads its
-guidance, review and taken-up checks and its date window this way too, and a fresh search
-drops a hit whose head it cannot read, as it drops one whose head is gone. The other readers
-of those heads read them under the condition as well: the marker check of
-`memory.instructions_sync` and the decisions a links read resolves as ends.
+columns, as a `conflicts.list` row is, has its records read beside its head, with its own
+version, and again with its head's only when the head is another version. `conflicts.list`
+fetches each row's value by its name, id and version: each takes its own value, review
+records, attestation and confirmation. Search reads its guidance, review and taken-up checks
+and its date window this way too, and a fresh search drops a hit whose head it cannot read,
+as it drops one whose head is gone. The other readers of those heads read them under the
+condition as well: the marker check of `memory.instructions_sync` and the decisions a links
+read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

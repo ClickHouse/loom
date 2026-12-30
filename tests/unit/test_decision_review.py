@@ -1054,20 +1054,22 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
 async def shadow_decision(
     monkeypatch: pytest.MonkeyPatch,
     path: Path,
-    *records: tuple[int, str, str, datetime],
+    *records: tuple[Any, ...],
     attested_by: str = "",
+    attested_at: datetime = T0,
 ) -> tuple[MemoryRow, KeptCH]:
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
     which the caller reads, whose key held version 100 of the same text under the set 8,
     which the caller does not, with `records` of its content (the version each was made
-    on, 0 for one a build before migration 533 stored, its actor, action and time), read
-    and stored by the store's own statements on clickhouse-local. With `attested_by`, the
-    head's attestation columns name that actor at its content and `T0`, as the projection
-    of an older build, or a share or relabel of a kept version, writes them. The head, and
-    the store."""
+    on, 0 for one a build before migration 533 stored, its actor, action and time, and
+    optionally its `via` and the id it `withdraws`; an `upgrade` record takes the id
+    `adopted` gives one), read and stored by the store's own statements on clickhouse-local.
+    With `attested_by`, the head's attestation columns name that actor at its content and
+    `attested_at`, as the projection of an older build, or a share or relabel of a kept
+    version, writes them. The head, and the store."""
     shadow = shadow_of("ns")
     attested = (
-        {"verified_by": attested_by, "verified_sha256": SHA, "verified_at": T0}
+        {"verified_by": attested_by, "verified_sha256": SHA, "verified_at": attested_at}
         if attested_by
         else {}
     )
@@ -1085,22 +1087,29 @@ async def shadow_decision(
             {**stored, "version": 200, "label_set_id": 7, "input_namespaces": ["r1#0"]},
         ],
     )
-    rows = [
-        store.record_row(
-            "o",
-            ident,
-            MID,
-            at=at,
-            review_id=f"{action}-{version}",
-            action=action,
-            via="decision.review",
-            actor=actor,
-            sha_before=SHA,
-            sha_after=SHA,
-            reviewed_version=version,
+    rows = []
+    for version, actor, action, at, *more in records:
+        over: dict[str, str] = more[0] if more else {}
+        via = over.get("via", "decision.review")
+        review_id = (
+            upgrade_review_id(MID, SHA, actor, at) if via == "upgrade" else f"{action}-{version}"
         )
-        for version, actor, action, at in records
-    ]
+        rows.append(
+            store.record_row(
+                "o",
+                ident,
+                MID,
+                at=at,
+                review_id=review_id,
+                action=action,
+                via=via,
+                actor=actor,
+                sha_before=SHA,
+                sha_after=SHA,
+                reviewed_version=version,
+                withdraws=over.get("withdraws", ""),
+            )
+        )
     await _INSERT_RECORDS(rows, ch=kept)
     scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
 
@@ -1150,20 +1159,23 @@ async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_no
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("op", ["verify", "steward"])
+@pytest.mark.parametrize("via", ["decision.review", "upgrade"])
 @pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
 async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, earlier: int
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, via: str, earlier: int
 ) -> None:
     """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
     the caller does not read, or through a build that stored no version, and the head's
     attestation columns still name him: no answer folds that confirm, only the columns, so
     memory.verify and stewardship.review of the decision by Ben record a new one, made on
-    the version they act on. Fails when the repeat is decided on every record of the id,
-    which finds the earlier confirm, or on the upgrade record the answer adopts for the
-    columns, which is stored nowhere, and records nothing."""
+    the version they act on. The earlier one is a confirm, or the upgrade record a review
+    stored for those columns, whose id is the one the answer's adopted record takes. Fails
+    when the repeat is decided on every record of the id, which finds the earlier one, or
+    on the upgrade record the answer adopts for the columns, which no record the read
+    holds is, and records nothing."""
     ben = "human:ben@x"
     head, kept = await shadow_decision(
-        monkeypatch, tmp_path, (earlier, ben, "confirm", T0), attested_by=ben
+        monkeypatch, tmp_path, (earlier, ben, "confirm", T0, {"via": via}), attested_by=ben
     )
     world.heads[MID] = head
     if op == "verify":

@@ -650,19 +650,22 @@ async def test_a_repeat_confirm_writes_no_record_and_keeps_the_projection(op: _O
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("via", ["decision.review", "upgrade"])
 @pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
 async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
-    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, via: str, earlier: int
 ) -> None:
     """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
     the caller does not read, or through a build that stored no version, and the head's
     attestation columns still name him: the answer folds no record of his, only the
     columns, so his confirm again records a new one, made on the version he reviews, and
-    the answer folds it. Fails when the repeat is decided on every record of the id, which
-    finds the earlier confirm, or on the upgrade record the answer adopts for the columns,
-    which is stored nowhere: either records nothing and answers unchanged."""
+    the answer folds it. The earlier one is a confirm, or the upgrade record a review
+    stored for those columns, whose id is the one the answer's adopted record takes. Fails
+    when the repeat is decided on every record of the id, which finds the earlier one, or
+    on the upgrade record the answer adopts for the columns, which no record the read
+    holds is: either records nothing and answers unchanged."""
     head, kept = await shadow_decision(
-        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0), attested_by=BEN
+        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0, {"via": via}), attested_by=BEN
     )
     op.held[MID] = head.namespace
     op.world.heads[MID] = head
@@ -690,6 +693,41 @@ async def test_a_withdraw_takes_back_the_confirm_only_the_columns_stand_for(
     out = await _review(BEN, "withdraw")
     assert out.changed
     assert await stored_records(kept) == [("confirm", BEN, earlier), ("withdraw", BEN, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_withdraw_after_a_withdraw_takes_back_an_older_build_s_later_confirm(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ben confirmed version 200 of a shadow-stored decision and withdrew that confirm, and
+    then confirmed it again through an older build, which stored no version and wrote the
+    head's attestation columns naming him later than his withdraw. The answer folds his
+    confirmation from those columns and offers his withdraw, which takes back the older
+    build's confirm. Fails when the withdraw's repeat is decided on other records than its
+    offer, which finds his earlier withdraw and answers unchanged."""
+    later, last = T0 + timedelta(hours=1), T0 + timedelta(hours=2)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "confirm", T0),
+        (200, BEN, "withdraw", later, {"withdraws": "confirm-200"}),
+        (0, BEN, "confirm", last),
+        attested_by=BEN,
+        attested_at=last,
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed
+    rows = await kept.query_all(
+        "SELECT action, reviewed_version, withdraws FROM loom.decision_reviews ORDER BY at"
+    )
+    assert [(r["action"], int(r["reviewed_version"]), r["withdraws"]) for r in rows] == [
+        ("confirm", 200, ""),
+        ("withdraw", 200, "confirm-200"),
+        ("confirm", 0, ""),
+        ("withdraw", 200, "confirm-0"),
+    ]
 
 
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:

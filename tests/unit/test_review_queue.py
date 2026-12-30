@@ -3,8 +3,10 @@
 columns, aliases `memory_id`, filters the window on another time, or lets an edge with a
 privacy cause through; when a cursor replays under other filters, or a page reads
 another position than its cursor names; when the keyed reads of a page are not one
-round before the turns; when a decision the review records read confirmed, a head gone
-or rejected, a page edge gone, or a key pending its privacy purge is listed; when
+round, the review records after the heads, before the turns; when a decision the review
+records read confirmed, a head gone or rejected, a page edge gone, or a key pending its
+privacy purge is listed, or a record of a derived-shadow row's version the caller does
+not read decides anything; when
 `older_total` costs a statement on any page but an empty first one with a window; when
 the marked_wrong view takes a waiting filter or reads edges before it knows which marks
 stand; or when a failed read of the records or heads is served as a list, or a failed
@@ -181,6 +183,10 @@ class _Queue:
         self.heads: dict[str, MemoryRow] = {}
         self.edges: dict[MemoryKey, list[LineageEdge]] = {}
         self.records: list[ReviewRecord] = []
+        # review id -> the version of its derived-shadow row a record was made on, one the
+        # caller reads no history of: `records_of` keeps it only where `apart` was served it
+        self.made_on: dict[str, int] = {}
+        self.apart: list[list[records_store.Apart]] = []  # the `apart` each records read sent
         self.over_cap: set[str] = set()
         self.decisions: list[DecisionRecord] = []
         self.proposals: dict[MemoryKey, list[str]] = {}  # key -> its stored proposals' ids
@@ -270,12 +276,21 @@ class _Queue:
             await done("heads")
             return {i: q.heads[i] for i in ids if i in q.heads}
 
-        async def records_of(org: str, pairs: Any, **kw: Any) -> records_store.RecordsRead:
+        async def records_of(
+            org: str, pairs: Any, *, apart: Sequence[records_store.Apart] = (), **kw: Any
+        ) -> records_store.RecordsRead:
             raising("records")
             await done("records")
+            q.apart.append(list(apart))
             ids = {m for _ns, m in pairs}
+            served = {a.memory_id: a.served for a in apart}
             by_id: dict[str, list[ReviewRecord]] = {}
             for r in q.records:
+                if r.memory_id in served and q.made_on.get(r.review_id, -1) not in (
+                    -1,
+                    served[r.memory_id],
+                ):
+                    continue
                 if r.memory_id in ids and r.memory_id not in q.over_cap:
                     by_id.setdefault(r.memory_id, []).append(r)
             return records_store.RecordsRead(by_id, frozenset(q.over_cap & ids))
@@ -549,6 +564,7 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
     p = store.queue_keys_params("o", NS, _filters(), aliases=(), caller="", after=None, limit=20)
     assert p["privacy"] == list(PRIVACY_CAUSES)
     assert (p["all"], p["aliases"], p["limit_plus_one"]) == (1, [""], 21)
+    assert p["shadow"] == naming.shadow_of(NS)
     since = NOW - timedelta(days=30)
     p = store.queue_keys_params(
         "o", NS, _filters(since=since), aliases=(ANA,), caller="", after=None, limit=1
@@ -564,7 +580,8 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
         ({"has_check_flags": True}, "AND has_flags", 1),
         ({"has_check_flags": False}, "AND NOT has_flags", 1),
         ({"needs_evidence": True}, "max((row_namespace, mid) IN (", 1),
-        ({"needs_evidence": True}, "action = 'needs_evidence'", 1),
+        # The records counted, and the shadow's records whose versions they are read at.
+        ({"needs_evidence": True}, "action = 'needs_evidence'", 3),
         ({"needs_evidence": True}, "AND evidence", 1),
         ({"participant_mine": True}, "AND caller_item", 1),
         ({"source": "zoom"}, "source_name = {source:String}", 1),
@@ -699,16 +716,19 @@ async def test_a_row_the_records_read_confirmed_is_dropped(queue: _Queue) -> Non
 
 
 async def test_the_wide_reads_go_in_one_round_before_the_turns(queue: _Queue) -> None:
-    """The budget rests on it: the six keyed reads of a page side by side, then the turns
-    around its quotes."""
-    wide = ("edges", "heads", "decision_records", "records", f"facts {NS}", "writer")
+    """The budget rests on it: the five keyed reads of a page side by side, the review
+    records once the heads name the version of each row the request is served, then the
+    turns around its quotes."""
+    wide = ("edges", "heads", "decision_records", f"facts {NS}", "writer")
     queue.add(1)
     queue.round = set(wide)
     await _list()
     ev = queue.events
     first_end = next(i for i, e in enumerate(ev) if e.startswith("end "))
     assert {f"start {r}" for r in wide} <= set(ev[:first_end]), ev
-    last_wide_end = max(i for i, e in enumerate(ev) if e in {f"end {r}" for r in wide})
+    assert ev.index("start records") > ev.index("end heads"), ev
+    ends = {f"end {r}" for r in (*wide, "records")}
+    last_wide_end = max(i for i, e in enumerate(ev) if e in ends)
     turns = [i for i, e in enumerate(ev) if e.startswith(("start turn_maps", "start turn_texts"))]
     assert turns and min(turns) > last_wide_end, ev
 
@@ -1269,6 +1289,76 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
     (served,) = (await _list(memory_key=row.memory_key)).rows
     assert served.review_actions == []
     assert served.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
+
+
+# A version of a derived-shadow decision the caller does not read, and the version 0 a build
+# before migration 533 stores.
+HIDDEN = [pytest.param(100, id="unread_version"), pytest.param(0, id="older_build")]
+
+
+def _stored_apart(queue: _Queue, version: int, **over: Any) -> tuple[str, MemoryRow, str]:
+    """A waiting decision whose row a labelled write stored in the derived shadow, served
+    at version 200, which Ana writes in: its id, head and served hash. The records added
+    after are made on `version` of its row (`_Queue.made_on`)."""
+    row = queue.add(1)
+    mid = str(row.memory_id)
+    head = row.model_copy(update={"namespace": SHADOW, "version": 200, **over})
+    queue.heads[mid] = head
+    queue.writer = True
+    return mid, head, served_content_sha256(row.value)
+
+
+def _made_on(queue: _Queue, version: int, *records: ReviewRecord) -> None:
+    queue.records.extend(records)
+    queue.made_on.update((r.review_id, version) for r in records)
+
+
+@pytest.mark.parametrize("version", HIDDEN)
+async def test_a_shadow_decision_folds_no_record_of_a_version_its_caller_does_not_read(
+    queue: _Queue, version: int
+) -> None:
+    """Ana's confirm of a waiting decision stored in the derived shadow, and a steward's
+    request for evidence, made on a version of its row she does not read, or stored by an
+    older build with no version. Fails when the records are read without the heads'
+    `apart`, which folds every record of the row's name and id: the row is dropped as
+    confirmed, or served confirmed with a withdraw offered to Ana, and the needs_evidence
+    filter keeps it. Records made on the version served fold."""
+    mid, head, sha = _stored_apart(queue, version)
+    _made_on(
+        queue,
+        version,
+        _record(mid, "confirm", f"human:{ANA}", 1, sha),
+        _record(mid, "needs_evidence", f"human:{CY}", 2, sha),
+    )
+    (served,) = (await _list()).rows
+    assert (served.confirmation.state, served.confirmation.needs_evidence) == ("unconfirmed", False)
+    assert "confirm" in served.review_actions and "withdraw" not in served.review_actions
+    assert queue.apart[-1] == [
+        records_store.Apart(SHADOW, head.agent, "-", "-", head.memory_key, mid, 200)
+    ]
+    assert _ids(await _list(needs_evidence=True)) == []
+    _made_on(queue, 200, _record(mid, "needs_evidence", f"human:{CY}", 3, sha))
+    assert _ids(await _list(needs_evidence=True)) == [mid]
+    _made_on(queue, 200, _record(mid, "confirm", f"human:{ANA}", 4, sha))
+    assert _ids(await _list()) == []  # confirmed
+
+
+@pytest.mark.parametrize("version", HIDDEN)
+async def test_a_mark_of_a_version_its_caller_does_not_read_serves_no_marked_row(
+    queue: _Queue, version: int
+) -> None:
+    """Ana's mark of a decision stored in the derived shadow, made on a version of its row
+    she does not read, or stored by an older build with no version. Fails when the marked
+    view folds every record of the row's name and id: the row is served marked wrong, with
+    a withdraw of a mark no read of hers holds offered to her. A mark made on the version
+    served is served, with its withdraw."""
+    mid, _head, sha = _stored_apart(queue, version, status="rejected")
+    queue.marks.append(store.MarkedKey(mid, NOW - timedelta(hours=1)))
+    _made_on(queue, version, _record(mid, "reject", f"human:{ANA}", 1, sha))
+    assert (await _list(marked_wrong=True)).rows == []
+    _made_on(queue, 200, _record(mid, "reject", f"human:{ANA}", 2, sha))
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.confirmation.marked_wrong is not None and "withdraw" in served.review_actions
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])
