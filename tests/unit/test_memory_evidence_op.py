@@ -110,7 +110,7 @@ class _FakeCH:
             return self.links
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None
-            return [m for m in self.memories if m["eid"] in params["ids"]]
+            return [m for m in self.memories if m["memory_id"] in params["ids"]]
         if "FROM loom.memory FINAL" in sql and "memory_key = {k:String}" in sql:
             return self.heads
         assert "memory_evidence" in sql and params is not None
@@ -198,6 +198,21 @@ class _DerivedRow:
     source_class = "derived"
 
 
+def _ch_source(mid: str, key: str, value: str, at: datetime, cls: str) -> dict[str, Any]:
+    """ClickHouse's row of source memory `mid` at `key` in the target."""
+    return {
+        "memory_id": mid,
+        "namespace": "ns",
+        "memory_key": key,
+        "value": value,
+        "created_at": at,
+        "source_class": cls,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+    }
+
+
 @pytest.mark.asyncio
 async def test_derived_links_resolve_to_the_source_memories(
     monkeypatch: pytest.MonkeyPatch,
@@ -209,20 +224,16 @@ async def test_derived_links_resolve_to_the_source_memories(
         ],
         evidence=[],
         memories=[
-            {
-                "eid": "m1",
-                "memory_key": "user_dog_max",
-                "value": "User has a dog named Max.",
-                "observed_at": datetime(2026, 9, 1),
-                "source_class": "imported",
-            },
-            {
-                "eid": "m2",
-                "memory_key": "user_dog_bowie",
-                "value": "User has a dog named Bowie.",
-                "observed_at": datetime(2026, 9, 2),
-                "source_class": "asserted",
-            },
+            _ch_source(
+                "m1", "user_dog_max", "User has a dog named Max.", datetime(2026, 9, 1), "imported"
+            ),
+            _ch_source(
+                "m2",
+                "user_dog_bowie",
+                "User has a dog named Bowie.",
+                datetime(2026, 9, 2),
+                "asserted",
+            ),
         ],
     )
 
@@ -258,13 +269,7 @@ async def test_a_row_that_names_no_class_is_named_imported(
         links=[{"eid": "m1", "support_type": "derived_from", "char_start": 0, "char_end": 0}],
         evidence=[],
         memories=[
-            {
-                "eid": "m1",
-                "memory_key": "user_dog_max",
-                "value": "User has a dog named Max.",
-                "observed_at": datetime(2026, 9, 1),
-                "source_class": "",
-            }
+            _ch_source("m1", "user_dog_max", "User has a dog named Max.", datetime(2026, 9, 1), "")
         ],
     )
 
@@ -646,6 +651,153 @@ async def test_the_authoritys_open_axis_read_opens_a_starred_axis_and_matches_a_
     ((sql, args),) = sent
     assert args[:4] == ("o", ["k"], "a", "-")
     assert "AND agent = $3 AND session_id = $4" in sql and "user_id =" not in sql
+
+
+class _SourceAuthority:
+    """The Postgres authority's heads of the source memories a derived row's links cite:
+    each live one that is not `high` and that the caller's label scope reads (`readable`),
+    as its statement selects them."""
+
+    def __init__(self, heads: list[dict[str, Any]], readable: set[int]) -> None:
+        self.heads, self.readable = heads, readable
+        self.calls: list[tuple[str, str, list[str], ReadFilters]] = []
+
+    async def source_heads_by_ids(
+        self, org: str, namespace: str, ids: list[str], *, scope: ReadFilters
+    ) -> list[dict[str, Any]]:
+        self.calls.append((org, namespace, list(ids), scope))
+        return [
+            h for h in self.heads if h["memory_id"] in ids and h["label_set_id"] in self.readable
+        ]
+
+
+def _source_head(mid: str, key: str, value: str, **over: Any) -> dict[str, Any]:
+    """The authority's head of source memory `mid` at `key`, stored in the target."""
+    return {
+        "org": "o",
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "memory_key": key,
+        "memory_id": mid,
+        "version": 2,
+        "content_sha256": f"h-{mid}",
+        "value": value,
+        "created_at": datetime(2026, 9, 3),
+        "sensitivity": "",
+        "source_class": "",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        **over,
+    }
+
+
+# A derived row's links to its three sources, which ClickHouse still holds as they were
+# before the authority committed: `s-gone` since deleted, `s-high` since marked `high`, and
+# `s-live` since revised.
+_SOURCE_LINKS = [
+    {"eid": mid, "support_type": "derived_from", "char_start": 0, "char_end": 0}
+    for mid in ("s-gone", "s-high", "s-live")
+]
+_CH_SOURCES = [
+    _ch_source(mid, key, value, datetime(2026, 9, 1), "")
+    for mid, key, value in (
+        ("s-gone", "dog_rex", "User has a dog named Rex."),
+        ("s-high", "dog_vet", "Max sees the vet on Main Street."),
+        ("s-live", "dog_max", "User has a dog named Max."),
+    )
+]
+
+
+def _derived_under_the_authority(
+    monkeypatch: pytest.MonkeyPatch, authority: _SourceAuthority
+) -> _FakeCH:
+    """A key read of a derived row under the Postgres authority, with ClickHouse holding
+    its links and `_CH_SOURCES`, and the authority's source heads read from `authority`."""
+    ch = _FakeCH(links=_SOURCE_LINKS, evidence=[], memories=_CH_SOURCES)
+
+    async def derived(identity: Any, key: str, **kw: Any) -> Any:
+        return _DerivedRow()
+
+    async def untrusted(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", untrusted)
+    monkeypatch.setattr(memory_repo, "get_by_key", derived)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(
+        pg_memory, "source_heads_by_ids", authority.source_heads_by_ids, raising=False
+    )
+    return ch
+
+
+def _sources_read_from_clickhouse(ch: _FakeCH) -> list[dict[str, Any]]:
+    """The ClickHouse statements that read the source memories by id."""
+    return [c for c in ch.calls if "ids" in c and "s-live" in c["ids"]]
+
+
+@pytest.mark.asyncio
+async def test_a_derived_rows_sources_under_the_postgres_authority_are_the_authoritys_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a derived row's sources are the authority's heads by
+    id: the source it deleted and the one it marked `high` answer as sources with no row,
+    and the one it revised with the revision's text and class. Fails when the sources are
+    read from ClickHouse, which still serves the deleted source's text and the `high`
+    one's until it catches up with the authority."""
+    revised = _source_head(
+        "s-live", "dog_max", "User has two dogs, Max and Bowie.", source_class="imported"
+    )
+    authority = _SourceAuthority([revised], readable={0})
+    ch = _derived_under_the_authority(monkeypatch, authority)
+    bound = ReadFilters(scope="own_session", user_id="u", session_id="s1")
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: bound)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="consolidated:dogs")
+    )
+    assert [(it.evidence_id, it.role, it.content, it.source_class) for it in out.items] == [
+        ("s-live", "memory", "[dog_max] User has two dogs, Max and Bowie.", "imported"),
+        ("s-gone", "", "", ""),
+        ("s-high", "", "", ""),
+    ]
+    assert out.derived == 3
+    assert authority.calls == [("o", "ns", ["s-gone", "s-high", "s-live"], bound)]
+    assert _sources_read_from_clickhouse(ch) == []
+
+
+@pytest.mark.asyncio
+async def test_a_derived_rows_hidden_source_answers_as_a_missing_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source under a label set the caller does not read answers exactly as one the
+    authority does not hold: the same answer, the same statements, and no note for the
+    call's audit rows. Fails when the hidden source's text, a statement of its own, or its
+    label reaches the call."""
+
+    async def read(heads: list[dict[str, Any]]) -> tuple[Any, ...]:
+        authority = _SourceAuthority(heads, readable={0})
+        ch = _derived_under_the_authority(monkeypatch, authority)
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            out = await handle_memory_evidence(
+                MemoryEvidenceInput(
+                    org="o", namespace="ns", agent="a", memory_key="consolidated:dogs"
+                )
+            )
+        return out, ch.calls, authority.calls, work.row_labels, work.labelled_noted
+
+    hidden = _source_head(
+        "s-live", "dog_max", "Max is on payroll's leave list.", namespace="ns~derived"
+    )
+    hidden["label_set_id"] = 9
+    hidden_read, missing_read = await read([hidden]), await read([])
+    assert hidden_read == missing_read
+    out, _, _, labels, noted = hidden_read
+    assert [it.content for it in out.items] == ["", "", ""]
+    assert (labels, noted) == ({}, False)
 
 
 @pytest.mark.asyncio
