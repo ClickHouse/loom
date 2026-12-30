@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,6 +28,7 @@ from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
 from server.transport._common import _busy_lease
+from tests.unit.clock_fake import ManualClock, idle_time
 
 # The label of a write that read nothing restricted.
 UNLABELLED = LabelSet((), (), "person", "person")
@@ -536,12 +538,17 @@ async def test_a_contended_block_is_refused_after_the_lease_wait(
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 0.3)
     memory_insert_keeper.seed(_LEASE, "another-writer")
+    # The admission reads its wait on the loop's clock and on `lease_writes.time`. Both are
+    # one clock that moves only while the call waits, so the wait is 0.3 s on any host.
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    started = clock.t
+    monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
 
-    started = asyncio.get_running_loop().time()
-    with pytest.raises(lease_writes.FenceUnavailableError) as refused:
+    with idle_time(loop, clock), pytest.raises(lease_writes.FenceUnavailableError) as refused:
         await _call(op)
 
-    assert asyncio.get_running_loop().time() - started < 0.8
+    assert clock.t - started == pytest.approx(0.3)
     assert (refused.value.kind, refused.value.fence) == ("admission_deadline", _FENCE)
     # The op.refused line names the lease and its holder.
     busy = _busy_lease(refused.value)
