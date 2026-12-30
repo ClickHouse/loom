@@ -52,9 +52,8 @@ from itertools import islice
 from typing import Any, Literal
 
 from server.core import audit_label, label_scope, pg
-from server.core.ch import caller_shaped, get_client, op_named, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     PastTimeUnsupportedError,
@@ -820,24 +819,26 @@ async def _history_start(
     found of the keys it asked, at or below the time asked inside the caller's scope and
     read by the namespace's names alone: when the label condition admits one of them the
     answer is no, with no statement, and a read that found only versions it may not read
-    asks as a read that found none does. Otherwise one statement asks. With
-    `past_time_retained_from` on, or with `dated` (a read whose answer is where the
-    history starts), the oldest version too, from an aggregate over the namespace's
-    whole version range (`store.oldest_version`). `fenced_users` are the users an
-    erasure's fence holds, lowercased: the history starts where it would without what
-    that fence drops (`store.fenced_and`).
+    asks as a read that found none does. Otherwise one statement asks, or two when the
+    first finds none (`store.before_retained_history`). With `past_time_retained_from` on,
+    or with `dated` (a read whose answer is where the history starts), one aggregate over
+    the namespace's whole version range reads the oldest version in their place
+    (`store.oldest_version`). `fenced_users` are the users an erasure's fence holds,
+    lowercased: the history starts where it would without what that fence drops
+    (`store.fenced_and`).
 
-    Its statements pass over the versions the caller may not read, so they run as
-    private work under the op's name (`diagnostics.private_work`, `ch.op_named`): they
-    count in no `Server-Timing`, whose bytes read would grow with those versions. A
-    statement that fails still fails the read. The label scope is taken before them, so
-    the request notes what it lets in as every read of the scope does."""
+    Its statements pass over the versions the caller may not read, so inside a request
+    they run uncounted in it (`ch.uncounted_in_request`): they count in no
+    `Server-Timing`, whose bytes read would grow with those versions, and carry the op as
+    their `log_comment`. A statement that fails still fails the read. The label scope is
+    taken before them, so the request notes what it lets in as every read of the scope
+    does."""
     dated = dated or settings.past_time_retained_from
     label = await label_scope.scope(org, [namespace])
     if not dated and any(label_scope.admits(r, label) for rows in versions for r in rows):
         return HistoryStart()
     scope = request_scope()
-    with private_work(logs_after=True), op_named():
+    with uncounted_in_request():
         if dated:
             oldest = await store.oldest_version(
                 org, namespace, label=label, scope=scope, fenced_users=fenced_users

@@ -208,9 +208,14 @@ whether the history reaches the record time, which decides `before_retained_hist
 either way. `namespace.history_coverage` always reports it
 ([what can be answered](#what-can-be-answered)). A read that found a version it may read
 of a key it asked for skips the check. Otherwise the check reads the namespace's versions
-in key order up to the first key that held one by the record time: one granule for a
-recent time, and up to the namespace's whole version range for a time near the start of
-its history.
+in key order up to the first key that held one the caller may read by the record time,
+and when none did, up to the first key that held one the caller may read at all. For a
+caller who may read most of the namespace that is one granule for a recent time, and up
+to the versions written by the record time for a time near the start of its history. For
+a caller who may not read most of it, such as one who lacks a removal most rows carry,
+the check passes over those rows: with nine keys in ten under such a removal, a time
+before its readable history read 1.1 million of 4 million versions in two statements
+taking 156 ms, where one granule answers a caller who may read them.
 
 ## What a past-time read never returns
 

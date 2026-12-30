@@ -7,12 +7,12 @@ the time it starts at as `retained_from`. Both report on the history the reader 
 version kept for another person in the derived shadow, or a row of the namespace under a
 removal the reader does not hold, answers as one never written. So the coverage, the
 statements the read sends and their answers are those of a namespace without it. The
-statements that read where the history starts pass over the hidden version, so they run
-as private work under the op's name and count in no `Server-Timing`. A read by key widens
-past the caller's identity when its newest version under each of the namespace's names is
-hidden, as a read with no time field does. The oldest version under one name, which a
-rollback reads for the namespace and for its derived shadow each by its own name, reads
-that name alone."""
+statements that read where the history starts pass over the hidden version, so inside a
+request they run uncounted in it, under the op's name, and count in no `Server-Timing`. A
+read by key widens past the caller's identity when its newest version under each of the
+namespace's names is hidden, as a read with no time field does. The oldest version under
+one name, which a rollback reads for the namespace and for its derived shadow each by its
+own name, reads that name alone."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_module
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.diagnostics import codes_only
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns, resolve_instants
@@ -195,7 +195,8 @@ async def test_namespace_coverage_dates_the_history_from_the_versions_the_reader
     answers = []
     for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
         ch = world(setup)
-        out = await past_time.scope_coverage(ORG, NS, _instants())
+        with request_work.http_owner({}):
+            out = await past_time.scope_coverage(ORG, NS, _instants())
         answers.append((out.at.model_dump(), ch.answers, ch.counted_work(), ch.starts()))
     (coverage, sent, counted, starts), without = answers
     assert [g["reason"] for g in coverage["gaps"]] == ["before_retained_history"]
@@ -220,7 +221,8 @@ async def test_a_read_by_key_beside_a_hidden_older_version_answers_as_without_it
     answers = []
     for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
         ch = world(setup)
-        read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], _instants(), widen=False)
+        with request_work.http_owner({}):
+            read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], _instants(), widen=False)
         answer = read.answers["k"]
         answers.append(
             (
@@ -256,15 +258,16 @@ async def test_a_list_beside_a_hidden_older_version_answers_as_without_it(
     answers = []
     for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
         ch = world(setup)
-        page = await past_time.read_scope(
-            past_time.store.ScopeQuery(ORG, NS, *_KEY[:3]),
-            _instants(),
-            after=None,
-            limit=10,
-            stated_dates_only=False,
-            rule=rule,
-            lists=lambda answer: answer.found,
-        )
+        with request_work.http_owner({}):
+            page = await past_time.read_scope(
+                past_time.store.ScopeQuery(ORG, NS, *_KEY[:3]),
+                _instants(),
+                after=None,
+                limit=10,
+                stated_dates_only=False,
+                rule=rule,
+                lists=lambda answer: answer.found,
+            )
         answers.append(
             (
                 (page.listed, page.history, page.position),
@@ -292,16 +295,17 @@ async def test_a_search_beside_a_hidden_older_version_answers_as_without_it(
     answers = []
     for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
         ch = world(setup)
-        read = await past_time.read_ranked(
-            ORG,
-            NS,
-            _instants(),
-            [(_KEY, "matched")],
-            limit=5,
-            stated_dates_only=False,
-            rule=rule,
-            matches=lambda _row: True,
-        )
+        with request_work.http_owner({}):
+            read = await past_time.read_ranked(
+                ORG,
+                NS,
+                _instants(),
+                [(_KEY, "matched")],
+                limit=5,
+                stated_dates_only=False,
+                rule=rule,
+                matches=lambda _row: True,
+            )
         answers.append(
             (
                 (read.served, read.left_out, read.history, read.pool),
@@ -335,7 +339,8 @@ async def test_a_read_by_key_widens_past_an_identity_that_holds_only_a_version_i
         _setup(other, heads=(other,)),
     ):
         ch = world(setup)
-        read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
+        with request_work.http_owner({}):
+            read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
         answer = read.answers["k"]
         row = answer.row
         answers.append(
@@ -380,7 +385,9 @@ async def test_a_read_by_key_widens_past_an_identity_whose_newest_version_it_hid
     ch = world(setup)
     instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
     assert instants is not None
-    answer = (await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)).answers["k"]
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
+    answer = read.answers["k"]
     assert answer.row is not None and answer.serves_value
     assert (answer.row.agent, answer.row.version) == ("b", record_bound_ns(_READ))
     assert _widened(ch)
@@ -404,7 +411,9 @@ async def test_a_read_by_key_stays_on_an_identity_whose_newest_version_under_a_n
     ch = world(_setup(hidden, shadow, other, heads=(hidden, shadow, other)))
     instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
     assert instants is not None
-    answer = (await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)).answers["k"]
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
+    answer = read.answers["k"]
     assert (answer.verdict, answer.row) == ("no_recorded_assertion", None)
     assert not _widened(ch)
 

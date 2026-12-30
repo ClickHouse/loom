@@ -1022,13 +1022,16 @@ async def before_retained_history(
     `scope` that `label`, the request's label scope of the namespace, admits, what the
     fence of `fenced_users` drops aside (`fenced_and`); False for a history that holds
     none it admits (`oldest_version`). The first statement reads in key order up to the
-    first key that held a version it admits by the bound: one granule for a recent time,
-    and up to the namespace's whole version range for a time near the start of its
-    history or before it. One thread and one granule per block, so the statement stops
-    after the block that holds the first match. Under a fence each statement first reads
-    `tags` over the namespace's whole version range, for the keys `fenced_and` leaves
-    out. A caller that has read a version at or below the bound inside `scope` that
-    `label` admits knows the answer is False and does not call this."""
+    first key that held one the caller may read by the bound, and the second, sent when
+    the first finds none, up to the first key that held one the caller may read at all:
+    one granule for a caller who may read most of the namespace and a recent time, and
+    for a caller who may not, such as one who lacks a removal most rows carry, past
+    every row it leaves out before that key, up to the versions written by the bound and
+    then the namespace's range again. One thread and one granule per block, so the
+    statement stops after the block that holds the first match. Under a fence each
+    statement first reads `tags` over the namespace's whole version range, for the keys
+    `fenced_and` leaves out. A caller that has read a version at or below the bound inside
+    `scope` that `label` admits knows the answer is False and does not call this."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "k": int(record_ns)}
     held = f"""
