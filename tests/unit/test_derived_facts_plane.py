@@ -11,8 +11,8 @@ Covers:
     gate), aggregate result shaping, empty→None.
   * write_derived_facts (write leg) — per-occurrence row build:
     category canonicalization, subject default, numeric coercion, occurred_at
-    fallback, the per-memory cap, the empty-derived no-op, and the id and version of
-    the memory row each fact was written from.
+    fallback, the per-memory cap, the empty-derived no-op, and the content hash of
+    the memory row each fact was stated beside.
 """
 
 from __future__ import annotations
@@ -22,10 +22,10 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
-from server.memory.store import ZERO_UUID
 from server.memory.store.sql import probationary_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -319,16 +319,18 @@ async def test_write_canonicalizes_category_and_predicate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_write_stamps_each_fact_with_the_row_its_entry_wrote() -> None:
-    """Each fact carries the memory id and the version of the memory row its entry wrote,
-    which a redaction of that version deletes it by. An entry's facts share its pair, and
-    a result that names no row (no id, no version or neither) stamps the zero id and 0."""
+async def test_write_stamps_each_fact_with_the_hash_of_the_row_its_entry_wrote() -> None:
+    """Each fact carries the content hash of the memory row its entry wrote, which a
+    redaction of that text deletes it by. An entry's facts share its hash, and a result
+    that names no row (no id, no version or neither) stamps none: an operand stated
+    beside no stored text."""
     from server.memory.app.triple_projections import write_derived_facts
 
     operands = [{"predicate": "buy", "object": o} for o in ("bike", "helmet")]
     inp = _input_with_derived(operands)
     for key in ("k2", "k3", "k4", "k5"):
-        inp.entries.append(_BulkSetEntry(memory_key=key, value="v", derived=operands[:1]))
+        value = {"text": key}  # an object, hashed as its row is
+        inp.entries.append(_BulkSetEntry(memory_key=key, value=value, derived=operands[:1]))
     results = [
         _BulkSetResult(memory_key="k1", version=11, memory_id=_ROW_ID),
         _BulkSetResult(memory_key="k2", version=12, memory_id=_OTHER_ROW_ID),
@@ -339,13 +341,13 @@ async def test_write_stamps_each_fact_with_the_row_its_entry_wrote() -> None:
     ch = _InsertCH()
     await write_derived_facts(inp, results, ch=ch)
     [(_table, rows, _settings)] = ch.inserts
-    assert [(r["memory_key"], r["object"], r["memory_id"], r["version"]) for r in rows] == [
-        ("k1", "bike", _ROW_ID, 11),
-        ("k1", "helmet", _ROW_ID, 11),
-        ("k2", "bike", _OTHER_ROW_ID, 12),
-        ("k3", "bike", ZERO_UUID, 0),
-        ("k4", "bike", ZERO_UUID, 0),
-        ("k5", "bike", ZERO_UUID, 0),
+    assert [(r["memory_key"], r["object"], r["content_sha256"]) for r in rows] == [
+        ("k1", "bike", sha256_value("v")),
+        ("k1", "helmet", sha256_value("v")),
+        ("k2", "bike", sha256_value({"text": "k2"})),
+        ("k3", "bike", ""),
+        ("k4", "bike", ""),
+        ("k5", "bike", ""),
     ]
 
 
@@ -354,9 +356,9 @@ async def test_write_stamps_each_fact_with_the_row_its_entry_wrote() -> None:
 async def test_a_written_fact_reads_back_with_every_column(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row the writer inserts is stored whole in `loom.derived_facts`, under the id
-    and the version of its memory row. Fails when the insert names a column the table
-    lacks or leaves one of the table's columns to its default."""
+    """The row the writer inserts is stored whole in `loom.derived_facts`, under the
+    content hash of its memory row. Fails when the insert names a column the table lacks
+    or leaves one of the table's columns to its default."""
     from server.memory.app import triple_projections
 
     monkeypatch.setattr(triple_projections, "naive_utc_now", lambda: datetime(2024, 3, 4, 5, 6, 7))
@@ -375,9 +377,7 @@ async def test_a_written_fact_reads_back_with_every_column(
     await triple_projections.write_derived_facts(
         inp, [_BulkSetResult(memory_key="k1", version=7, memory_id=_ROW_ID)], ch=ch
     )
-    [stored] = await ch.query_all(
-        "SELECT * REPLACE (toUInt32(version) AS version) FROM loom.derived_facts"
-    )
+    [stored] = await ch.query_all("SELECT * FROM loom.derived_facts")
     assert stored == {
         "org": "dev",
         "namespace": "ns",
@@ -394,9 +394,58 @@ async def test_a_written_fact_reads_back_with_every_column(
         "session_id": "s1",
         "confidence": 0.5,
         "created_at": datetime(2024, 3, 4, 5, 6, 7),
-        "memory_id": _ROW_ID,
-        "version": 7,
+        "content_sha256": sha256_value("v"),
     }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_write_stamps_each_fact_with_the_hash_its_memory_row_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.bulk_set` builds an entry's memory row and its facts from the same entry.
+    Each fact carries the `content_sha256` its row is stored with, for a text value and
+    for an object, and an entry that restates the stored row unchanged writes neither.
+    Fails when the fact writer hashes a value another way than the row builder: a
+    redaction of the row's text then finds none of the facts stated beside it."""
+    from server.memory.app import bulk_set, triple_projections
+    from server.memory.app.extract import handler
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+
+    repeated = "The pump cost 25."
+    held = {"memory_key": "pump", "memory_id": _ROW_ID, "content_sha256": sha256_value(repeated)}
+    ch = StubCH(lookup_rows=[held])
+    no_delete_in_flight(monkeypatch)
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(bulk_set, "write_derived_facts", triple_projections.write_derived_facts)
+
+    def entry(key: str, value: Any, bought: str) -> _BulkSetEntry:
+        operand = {"predicate": "bought", "object": bought, "category": "gear"}
+        return _BulkSetEntry(memory_key=key, value=value, derived=[operand])
+
+    await handler.handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org="test",
+            namespace="personal",
+            agent="cursor",
+            user_id="u",
+            session_id="s",
+            entries=[
+                entry("bike", "I bought a Trek bike.", "trek bike"),
+                entry("trip", {"by": "ferry", "cost": 30}, "ferry ticket"),
+                entry("pump", repeated, "pump"),
+            ],
+        )
+    )
+
+    rows = {r["memory_key"]: r["content_sha256"] for r in ch.rows_for("loom.memory")}
+    assert sorted(rows) == ["bike", "trip"]
+    facts = ch.rows_for("loom.derived_facts")
+    assert [(f["memory_key"], f["object"]) for f in facts] == [
+        ("bike", "trek bike"),
+        ("trip", "ferry ticket"),
+    ]
+    assert [f["content_sha256"] for f in facts] == [rows["bike"], rows["trip"]]
+    assert all(len(sha) == 64 for sha in rows.values())
 
 
 @pytest.mark.asyncio

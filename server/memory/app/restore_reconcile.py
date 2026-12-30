@@ -70,8 +70,8 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     redacted: only a rewrite or delete of the key lets it run. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
-    the correction that published it, which the restored copy may hold; the operands it
-    stated are deleted. That scrub runs inside the removal path `memory.redact`
+    the correction that published it, which the restored copy may hold; the operands of
+    its text are deleted. That scrub runs inside the removal path `memory.redact`
     (`curation.redaction_removal`), which writes its record first, as the scrub of a
     version below the head does. A person erasure's scrub of a version of a decision it
     keeps, and the decision cascade's of a version a source removal purged, purge only the
@@ -121,7 +121,7 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         org, target.namespace, target.user_id, memory_id
     )
     async with redaction_removal(org, target, memory_id, version):
-        copies = await memory_repo.redact_versions(
+        await memory_repo.redact_versions(
             key,
             memory_id,
             version,
@@ -137,9 +137,9 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
             from server.knowledge.app import corrections
 
             await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
-        # The operands the head and its copies stated: `memory.redact` refuses a live
-        # head, so this path deletes them.
-        await memory_repo.purge_derived_facts(key, memory_id, version, max(copies, default=version))
+        # The operands stated beside the head's text at the key: `memory.redact` refuses
+        # a live head, so this path deletes them.
+        await memory_repo.purge_derived_facts(key, target.content_sha256)
     return "redacted"
 
 

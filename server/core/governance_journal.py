@@ -375,9 +375,9 @@ _PATHS: dict[str, PathRule] = {
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, the
-    # operands it stated, kind records and the decision proposals built on them, cached
-    # answers and precedents that quote the key, link suggestions, and what agents asked
-    # to change on the memory.
+    # operands stated beside its text, kind records and the decision proposals built on
+    # them, cached answers and precedents that quote the key, link suggestions, and what
+    # agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {

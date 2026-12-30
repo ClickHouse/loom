@@ -885,7 +885,8 @@ def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correc
     monkeypatch.setattr(curation, "redact_version", refused_head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", none)
     monkeypatch.setattr(memory_repo, "redact_versions", none)
-    # The purge of the operands the version stated: it runs after the plan item's scrub.
+    # The purge of the operands stated beside the version's text: it runs after the plan
+    # item's scrub.
     monkeypatch.setattr(memory_repo, "purge_derived_facts", none)
     monkeypatch.setattr(corrections_app, "redact_item", redact_item)
     entry = {"org": ORG, "memory_id": "m1", "version": 3, "redaction_reason": "leak|ana"}

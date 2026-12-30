@@ -105,7 +105,11 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    is_content_hash,
+    records_of_versions,
+)
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
@@ -1140,9 +1144,9 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
 
     Refuses the live head — the caller must memory.delete first, so this
     audit-time op scrubs no live text. The key's operands stored with no row named
-    go with any redaction of it, those its live head stated among them
-    (`redaction.derived_fact_scrub`). A lock on the memory's key, or
-    on a profile key built from it, refuses the whole redact.
+    go with any redaction of it, those its live head stated among them, unless the
+    live head still holds the redacted text (`redaction.derived_fact_scrub`). A lock
+    on the memory's key, or on a profile key built from it, refuses the whole redact.
     """
     import server.memory.store as memory_repo
 
@@ -1361,7 +1365,7 @@ async def _scrub_version(
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
     # a kind adoption copied it there).
-    if target.content_sha256 != _live_sha(head_now):
+    if not _head_holds_text(target, head_now):
         from server.memory.app import link_suggestions
 
         await link_suggestions.scrub_redacted(
@@ -1391,17 +1395,16 @@ async def _scrub_version(
         cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key, namespace=ns)
         cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
-    # The operands the scrubbed versions stated, by the memory id and the version each
-    # fact was written from, and the key's facts that name no row, unless the live head
-    # still serves that text: a pin, a touch or a kind adoption copied it there and wrote
-    # no fact, so the head's operands carry the scrubbed version. A profile key holds
-    # none: the profile worker writes its versions, and only `memory.bulk_set` writes
-    # facts. The scrub's last delete in ClickHouse: it reads every fact of the namespace,
-    # and a repeat of the redaction reaches the same facts.
-    if target.content_sha256 != _live_sha(head_now):
-        await memory_repo.purge_derived_facts(
-            at_key, memory_id, version, max(copies, default=version)
-        )
+    # The operands stated beside the redacted text at the key, by the content hash each
+    # fact carries, under whichever memory of the key and whichever version, and the
+    # key's facts that name no row, unless the live head still serves that text: a pin,
+    # a touch, a kind adoption or a write of the key after a delete put it there, so the
+    # operands are the head's, and a redaction of the copy that is left deletes them. A
+    # profile key holds none: the profile worker writes its versions, and only
+    # `memory.bulk_set` writes facts. The scrub's last delete in ClickHouse: it reads
+    # every fact of the namespace, and a repeat of the redaction reaches the same facts.
+    if not _head_holds_text(target, head_now):
+        await memory_repo.purge_derived_facts(at_key, target.content_sha256)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     await webhooks.announce(
@@ -1619,6 +1622,14 @@ async def _scrub_shared_copies(
 
 def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
+
+
+def _head_holds_text(target: HistoryTarget, head: MemoryRow | None) -> bool:
+    """Whether the key's live `head` holds the text of the redacted `target`, under
+    whichever memory id: their content hashes are equal and real (`is_content_hash`). A
+    version stored without a content hash names no text, so two that hold the same
+    placeholder for one are not the same text."""
+    return is_content_hash(target.content_sha256) and target.content_sha256 == _live_sha(head)
 
 
 async def _kept_set_chunks(

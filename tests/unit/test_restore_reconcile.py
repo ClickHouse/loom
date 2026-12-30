@@ -1709,8 +1709,8 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     outside `governance_journal.removal("memory.redact", ...)`: no record is written
     before the scrub, or the scrub's delete of the staged vectors and the scrub of the
     publishing correction's plan item read another path than `memory.redact` or make no
-    quorum writes. Fails too when the operands the version and its later copy stated are
-    not purged inside that path, when the read of the profile keys runs inside a path, or
+    quorum writes. Fails too when the operands stated beside the version's text are not
+    purged inside that path, when the read of the profile keys runs inside a path, or
     when the record's actor is not the writing principal. The scrub's store call is a
     stand-in that hands that delete to the guard as the pool's query logger hands it a
     pooled connection's statement."""
@@ -1759,7 +1759,7 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
         governance_journal.observe_pg(
             "DELETE FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2"
         )
-        return [9]  # a later copy of the version's text, scrubbed with it
+        return []
 
     async def redact_item(*_: Any) -> None:
         events.append(("item", inside()))
@@ -1786,9 +1786,8 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     assert identity == ("org-a", "team", "a1", "ci", "s1")
     path = (governance_journal.REMOVAL_PATHS["memory.redact"].tables, True)
     assert scrub == ("scrub", path) and item == ("item", path)
-    # The operands go last, at the scrubbed key, for the memory's version through its
-    # last copy.
-    assert facts == ("facts", path, (("org-a", "team", "a1", "ci", "s1", "k"), "m1", 7, 9))
+    # The operands go last, at the scrubbed key, by the hash of the version's text.
+    assert facts == ("facts", path, (("org-a", "team", "a1", "ci", "s1", "k"), "h" * 64))
     assert governance_journal.bypasses() == []
 
 

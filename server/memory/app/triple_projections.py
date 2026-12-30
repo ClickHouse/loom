@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
+from server.core.hashing import sha256_value
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
@@ -46,7 +47,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import is_single_valued_relation
-from server.memory.store import ZERO_UUID, entity_type_rows
+from server.memory.store import entity_type_rows
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -614,12 +615,13 @@ async def write_derived_facts(
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
     time. Mirrors write_entity_triples: shared canonicalizer, names as written,
-    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the id
-    and the version of the memory row its entry wrote (`_BulkSetResult.memory_id` and
-    `version`), by which a redaction of that version deletes it
-    (`redaction.derived_fact_scrub`). A result names a memory row only with both an id
-    and a version above 0: the facts of any other result carry the zero id and 0, and a
-    redaction of any version of their key deletes them.
+    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
+    content hash of the memory row its entry wrote, as the row builder stores it
+    (`sha256_value` of the entry's value), by which a redaction of that text at the key
+    deletes it (`redaction.derived_fact_scrub`). A result names a memory row only with
+    both an id and a version above 0 (`_BulkSetResult.memory_id` and `version`): the
+    facts of any other result carry no hash, and a redaction of any version of their key
+    deletes them, unless the key's live head still holds the redacted text.
     """
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
@@ -636,11 +638,11 @@ async def write_derived_facts(
         if not derived:
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
-        # The row the entry wrote, or no row: never one half of the pair. A fact with a
-        # version and no id would match neither arm of a redaction's purge.
-        memory_id, version = ZERO_UUID, 0
-        if result.memory_id and result.version > 0:
-            memory_id, version = result.memory_id, result.version
+        # The hash of the row the entry wrote, or none for a result that names no row: a
+        # fact that names no text goes with any redaction of its key, unless the key's
+        # live head still holds the redacted text.
+        wrote = bool(result.memory_id) and result.version > 0
+        content_sha256 = sha256_value(entry.value) if wrote else ""
         kept = 0
         for d in derived:
             if kept >= _MAX_DERIVED_PER_MEMORY:
@@ -681,8 +683,7 @@ async def write_derived_facts(
                     "session_id": input.session_id or "",
                     "confidence": _conf,
                     "created_at": now,
-                    "memory_id": memory_id,
-                    "version": version,
+                    "content_sha256": content_sha256,
                 }
             )
             kept += 1

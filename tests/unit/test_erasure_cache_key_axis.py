@@ -368,12 +368,18 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
 _MEMORY = "11111111-1111-1111-1111-111111111111"
 
 
-@pytest.mark.parametrize("head_sha", ["d" * 64, "c" * 64], ids=["other-text", "same-text"])
+@pytest.mark.parametrize(
+    ("target_sha", "head_sha"),
+    [("c" * 64, "d" * 64), ("c" * 64, "c" * 64), ("0", "0")],
+    ids=["other-text", "same-text", "no-hashes"],
+)
 async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
-    monkeypatch, head_sha: str
+    monkeypatch, target_sha: str, head_sha: str
 ) -> None:
     """The live head holds other text, or (after a pin or a touch) the text of the version
-    redacted. Fails when the operands go while the head still serves their text."""
+    redacted, or both were stored without a content hash and hold the same placeholder
+    for one. Fails when the operands or the suggestions go while the head still serves
+    their text, or stay because two placeholders compare equal: those name no text."""
     from server.memory.app import curation as cur
 
     target = {
@@ -384,7 +390,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
         "memory_key": "user_employer",
         "version": 7,
         "tombstoned_at": None,
-        "content_sha256": "c" * 64,
+        "content_sha256": target_sha,
     }
 
     async def _find(org, mid, _version):
@@ -427,9 +433,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     counted_in: list[str] = []  # the namespace whose rows each delete counts
     facts: list[tuple[Any, ...]] = []
 
-    async def _facts(key, memory_id, version, last, *, ch=None):
+    async def _facts(key, sha, *, ch=None):
         # with the deletes made before it
-        facts.append((key, memory_id, version, last, len(deleted)))
+        facts.append((key, sha, len(deleted)))
 
     async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
@@ -477,7 +483,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     async def _no_shared_copies(org, namespace, source):
         return []
 
+    suggested: list[tuple[str, ...]] = []
+
     async def _no_suggestions(org, namespace, key, memory_id, sha):
+        suggested.append((org, namespace, key, memory_id, sha))
         return 0
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
@@ -524,22 +533,24 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
-    # The operands stated beside the version and its copy go too: the memory and the run
-    # the scrub took. They go after the three deletes of what quotes the key, the last
+    # The operands stated beside the redacted text at the key go too, by the hash of the
+    # version redacted. They go after the three deletes of what quotes the key, the last
     # derived rows the scrub deletes in ClickHouse. A head that still holds the text
-    # keeps them: they are its operands.
-    same_text = head_sha == "c" * 64
-    assert facts == ([] if same_text else [(key, inp.memory_id, 7, 12, 3)])
-    # The copy's trace, for a plan item: not read while the head holds the text, whose
-    # drafts stay too.
-    assert traced == ([] if same_text else [(key, inp.memory_id, 12, 12)])
+    # keeps them: they are its operands. So do the suggestions bound to the version.
+    same_text = target_sha == head_sha == "c" * 64
+    assert facts == ([] if same_text else [(key, target_sha, 3)])
+    bound = ("o", "n", "user_employer", inp.memory_id, target_sha)
+    assert suggested == ([] if same_text else [bound])
+    # The copy's trace, for a plan item: not read while the head's hash is the redacted
+    # version's, whose drafts stay too.
+    assert traced == ([] if target_sha == head_sha else [(key, inp.memory_id, 12, 12)])
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
     # The key's derived rows are scrubbed too; the head is live, so its text stays.
     # The redacted version's hash goes too: its search rows go whatever their stamp.
     assert scrubbed == [
-        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", "c" * 64, head_sha)
+        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", target_sha, head_sha)
     ]
     assert deleted == [
         ("cache", "o", "user_employer"),

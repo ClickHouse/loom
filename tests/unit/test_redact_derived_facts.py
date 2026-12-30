@@ -1,14 +1,14 @@
-"""memory.redact deletes the derived facts written from the versions it scrubs.
+"""memory.redact deletes the derived facts stated beside the text it scrubs.
 
-`memory.bulk_set` stamps each row of `loom.derived_facts` with the memory id and the
-version of the memory row its operand was written from. A redaction deletes the facts at
-the redacted version's identity and key that carry its memory id and a version in the run
-it scrubs (the named version through the last later copy of its text), and those that
-name no row: version 0 and the zero id. The facts of the key's live head and of an
-earlier version stay, and so do those another memory id of the key holds at a version
-inside the run, those of another key and those of another writer's row under the key, so
-the aggregate over the facts counts no operand of a scrubbed version and every operand of
-a version the redaction left. A repeat finds nothing to delete. The cases run the
+`memory.bulk_set` stamps each row of `loom.derived_facts` with the content hash of the
+memory row its entry wrote. A redaction deletes the facts at the redacted version's
+identity and key that carry the hash of its text, under whichever memory of the key and
+whichever version they were stated, and those that name no text: no hash. No fact goes
+while the key's live head still holds the redacted text; a redaction of the copy that is
+left deletes them. The facts stated beside any other text of the key stay, the live
+head's among them, and so do those of another key and those of another writer's row
+under the key, so the aggregate over the facts counts no operand of the scrubbed text and
+every operand the redaction left. A repeat finds nothing to delete. The cases run the
 statements on clickhouse-local and skip without the binary.
 """
 
@@ -16,74 +16,77 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.api.models_crud import MemoryRedactInput
 from server.memory.app import curation
 from server.memory.app import retrieval as ms
 from server.memory.app.triple_projections import write_derived_facts
-from server.memory.store import ZERO_UUID, redaction
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from server.memory.store import redaction
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.test_profile_redaction import _Head, _redact_setup, _StatefulLocalCH
 
 _FACTS_TABLE = (ddl("derived_facts"),)
-# The memory whose version 2 the cases redact, another memory the key `spend` held
-# between two versions of it, and the id of the rows under another key or writer.
+# The memory whose versions the cases redact, another memory the key `spend` held, and
+# the id of the rows under another key or writer.
 _MID = "00000000-0000-0000-0000-0000000000d1"
 _BETWEEN_MID = "00000000-0000-0000-0000-0000000000d3"
 _OTHER_MID = "00000000-0000-0000-0000-0000000000d2"
-_REDACT = MemoryRedactInput(org="o", memory_id=_MID, version=2, reason="pii")
 _IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+# The text the cases redact, the text of an older version and the text of the live head.
+_TEXT = "I bought a Trek bike."
+_OLDER = "I ride an old bike."
+_LIVE = "I sold the bike."
+_SHA = sha256_value(_TEXT)
+# What a version stored without a content hash holds for one.
+_NO_HASH = "0"
+
+
+def _redact(version: int, memory_id: str = _MID) -> MemoryRedactInput:
+    return MemoryRedactInput(org="o", memory_id=memory_id, version=version, reason="pii")
 
 
 class _Fact(NamedTuple):
     """One operand a bulk write states: who wrote it (the user or the session a write
     names; one that names neither stores `-` for both), under which key, the memory id and
     the version of the row its entry wrote ('' and 0 for an entry that wrote none), the
-    operand's object and amount, and whether a redaction of version 2 of `spend` keeps
-    it."""
+    entry's text, the operand's object and amount, and whether a redaction of version 2 of
+    `spend` keeps it."""
 
     who: dict[str, str]
     key: str
     memory_id: str
     version: int
+    text: str
     object: str
     amount: float
-    kept: bool
+    kept: bool = True
 
 
 _FACTS = (
-    # an earlier version, with other text
-    _Fact({}, "spend", _MID, 1, "old saddle", 30.0, True),
+    # an older version, with other text
+    _Fact({}, "spend", _MID, 1, _OLDER, "old saddle", 30.0),
     # the version the redaction names
-    _Fact({}, "spend", _MID, 2, "trek bike", 540.0, False),
-    # a version of another memory of the key, inside the run the redaction scrubs
-    _Fact({}, "spend", _BETWEEN_MID, 3, "bike rack", 120.0, True),
+    _Fact({}, "spend", _MID, 2, _TEXT, "trek bike", 540.0, kept=False),
+    # a version of another memory of the key, with the redacted text
+    _Fact({}, "spend", _BETWEEN_MID, 3, _TEXT, "bike rack", 120.0, kept=False),
     # a later copy of the redacted text
-    _Fact({}, "spend", _MID, 4, "bike lock", 40.0, False),
+    _Fact({}, "spend", _MID, 4, _TEXT, "bike lock", 40.0, kept=False),
     # a fact whose writer named no row
-    _Fact({}, "spend", "", 0, "tyre pump", 15.0, False),
+    _Fact({}, "spend", "", 0, _TEXT, "tyre pump", 15.0, kept=False),
     # the live head, with other text
-    _Fact({}, "spend", _MID, 5, "helmet", 60.0, True),
-    # another key of the writer
-    _Fact({}, "gear", _OTHER_MID, 2, "tent", 300.0, True),
-    # another user's row and another session's
-    _Fact({"user_id": "u2"}, "spend", _OTHER_MID, 2, "kayak", 900.0, True),
-    _Fact({"session_id": "s9"}, "spend", _OTHER_MID, 3, "pannier bag", 80.0, True),
+    _Fact({}, "spend", _MID, 5, _LIVE, "helmet", 60.0),
+    # another key of the writer, with the redacted text
+    _Fact({}, "gear", _OTHER_MID, 2, _TEXT, "tent", 300.0),
+    # another user's row and another session's, each with the redacted text
+    _Fact({"user_id": "u2"}, "spend", _OTHER_MID, 2, _TEXT, "kayak", 900.0),
+    _Fact({"session_id": "s9"}, "spend", _OTHER_MID, 3, _TEXT, "pannier bag", 80.0),
 )
 _KEPT = sorted(f.object for f in _FACTS if f.kept)
-# Results that name no row, each written under `spend`: nothing inserted, an id with no
-# version, and a version with no id (the live head's number, outside every run a
-# redaction of the key's history scrubs).
-_NAMELESS = (
-    _Fact({}, "spend", "", 0, "bell", 5.0, False),
-    _Fact({}, "spend", _MID, 0, "mudguard", 20.0, False),
-    _Fact({}, "spend", "", 5, "basket", 25.0, False),
-)
 
 
 def _write(who: dict[str, str], *entries: _BulkSetEntry) -> MemoryBulkSetInput:
@@ -111,7 +114,7 @@ async def _fact_rows(facts: Sequence[_Fact] = _FACTS) -> list[dict[str, Any]]:
             "category": "bikes",
             "numeric_value": fact.amount,
         }
-        entry = _BulkSetEntry(memory_key=fact.key, value="v", derived=[operand])
+        entry = _BulkSetEntry(memory_key=fact.key, value=fact.text, derived=[operand])
         result = _BulkSetResult(memory_key=fact.key, version=fact.version, memory_id=fact.memory_id)
         await write_derived_facts(_write(fact.who, entry), [result], ch=held)
     return held.rows
@@ -130,60 +133,101 @@ def _stored(rows: list[dict[str, Any]]) -> list[str]:
     return statements
 
 
-def _memory_row(table: str, who: dict[str, str], key: str, mid: str, version: int, sha: str) -> str:
-    """A version of `key` under the memory `mid`, at the identity a bulk write of `who`
-    stores its row under: the write's own agent, user and session."""
-    at = _write(who, _BulkSetEntry(memory_key=key, value="v"))
+def _memory_row(
+    table: str, who: dict[str, str], key: str, mid: str, version: int, text: str, sha: str = ""
+) -> str:
+    """A version of `key` under the memory `mid` that holds `text`, with its content hash
+    or with `sha` in its place, at the identity a bulk write of `who` stores its row
+    under: the write's own agent, user and session."""
+    at = _write(who, _BulkSetEntry(memory_key=key, value=text))
     return (
         f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, memory_id, content_sha256, version) VALUES "
         f"('{at.org}', '{at.namespace}', '{at.agent}', '{at.user_id}', '{at.session_id}', "
-        f"'{key}', 'semantic', '\"text {sha[0]}\"', '{mid}', '{sha}', {version})"
+        f"'{key}', 'semantic', '{json.dumps(text)}', '{mid}', '{sha or sha256_value(text)}', "
+        f"{version})"
     )
 
 
-# `spend` of the writer that names no user: other text, the redacted text, a version of
-# another memory the key held, a copy of the redacted text, then the live head with other
-# text again. The other rows are live heads.
-_SPEND = ((_MID, 1, "c"), (_MID, 2, "a"), (_BETWEEN_MID, 3, "e"), (_MID, 4, "a"), (_MID, 5, "b"))
-_MEMORY_ROWS = [
-    *(
-        _memory_row(table, {}, "spend", mid, version, sha * 64)
+def _spend(*versions: tuple[str, int, str], sha: str = "") -> list[str]:
+    """The `versions` (memory id, version, text) of `spend` of the writer that names no
+    user, in the table of heads and in the history."""
+    return [
+        _memory_row(table, {}, "spend", mid, version, text, sha)
         for table in ("memory", "memory_versions")
-        for mid, version, sha in _SPEND
+        for mid, version, text in versions
+    ]
+
+
+# `spend` of the writer that names no user: other text, the redacted text, a version of
+# another memory the key held, with the redacted text too, a copy of the redacted text,
+# then the live head with other text again. The other rows are live heads.
+_MEMORY_ROWS = (
+    *_spend(
+        (_MID, 1, _OLDER),
+        (_MID, 2, _TEXT),
+        (_BETWEEN_MID, 3, _TEXT),
+        (_MID, 4, _TEXT),
+        (_MID, 5, _LIVE),
     ),
-    _memory_row("memory", {}, "gear", _OTHER_MID, 2, "d" * 64),
-    _memory_row("memory", {"user_id": "u2"}, "spend", _OTHER_MID, 2, "d" * 64),
-    _memory_row("memory", {"session_id": "s9"}, "spend", _OTHER_MID, 3, "d" * 64),
-]
+    _memory_row("memory", {}, "gear", _OTHER_MID, 2, _TEXT),
+    _memory_row("memory", {"user_id": "u2"}, "spend", _OTHER_MID, 2, _TEXT),
+    _memory_row("memory", {"session_id": "s9"}, "spend", _OTHER_MID, 3, _TEXT),
+)
 
 
-class _LiveHead(_Head):
-    """The live head of `spend`: version 5."""
-
-    agent = "a"
-    user_id = "-"
-    memory_key = "spend"
-    memory_id = _MID
-    version = 5
-    content_sha256 = "b" * 64
-
-
-async def _ready(monkeypatch: pytest.MonkeyPatch) -> tuple[_StatefulLocalCH, list[dict[str, Any]]]:
-    """A client that holds the memory rows and the facts of the cases, with
-    memory.redact's other lookups stubbed (`_redact_setup`) and `spend` read at its live
-    head; and the fact rows as their writer built them."""
+def _head_at(
+    monkeypatch: pytest.MonkeyPatch, version: int, sha: str, memory_id: str = _MID
+) -> None:
+    """`spend` read at its live head: `version` of the memory `memory_id`, whose content
+    hash is `sha`."""
     import server.memory.store as memory_repo
 
-    ch = _redact_setup(monkeypatch)
+    class _LiveHead(_Head):
+        agent = "a"
+        user_id = "-"
+        memory_key = "spend"
+
+    _LiveHead.memory_id, _LiveHead.version, _LiveHead.content_sha256 = memory_id, version, sha
 
     async def head(*_a: Any, **_k: Any) -> _LiveHead:
         return _LiveHead()
 
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
-    rows = await _fact_rows()
-    ch.setup += [*_MEMORY_ROWS, *_stored(rows)]
+
+
+async def _ready(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    memory_rows: Sequence[str] = _MEMORY_ROWS,
+    facts: Sequence[_Fact] = _FACTS,
+    head: tuple[Any, ...] = (5, sha256_value(_LIVE)),
+) -> tuple[_StatefulLocalCH, list[dict[str, Any]]]:
+    """A client that holds `memory_rows` and `facts`, with memory.redact's other lookups
+    stubbed (`_redact_setup`) and `spend` read at its live `head` (`_head_at`'s version,
+    content hash and memory id); and the fact rows as their writer built them."""
+    ch = _redact_setup(monkeypatch)
+    _head_at(monkeypatch, *head)
+    rows = await _fact_rows(facts)
+    ch.setup += [*memory_rows, *_stored(rows)]
     return ch, rows
+
+
+def _fact_deletes(
+    monkeypatch: pytest.MonkeyPatch, ch: _StatefulLocalCH
+) -> list[tuple[str, dict[str, Any]]]:
+    """The statements the client executes on `loom.derived_facts` from now on, each with
+    its parameters."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+    execute = ch.execute
+
+    async def keeping(sql: str, params: Any = None, *, settings: Any = None) -> None:
+        if "loom.derived_facts" in sql:
+            sent.append((sql, dict(params or {})))
+        await execute(sql, params, settings=settings)
+
+    monkeypatch.setattr(ch, "execute", keeping)
+    return sent
 
 
 async def _counted(ch: _StatefulLocalCH) -> list[str]:
@@ -196,20 +240,26 @@ async def _counted(ch: _StatefulLocalCH) -> list[str]:
     return sorted(item["object"] for item in out["items"])
 
 
+async def _left(ch: _StatefulLocalCH) -> list[str]:
+    """The objects of the facts the table holds, sorted."""
+    rows = await ch.query_all("SELECT object FROM loom.derived_facts ORDER BY object")
+    return [r["object"] for r in rows]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_aggregate_counts_no_operand_of_a_scrubbed_version(
+async def test_the_aggregate_counts_no_operand_stated_beside_the_scrubbed_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The aggregate judges an operand by the memory at its key, which is live after a
     redaction of an older version. Fails when it still counts the operand the redacted
-    version stated, the one a later copy of its text stated or the one that names no
-    row, or when it loses an operand of the live head, of an earlier version, of another
-    memory of the key inside the run, of another key or of another writer's row under the
-    key."""
+    version stated, the one a later copy of its text stated, the one another memory of
+    the key stated beside the same text or the one that names no row, or when it loses an
+    operand of the live head, of an older version with other text, of another key or of
+    another writer's row under the key."""
     ch, _rows = await _ready(monkeypatch)
     assert await _counted(ch) == sorted(f.object for f in _FACTS)
 
-    out = await curation.handle_memory_redact(_REDACT)
+    out = await curation.handle_memory_redact(_redact(2))
 
     assert out.redacted
     assert await _counted(ch) == _KEPT
@@ -221,22 +271,15 @@ async def test_a_redaction_deletes_the_facts_once_at_the_identity_their_writer_s
 ) -> None:
     """The redaction sends one lightweight delete to `loom.derived_facts`. Its parameters
     are the identity and key the fact writer stored for the redacted version's write (a
-    write that names no user and no session stores `-` for both, as its memory row does),
-    the redacted memory's id and the run of its versions the redaction scrubs. A repeat
-    counts no fact and sends no delete."""
+    write that names no user and no session stores `-` for both, as its memory row does)
+    and the content hash of the redacted version, which the writer stored on its fact:
+    no memory id and no version. A repeat counts no fact and sends no delete."""
     ch, rows = await _ready(monkeypatch)
-    sent: list[tuple[str, dict[str, Any]]] = []
-    execute = ch.execute
+    sent = _fact_deletes(monkeypatch, ch)
 
-    async def keeping(sql: str, params: Any = None, *, settings: Any = None) -> None:
-        sent.append((sql, dict(params or {})))
-        await execute(sql, params, settings=settings)
+    assert (await curation.handle_memory_redact(_redact(2))).redacted
 
-    monkeypatch.setattr(ch, "execute", keeping)
-
-    assert (await curation.handle_memory_redact(_REDACT)).redacted
-
-    [(sql, bound)] = [s for s in sent if "loom.derived_facts" in s[0]]
+    [(sql, bound)] = sent
     assert sql.startswith("DELETE FROM loom.derived_facts\nWHERE ")
     assert sql.endswith("\nSETTINGS lightweight_deletes_sync = 2")
     named = next(r for r in rows if r["object"] == "trek bike")
@@ -244,147 +287,198 @@ async def test_a_redaction_deletes_the_facts_once_at_the_identity_their_writer_s
         named[c] for c in _IDENTITY
     )
     assert (named["user_id"], named["session_id"]) == ("-", "-")
-    assert (str(bound["mid"]), bound["v"], bound["last"]) == (_MID, 2, 4)
-    left = await ch.query_all("SELECT object FROM loom.derived_facts ORDER BY object")
-    assert [r["object"] for r in left] == _KEPT
+    assert bound["sha"] == named["content_sha256"] == _SHA
+    assert sorted(bound) == sorted(("org", "ns", "a", "u", "s", "k", "sha"))
+    assert await _left(ch) == _KEPT
 
     sent.clear()
-    assert (await curation.handle_memory_redact(_REDACT)).redacted
-    assert [s for s in sent if "loom.derived_facts" in s[0]] == []
-    left = await ch.query_all("SELECT object FROM loom.derived_facts ORDER BY object")
-    assert [r["object"] for r in left] == _KEPT
+    assert (await curation.handle_memory_redact(_redact(2))).redacted
+    assert sent == []
+    assert await _left(ch) == _KEPT
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_redaction_keeps_the_facts_another_memory_of_the_key_holds_inside_its_run(
+async def test_a_redaction_of_the_last_copy_of_a_text_deletes_the_facts_an_older_copy_stated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A key numbers its versions across every memory id it has held, so the run a
-    redaction scrubs (version 2 through its later copy, 4) spans version 3, which another
-    memory id of the key holds. The scrub names the memory id and leaves that version's
-    text; the purge deletes the facts written from the versions the scrub took and keeps
-    the fact written from version 3. Fails when the purge takes the run at the key
-    alone."""
-    ch, _rows = await _ready(monkeypatch)
-    of_spend = "memory_key = 'spend' AND user_id = '-' AND session_id = '-'"
+    """Version 1 states an operand, and a pin copies its text to version 2, the head,
+    which states none. A redaction of version 1 deletes no fact, the one of no row
+    neither: the head serves their text. The key then takes other text, and a redaction
+    of version 2 scrubs the last copy of the first text and deletes the facts stated
+    beside it. Fails when a redaction deletes the facts of the versions it scrubs: the
+    operand of version 1 is stated by no version the second redaction scrubs, so the
+    aggregate counts it with its text gone from every version."""
+    stated = (
+        _Fact({}, "spend", _MID, 1, _TEXT, "trek bike", 540.0),
+        _Fact({}, "spend", "", 0, _TEXT, "tyre pump", 15.0),
+    )
+    ch, _rows = await _ready(
+        monkeypatch,
+        memory_rows=_spend((_MID, 1, _TEXT), (_MID, 2, _TEXT)),
+        facts=stated,
+        head=(2, _SHA),
+    )
 
-    assert (await curation.handle_memory_redact(_REDACT)).redacted
+    assert (await curation.handle_memory_redact(_redact(1))).redacted
+    assert await _counted(ch) == ["trek bike", "tyre pump"]
+
+    head = _Fact({}, "spend", _MID, 3, _LIVE, "helmet", 60.0)
+    ch.setup += [*_spend((_MID, 3, _LIVE)), *_stored(await _fact_rows([head]))]
+    _head_at(monkeypatch, 3, sha256_value(_LIVE))
+    assert (await curation.handle_memory_redact(_redact(2))).redacted
+
+    assert await _counted(ch) == ["helmet"]
+    assert await _left(ch) == ["helmet"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_redaction_deletes_the_facts_an_earlier_memory_of_the_key_stated_beside_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory states an operand at version 1; the key is deleted and written again with
+    the same text, which takes another memory id at version 2, the head. A redaction of
+    version 1 deletes no fact: the key's head serves their text, under whichever memory
+    id. The key then takes other text, and a redaction of version 2 scrubs the last copy
+    of the first text and deletes the fact the earlier memory stated beside it. Fails
+    when the purge names the redacted memory's id: no redaction of the second memory
+    names the first, so the aggregate counts its operand with the text gone from the
+    key."""
+    stated = (_Fact({}, "spend", _MID, 1, _TEXT, "trek bike", 540.0),)
+    ch, _rows = await _ready(
+        monkeypatch,
+        memory_rows=_spend((_MID, 1, _TEXT), (_BETWEEN_MID, 2, _TEXT)),
+        facts=stated,
+        head=(2, _SHA, _BETWEEN_MID),
+    )
+
+    assert (await curation.handle_memory_redact(_redact(1))).redacted
+    assert await _counted(ch) == ["trek bike"]
+
+    head = _Fact({}, "spend", _BETWEEN_MID, 3, _LIVE, "helmet", 60.0)
+    ch.setup += [*_spend((_BETWEEN_MID, 3, _LIVE)), *_stored(await _fact_rows([head]))]
+    _head_at(monkeypatch, 3, sha256_value(_LIVE), _BETWEEN_MID)
+    assert (await curation.handle_memory_redact(_redact(2, _BETWEEN_MID))).redacted
+
+    assert await _counted(ch) == ["helmet"]
+    assert await _left(ch) == ["helmet"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_redaction_deletes_the_facts_a_later_version_stated_beside_the_same_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The memory holds a text, then another, then the first again, each stated with an
+    operand, below a head with a fourth text. A redaction of version 1 scrubs that
+    version alone, since the run of its copies ends at version 2, and deletes the facts
+    stated beside its text at version 1 and at version 3: the facts follow the text.
+    Fails when the purge matches the versions the redaction scrubs, which leaves the
+    operand of version 3 counted."""
+    stated = (
+        _Fact({}, "spend", _MID, 1, _TEXT, "trek bike", 540.0),
+        _Fact({}, "spend", _MID, 2, _OLDER, "old saddle", 30.0),
+        _Fact({}, "spend", _MID, 3, _TEXT, "bike lock", 40.0),
+        _Fact({}, "spend", _MID, 4, _LIVE, "helmet", 60.0),
+    )
+    versions = tuple((f.memory_id, f.version, f.text) for f in stated)
+    ch, _rows = await _ready(
+        monkeypatch, memory_rows=_spend(*versions), facts=stated, head=(4, sha256_value(_LIVE))
+    )
+
+    assert (await curation.handle_memory_redact(_redact(1))).redacted
 
     scrubbed = await ch.query_all(
-        "SELECT toString(memory_id) AS memory_id, toUInt32(version) AS version "
-        f"FROM loom.memory_versions WHERE {of_spend} AND redacted_at IS NOT NULL "
-        "ORDER BY version"
+        "SELECT toUInt32(version) AS version FROM loom.memory_versions "
+        "WHERE memory_key = 'spend' AND redacted_at IS NOT NULL"
     )
-    assert [tuple(r.values()) for r in scrubbed] == [(_MID, 2), (_MID, 4)]
-    left = await ch.query_all(
-        f"SELECT object FROM loom.derived_facts WHERE {of_spend} ORDER BY object"
-    )
-    assert [r["object"] for r in left] == ["bike rack", "helmet", "old saddle"]
-    stamps = await ch.query_all(
-        "SELECT toString(memory_id) AS memory_id, toUInt32(version) AS version "
-        f"FROM loom.derived_facts WHERE {of_spend} ORDER BY version"
-    )
-    assert [tuple(r.values()) for r in stamps] == [(_MID, 1), (_BETWEEN_MID, 3), (_MID, 5)]
+    assert [r["version"] for r in scrubbed] == [1]
+    assert await _counted(ch) == ["helmet", "old saddle"]
+    assert await _left(ch) == ["helmet", "old saddle"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_fact_whose_writer_named_no_row_goes_with_a_redaction_of_its_key(
+async def test_a_version_with_no_content_hash_deletes_the_facts_of_no_row_under_a_like_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A fact written from a result that names no row is stored with version 0 and the
-    zero id, whichever half of the pair the result held, and a redaction of a version of
-    its key deletes it. Fails when such a fact keeps the half its result held: a version
-    with no id is one no redaction of the key reaches."""
-    ch, _rows = await _ready(monkeypatch)
-    ch.setup += _stored(await _fact_rows(_NAMELESS))
-    named = ", ".join(f"'{fact.object}'" for fact in _NAMELESS)
-    stored = await ch.query_all(
-        "SELECT object, toString(memory_id) AS memory_id, toUInt32(version) AS version "
-        f"FROM loom.derived_facts WHERE object IN ({named}) ORDER BY object"
+    """The redacted version and the live head were both stored without a content hash,
+    so both hold the same placeholder for one. The redaction deletes the key's facts of
+    no row and keeps the fact the head stated, and its delete binds no hash. Fails when
+    two placeholders that compare equal read as a head that holds the redacted text,
+    which skips the purge, or when the purge binds the placeholder."""
+    stated = (
+        _Fact({}, "spend", "", 0, _TEXT, "tyre pump", 15.0),
+        _Fact({}, "spend", _MID, 2, _LIVE, "helmet", 60.0),
     )
-    assert [tuple(r.values()) for r in stored] == [
-        (name, ZERO_UUID, 0) for name in sorted(fact.object for fact in _NAMELESS)
-    ]
-
-    assert (await curation.handle_memory_redact(_REDACT)).redacted
-
-    left = await ch.query_all("SELECT object FROM loom.derived_facts ORDER BY object")
-    assert [r["object"] for r in left] == _KEPT
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_writer_stamps_the_row_an_entry_wrote_and_none_for_one_that_wrote_nothing(
-    tmp_path: Path,
-) -> None:
-    """`write_derived_facts` stores each fact of an entry under the memory id and the
-    version of the row the entry wrote, and under version 0 and the zero id when the
-    entry's result names no row: one with no id, with no version or with neither. Fails
-    when a written entry's fact lacks either field, or when a fact of an entry that wrote
-    nothing carries one."""
-    operand = {"predicate": "bought", "category": "bikes"}
-    results = [
-        _BulkSetResult(memory_key="written", version=7, memory_id=_MID),
-        _BulkSetResult(memory_key="nothing", version=0),
-        _BulkSetResult(memory_key="no-version", version=0, memory_id=_MID),
-        _BulkSetResult(memory_key="no-id", version=7),
-    ]
-    entries = [
-        _BulkSetEntry(
-            memory_key=result.memory_key,
-            value="v",
-            derived=[{**operand, "object": f"{result.memory_key} {n}"} for n in ("one", "two")],
-        )
-        for result in results
-    ]
-    ch = KeptCH(tmp_path, *_FACTS_TABLE)
-
-    await write_derived_facts(_write({}, *entries), results, ch=ch)
-
-    stored = await ch.query_all(
-        "SELECT memory_key, toString(memory_id) AS memory_id, toUInt32(version) AS version, "
-        "toUInt32(count()) AS facts FROM loom.derived_facts GROUP BY ALL ORDER BY memory_key"
+    ch, _rows = await _ready(
+        monkeypatch,
+        memory_rows=_spend((_MID, 1, _TEXT), (_MID, 2, _LIVE), sha=_NO_HASH),
+        facts=stated,
+        head=(2, _NO_HASH),
     )
-    assert [tuple(r.values()) for r in stored] == [
-        ("no-id", ZERO_UUID, 0, 2),
-        ("no-version", ZERO_UUID, 0, 2),
-        ("nothing", ZERO_UUID, 0, 2),
-        ("written", _MID, 7, 2),
-    ]
+    sent = _fact_deletes(monkeypatch, ch)
+
+    assert (await curation.handle_memory_redact(_redact(1))).redacted
+
+    [(_sql, bound)] = sent
+    assert sorted(bound) == sorted(("org", "ns", "a", "u", "s", "k"))
+    assert await _left(ch) == ["helmet"]
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_scrub_takes_one_memorys_run_at_a_key_and_the_keys_facts_of_no_row() -> None:
-    """The delete and its count twin select, at one identity and key, the facts stamped
-    with the memory id and a version inside the run, and those stamped 0. A version of
-    the memory before the run or after it stays, and so does a version another memory id
-    holds inside the run, at its bounds too, and every fact that differs in org,
-    namespace, agent, user, session or key, inside the memory's run or of no row."""
-    at = ("o", "n", "a", "u1", "s1", "k")
-    scrub = redaction.derived_fact_scrub(at, _MID, 5, 7)
-    assert (scrub.table, scrub.update) == ("loom.derived_facts", "DELETE FROM loom.derived_facts")
-    elsewhere = [(*at[:i], "other", *at[i + 1 :]) for i in range(len(at))]
-    stamps = ((ZERO_UUID, 0), (_MID, 6))
-    facts = [
-        (*at, ZERO_UUID, 0),
-        *((*at, _MID, version) for version in (4, 5, 6, 7, 8)),
-        *((*at, _OTHER_MID, version) for version in (5, 6, 7)),
-        *((*other, *stamp) for other in elsewhere for stamp in stamps),
-    ]
+def _facts_at(facts: Sequence[tuple[str, ...]]) -> list[str]:
+    """The facts table and one row a fact: its identity and key and its content hash."""
     values = ", ".join(str((*fact, "user", "buy", "bike")) for fact in facts)
-    setup = [
+    return [
         *_FACTS_TABLE,
-        f"INSERT INTO loom.derived_facts ({', '.join(_IDENTITY)}, memory_id, version, subject, "
+        f"INSERT INTO loom.derived_facts ({', '.join(_IDENTITY)}, content_sha256, subject, "
         f"predicate, object) VALUES {values}",
     ]
-    assert run(setup, scrub.count_sql(), scrub.params) == [{"n": 4}]
+
+
+def _facts_after(setup: list[str], scrub: redaction.Scrub) -> list[tuple[str, ...]]:
+    """The facts of `setup` the scrub's delete leaves, sorted."""
     left = run(
         [*setup, scrub.update_sql()],
-        f"SELECT {', '.join(_IDENTITY)}, toString(memory_id) AS memory_id, "
-        "toUInt32(version) AS version FROM loom.derived_facts",
+        f"SELECT {', '.join(_IDENTITY)}, content_sha256 FROM loom.derived_facts",
         scrub.params,
     )
-    taken = {(ZERO_UUID, 0), *((_MID, version) for version in (5, 6, 7))}
-    assert sorted(tuple(r.values()) for r in left) == sorted(
-        fact for fact in facts if fact[:6] != at or fact[6:] not in taken
+    return sorted(tuple(r.values()) for r in left)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_scrub_takes_one_text_at_a_key_and_the_keys_facts_of_no_row() -> None:
+    """The delete and its count twin select, at one identity and key, the facts stamped
+    with the redacted text's hash and those stamped with none. A fact stated beside other
+    text at the key stays, and so does every fact that differs in org, namespace, agent,
+    user, session or key, stamped with the redacted text's hash or with none."""
+    at = ("o", "n", "a", "u1", "s1", "k")
+    scrub = redaction.derived_fact_scrub(at, _SHA)
+    assert (scrub.table, scrub.update) == ("loom.derived_facts", "DELETE FROM loom.derived_facts")
+    elsewhere = [(*at[:i], "other", *at[i + 1 :]) for i in range(len(at))]
+    taken = ("", _SHA)
+    facts = [
+        *((*at, stamp) for stamp in taken),
+        (*at, sha256_value(_OLDER)),
+        *((*other, stamp) for other in elsewhere for stamp in taken),
+    ]
+    setup = _facts_at(facts)
+    assert run(setup, scrub.count_sql(), scrub.params) == [{"n": 2}]
+    assert _facts_after(setup, scrub) == sorted(
+        fact for fact in facts if fact[:6] != at or fact[6] not in taken
     )
     assert run([*setup, scrub.update_sql()], scrub.count_sql(), scrub.params) == [{"n": 0}]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("sha", ["", _NO_HASH, "A" * 64], ids=["empty", "placeholder", "not-hex"])
+def test_the_scrub_of_a_version_with_no_content_hash_takes_only_the_facts_of_no_row(
+    sha: str,
+) -> None:
+    """A version stored without a real content hash names no text: the scrub selects the
+    key's facts of no row and binds no hash. Fails when it binds what the version holds
+    for a hash, which a fact stored with the same value would match."""
+    at = ("o", "n", "a", "u1", "s1", "k")
+    scrub = redaction.derived_fact_scrub(at, sha)
+    assert sorted(scrub.params) == sorted(("org", "ns", "a", "u", "s", "k"))
+    kept = sorted({(*at, _SHA), (*at, sha or _SHA)})
+    setup = _facts_at([(*at, ""), *kept])
+    assert run(setup, scrub.count_sql(), scrub.params) == [{"n": 1}]
+    assert _facts_after(setup, scrub) == kept

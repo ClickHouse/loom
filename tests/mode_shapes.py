@@ -253,7 +253,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
-            # The operands stated beside the redacted versions, which it counts and deletes.
+            # The operands stated beside the redacted text, which it counts and deletes.
             *_seq("memory.store.redaction.purge_derived_facts", "derived_facts"),
             # The suggestions bound to the redacted text, which it drops and then purges.
             *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),

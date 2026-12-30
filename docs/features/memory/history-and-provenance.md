@@ -1202,7 +1202,7 @@ personal detail that leaked into an earlier version.
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside a redacted version (its `derived` list) are deleted, by the `memory_id` and `version` each one carries, and those stored with neither; the key's other operands stay. |
+| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside the redacted text at its key (its `derived` list) are deleted, by the content hash each one carries, and those stored with none; those of the key's other texts stay. |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
 | `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
@@ -1226,19 +1226,23 @@ deleted and its own writer has no live row of that kind left there, whoever dele
 row.
 
 An operand counts in a search's count or sum while its key holds a live memory, whichever
-version stated it, so a redaction deletes the operands of the version it names and of the
-later versions that copy its text, matched by the `memory_id` and the version each operand
-carries. None is rebuilt, and the operands of every other version stay, those stated under
-another `memory_id` of the key included. While the live head still holds the redacted text
-(a pin or a touch copied it there), the redaction deletes no operand: they are the head's.
-An operand stored with neither, as a server one release behind writes it, is deleted with
-any redaction of its key, one the live head stated included, since no column names the
-version it came from. It is stored again only by a `memory.bulk_set` entry that writes a
-version of the key, with a changed value or after a delete: an entry that repeats the
-stored value writes no operand. A version that an earlier build redacted keeps its
-operands ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the
-redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
-deletes them.
+version stated it, so a redaction deletes the operands stated beside the redacted text at
+the key, matched by the content hash each operand carries, under whichever memory of the
+key and whichever version they were stated. The operands follow the text, as the key's
+search rows do: a version that holds the same text again after another text shares its
+hash, so a redaction of either deletes the operands stated beside both. None is rebuilt,
+and the operands stated beside any other text of the key stay. While the key's live head
+still holds the redacted text (a pin or a touch copied it there, or the key was written
+again with it), the redaction deletes no operand: they are the head's. Once the head holds
+other text, a redaction of the copy that is left deletes them. An operand stored with no
+hash, as a server one release behind writes it, is deleted with any redaction of its key
+that deletes operands, one the live head stated included, since no column names the text
+it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
+version of the key: an entry that restates the stored row unchanged writes none. A version
+that an earlier build redacted keeps its operands
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the redaction
+is made again: a repeat of `memory.redact` on the same `(memory_id, version)` deletes
+them.
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
