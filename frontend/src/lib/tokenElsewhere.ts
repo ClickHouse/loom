@@ -1,9 +1,12 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
+import { canReadNamespace } from "./namespace";
+import { openedOrg } from "./openedOrg";
+import { hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
-import { pauseMemberships, sharedMine } from "./sharedReads";
+import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
 let recheck: { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> } | undefined;
@@ -64,18 +67,35 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
     if (!s().sessionExpired) endSession(lost);
     return;
   }
-  // Anyone else (a token whose claims the page could not read) gets a fresh page.
-  if (now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "")) {
+  // A platform admin may be working in another org in just this tab.
+  const org = openedOrg(now) || now.org || "dev";
+  const sameOrg = () => !s().identity || s().identity?.org === org;
+  if (now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "") || !sameOrg()) {
     reloadPage();
     return;
   }
   s().setWhoami(now);
   s().setSessionExpired(false);
   sessionEndedNote();
+  const current = () => storedToken() === token && s().whoami === now && sameOrg() && !s().sessionExpired;
   try {
-    const rows = await sharedMine(now.org || "dev");
-    if (storedToken() === token && s().whoami === now && s().myNamespaces === null) s().setMyNamespaces(rows);
+    const request = sharedMine(org);
+    const rows = await request;
+    if (current() && currentMine(org, request) && s().myNamespaces === null) s().setMyNamespaces(rows);
   } catch {
     /* The picker and the page can retry the membership read. */
+  }
+  // Verification removed the old token's reach. Check the open link and
+  // the org list again under the replacement token.
+  if (current() && readsOrg(now)) {
+    const reach = await import("./ownReach").catch(() => null);
+    if (!reach || !current()) return;
+    const linked = s().identity?.namespace;
+    await Promise.all([
+      linked && !canReadNamespace(linked, now.namespaces ?? [], s().myNamespaces)
+        ? reach.reachAtBoot(org, linked, null)
+        : null,
+      hasOwnReach(now) ? reach.reachOrg(org) : null,
+    ]);
   }
 }

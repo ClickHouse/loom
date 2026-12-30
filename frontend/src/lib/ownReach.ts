@@ -33,16 +33,17 @@ async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntr
 export async function reachAtBoot(org: string, linked: string | null, saved: string | null): Promise<boolean> {
   let readable = false;
   // The reach can go while namespace.get is out (another tab's sign-in): then nothing opens.
-  const stillReaches = () => readsOrg(useStore.getState().whoami);
+  const { whoami } = useStore.getState();
+  const stillReaches = () => useStore.getState().whoami === whoami && readsOrg(whoami);
   const opens = async (ns: string) => {
     const row = await reachRow(org, ns);
-    if (row) useStore.getState().addReachedNamespace(row);
+    if (row && stillReaches()) useStore.getState().addReachedNamespace(row);
     return row !== null && stillReaches();
   };
   if (linked !== null) {
     // fail-quiet: the server answers each read of the link
     readable = await opens(linked).catch(stillReaches);
-    if (!readable) useStore.getState().setReachRefused(linked);
+    if (!readable && stillReaches()) useStore.getState().setReachRefused(linked);
   }
   if (!readable && saved && saved !== linked && stillReaches()) {
     await opens(saved).catch(() => undefined); // a saved pick without a row is passed over
@@ -70,8 +71,9 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
  *  picker lists, each marked as one list_mine did not answer (`added`). Fail-quiet: without
  *  the list, links still open through `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
+  const { whoami } = useStore.getState();
   const listed = await sharedOrgNamespaces(org).catch(() => null);
-  if (!listed) return;
+  if (!listed || useStore.getState().whoami !== whoami) return;
   useStore.getState().setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,

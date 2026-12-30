@@ -583,7 +583,15 @@ export default function App() {
             const notices = ended.flatMap(({ namespace, asked }) => {
               const row = mine.find((m) => m.namespace === namespace && m.status !== "pending" && !m.pending_role);
               if (!row || row.role === "jwt" || row.inherited) return [];
-              return [{ namespace, role: row.role, kind: row.kind, asked, key: `${entry(namespace, asked)}::notice` }];
+              return [
+                {
+                  namespace,
+                  role: row.role,
+                  kind: row.kind,
+                  asked,
+                  key: `${entry(namespace, asked)}::notice::${crypto.getRandomValues(new Uint32Array(3)).join("-")}`,
+                },
+              ];
             });
             localStorage.setItem(PENDING_KEY, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
             if (!notices.length) return;
