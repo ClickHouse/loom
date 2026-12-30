@@ -2396,6 +2396,28 @@ def test_a_global_cannot_supply_a_forwarded_parameter_used_for_an_exit(alias: st
     _check_bindings(source + "\nENABLED = False\nclass settings:\n    enabled = False\n")
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "setup,check,expected",
+    [
+        ("item = (not order.active) and (order.item or True)", "item.valid()", _PAIR),
+        ("item = (not order.active) or (order.item and False)", "item.available", _PAIR),
+        (
+            "key = order.key\n    value = lookup(key)\n    "
+            "candidate = (not order.active) and (value or True)\n    item = candidate",
+            "item.valid()",
+            _PAIR,
+        ),
+        ("item = (not order.active) and (not order.item or True)", "item.valid()", ()),
+    ],
+)
+def test_a_short_circuit_can_select_an_object_from_the_final_operand(
+    point: str, setup: str, check: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace(point, f"{setup}\n    if not {check}: raise RuntimeError\n    {point}")
+    _check_bindings(source, expected=expected)
+
+
 @pytest.mark.parametrize("test", ["item.valid()", "item.active"])
 def test_a_lookup_can_supply_an_object_before_a_literal_fallback(test: str) -> None:
     source = _SOURCE.replace("verify=True", "reference, verify=True").replace(

@@ -41,7 +41,12 @@ class _Runtime(NamedTuple):
     @property
     def may_be_object(self) -> bool:
         return self.live and (
-            not self.choices or any(isinstance(item, _OtherValue) for item in self.choices)
+            not self.choices
+            or any(
+                isinstance(item, _OtherValue)
+                for group in self.choices
+                for item in _alternatives(group)
+            )
         )
 
 
@@ -55,6 +60,10 @@ class _Fallback:
         return bool(self.choices[0])
 
 
+def _alternatives(group: object) -> tuple[object, ...]:
+    return group.choices if isinstance(group, _Fallback) else (group,)
+
+
 class _FallbackComparison:
     """Keep a branch update aligned with the alternative that selected it."""
 
@@ -66,7 +75,7 @@ class _FallbackComparison:
         choices = []
         positions: list[tuple[int, object, object]] = []
         for index, group in enumerate(inputs):
-            for item in group.choices if isinstance(group, _Fallback) else (group,):
+            for item in _alternatives(group):
                 result = _compare(item, op, literal)
                 if result is None or len(positions) >= _MAX_COMPARISON_POSITIONS:
                     # Direct guards can still depend on this test, but an update needs positions.
