@@ -27,9 +27,18 @@ def _sections() -> list[str]:
     return record_keys(_CARD, "KINDS")
 
 
+def _module_of(name: str) -> Path:
+    """The module the card imports `name` from, by the card's own import line."""
+    for names, module in re.findall(r'^import \{([^}]*)\} from "(\.[^"]*)";$', CARD_TSX, re.M):
+        if name in (part.split()[-1] for part in names.split(",") if part.strip()):
+            return (ROOT / _CARD).parent / f"{module}.ts"
+    raise AssertionError(f"{_CARD} imports no {name}")
+
+
 def _heading(kind: str) -> str:
     """The card's heading for `kind`, the `label` its section starts with: a string, a
-    string constant of frontend/src/lib, or a key of that folder's `DOCS_TEXT`."""
+    string constant the card imports, or a key of the `DOCS_TEXT` in the module the card
+    imports `docsText` from."""
     m = re.search(rf'^  {kind}: \{{\s*(?://[^\n]*\s*)*label: ("[^"\n]*"|[^,\n]+),', CARD_TSX, re.M)
     assert m, f"the section of {kind} in {_CARD} starts with no label"
     said = m.group(1)
@@ -39,10 +48,10 @@ def _heading(kind: str) -> str:
     line = (
         rf'^  "{re.escape(key[1])}": "([^"]*)",$' if key else rf'^export const {said} = "([^"]*)";$'
     )
-    for path in sorted((ROOT / "frontend/src/lib").glob("*.ts")):
-        if found := re.search(line, path.read_text(encoding="utf-8"), re.M):
-            return found[1]
-    raise AssertionError(f"the label of {kind} in {_CARD} is no string this file reads: {said}")
+    module = _module_of("docsText" if key else said)
+    found = re.search(line, module.read_text(encoding="utf-8"), re.M)
+    assert found, f"the label of {kind} in {_CARD} is no string of {module.name}: {said}"
+    return found[1]
 
 
 def _flat(text: str) -> str:
