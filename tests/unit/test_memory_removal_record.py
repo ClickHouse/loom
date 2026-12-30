@@ -170,8 +170,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
     monkeypatch.setattr(handlers.protection_gate, "left_to", all_of)
     monkeypatch.setattr(handlers, "hear_new_rows", nothing)
-    # memory.delete_version reads the head it deletes, and its reconciliation the history.
+    # memory.delete_version reads the head it deletes, and its reconciliation the history
+    # and the head under the name the version is stored in (`handlers._strong_head`).
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "fetch_version_rows", history)
     return s
 

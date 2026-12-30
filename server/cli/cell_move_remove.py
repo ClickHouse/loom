@@ -46,7 +46,7 @@ from server.cli import cell_move as move
 from server.cli import cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
-from server.core import ch_names, org_move, pg_mirrors
+from server.core import ch_names, org_move, pg_mirrors, shard_replaced_tables
 from server.core.ch import decision_reads
 from server.core.sql_literal import sql_string
 from server.router import moves
@@ -165,8 +165,9 @@ async def _pg_tables(store: Store) -> set[str]:
 
 
 async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
-    """The cell's ClickHouse tables with an `org` column, views left out, by logical name
-    (`loom.x`), as a delete names them, read in one statement."""
+    """The cell's ClickHouse tables with an `org` column, views and the tables content
+    shards replace (`shard_replaced_tables.guarded`) left out, by logical name (`loom.x`),
+    as a delete names them, read in one statement."""
     logical = {physical: alias for alias, physical in store.databases.items()}
     rows = await store.ch.query_all(
         "SELECT c.database AS db, c.table AS t, t.create_table_query AS q "
@@ -176,8 +177,11 @@ async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
         {"dbs": sorted(logical)},
     )
     tables = {}
+    guarded = shard_replaced_tables.guarded()
     for r in rows:
         name = f"{logical[str(r['db'])]}.{r['t']}"
+        if name in guarded:
+            continue
         physical = f"{ch_names.quote(str(r['db']))}.{ch_names.quote(str(r['t']))}"
         tables[name] = cell_move_copy.ChTarget(physical, " PROJECTION " in str(r["q"]))
     return tables

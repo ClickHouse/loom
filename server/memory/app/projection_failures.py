@@ -65,7 +65,7 @@ from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.labels import LabelIds, stands_for
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.settings import settings
 
@@ -189,7 +189,8 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 TEXT_REASON = "-"
 # Why a retry gives up a failure whose session its source name does not tell apart.
 UNREAD_SESSION = "unread_session"
-# Why a retry gives up a belief-source failure that names no row (`_retry_belief_sources`).
+# Why a retry gives up a belief-source failure that names no row it can link
+# (`_retry_belief_sources`).
 NO_ROWS_NAMED = "no_rows_named"
 
 
@@ -1101,13 +1102,14 @@ async def _retry_belief_sources(
     (`BELIEF_SOURCES_APART`) are linked as `_retry_apart_links` links them.
 
     A failure that names no key and no adopted row (a capture that only adopted, recorded
-    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`).
+    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`):
+    no pass can tell which rows to link.
     The rows found are linked. It fails while a row it names that `loom.memory` does not
     show is a live head (`_unpublished`), so a later pass links that one; one deleted
-    since is waited for no longer. One that finds no row and names none by id, in
-    `memory_ids` or `adopted`, fails each pass. A delete leaves a row's links in place, so a
-    `memory.restore` or `namespace.rollback` that brings the row back under its id once the
-    failure is done brings it back without the capture's turns as its evidence."""
+    since is waited for no longer, whether named by id or by key alone. A delete leaves a
+    row's links in place, so a `memory.restore` or `namespace.rollback` that brings the
+    row back under its id once the failure is done brings it back without the capture's
+    turns as its evidence."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1159,9 +1161,6 @@ async def _retry_belief_sources(
             found_keys.add(key)
         if mine or (key, mid) in adopted:
             links.append((key, mid))
-    if not (links or named or adopted):
-        # Rows named by key alone: an empty read does not tell that they were deleted.
-        raise ValueError("no live memories found for belief-source retry")
     if links:
         from server.memory.app.evidence import link_belief_sources
 
@@ -1183,8 +1182,6 @@ async def _retry_belief_sources(
         owner=owner,
         ch=ch,
     )
-    if waiting and not links:
-        raise ValueError("no live memories found for belief-source retry")
     if waiting:
         raise ValueError("a memory of the belief-source retry is not in ClickHouse yet")
     return ""  # each row not found was deleted since
@@ -1194,8 +1191,9 @@ async def _retry_apart_links(
     failure: ProjectionFailureRow, evidence_ids: list[str], *, ch: Any
 ) -> str:
     """The links of rows a capture stored apart, by the ids their failure names, since
-    another user's row of the same key in that namespace is not theirs to link, and only
-    while each head stands for the version the capture stored (`labels.stands_for`): the
+    another user's row of the same key in that namespace is not theirs to link (one that
+    names no id is given up before any read, `NO_ROWS_NAMED`), and only while each head
+    stands for the version the capture stored (`labels.stands_for`): the
     turns were stored under that version's label, and a later version under another label
     may admit readers it did not, as a declassification's does. The heads are read from the
     authority (`heads_by_ids_for_write`: Postgres's under its authority, else ClickHouse
@@ -1212,6 +1210,8 @@ async def _retry_apart_links(
     from server.memory.app.evidence import link_belief_sources, unlink_moved
     from server.memory.store import apart_turns
 
+    if not failure.payload.get("memory_ids"):
+        return NO_ROWS_NAMED
     stored = _stored_rows(failure.payload)
     if not stored:
         return "version_unrecorded"
@@ -1287,36 +1287,36 @@ async def _unpublished(
 ) -> bool:
     """Whether a row of a belief-source failure that a read of ClickHouse did not find is a
     live head: one of `memory_ids` under one of the failure's keys and of the capture's
-    `owner`, its user and session; one of the
-    `adopted` (key, id) of the capture's user; and, under the Postgres memory authority,
-    the capture's row of one of `keys` under its session. The retry links no other, so it
-    waits for none. Such a row is committed and not yet published, or a deleted row whose
-    restore or rollback is not published yet, or ClickHouse was restored from a backup
-    before `loom reconcile` publishes the head again. A row whose delivery is parked is
-    waited for until an operator retries it, a later write of its key is published (which
-    keeps the id, so the retry links it) or the memory is deleted: ending sooner would
-    lose its link. A failed read raises, and the failure stays."""
+    `owner`, its user and session; one of the `adopted` (key, id) of the capture's user;
+    and, under the Postgres memory authority, the capture's row of one of `keys` under its
+    session. The retry links no other, so it waits for none. Such a row is committed and not
+    yet published, or a deleted row whose restore or rollback is not published yet, or
+    ClickHouse was restored from a backup before `loom reconcile` publishes the head again.
+    A row whose delivery is parked is waited for until an operator retries it, a later write
+    of its key is published (which keeps the id, so the retry links it) or the memory is
+    deleted: ending sooner would lose its link. A failed read raises, and the failure stays."""
     by_id = memory_ids | {mid for _, mid in adopted}
+    heads: dict[str, MemoryRow] = {}
     if by_id:
         from server.memory.store import heads_by_ids_for_write
 
         heads = await heads_by_ids_for_write(
             failure.org, failure.namespace, sorted(by_id), ch=ch, strong=True
         )
-        for mid, h in heads.items():
-            if h.agent != failure.agent:
-                continue
-            if mid in memory_ids and h.memory_key in failure.memory_keys:
-                if (h.user_id, h.session_id) == owner:
-                    return True
-            if (h.memory_key, mid) in adopted and h.user_id == owner[0]:
-                return True
+    live = [(mid, h) for mid, h in heads.items() if h.agent == failure.agent]
+    named_heads = [
+        h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys
+    ]
+    uid, session = owner
+    if any((h.user_id, h.session_id) == owner for h in named_heads) or any(
+        (h.memory_key, mid) in adopted and h.user_id == uid for mid, h in live
+    ):
+        return True
     if not keys or not pg.enabled():
         # ClickHouse's read of the capture's keys was the store's own.
         return False
     from server.memory.store import pg_memory
 
-    uid, session = owner
     own = [(failure.org, failure.namespace, failure.agent, uid, session, k) for k in sorted(keys)]
     return bool(await pg_memory.live_ids_by_keys(own))
 

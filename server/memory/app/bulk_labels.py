@@ -618,6 +618,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
         if not body.dry_run:
             count_write("error")  # the write below, which counts its own, is not reached
         raise
+    # A kind's row is refused a label stored apart, as memory.set refuses it.
+    body._kind_row = labels.is_kind_row(body.memory_type, body.tags)
     try:
         with protection.unanswered():
             return await write.handle_memory_set(body, op=body._audited_as)

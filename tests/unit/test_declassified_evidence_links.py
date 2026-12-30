@@ -703,11 +703,12 @@ async def test_a_retirements_repair_waits_until_its_clock_is_past_the_bound(
 async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> None:
     """Fails when a failure naming more ids than keys, or fewer, is read by position: a
     row would be linked or retired under another row's key."""
-    for projection, named in (
-        (pf.LINKS_RETIRE, {"memory_ids": [FACT, SOURCE]}),
+    for projection, keys, named in (
+        (pf.LINKS_RETIRE, ["fact"], {"memory_ids": [FACT, SOURCE]}),
         (
             pf.BELIEF_SOURCES_APART,
-            {"evidence_ids": [TURN_LATE], "memory_ids": [], "versions": {FACT: _at(1)}},
+            ["fact", "other"],
+            {"evidence_ids": [TURN_LATE], "memory_ids": [FACT], "versions": {FACT: _at(1)}},
         ),
     ):
         failure = pf.ProjectionFailureRow(
@@ -718,7 +719,7 @@ async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> 
             projection=projection,
             source_operation="memory.set_from_messages",
             source_resource_id=FACT,
-            memory_keys=["fact"],
+            memory_keys=keys,
             error_type="RuntimeError",
             error_message="x",
             payload=named,

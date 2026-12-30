@@ -1615,8 +1615,9 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
     missing. `policy_gate.gate_row` is called once by each handler of `_ASKS_THE_RULES`,
-    with its op's name; `handle_memory_verify` calls it twice, for a call by key before
-    the lookup and for a call by id once it has the row."""
+    with its op's name (`handle_memory_redact` in the redaction it nests);
+    `handle_memory_verify` calls it twice, for a call by key before the lookup and for a
+    call by id once it has the row."""
     found, _ = _sites()
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
@@ -1663,11 +1664,23 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
-        **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
+        **{
+            (f"gate_row {op}", *where): 1
+            for where, op in _ASKS_THE_RULES.items()
+            if where != _REDACTS
+        },
         ("gate_row memory.verify", "server/memory/app/verify.py", "handle_memory_verify"): 2,
+        # The redaction asks, for a version the caller is served and for one it is not.
+        (
+            "gate_row memory.redact",
+            "server/memory/app/curation.py",
+            "handle_memory_redact.redaction",
+        ): 1,
     }
 
 
+# The redact handler, whose ask runs in the redaction it nests.
+_REDACTS = ("server/memory/app/curation.py", "handle_memory_redact")
 # The function in which each op asks the history rules of the namespace its check noted
 # (`policy_gate.gate_row`), once it has the row: (file, function) and the op.
 _ASKS_THE_RULES = {

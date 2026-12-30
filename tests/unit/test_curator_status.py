@@ -2389,11 +2389,17 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "ns": NS}
+    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
     assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {"org": ORG, "ns": NS, "ids": [_id(1)], "days": 30, "lim": 1}
+    assert window_params == {
+        "org": ORG,
+        "nss": [NS, f"{NS}~derived"],
+        "ids": [_id(1)],
+        "days": 30,
+        "lim": 1,
+    }
     # No pin: no statement at all.
     assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
@@ -5115,12 +5121,12 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     world = classed_world(
         monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
     )
-    world.value("kb://doc-1.md", "ACME Corp.", ns=NS)
+    world.value("kb://doc-1.md", "ACME Corp", ns=NS)
     world.value("kb://doc-2.md", "ACME North Region West", ns=NS)
-    # Two passages that touch after `Corp.`, cut from `alpha ACME Corp.\u338f beta gamma`.
-    touching = "alpha ACME Corp.kg beta gamma"
+    # Two passages that touch after `Corp`, cut from `alpha ACME Corp\u338f beta gamma`.
+    touching = "alpha ACME Corpkg beta gamma"
     at = touching.index("kg")
-    cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
+    cuts = [(0, at, "alpha ACME Corp\u338f"), (at, len(touching), "Corp\u338f beta gamma")]
     own = "the plan of ACME North Region West is annual"
     # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
     # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.

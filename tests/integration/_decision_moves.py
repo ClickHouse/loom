@@ -54,7 +54,8 @@ class World:
 
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every live server past the lineage marks and reading a scoped decision key."""
+    """Every live server past the lineage marks, reading a scoped decision key and writing
+    a narrowing's key forms (`decision_gates.narrowing_keys_ready`)."""
     from server.memory.app import decision_gates
 
     async def ready() -> bool:
@@ -63,6 +64,7 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("needs LOOM_CH_HOST")
     v.open_gates(monkeypatch)
     monkeypatch.setattr(decision_gates, "scope_ready", ready)
+    monkeypatch.setattr(decision_gates, "narrowing_keys_ready", ready)
 
 
 @dataclass(frozen=True)

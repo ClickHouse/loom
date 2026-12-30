@@ -15,6 +15,7 @@ from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
+from server.knowledge.domain import listing_visibility
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.sources import KnowledgeSource
 from server.observability import degradations
@@ -511,6 +512,33 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
     ]
     named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]
+
+
+def test_an_audit_row_names_a_follow_item_of_a_source_of_private_channels_by_its_type() -> None:
+    """An audit row names the items of an add's or an update's answer as the answer does,
+    each a copy one level deep, except a follow or a propose item of an answer that states
+    private channels, of either access, or no options: that item by its type."""
+    channel = {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"}
+    follow = {"type": "follow", "include": ["plans-*"], "exclude": ["plans-old-*"]}
+    propose = {"type": "propose", "include": ["plans-*"], "exclude": []}
+    items = [channel, follow, propose]
+    by_type = [channel, {"type": "follow"}, {"type": "propose"}]
+    # A later item type of the chat kind fails here: its author decides how a row names it.
+    assert source_items_view._PATTERN_ITEMS == {"follow", "propose"}
+    for access in ("namespace", "members"):
+        answer = {"kind_options": {"private_channels": {"access": access}}, "added": items}
+        assert source_items_view.audit_items(answer, "added") == by_type
+    assert by_type[1] == listing_visibility.project_item(follow, "name_only")
+    # A source of public channels: every item as the answer names it.
+    public = {"kind_options": {"private_channels": None, "author_tags": True}, "items": items}
+    named = source_items_view.audit_items(public, "items")
+    assert named == items
+    named[1]["include"] = []
+    assert follow["include"] == ["plans-*"]
+    for unstated in ({"removed": items}, {"kind_options": None, "removed": items}):
+        assert source_items_view.audit_items(unstated, "removed") == by_type
+    folder = [{"type": "folder", "id": "f", "recursive": True}]
+    assert source_items_view.audit_items({"kind_options": None, "items": folder}, "items") == folder
 
 
 # A tracker source's teams.

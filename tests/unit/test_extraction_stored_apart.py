@@ -275,9 +275,10 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the repair of a failed link of rows stored apart links every live row of
-    their keys in the derived shadow, or any row when the failure names no id or version:
-    another user's row of the same key there would take this call's evidence. The ids are
-    read from the authority, before the link and again after it."""
+    their keys in the derived shadow, or any row when the failure names no id, which it
+    gives up before any read (`no_rows_named`): another user's row of the same key there
+    would take this call's evidence. The ids are read from the authority, before the link
+    and again after it."""
     import dataclasses
 
     from server.memory.app import evidence
@@ -334,7 +335,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     )
     no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
     retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids)]
-    assert [(r.resolved, r.reason) for r in retried] == [(True, ""), (False, "version_unrecorded")]
+    assert [(r.resolved, r.reason) for r in retried] == [(True, ""), (False, pf.NO_ROWS_NAMED)]
     assert linked == [[("k1", "m2")]]
     assert asked == [["m2"], ["m2"]]
 
