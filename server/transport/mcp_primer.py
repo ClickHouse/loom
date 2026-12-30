@@ -1138,7 +1138,7 @@ def _coding_instructions(
         if tool["code.context_pack"]:
             lead += (
                 f"For tours use {tool['code.context_pack']}({{}}) once. "
-                "Cite its source. Follow up on gaps. "
+                "Cite indexed source. Check gaps and local changes. "
             )
         follow = (
             "Batch reads. Check `code_state`. Discover via ToolSearch. "

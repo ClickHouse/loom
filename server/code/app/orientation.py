@@ -49,8 +49,8 @@ async def _walk(
         )
         imports.extend(rows)
         wanted = [r["to_qualified_name"] for r in rows if tour.source(r["to_qualified_name"])]
-        live = await repo.live_paths_present(org, ns, wanted)
-        frontier = tour.neighbors(rows, set(paths), live, limit=width)
+        files = await repo.file_rows_for_paths(org, ns, wanted)
+        frontier = tour.neighbors(rows, set(paths), files, limit=width)
         if not frontier:
             break
         paths.extend(frontier)

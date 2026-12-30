@@ -65,20 +65,29 @@ def roots(
     return list(dict.fromkeys(named + local))[:4] or (packages or conventional)[:3]
 
 
-def neighbors(rows: list[Row], seen: set[str], present: set[str], *, limit: int) -> list[str]:
-    """Shared dependencies first, then direct imports ahead of barrel expansions."""
+def neighbors(rows: list[Row], seen: set[str], present: dict[str, Row], *, limit: int) -> list[str]:
+    """Prefer direct imports, then share slots across the importing files."""
     parents: dict[str, set[str]] = defaultdict(set)
     direct = set()
     for row in rows:
         target = row["to_qualified_name"]
-        if target in seen or target not in present:
+        if target in seen or target not in present or present[target]["index_error"]:
             continue
         parents[target].add(row["path"])
         if row["confidence"] >= 1:
             direct.add(target)
 
-    def rank(p: str) -> tuple[bool, int, bool, int, str]:
-        return p not in direct, -len(parents[p]), not p.endswith(("tsx", "jsx")), p.count("/"), p
+    def rank(p: str) -> tuple[bool, int, bool, int, int, str]:
+        # Use size to break ties between siblings when a barrel exports
+        # many modules. Keep UI components visible among utility imports.
+        return (
+            p not in direct,
+            -len(parents[p]),
+            not p.endswith(("tsx", "jsx")),
+            p.count("/"),
+            -int(present[p]["chunk_count"]),
+            p,
+        )
 
     # A large facade can otherwise consume every slot ahead of the
     # first dependency of a second entry.
@@ -86,7 +95,7 @@ def neighbors(rows: list[Row], seen: set[str], present: set[str], *, limit: int)
     for target in sorted(parents, key=rank):
         groups[min(parents[target])].append(target)
     position = {p: i for items in groups.values() for i, p in enumerate(items)}
-    ordered = sorted(parents, key=lambda p: (position[p], rank(p)))
+    ordered = sorted(parents, key=lambda p: (p not in direct, position[p], rank(p)))
     return ordered[:limit]
 
 
@@ -175,10 +184,9 @@ def examples(
             if distance(test, partner) <= 3:
                 candidates.setdefault(test, partner)
 
-    def priority(path: str) -> tuple[bool, bool, bool, int, int, str]:
+    def priority(path: str) -> tuple[bool, bool, int, bool, str]:
         names = by_name.get(_stem(path), [])
         return (
-            not re.search(TEST_FILES, path),
             not names,
             not path.endswith((".ts", ".tsx")),
             min(
@@ -192,8 +200,10 @@ def examples(
     chosen = []
     seen = set()
     for path in sorted(candidates, key=priority):
+        # The index also marks helpers and runners inside test directories.
         if (
-            _SUPPORT.search(path)
+            not re.search(TEST_FILES, path)
+            or _SUPPORT.search(path)
             or is_ci_or_docs_path(path)
             or in_type_test_dir(path)
             or re.search(r"(?:test|spec)-d\.|/dts-test/", path)
@@ -288,7 +298,9 @@ def _modules(
         if row["path"] in entries and row["confidence"] >= 1.0:
             target = row["to_qualified_name"]
             score[target] += 6
-            if target.endswith(("tsx", "jsx")) and row["path"].endswith(("tsx", "jsx")):
+            # Retain the component or package the public entry delegates to.
+            component = target.endswith(("tsx", "jsx")) and row["path"].endswith(("tsx", "jsx"))
+            if component or (row["path"] == entries[0] and re.fullmatch(ENTRY_FILES, target)):
                 score[target] += 12
     # Keep the barrels connecting a dependency to its entry.
     parent: dict[str, str] = {}
@@ -326,7 +338,13 @@ def _snippets(
     ]
     for n, raw in source.items():
         line = raw.strip()
-        if not line or len(line) > 150 or not line.isprintable() or _SKIP.match(line):
+        if (
+            not line
+            or line == "export {"
+            or len(line) > 150
+            or not line.isprintable()
+            or _SKIP.match(line)
+        ):
             continue
         calls = _CALL.findall(line)
         binding = _BINDING.match(line)
@@ -414,9 +432,6 @@ def render(
         "## Runtime tour",
         "Numbered excerpts come from indexed source. Imports include re-exports. "
         "Call sites are static. Test examples illustrate usage without proving coverage.",
-        "Each location below is a source citation. For a tour, trace one supported path "
-        "and cite the relevant files and lines. Reuse this evidence directly. "
-        "Look up additional source for a specific gap, a local change or an edit.",
     ]
     for path in selected:
         links = dict.fromkeys(
@@ -443,7 +458,7 @@ def render(
                 line += " calls " + ", ".join(_label(call) for call in sites_for[:2])
             lines.append(line)
         source = excerpts.get(path, {})
-        for snippet in _snippets(source, usage, 24, members):
+        for snippet in _snippets(source, usage, 12 if path in entries else 8, members):
             lines.append(f"  {_label(snippet)}")
     if tests:
         lines.append("## Test examples")

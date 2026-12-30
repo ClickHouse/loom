@@ -30,6 +30,12 @@ class _Project(_Repo):
     async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths) & {self.entry, self.impl, self.other, self.test}
 
+    async def file_rows_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        live = await self.live_paths_present(org, ns, paths)
+        return {p: {"chunk_count": 2, "index_error": ""} for p in live}
+
     async def chunks_for_paths(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
         assert kw.get("source_only")
         return [
@@ -212,3 +218,46 @@ def test_names_choose_the_nearest_package_and_explicit_imports_can_cross_roots()
         {},
     )
     assert {t["path"] for t in matches} == {current, remote}
+
+
+def test_import_walk_shares_slots_and_ranks_implementation_ahead_of_small_siblings() -> None:
+    from server.code.domain import orientation as tour
+
+    def edge(owner: str, target: str, confidence: float = 1.0) -> dict[str, Any]:
+        return {"path": owner, "to_qualified_name": target, "confidence": confidence}
+
+    rows = [
+        edge("index.ts", "aliases.ts"),
+        edge("index.ts", "runtime.ts"),
+        edge("index.ts", "stale.ts"),
+        edge("index.ts", "broken.ts"),
+        edge("main.ts", "start.ts"),
+        edge("api.ts", "indirect.ts", 0.8),
+    ]
+    files = {
+        path: {"chunk_count": size, "index_error": "parse failed" if path == "broken.ts" else ""}
+        for path, size in (
+            ("aliases.ts", 1),
+            ("runtime.ts", 8),
+            ("broken.ts", 22),
+            ("start.ts", 1),
+            ("indirect.ts", 100),
+        )
+    }
+    assert tour.neighbors(rows, set(), files, limit=2) == ["runtime.ts", "start.ts"]
+    assert tour.neighbors(rows[::-1], set(), files, limit=3) == [
+        "runtime.ts",
+        "start.ts",
+        "aliases.ts",
+    ]
+
+
+def test_imports_from_test_support_files_are_not_test_cases() -> None:
+    from server.code.domain import orientation as tour
+
+    candidates = [
+        {"path": path, "to_qualified_name": "src/main.ts"}
+        for path in ["test/manual/run.ts", "test/index.ts", "test/test_start.ts"]
+    ]
+    tests = tour.examples(candidates, [], ["src/main.ts"], {})
+    assert [t["path"] for t in tests] == ["test/test_start.ts"]

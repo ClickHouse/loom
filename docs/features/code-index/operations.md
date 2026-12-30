@@ -136,6 +136,8 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 | `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
 For a repository tour, call `code.context_pack` without a task or PR number.
+A whole-repository question such as `where does this project start?` in
+`task` also returns the map. A specific change still gets a task briefing.
 When the root map has no summaries or caller rankings yet, Loom looks for
 TypeScript and JavaScript package entries and conventional start files.
 It follows up to three levels of imports and re-exports and shows selected

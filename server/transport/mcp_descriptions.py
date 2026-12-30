@@ -2098,10 +2098,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read a line range of an indexed file. Pass path:start-end or path + [[start,end]]. "
-        "Pin ranges with `expected_commit`. "
-        "Only `prefix` accepts `token_budget` for one bundle of files or outlines. "
-        "`count_only` sizes it."
+        "Read `ranges` as path:start-end strings or path + [[start,end]]. "
+        "Omit `token_budget` for ranges. Pin with `expected_commit`. "
+        "For one bundle use `prefix` with `token_budget`. `count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2267,9 +2266,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Repository tour in one call with {}. Cite the indexed source, calls and "
-        "tests as file reads. Reuse those facts without a second search. Follow up "
-        "on specific gaps. For change planning pass task or a merged pr_number."
+        "Repository tour with {}. In JavaScript read `result.structuredContent.context` "
+        "for indexed sources, calls and tests. Use `task` for a specific change or "
+        "`pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
@@ -3207,7 +3206,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
-        "Find exact text in indexed code and tests. "
+        "Find `pattern` in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "

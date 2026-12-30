@@ -50,6 +50,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget, stored_pack_served
     from server.code.app.index.task_pack import build_task_pack, task_title
+    from server.code.app.search.priors import is_orientation_query
 
     require_code_intel()
     started = time.monotonic()
@@ -139,7 +140,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # A replay of a cut briefing is traced under its own route, as a code.search page is,
     # so the calls that searched are told apart from their pages.
     replay = ""
-    if input.task.strip():
+    # A client can put a whole-repository question in task. A page
+    # always replays its saved search, even if the intent rules change.
+    if input.task.strip() and (input.page or not is_orientation_query(input.task)):
         if input.page:
             # A replay of a cut briefing: its hits as the first call's search found them,
             # read again by key, with no search.
