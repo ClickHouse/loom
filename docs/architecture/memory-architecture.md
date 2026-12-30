@@ -2063,11 +2063,12 @@ and shared duplicate selection by phrase completion.
    window rows' new parents are read once, after the last window read. The same read dates
    a chunk whose session has no digest and names its class, so stage 2 joins no parent
    side: a chunk takes the newest `temporal_anchor` and `valid_at` over the live heads of
-   its parent's key under any identity, the classes those heads store and whether one is
-   an `external` head no attestation covers, as the ClickHouse statement takes them over
-   the key's rows. A chunk is served under the copied class of those classes and of its
-   own trace (`provenance.chunk_class`), and `memory.ask`'s probation holds it when that
-   key holds such a head, whatever class it names (`probation.is_probationary`).
+   its parent's key inside the read's agent, user, session and run bounds, the classes
+   those heads store and whether one is an `external` head no attestation covers, as the
+   ClickHouse statement takes them over the key's rows inside those bounds. A chunk is
+   served under the copied class of those classes and of its own trace
+   (`provenance.chunk_class`), and `memory.ask`'s probation holds it when that key holds
+   such a head there, whatever class it names (`probation.is_probationary`).
 
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
@@ -3714,7 +3715,12 @@ after a crash can find its pending mutations even when it binds a later timestam
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
 them in `memory.retire`, after the last step that reads them; the consolidated summaries
-built from them are deleted there too, after their vectors and code links.
+built from them are deleted there too, after their vectors and code links. Each step of
+a user erasure that deletes verbatim chunks, session digests, entity summaries, typed
+records or namespace-wide copies first stamps its rows as deleted (`tombstoned_at`), so
+the retrieval of a `memory.ask` sent after that reads none of them, then reads their
+keys, deletes the cached answers and precedents that list one, deletes the rows, and
+deletes those answers and precedents once more.
 
 The steps that reach the user's chunks, entity vectors, graph rows and version history
 treat those summaries as the user's rows, and the census counts them the same way:

@@ -4903,9 +4903,9 @@ class ParentHead:
 
 @dataclass(frozen=True)
 class KeyHeads:
-    """What a key's live heads say under any identity: their newest `temporal_anchor` and
-    `valid_at`, the classes they store, and whether one of them is an `external` head no
-    attestation covers."""
+    """What a key's live heads inside a read's bounds say: their newest `temporal_anchor`
+    and `valid_at`, the classes they store, and whether one of them is an `external` head
+    no attestation covers."""
 
     temporal_anchor: datetime | None
     valid_at: datetime | None
@@ -4926,7 +4926,7 @@ class ParentRead:
 # (`/*label*/`) leaves out read as deleted. 'key' rows: the newest dates, the classes and
 # whether one is an `external` head that does not attest its content (`trust.attests`: an
 # actor, and an attested hash that is set and equal to the content hash) over the live
-# heads of keys $8 under any identity of org $7 inside the label condition.
+# heads of keys $8 of org $7 inside the label condition and the read's bounds (`/*reach*/`).
 _PARENT_HEADS = f"""
 SELECT 'head' AS kind, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key,
        coalesce(c.row->>'status', 'active') AS status,
@@ -4945,12 +4945,61 @@ SELECT 'key', NULL, NULL, NULL, NULL, c.memory_key, NULL, NULL,
                 false)
 FROM loom.memory_current c
 WHERE c.org = $7 AND /*label*/ AND c.memory_key = ANY($8::text[])
-  AND c.row->>'tombstoned_at' IS NULL
+  AND c.row->>'tombstoned_at' IS NULL/*reach*/
 GROUP BY c.memory_key"""
 
 
+def _user_session_and(
+    args: list[Any], user_id: str | None, session_id: str | None, sessions: Sequence[str]
+) -> str:
+    """The ` AND` terms that keep a read of `loom.memory_current c` to a user, a session
+    and a set of sessions, as `search_sql.user_session_bounds` spells them for ClickHouse;
+    their values go on the end of `args`. None names every user or every session, and an
+    empty `sessions` every session."""
+    terms = ""
+    for column, value in (("user_id", user_id), ("session_id", session_id)):
+        if value is not None:
+            args.append(value)
+            terms += f" AND c.{column} = ${len(args)}"
+    if sessions:
+        args.append(list(sessions))
+        terms += f" AND c.session_id = ANY(${len(args)}::text[])"
+    return terms
+
+
+def _parent_reach(
+    args: list[Any],
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    sessions: Sequence[str],
+    run_id: str | None,
+) -> str:
+    """The ` AND` terms that keep `parent_heads`' key heads to the read's agent, user,
+    session, session set and run; their values go on the end of `args`."""
+    reach = ""
+    if agent is not None:
+        args.append(agent)
+        reach = f" AND c.agent = ${len(args)}"
+    reach += _user_session_and(args, user_id, session_id, sessions)
+    if run_id is not None:
+        # A row written for no run stores none (`SPARSE_DEFAULTS`).
+        args.append(run_id)
+        reach += f" AND coalesce(c.row->>'run_id', '-') = ${len(args)}"
+    return reach
+
+
 async def parent_heads(
-    org: str, namespace: str, keys: Sequence[RowKey], memory_keys: Sequence[str]
+    org: str,
+    namespace: str,
+    keys: Sequence[RowKey],
+    memory_keys: Sequence[str],
+    *,
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
 ) -> ParentRead:
     """What the chunk leg reads of its chunks' parents, in one statement, under the label
     scope of the request's read of `namespace`. `heads` holds the head of each row of
@@ -4960,10 +5009,16 @@ async def parent_heads(
     absent, and a head the request's label scope leaves out reads as deleted. `key_heads`
     holds, for each of `memory_keys`, the newest `temporal_anchor` and `valid_at`, the
     classes and whether one is an `external` head no attestation covers, over its live
-    heads under any identity inside that scope, as ClickHouse's parent-date join gives
-    them; a key with no such head is absent."""
+    heads inside that scope and the read's bounds, as ClickHouse's parent-date join gives
+    them; a key with no such head is absent. The bounds are `agent`, `user_id`,
+    `session_id`, `session_ids` and `run_id`, each required: None names every agent,
+    user, session or run and an empty `session_ids` every session, and a bound Postgres
+    cannot store names no head."""
     exact = [(org, *k) for k in keys if not pg.unstorable((org, *k))]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
+    sessions = pg.storable(session_ids)
+    if pg.unstorable([agent, user_id, session_id, run_id]) or (session_ids and not sessions):
+        memory_keys = []
     out = ParentRead({}, {})
     if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
         return out
@@ -4971,7 +5026,12 @@ async def parent_heads(
     in_label = await label_scope.where_pg(
         args, org=org, targets=[namespace], alias="c", table="loom.memory"
     )
-    rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
+    sql = _PARENT_HEADS.replace("/*label*/", in_label)
+    # The bounds are on the key heads alone, and are bound only while a key is read:
+    # with none, a bound Postgres cannot store is in no argument.
+    reach = _parent_reach(args, agent, user_id, session_id, sessions, run_id) if memory_keys else ""
+    sql = sql.replace("/*reach*/", reach)
+    rows = await pg.fetch(sql, *args)
     for r in rows:
         if r["kind"] == "key":
             out.key_heads[r["memory_key"]] = KeyHeads(
@@ -4991,19 +5051,25 @@ async def usage_rows(
     namespaces: Sequence[str],
     memory_keys: Sequence[str],
     *,
-    user_id: str | None = None,
-    session_id: str | None = None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
     memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
     when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
-    heads of `user_id` and `session_id` count when given, inside the request's label scope:
-    the copies the reader may see. None of those fields is sealed, so the rows are not
-    opened."""
+    heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
+    given, inside the request's label scope: the copies the reader may see. The three are
+    required, so no caller counts every user's or session's heads by leaving them out. A
+    set none of whose sessions Postgres can store names no head. None of those fields is
+    sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
+    sessions = pg.storable(session_ids)
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
+        return []
+    if session_ids and not sessions:
         return []
     args: list[Any] = [org, memory_keys]
     in_label = await label_scope.where_pg(
@@ -5012,11 +5078,7 @@ async def usage_rows(
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
         " AND c.row->>'tombstoned_at' IS NULL"
-    )
-    for column, value in (("user_id", user_id), ("session_id", session_id)):
-        if value is not None:
-            args.append(value)
-            where += f" AND c.{column} = ${len(args)}"
+    ) + _user_session_and(args, user_id, session_id, sessions)
     # A field a row leaves out is at its default (`SPARSE_DEFAULTS`): 1 for evidence_count
     # and reinforcement_count, 0 for pinned. `pinned` is cast to boolean because writers
     # store it as 1 or as true.

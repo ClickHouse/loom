@@ -141,7 +141,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   refuses (the fragment RE2 names, and where it first stands in the pattern, when RE2
   names one), `current_sha256` on a precondition failure, `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`),
-  `outcome` and `next_step` on the assistant's errors, `reason` on a refused token
+  `outcome` and `next_step` on the assistant's errors, `erasure_id` on an error
+  `collection.delete` meets after it recorded the erasure of what the collection held, which
+  runs whatever becomes of the collection, `reason` on a refused token
   (`AUTH_INVALID`), `reason` on a refused resolve of
   `knowledge.reports.update`
   ([its seven codes](../architecture/knowledge-reports.md#maintainers-actions)). The table under

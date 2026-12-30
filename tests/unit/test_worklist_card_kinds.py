@@ -27,31 +27,15 @@ def _sections() -> list[str]:
     return record_keys(_CARD, "KINDS")
 
 
-def _module_of(name: str) -> Path:
-    """The module the card imports `name` from, by the card's own import line."""
-    for names, module in re.findall(r'^import \{([^}]*)\} from "(\.[^"]*)";$', CARD_TSX, re.M):
-        if name in (part.split()[-1] for part in names.split(",") if part.strip()):
-            return (ROOT / _CARD).parent / f"{module}.ts"
-    raise AssertionError(f"{_CARD} imports no {name}")
-
-
 def _heading(kind: str) -> str:
-    """The card's heading for `kind`, the `label` its section starts with: a string, a
-    string constant the card imports, or a key of the `DOCS_TEXT` in the module the card
-    imports `docsText` from."""
-    m = re.search(rf'^  {kind}: \{{\s*(?://[^\n]*\s*)*label: ("[^"\n]*"|[^,\n]+),', CARD_TSX, re.M)
-    assert m, f"the section of {kind} in {_CARD} starts with no label"
-    said = m.group(1)
-    if said.startswith('"'):
-        return said[1:-1]
-    key = re.fullmatch(r'docsText\("([\w.]+)"\)', said)
-    line = (
-        rf'^  "{re.escape(key[1])}": "([^"]*)",$' if key else rf'^export const {said} = "([^"]*)";$'
+    """The card's heading for `kind`: the string its section's `label` is. A label that is
+    a constant or a `docsText` key is not followed to its words."""
+    m = re.search(rf'^  {kind}: \{{\s*(?://[^\n]*\s*)*label: "([^"\n]*)",', CARD_TSX, re.M)
+    assert m, (
+        f"the section of {kind} in {_CARD} starts with no string label: "
+        "`_heading` reads a string only"
     )
-    module = _module_of("docsText" if key else said)
-    found = re.search(line, module.read_text(encoding="utf-8"), re.M)
-    assert found, f"the label of {kind} in {_CARD} is no string of {module.name}: {said}"
-    return found[1]
+    return m[1]
 
 
 def _flat(text: str) -> str:

@@ -770,6 +770,59 @@ async def test_a_finished_wait_leaves_by_key_a_page_at_a_time() -> None:
     assert c.deleted == [keys[0:2], keys[2:4], keys[4:5]]
 
 
+# A shard orders a UUID by its second half first: the first id sorts before the second
+# there, and after it in Python.
+_EARLY = uuid.UUID("ffffffff-ffff-ffff-0000-000000000000")
+_LATE = uuid.UUID("00000000-0000-0000-ffff-ffffffffffff")
+
+
+def _wait_values(ns_id: int, key: tuple[int, uuid.UUID, bytes], done: int) -> str:
+    hold, erasure, doc_key = key
+    return (
+        f"(7, {ns_id}, {hold}, '{erasure}', unhex('{doc_key.hex()}'), {done}, 'acme', 'ann', "
+        f"toDateTime64({1 + done}, 3))"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
+    tmp_path: Path,
+) -> None:
+    """On a shard's `hold_waits` table: the namespaces read counts each namespace's waiting
+    rows and names one of them, another under another salt, a done row outranking its wait;
+    the page read past one key and up to another splits a namespace's waits in the shard's
+    key order, which is not Python's for the erasure ids."""
+    c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
+    keys = [(h, e, bytes([n]) * 16) for h in (1, 2) for e in (_EARLY, _LATE) for n in (1, 2, 3)]
+    held = [k for k in keys if k[0] == 2]
+    # The team's twelve rows wait; the lab's six of hold 1 are done.
+    rows = [_wait_values(ns_id, k, 0) for ns_id in (11, 21) for k in keys]
+    rows += [_wait_values(21, k, 1) for k in keys if k not in held]
+    c.create(
+        "INSERT INTO hold_waits (org_id, ns_id, hold, erasure, doc_key, done, org, user_id, "
+        "ins_time) VALUES " + ", ".join(rows)
+    )
+
+    drawn = set()
+    for salt in range(4):
+        team, lab = await shard_store.waiting_namespaces(c, salt)
+        assert (team.org_id, team.ns_id, team.org, team.waits) == (7, 11, "acme", 12)
+        assert (lab.org_id, lab.ns_id, lab.org, lab.waits) == (7, 21, "acme", 6)
+        assert team.drawn in keys and lab.drawn in held
+        drawn.add(team.drawn)
+    assert len(drawn) > 1
+
+    async def read(after: Any, upto: Any, limit: int = 100) -> list[tuple[int, uuid.UUID, bytes]]:
+        waits = await shard_store.waiting(c, 7, 11, limit, after, upto)
+        assert {w.user_id for w in waits} <= {"ann"}
+        return [(w.hold, w.erasure, w.doc_key) for w in waits]
+
+    start, end = shard_store.WAIT_START, shard_store.WAIT_END
+    assert await read(start, end) == keys and sorted(keys) != keys
+    assert await read(keys[4], end) == keys[5:] and await read(start, keys[4]) == keys[:5]
+    assert await read(keys[4], end, 3) == keys[5:8]
+
+
 # -- a version a document hold keeps -------------------------------------------------------
 
 
