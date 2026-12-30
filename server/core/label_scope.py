@@ -979,10 +979,14 @@ class ItemsChecked(NamedTuple):
     """What a check of items answers a request: the items whose current list admits it,
     and of the rest, those whose list admits it but whose collection sets a limit the
     request's clamp refuses (`per_item_scope.refusing`), each with that limit's name,
-    which only the reader's own rows are read with."""
+    which only the reader's own rows are read with. `platform` maps each item asked whose
+    collection a platform grant admitted the caller on to that collection, so a request
+    that keeps the answer notes that access wherever it uses it
+    (`request_work.note_platform_access`)."""
 
     admitted: frozenset[ItemRef]
     clamped: Mapping[ItemRef, str] = MappingProxyType({})
+    platform: Mapping[ItemRef, str] = MappingProxyType({})
 
 
 # The check of a request's reader against each item's current list (`ItemsChecked`), or
@@ -1029,12 +1033,25 @@ def counts_items() -> bool:
 # marks the request's per-item count incomplete (`left_out: null`). Its loads for a count
 # alone charge a bound of their own of this size (`namespace_labels.ItemMemo.counted`), so
 # a count never refuses a read's own rows and a request loads at most twice this many item
-# rows. A set either kind loaded costs neither again: a read checks the items of a set a
-# count loaded without charging this bound.
+# rows for its reads. A set either kind loaded costs neither again: a read checks the items
+# of a set a count loaded without charging this bound.
 # A count whose scope is read apart from the request (`namespace_labels.scope_apart`)
-# has bounds of its own beside these.
+# has bounds of its own beside these, and so does each scope a step that decides which rows
+# it serves builds (`namespace_labels.item_loads_apart`), within `LABEL_ITEM_ROWS_APART_MAX`.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
+# The item rows the scopes an audit filter builds apart for one request load in all, those
+# for a count included (`namespace_labels.item_loads_apart`): as many as the two bounds
+# above let a request load for its own reads. The tally is kept on the request's item memo,
+# which binding its principal binds, so a request with no work bag (an evidence pack's
+# stream) keeps one too. A scope is built apart only while they total less, so the build
+# that reaches it adds at most both bounds again, and a scope built after it loads within
+# the request's own bounds: a request that pages audit rows loads at most six times
+# `LABEL_ITEM_ROWS_LOADED_MAX` item rows, a count read apart aside. A page of
+# `audit_pages.fill` reads no batch past the first whose filter built a scope past it; the
+# pages of `audit.org_wide_pages`, which cannot end early, read on within the request's
+# own bounds.
+LABEL_ITEM_ROWS_APART_MAX: Final = 2 * LABEL_ITEM_ROWS_LOADED_MAX
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
 _ceiling: ContextVar[Rows] = ContextVar("loom_per_item_ceiling", default=Rows.ADMITTED)
 
@@ -1134,9 +1151,14 @@ class LabelScope:
     a request that serves no item and counts what it leaves out, the items of every set that
     carries items the check admits, whose other writers' rows, or every row, it leaves out.
     `clamped` names the limits that refuse the first. Each read that takes the scope counts
-    them all (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
-    `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`, `loaded`, `kept`,
-    `left_out` and `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a
+    them all (`namespace_labels._note_taken`). `platform_access` holds the (org, namespace)
+    pairs a platform grant admitted the caller on while the scope was built, its gate's and
+    its items' checks, which each read that takes the scope notes for the call
+    (`request_work.note_platform_access`), so a request whose first read of the scope kept
+    them off notes them where a later one takes it. The condition reads none of
+    `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
+    `loaded`, `kept`, `left_out`, `clamped` and `platform_access`, so `cache_key` leaves
+    them out. `kept_person_entries` maps a
     shadow to the kept person entries its readable sets carry, those read on the reader's
     own rows alone included, which those sets' ids fix: a read takes the caller's own kept
     rows only from a shadow whose sets hold its entry, or a capped one
@@ -1165,6 +1187,7 @@ class LabelScope:
     requested: Mapping[str, tuple[RequestedRow, ...]] = field(default_factory=dict)
     withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     shadows_only: bool = False
+    platform_access: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def narrows(self) -> bool:

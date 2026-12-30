@@ -283,6 +283,39 @@ def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
     )
 
 
+# 2,200 rows of a 64-character name and a number: three parameters.
+_ROWS = [(f"{i:04d}".ljust(64, "m"), i) for i in range(2200)]
+_PICKS = "SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS n FROM (SELECT arrayJoin("
+
+
+def test_rows_past_one_field_are_one_table_over_every_parameter() -> None:
+    """Fails when the rows are cut into fields that do not fit, drop, repeat or reorder a
+    row, or read as a SELECT for each field: the server holds the bytes of a statement's
+    parameters for each of its subqueries."""
+    params: dict[str, Any] = {}
+    sql = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), _ROWS)
+    assert list(params) == ["r0", "r1", "r2"] and all(map(fits, params.values()))
+    assert [row for part in params.values() for row in part] == _ROWS
+    bound = ", ".join(f"{{r{n}:Array(Tuple(String, UInt32))}}" for n in range(3))
+    assert sql == f"{_PICKS}arrayConcat({bound})) AS p)"
+
+
+def test_rows_one_field_carries_bind_it_alone_and_no_rows_one_empty_field() -> None:
+    for rows in (_ROWS[:2], []):
+        params: dict[str, Any] = {}
+        sql = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), rows)
+        assert params == {"r0": rows}
+        assert sql == f"{_PICKS}{{r0:Array(Tuple(String, UInt32))}}) AS p)"
+
+
+@_binary
+def test_the_table_of_rows_past_one_field_reads_every_row_once() -> None:
+    params: dict[str, Any] = {}
+    table = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), _ROWS)
+    rows = clickhouse_local.run([], f"SELECT name, n FROM ({table}) ORDER BY n", params)
+    assert [(r["name"], r["n"]) for r in rows] == _ROWS
+
+
 @pytest.mark.parametrize(
     ("value", "sent"),
     [
