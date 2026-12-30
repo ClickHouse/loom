@@ -106,6 +106,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
     "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
     "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_wait_for_erasures": "an absorb's own clients",
     "server/cli/instance_absorb.py::write": "an absorb's own clients",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",

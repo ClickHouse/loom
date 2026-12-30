@@ -709,6 +709,8 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
         dry_run=True,
         with_memory_history=False,
         with_activity=False,
+        with_mirrored_turns=False,
+        wait_for_erasures=0,
     )
     cmd = instance._cmd_export if command == "export" else instance.cmd_import
     with pytest.raises(_ch.ModeStepsOpen, match=pg_grants.STEP):

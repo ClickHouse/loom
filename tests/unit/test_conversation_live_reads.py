@@ -693,6 +693,14 @@ SWITCHED = {
 }
 # ... or reading or naming it for another reason.
 ALLOWED = {
+    "server/cli/instance_activity.py": (
+        "an export of turns, which `instance_export.export` refuses unless ClickHouse alone "
+        "stores them"
+    ),
+    "server/cli/instance_import.py": (
+        "names loom.conversations among the tables a retention reaches; its user and tombstone "
+        "columns are other tables'"
+    ),
     "server/knowledge/domain/turn_liveness.py": "the builders",
     "server/knowledge/domain/turn_saves.py": "the builders",
     "server/core/schema/mode_views.py": (
