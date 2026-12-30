@@ -964,6 +964,41 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.rollback_change_rows(
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
+    # Its reads of the derived shadow under the caller's label terms: the keys it sees
+    # change, or (the vector axis) a page of those with a row it does not read, which it
+    # writes apart, a range of keys after one up to another, of named keys too (the
+    # user_id axis), with the end of the next page, and with the protection's mark (the
+    # user_id axis), and the oldest version it reads.
+    from server.memory.app import namespace_rollback
+    from server.memory.domain.rollback import Page
+
+    shadow = f"{NS}~derived"
+    terms = await namespace_rollback.label_terms(ORG, shadow)
+    named = ["k1"] if c["vector"] and c["user_id"] else None
+    await M.rollback_change_rows(
+        ORG,
+        shadow,
+        5,
+        memory_keys=named,
+        terms=terms.others() if c["vector"] else terms,
+        keep_protected=bool(c["user_id"]),
+        page=Page(("a", "-", "-", "k1"), ("a", "-", "-", "k9")) if c["vector"] else None,
+        **window,
+        ch=ch,
+    )
+    if c["vector"]:
+        after = (shadow, "a", "-", "-", "k9")
+        await M.slice_end(ORG, after, rows=5000, namespace_filter=shadow, memory_keys=named, ch=ch)
+    elif c["user_id"]:
+        # The caller's read of named keys, and the read of the labels of those that come
+        # into its reads, which an applied call notes.
+        await M.rollback_change_rows(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, keep_protected=True, **window, ch=ch
+        )
+        await M.rollback_incoming_labels(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, **window, ch=ch
+        )
+    await M.earliest_readable_version(ORG, NS, **window, ch=ch)
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
     await M.find_orphan_duplicates(ORG, NS, rings=[], ch=ch)

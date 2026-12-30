@@ -50,6 +50,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget, stored_pack_served
     from server.code.app.index.task_pack import build_task_pack, task_title
+    from server.code.app.search.priors import is_orientation_query
 
     require_code_intel()
     started = time.monotonic()
@@ -139,7 +140,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # A replay of a cut briefing is traced under its own route, as a code.search page is,
     # so the calls that searched are told apart from their pages.
     replay = ""
-    if input.task.strip():
+    # A client can put a whole-repository question in task. A page
+    # always replays its saved search, even if the intent rules change.
+    if input.task.strip() and (input.page or not is_orientation_query(input.task)):
         if input.page:
             # A replay of a cut briefing: its hits as the first call's search found them,
             # read again by key, with no search.
@@ -173,11 +176,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             out._searched = searched
             return out
 
-    # Orientation mode: repo map + top module cards.
-    with code_span("context_pack.orientation"):
-        artifact = await _render_map(repo, org, ns, "", input.token_budget)
-    map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
-    map_text, _ = fit_pack_budget(map_text, input.token_budget)
+    map_text = await _orientation_text(repo, org, ns, input.token_budget)
     tokens = estimate_tokens(map_text)
     out = CodeContextPackOutput(
         context=map_text,
@@ -192,6 +191,24 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # so its replays serve the map with no search.
     out._searched = searched
     return out
+
+
+async def _orientation_text(repo: CodeRepo, org: str, ns: str, token_budget: int) -> str:
+    from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+
+    # Leave room for the revision. Clipping a full map again after adding
+    # its header drops a second set of lines and repeats the cut notice.
+    budget = token_budget
+    if budget:
+        budget = max(1, budget - estimate_tokens(f"Indexed commit {'0' * 40}\n"))
+    with code_span("context_pack.orientation"):
+        artifact = await _render_map(repo, org, ns, "", budget)
+    text = artifact.text
+    if artifact.commit_sha:
+        text = f"Indexed commit {artifact.commit_sha}\n{text}"
+    map_text = await _with_repo_docs(org, ns, text, token_budget)
+    map_text, _ = fit_pack_budget(map_text, token_budget)
+    return map_text
 
 
 async def _task_hits(org: str, ns: str, input: CodeContextPackInput) -> list[dict[str, Any]]:
@@ -319,6 +336,14 @@ async def _build_map_text(
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]
+    if not module_prefix and model and not rows and not callers:
+        from server.code.app.orientation import reading_list
+
+        try:
+            room = max(1, token_budget - estimate_tokens(lines[0] + "\n")) if token_budget else 0
+            lines.extend(await reading_list(repo, org, ns, model, room))
+        except Exception as exc:  # noqa: BLE001 — weekly symbol stats can still answer
+            degradations.partial("code_index", "entry_modules_dropped", exc)
     for entry in blend_map_entries(rows, callers, cards):
         lines.append(entry)
         text = "\n".join(lines)

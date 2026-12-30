@@ -3336,7 +3336,7 @@ export interface CodeReadInput {
   end_line?: number | null;
   /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Only with prefix, default 16000, over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
   /** Bundle fit and tokens per child directory. */
   count_only?: boolean;

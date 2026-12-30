@@ -4803,10 +4803,11 @@ its answers to the group, and the person accountable for it.
   namespace, or that a copy's list leaves out a member or an accountable person, never
   whom
   ([explaining access](access-lists.md#explaining-access)).
-- **A lost accountable person stops the binding.** Once SCIM deactivates the accountable
-  person, or a user erasure writes `<erased>` in their place, the binding admits nothing
-  at the next read, and the namespace's worklist lists it as `accountable_person_needed`
-  until an admin names another person or removes it.
+- **A lost accountable person stops the binding.** Once the accountable person is no
+  longer an active person of the org (their account has no verified address, SCIM
+  deactivated one, or a user erasure wrote `<erased>` in their place), the binding
+  admits nothing at the next read, and the namespace's worklist lists it as
+  `accountable_person_needed` until an admin names another person or removes it.
 
 - **The enrolment is a person's act.** Only a namespace admin stores one, over HTTP;
   MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people
