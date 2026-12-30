@@ -1,13 +1,16 @@
 """Where a `conflicts.list` page ends within its version: the `row_cursor` it answers.
 
 The listing is ordered by version, newest first, then by the rest of `loom.memory`'s sort
-key after `org` (`ROW_ORDER`), which names one row of the table as read with `FINAL`: the
-namespace the row is stored in (the namespace's own before its derived shadow), the
-writer's agent, user and session, and the key. One write can stamp several rows with one
-version: the entity pass re-emits the rows it extracted entities from at the version it
-draws, and a speaker's erasure rewrites every writer's live row of a decision key at one
-version (`decision_purge._untag`). So the version alone cannot say where a page cut inside
-it ends; the next page starts after the row that the version and this position name.
+key after `org` with the namespace last (`ROW_ORDER`), which names one row of the table as
+read with `FINAL`: the writer's agent, user and session, the key, and the namespace the
+row is stored in (the namespace's own before its derived shadow). So the order tells where
+a row is stored only between two rows of one identity, a person's kept version beside its
+shared row, which a reader of both is already served as two rows of one id. One write can
+stamp several rows with one version: the entity pass re-emits the rows it extracted
+entities from at the version it draws, and a speaker's erasure rewrites every writer's
+live row of a decision key at one version (`decision_purge._untag`). So the version alone
+cannot say where a page cut inside it ends; the next page starts after the row that the
+version and this position name.
 
 The position is the last located row's, in the envelope `server.core.cursor_envelope`,
 bound to the request's namespace and the version it goes with. It tells where the row is
@@ -31,11 +34,11 @@ from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.settings import settings
 
 # The columns after the version that order a page's rows, as the statement sorts them.
-ROW_ORDER = ("namespace", "agent", "user_id", "session_id", "memory_key")
+ROW_ORDER = ("agent", "user_id", "session_id", "memory_key", "namespace")
 # What a row cursor is sealed for: no other handle opens as one.
 SEAL_PURPOSE: Final = "conflicts-row-cursor"
-# The position's fields after the one that says whether the row is stored in the shadow.
-_TEXTS = ROW_ORDER[1:]
+# The position's fields before the one that says whether the row is stored in the shadow.
+_TEXTS = ROW_ORDER[:-1]
 _CHECKS: Final = {
     "shadow": cursor_envelope.whole_to(1),
     **dict.fromkeys(_TEXTS, cursor_envelope.is_text),
@@ -81,4 +84,4 @@ def row_position(cursor: str, namespace: str, before_version: int) -> tuple[str,
         position=", ".join(_CHECKS),
     )
     stored = shadow_of(namespace) if fields["shadow"] else namespace
-    return (stored, *(fields[name] for name in _TEXTS))
+    return (*(fields[name] for name in _TEXTS), stored)

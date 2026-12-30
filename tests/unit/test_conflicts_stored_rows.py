@@ -362,8 +362,9 @@ def test_a_page_boundary_between_two_rows_of_one_version_lists_each_once(
     """Rows that share a version: `d4` in two sessions and `d6` at one, the shared `d1`
     and the caller's kept version of it, which hold one id, at another. Read one row a
     page, every row is listed exactly once, newest version first and, within a version,
-    the namespace's own first. Fails when the cursor is the version alone, where the page
-    after a boundary inside a version starts below it and never lists the rest of it."""
+    by writer, session and key, a key's row in the namespace's own before its shadow's.
+    Fails when the cursor is the version alone, where the page after a boundary inside a
+    version starts below it and never lists the rest of it."""
     batch = (
         _row("d4", 5, "Freeze on Monday", _SHARED, version=3),
         _row("d4", 7, "Freeze on Friday", _SHARED, version=3, session="s2"),
@@ -404,11 +405,33 @@ def test_a_row_the_caller_may_not_read_moves_no_page_boundary_or_cursor(
     ]
 
 
+def _at(key: str, namespace: str) -> dict[str, str]:
+    """Where a page stops at the row of `key` of the writer `bot` with no user or session,
+    stored in `namespace`; with no key, a position of empty texts, which no page answers."""
+    who = {"agent": "bot", "user_id": "-", "session_id": "-"} if key else {}
+    blank = dict.fromkeys(("agent", "user_id", "session_id"), "")
+    return {**blank, **who, "memory_key": key, "namespace": namespace}
+
+
 @pytest.mark.parametrize(
-    ("version", "listed"),
+    ("version", "at", "listed"),
     [
-        (6, [("d4", "Freeze on Monday"), ("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
-        (5, [("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
+        (
+            6,
+            _at("d6", "n"),
+            [("d4", "Freeze on Monday"), ("d1", "Ship on Friday"), ("d1", "Ship on Monday")],
+        ),
+        (5, _at("d4", "n"), [("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
+        (
+            6,
+            _at("", _SHADOW),
+            [
+                ("d6", "Hire in March"),
+                ("d4", "Freeze on Monday"),
+                ("d1", "Ship on Friday"),
+                ("d1", "Ship on Monday"),
+            ],
+        ),
     ],
 )
 def test_any_row_position_reads_only_rows_the_caller_reads(
@@ -416,15 +439,16 @@ def test_any_row_position_reads_only_rows_the_caller_reads(
     trust: _Trust,
     tmp_path: Path,
     version: int,
+    at: dict[str, str],
     listed: list[tuple[str, str]],
 ) -> None:
-    """A position no page answered, at the start of the shadow's rows of a version that
-    holds a row the caller may not read there (the requested `d6` at 6, another person's
-    kept `d4` at 5): the pages from it list the rows the caller reads after it, and are the
-    same, with the same cursors, statements and trust reads, with the hidden rows and
-    without them. Fails when a position reads past the caller's label scope."""
-    row = dict.fromkeys(("agent", "user_id", "session_id", "memory_key"), "")
-    forged = conflict_page.row_cursor({**row, "namespace": _SHADOW, "version": version}, "n")
+    """A position just before a row the caller may not read, the shadow row of a key
+    after its row in the namespace's own (the requested `d6` at 6, another person's kept
+    `d4` at 5), and one of empty texts in the shadow, which no page answers: the pages from
+    it list the rows the caller reads after it, and are the same, with the same cursors,
+    statements and trust reads, with the hidden rows and without them. Fails when a
+    position reads past the caller's label scope."""
+    forged = conflict_page.row_cursor({**at, "version": version}, "n")
     start = {"before_version": version, "row_cursor": forged}
     without, ch_without = _paged(monkeypatch, tmp_path / "without", *_VISIBLE, start=start)
     calls_without = list(trust.calls)

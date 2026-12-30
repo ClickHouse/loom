@@ -1591,10 +1591,14 @@ async function readConflictRows(
     left -= limit;
     if (left <= 0 && (resume.ids.every((key) => rows.has(key)) || Number(next.before_version) < resume.oldestVersion))
       break;
-    // Pages within one version share their version: the row cursor tells them apart.
-    const at = `${next.before_version} ${next.row_cursor ?? ""}`;
-    if (seen.has(at)) throw new Error("The conflict list returned the same page twice.");
-    seen.add(at);
+    // A row cursor is sealed afresh on every answer, so it never repeats: that path relies
+    // on the server's strict keyset, which always moves past the last row, and on the 60 s
+    // bound of the read. A version alone can repeat, and that is checked here.
+    if (next.row_cursor === undefined) {
+      const at = String(next.before_version);
+      if (seen.has(at)) throw new Error("The conflict list returned the same page twice.");
+      seen.add(at);
+    }
   }
   return { rows: [...rows.values()], next };
 }

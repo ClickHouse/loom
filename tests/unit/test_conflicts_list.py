@@ -274,7 +274,7 @@ async def test_the_cursor_is_the_last_located_version_whichever_rows_are_served(
     assert out.next_version_cursor == "20"
     assert out.next_row_cursor is not None
     position = conflict_page.row_position(out.next_row_cursor, "n", 20)
-    assert position == ("n", "bot", "-", "-", "decision/20")
+    assert position == ("bot", "-", "-", "decision/20", "n")
 
 
 @pytest.mark.asyncio
@@ -304,7 +304,7 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
         await conflicts_ops.handle_conflicts_list(
             ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
         )
-    assert asked == [(20, ("n~derived", "bot", "u", "s", "décision/1")), (20, None)]
+    assert asked == [(20, ("bot", "u", "s", "décision/1", "n~derived")), (20, None)]
 
 
 def _plain(fields: dict[str, Any]) -> str:
@@ -414,7 +414,7 @@ async def test_a_row_whose_key_is_past_12_kb_pages_on(monkeypatch: pytest.Monkey
         org="o", namespace="n", limit=1, before_version=30, row_cursor=first.next_row_cursor
     )
     await conflicts_ops.handle_conflicts_list(sent)
-    assert asked == [("n", "bot", "-", "-", key)]
+    assert asked == [("bot", "-", "-", key, "n")]
 
 
 @pytest.mark.asyncio
@@ -428,8 +428,31 @@ async def test_a_row_cursor_longer_than_the_request_body_limit_is_a_422(
     cursor = conflict_page.row_cursor({**_ROW, "memory_key": "k" * 1000, "version": 20}, "n")
     assert len(cursor) > 1000
     monkeypatch.setattr(settings, "max_request_bytes", 0)
-    assert conflict_page.row_position(cursor, "n", 20)[-1] == "k" * 1000
+    assert conflict_page.row_position(cursor, "n", 20)[-2] == "k" * 1000
     monkeypatch.setattr(settings, "max_request_bytes", 1000)
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+
+    async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("read with a refused cursor")
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    with pytest.raises(ValidationError) as refused:
+        await conflicts_ops.handle_conflicts_list(
+            ConflictsListInput(org="o", namespace="n", before_version=20, row_cursor=cursor)
+        )
+    assert (refused.value.status_code, refused.value.code) == (422, "CURSOR_INVALID")
+
+
+@pytest.mark.asyncio
+async def test_a_row_cursor_sealed_before_the_signing_root_changed_is_a_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row cursor sealed under the signing root, sent after the root changed, does not
+    open: 422 `CURSOR_INVALID`, and nothing is read. Fails when a cursor sealed under a
+    retired root still names a position."""
+    cursor = conflict_page.row_cursor({**_ROW, "version": 20}, "n")
+    assert conflict_page.row_position(cursor, "n", 20) == ("a", "u", "s", "k", "n")
+    monkeypatch.setattr(settings, "jwt_secret", f"{settings.jwt_secret}-rotated")
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
 
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
