@@ -218,6 +218,62 @@ def test_a_proposal_is_checked_the_same_way(
     assert (row["status"], row["link_json"]) == ("proposed", STORED)
 
 
+# A link whose address field, title field or relation holds a quote mark, and the refusal
+# that names it.
+_QUOTE = {"relation": "suspected_cause", "address_field": "item"}
+_QUOTED_LINKS = [
+    pytest.param(
+        _QUOTE | {"address_field": "it's"},
+        {"reason": "invalid_link", "field": "link.address_field"},
+        r"link.address_field names no field of this schema: 'it\x27s'.",
+        id="address-field",
+    ),
+    pytest.param(
+        _QUOTE | {"title_field": 'a "b"'},
+        {"reason": "invalid_link", "field": "link.title_field"},
+        r"link.title_field must name another string field of this schema: 'a \x22b\x22'.",
+        id="title-field",
+    ),
+    pytest.param(
+        _QUOTE | {"relation": "it's"},
+        {"reason": "relation_unknown", "field": "link.relation"},
+        r"link.relation 'it\x27s': this namespace has not registered it.",
+        id="relation",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("handler", "reads"),
+    [
+        pytest.param(h.handle_memory_schema_register, [], id="register"),
+        # A proposal reads the name first (`test_a_proposal_is_checked_the_same_way`).
+        pytest.param(h.handle_memory_schema_propose, ["query_one"], id="propose"),
+    ],
+)
+@pytest.mark.parametrize(("link", "extra", "told"), _QUOTED_LINKS)
+def test_a_link_refusal_writes_the_name_the_link_sent_as_one_quoted_name(
+    monkeypatch: pytest.MonkeyPatch,
+    fleet: dict[str, Any],
+    handler: Any,
+    reads: list[str],
+    link: dict[str, str],
+    extra: dict[str, str],
+    told: str,
+) -> None:
+    """Fails when `memory_schema.register` or `.propose` refuses a schema's `link` with
+    the address field, the title field or the relation it sent written outside
+    `quoted_name`: the message holds the name whole between single quotes, with a quote
+    mark written as its escape. Nothing is stored and the fleet is not read."""
+    ch = RecordingCH(strict=False).install(monkeypatch)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(handler(schema(**link)))
+
+    assert refused.value.message == f"Not registered: {told}"
+    assert refused.value.extra == extra
+    assert [c.kind for c in ch.calls] == reads and fleet["reads"] == 0
+
+
 def test_approval_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
     proposed = {
         "schema_id": "00000000-0000-0000-0000-000000000001",
