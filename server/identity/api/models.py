@@ -1374,7 +1374,9 @@ class NamespaceRestoreOutput(BaseModel):
     # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
     # and `labelled` counting those of them kept in the caller's own scope or labelled, and
     # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
-    # because a person entry names another person. On a replay, the counts its first
+    # because a person entry names another person, and `skipped_kind_row_apart` the
+    # decision's or another kind's rows not written because their label would store them
+    # apart from the namespace, beside no typed record. On a replay, the counts its first
     # restore recorded.
     counts: dict[str, int]
 

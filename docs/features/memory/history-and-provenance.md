@@ -1223,9 +1223,10 @@ live head of that time. The redacted version row stays as the marker. A record a
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A `memory.move`, a correction plan's
-item, a disclosure's copy of a kept row or a `namespace.restore` can still store such a
-row in the derived shadow, where it pairs with no record. A record
+copy rule's run) whose label would store it apart; a `namespace.restore` leaves such a
+row of its file out. A `memory.move`, a correction plan's item or a disclosure's copy of a
+kept row can still store such a row in the derived shadow, where it pairs with no
+record. A record
 goes with the version it was written with among the key's versions under the target,
 found by its stamp and the text it states, once that version is redacted, by this call or
 an earlier one, and is not of the live head's run of copies. The record of a version no
@@ -1621,7 +1622,11 @@ any other change to the row breaks it.
 `counts` names the rows of the third kind when there are any: `written_as_content`, of
 them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
 `skipped_foreign_person`. A kept or labelled row carries the tag
-`restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
+`restored:<snapshot_id>`, so the Memories list can show them. A decision's, requirement's,
+hypothesis's or experiment's row, or one tagged a decision, whose label from any of the
+three would store it apart from the namespace is not written, since its typed record is
+stored in the namespace; `skipped_kind_row_apart` counts those. Save such a row's text
+with `memory.set` under another type. A restore answers 503 when
 a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
 
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build

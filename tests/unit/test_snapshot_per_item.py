@@ -356,6 +356,8 @@ def _payload(
     items: tuple[ItemRef, ...] = (),
     value: str = '"v"',
     version: int = 1_767_225_600_123_456_789,
+    memory_type: str = "semantic",
+    tags: tuple[str, ...] = (),
 ) -> _SnapshotLabelledRow:
     return _SnapshotLabelledRow(
         memory_id=str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
@@ -364,7 +366,8 @@ def _payload(
         session_id="-",
         run_id="-",
         memory_key=key,
-        memory_type="semantic",
+        memory_type=memory_type,
+        tags=list(tags),
         value=value,
         confidence=1.0,
         source_trace="",
@@ -646,6 +649,51 @@ async def test_an_unverified_row_another_person_reads_is_not_written(
     ((mine,), counts) = await world.plan(_payload("mine", entries=("ops#5", "user:ana/helper")))
     assert mine.label.entries == ("ops#5", "user:ana/helper")
     assert counts.nonzero() == {"written_as_content": 1}
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [
+        ("decision", ()),
+        ("requirement", ()),
+        ("hypothesis", ()),
+        ("experiment", ()),
+        ("semantic", ("decision",)),
+    ],
+)
+async def test_a_kinds_row_its_label_stores_apart_is_skipped_and_the_rest_restore(
+    world: _World, sealing_root: None, memory_type: str, tags: tuple[str, ...]
+) -> None:
+    """Fails when a restore stores a decision's or another kind's row in the target's
+    derived shadow, where no typed record pairs with it: a row reinstated with a stored
+    version's entries, a sealed row with its own, and one the caller's reads label are
+    each left out and counted `skipped_kind_row_apart`. The same kind's row its label
+    stores in the target, and a labelled row of another type, restore."""
+    kind = {"memory_type": memory_type, "tags": tags}
+    matched = _payload("matched", **kind)
+    world.store_version(matched, SHADOW, input_namespaces=("ops#5",), label_set_id=PLAIN_SET)
+    sealed = _payload("sealed", entries=("ops#5",), **kind)
+    other = _payload("other", entries=("ops#5",))
+    snapshot_rows.seal_rows("o", "team", [sealed, other])
+    unlabelled = _payload("unlabelled", **kind)
+    world.store_version(unlabelled, "team")
+    world.read = LabelSet(("hr#1",), (), "bot", "service_account")
+    read = _payload("read", **kind)
+    planned, counts = await world.plan(matched, sealed, unlabelled, other, read)
+    assert [(r.memory.memory_key, r.label.stored_apart) for r in planned] == [
+        ("unlabelled", False),
+        ("other", True),
+    ]
+    assert counts.nonzero() == {"skipped_kind_row_apart": 3}
+    rows = snapshot_rows.restore_rows(
+        planned,
+        org="o",
+        target_namespace="dest",
+        rebind_agent=None,
+        version_base=1,
+        actor=ME,
+    )
+    assert [r["namespace"] for r in rows] == ["dest", naming.shadow_of("dest")]
 
 
 async def test_a_sealed_rows_item_set_is_stored_before_its_label(

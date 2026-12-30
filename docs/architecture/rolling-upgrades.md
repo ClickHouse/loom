@@ -29287,8 +29287,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
       deletes and redacts it and refuses to revise or restore it, and `memory.move`, a
-      correction plan's item, a disclosure's copy of a kept row and `namespace.restore`
-      still store one there on both builds. N's `memory.redact` reads a kind's records
+      correction plan's item and a disclosure's copy of a kept row still store one there
+      on both builds. N's `memory.redact` reads a kind's records
       under the target, whichever name holds the redacted version, and pairs them with the
       target's versions alone. A record N-1 wrote beside a shadow row states a text no
       target version holds, so N pairs it with no version and purges it only when that
@@ -29413,6 +29413,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stores such copies again; a rollback needs no step. `tests/unit/test_copy_labels.py`
       and `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate
       does not check this rule.
+
+1134. **`namespace.restore` leaves out a decision's or another kind's row whose label is
+      stored apart, and counts it** (no migration; no wire field removed). N's restore plans
+      each payload row's label as N-1 does, then leaves out a decision's, requirement's,
+      hypothesis's or experiment's row, or a row tagged a decision, whose label names a
+      namespace, a person or items, and restores the rest. Its answer's `counts`, and the
+      `counts` its audit row records, gain `skipped_kind_row_apart` when there are any. N-1
+      restores such a row into the target's derived shadow, beside no typed record. So
+      during the upgrade the same file restores such a row on N-1 and leaves it out on N, by
+      the replica that answers, and a replay of the snapshot on either build answers the
+      counts of the first restore, with `skipped_kind_row_apart` only when N served that
+      one. `counts` is a map of numbers on the wire: the N-1 dashboard does not subtract the
+      new key from the memories it says it restored, and an earlier SDK returns it as any
+      other count. A row N-1 restored into the shadow stays: N serves, deletes and redacts
+      it and refuses to revise or restore it (rule 1130). After a rollback N-1 restores such
+      rows again; a rollback needs no step. `tests/unit/test_snapshot_per_item.py` checks
+      N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

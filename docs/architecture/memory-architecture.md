@@ -3345,9 +3345,11 @@ the namespace's versions. A copy (`memory.copy_to`, `memory.cross_promote`, a co
 run) keeps its source's type and tags, and a copy of a kind's row whose own label is stored
 apart is refused the same way, naming the label's namespaces (`labels.label_for_copy`),
 judged by the source row the caller is served and the copy's label before the destination
-is read; a copy rule's run reports the row `refused` with `kind_row_apart`. `memory.move`,
-a correction plan's item, a disclosure's copy of a kept row and `namespace.restore` judge
-no kind's row and still store one in the shadow when its label is stored apart, and an
+is read; a copy rule's run reports the row `refused` with `kind_row_apart`. A
+`namespace.restore` leaves out such a row of its payload whose label stores it apart,
+counted in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores the rest.
+`memory.move`, a correction plan's item and a disclosure's copy of a kept row judge no
+kind's row and still store one in the shadow when its label is stored apart, and an
 in-process copy of a stored row (a touch, a tombstone) keeps it where it is. Such a row
 pairs with no record: a move's source records stay at the old key, retired when the move deletes the source, and paired with that key's versions
 under the target; and the destination key's records stay paired with its target versions,

@@ -507,6 +507,25 @@ describe("RepairsPanel", () => {
     expect(searchByTag).toHaveBeenCalledWith("restored:s1");
   });
 
+  it("counts the kinds' rows a restore left out and does not count them as restored", async () => {
+    vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
+      restored: true,
+      snapshot_id: "s1",
+      counts: { memories: 5, erased_skipped: 0, skipped_kind_row_apart: 2 },
+    });
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "2 memories of a decision, requirement, hypothesis or experiment were not written, since a label would " +
+        "store each apart from the namespace, away from its typed record. Save such a text under another type to " +
+        "keep it.",
+    );
+    expect(within(status).queryByRole("button")).not.toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
+  });
+
   it("offers no link when no restored row was kept or labelled", async () => {
     vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
       restored: true,

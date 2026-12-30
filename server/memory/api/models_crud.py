@@ -923,7 +923,9 @@ class MemorySetInput(
     # type (memory.set, memory.pin, a labelled memory.bulk_set entry, a section of
     # memory.import_curated), by an accepted user correction's write (`labels.is_kind_row`)
     # and again by the type a classify hook gives; an in-process copy of a stored row,
-    # memory.move and the copies set none.
+    # memory.move and the copies set none. A copy is judged by its own label
+    # (`labels.label_for_copy`), and a namespace.restore, which writes no MemorySetInput,
+    # leaves such a row out by the label its plan gives it (`labels.kind_row_apart`).
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.

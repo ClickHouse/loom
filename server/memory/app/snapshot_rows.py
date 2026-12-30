@@ -17,7 +17,8 @@ apart, each with its items, and counts the kept rows it leaves out. Every row ca
 deployment's seal. A restore reinstates a row with the entries of the stored version it
 matches in a namespace its caller administers, else with those its seal covers, and writes
 any other row as its caller's content, settled by the caller's per-item reads
-(`restore_plan`)."""
+(`restore_plan`). It leaves out a decision's or another kind's row whose label is stored
+apart, which no typed record would pair with in the shadow (`labels.kind_row_apart`)."""
 
 from __future__ import annotations
 
@@ -396,12 +397,14 @@ class RestoreCounts:
     """What a restore's answer counts of the payload rows it could not verify: those it
     wrote as its caller's content, of them those kept in the caller's own scope or
     labelled by the caller's per-item reads, and those it did not write because an entry
-    names another person."""
+    names another person; and of every payload row, those it did not write because their
+    label would store a kind's or a decision's row apart (`labels.kind_row_apart`)."""
 
     written_as_content: int = 0
     kept: int = 0
     labelled: int = 0
     skipped_foreign_person: int = 0
+    skipped_kind_row_apart: int = 0
 
     def count(self, row: RestoredRow) -> None:
         """Count `row`, which the restore wrote."""
@@ -443,10 +446,13 @@ async def restore_plan(
     settled by its per-item reads (`labels.restore_reads`, `labels.restored_label`),
     keeping a person entry of the caller's own, filed under that person, and tagged
     (`restored_tag`) when kept or labelled. Such a row with a person entry, plain or kept,
-    that names anyone else is not written, and the counts it answers hold those alone: the
-    caller counts each row once it is written (`RestoreCounts.count`). Raises 503 when a
-    grant, a seal or the caller's reads cannot be read, and refuses as a write's label
-    does (422 `label_too_wide` or `per_item_label_over_limit`)."""
+    that names anyone else is not written. Nor is a decision's or another kind's row whose
+    label is stored apart (`labels.kind_row_apart`), which would lie in the target's
+    derived shadow beside no typed record, judged by the row and the label it was given
+    alone. The counts it answers hold those alone: the caller counts each row once it is
+    written (`RestoreCounts.count`). Raises 503 when a grant, a seal or the caller's reads
+    cannot be read, and refuses as a write's label does (422 `label_too_wide` or
+    `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
@@ -473,7 +479,16 @@ async def restore_plan(
             read, found = await labels.restore_reads(ctx)
             for i, m in content:
                 out[i] = await _as_content(ctx, m, read, found, snapshot_id, counts)
-    return [r for r in out if r is not None], counts
+    planned = [r for r in out if r is not None and not _kind_row_apart(r)]
+    counts.skipped_kind_row_apart = sum(r is not None for r in out) - len(planned)
+    return planned, counts
+
+
+def _kind_row_apart(row: RestoredRow) -> bool:
+    """Whether `row` would be a kind's or a decision's row stored in the target's derived
+    shadow (`labels.kind_row_apart`), under the tags it is stored with."""
+    tags = row.memory.tags if row.tags is None else row.tags
+    return labels.kind_row_apart(row.label, row.memory.memory_type, tags)
 
 
 async def _as_content(
