@@ -26,7 +26,7 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,8 +153,14 @@ SERVED: dict[str, Read] = {
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records run_decision_keys": lambda ch: records.run_decision_keys(
+        ORG, NS, ["run"], per_run=5, ch=ch
+    ),
     "decision.pr_block rows at keys": lambda ch: pr_block._at_keys(
         ORG, NS, [DECISION_KEY], WHOLE_NAMESPACE
+    ),
+    "decision.pr_block runs with no block sent": lambda ch: pr_block._read_ns(
+        ORG, NS, ["run"], [], WHOLE_NAMESPACE
     ),
     "decision parts' departed states": _departed_states,
     "past versions_at": lambda ch: past_time.versions_at(
@@ -196,6 +202,12 @@ WHATEVER: dict[str, Read] = {
     "fact_ids_by_keys": lambda ch: reads.fact_ids_by_keys(ORG, NS, ["k"], ch=ch),
     "key_heads_across_sessions": lambda ch: reads.key_heads_across_sessions(
         ORG, NS, "a", "-", ["k"], scope=WHOLE_NAMESPACE, ch=ch
+    ),
+    "rows_at_keys, both names": lambda ch: reads.rows_at_keys(
+        ORG, NS, ["k"], label=label_scope.every_row(NS, SHADOW), ch=ch
+    ),
+    "upstream ladder_versions, both names": lambda ch: upstream_reads.ladder_versions(
+        ORG, NS, ["k"], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS, SHADOW), ch=ch
     ),
     "hidden_keys": lambda ch: reads.hidden_keys(ORG, NS, ["k"], ch=ch),
     "keys_held_in_scope": lambda ch: reads.keys_held_in_scope(
@@ -337,15 +349,16 @@ def _team_row(monkeypatch: pytest.MonkeyPatch) -> Read:
 
 
 def _chain(monkeypatch: pytest.MonkeyPatch) -> Read:
-    """A move's chain check, up to its ladder of every version at the source's key."""
+    """A move's chain check, whose ladder of every version at the source's key, under both
+    names, is the reader's own: the shadow's name decides by the org."""
     monkeypatch.setattr(operator_edges, "edges_into", _nothing)
-    monkeypatch.setattr(upstream_reads, "ladder_versions", _stop)
-    source = SimpleNamespace(org=ORG, namespace=NS, memory_key="k", source_trace="")
+    source = SimpleNamespace(org=ORG, namespace=NS, memory_key="k", memory_id=MID, source_trace="")
     return lambda ch: move._keeps_chain(move._OwnRows(source, ch))
 
 
 # Each write that reads every row at a key, whatever its caller reads, through a reader
-# that takes the label it is given.
+# that takes the label it is given: up to that read, which a stub stands in for where the
+# write holds the figures itself, or through it.
 WRITES: dict[str, Callable[[pytest.MonkeyPatch], Read]] = {
     "copy rule": _copy_rule,
     "user correction team row": _team_row,
@@ -363,14 +376,15 @@ async def test_a_write_that_reads_every_row_at_a_key_holds_its_figures_back_itse
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reader decides by the label alone, and a plain one of the target leaves no row
-    out of the request's view: the write holds the figures back itself, before the read,
-    where the org may hold a row its caller is not served."""
+    """The reader decides by the label alone: a plain one of the target leaves no row out
+    of the request's view, so the write holds the figures back itself, before the read,
+    and one that names the shadow holds them where the shadow can hold a row. Either way
+    only where the org may hold a row its caller is not served."""
     scope_of(PLAIN)
     asked = org_labels(possible)
     read = WRITES[name](monkeypatch)
     work = request_work.RequestWork()
-    with request_work.bind(work), pytest.raises(_Stop):
+    with request_work.bind(work), suppress(_Stop):
         await read(RecordingCH(strict=False))
     assert work.store_parts_withheld is possible
     assert set(asked) == {ORG}
@@ -508,6 +522,54 @@ async def test_the_history_of_a_key_whose_every_version_is_hidden_tells_none(
             assert await history.list_history(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch) == []
             timing[case] = server_timing_header(1, narrowed=False)
     assert timing["never written"] == timing["every version hidden"] == "app;dur=1"
+
+
+class _RunsCH:
+    """A ClickHouse client over runs that recorded `hidden` decisions the request may not
+    read: the run-id field rows name each, whose state the label condition then drops. A
+    statement reads 4 kB a row it answers and 4 kB more, folded into the request as the
+    client folds a statement's summary."""
+
+    def __init__(self, hidden: int) -> None:
+        self.hidden = hidden
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        rows = (
+            [
+                {"rec": f"00000000-0000-0000-0000-00000000010{i}", "rid": "run"}
+                for i in range(self.hidden)
+            ]
+            if "memory_record_fields" in sql
+            else []
+        )
+        read = len(rows) + 1
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
+        )
+        return rows
+
+
+@pytest.mark.parametrize(
+    "scope", [READS_A_SET, LEAVES_REMOVED_OUT], ids=["reads a set", "leaves removed rows out"]
+)
+async def test_a_pr_block_not_yet_sent_beside_hidden_decisions_tells_none(
+    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no block in the body there is no sent key to read, so every decision the runs
+    recorded being hidden leaves nothing else to read: the run records read the same for
+    runs that recorded nothing in the namespace and for runs whose every decision is
+    hidden."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(scope)
+    timing = {}
+    for case, hidden in {"recorded nothing": 0, "every decision hidden": 2}.items():
+        ch = _RunsCH(hidden)
+        monkeypatch.setattr(records, "_default_client", lambda ch=ch: ch)
+        with _request():
+            read = await pr_block._read_ns(ORG, NS, ["run"], [], WHOLE_NAMESPACE)
+            assert not read.at and not read.departed
+            timing[case] = server_timing_header(1, narrowed=False)
+    assert timing["recorded nothing"] == timing["every decision hidden"] == "app;dur=1"
 
 
 class _BlockCH:

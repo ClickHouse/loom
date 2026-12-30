@@ -142,19 +142,19 @@ _BULK_FETCH_WHOLE_SQL = (
 async def hold_figures_under(org: str, label: LabelScope, own_actor: str = "") -> None:
     """Hold the request's store figures back (`request_work.withhold_store_parts`) for a
     read at keys or ids of `org` under `label` that can leave a row at its keys out: one
-    whose condition reads a label column (`LabelScope.reads_labels`), and one over a
-    derived shadow's own name, whose scope keeps every row there whatever its caller reads.
-    Such a read prunes by the names alone and applies the condition after the merge, so
-    the rows and bytes it reads grow with a row at the key its caller is not served, a
-    version of another label set in the shadow; `Server-Timing` and the ledger row would
-    tell that version from no version. Decided by the scope, before the read and whatever
-    it finds. A write's own-writer read (`own_actor`) reads every shadow, which holds a row
-    only in an org that may hold a labelled row, so it holds them back there alone
-    (`request_work.withhold_store_parts_in`). A read under the plain filter of a target
-    reads no shadow and leaves no row out, and keeps them."""
-    if label.reads_labels or any(is_shadow(t) for t in label.targets or ()):
+    whose condition reads a label column (`LabelScope.reads_labels`). Such a read prunes by
+    the names alone and applies the condition after the merge, so the rows and bytes it
+    reads grow with a row at the key its caller is not served, a version of another label
+    set in the shadow; `Server-Timing` and the ledger row would tell that version from no
+    version. Decided by the scope, before the read and whatever it finds. A read over a
+    derived shadow's own name, whose scope keeps every row there whatever its caller reads,
+    and a write's own-writer read (`own_actor`), which reads every shadow, take rows a
+    shadow holds only in an org that may hold a labelled row, so they hold them back there
+    alone (`request_work.withhold_store_parts_in`). A read under the plain filter of a
+    target reads no shadow and leaves no row out, and keeps them."""
+    if label.reads_labels:
         request_work.withhold_store_parts()
-    elif own_actor:
+    elif own_actor or any(is_shadow(t) for t in label.targets or ()):
         await request_work.withhold_store_parts_in(org)
 
 

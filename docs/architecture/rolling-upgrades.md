@@ -29249,20 +29249,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       history read (`history.list_history`, `versions_by_hashes`, `key_versions`), past-time
       statement (`past_time.scope_filled`, `holders_at`, `key_of_id`), upstream read
       (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which
-      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row
-      or record read (`records.key_row_facts`, `decision_rows_in_scope`,
-      `active_decision_records`) or working-memory render reads under a scope whose
-      condition reads a label column or under a derived shadow's own name; and, in an org
-      that may hold a labelled row, of a request that reads the rows at a key whatever its
-      caller reads (`served_key_rows`, `pending_heads_by_keys`, `fact_ids_by_keys`,
-      `key_heads_across_sessions`, `_judged`, `judged_heads`, `procedure_fields`,
-      `working_memory._block_rows` and `_pg_write`, `source_claims.document_pair`, and a
-      copy rule's, a user correction's or a move's read of every row at a key):
-      `memory.search`, `memory.get` and `memory.get_by_id` at a past time or with their
-      `upstream_changes`, `memory.history`, `memory.chain`, `memory.delete`,
-      `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row,
+      record or run record read (`records.key_row_facts`, `decision_rows_in_scope`,
+      `active_decision_records`, `records._run_records`) or working-memory render reads
+      under a scope whose condition reads a label column; and, in an org that may hold a
+      labelled row, of a request that reads under a derived shadow's own name, any of these
+      or of rule 1128's reads, which N judges by that org check alone (an org that holds no
+      labelled row holds no shadow row, so such a request keeps its figures there), or that
+      reads the rows at a key whatever its caller reads (`served_key_rows`,
+      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`,
+      `judged_heads`, `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
+      `source_claims.document_pair`, and a copy rule's, a user correction's or a move's read
+      of every row at a key): `memory.search`, `memory.get` and `memory.get_by_id` at a past
+      time or with their `upstream_changes`, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
       `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
-      `memory.move`, `decision.pr_block`, the knowledge reads with decision parts, the
+      `memory.move`, `decision.pr_block`, the decision parts of knowledge reads but the
+      org-wide lookup of a bare key's namespace hints (`records.namespaces_holding`), the
       `working_memory.*` ops and the knowledge writes by address among them. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
