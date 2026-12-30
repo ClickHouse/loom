@@ -22744,8 +22744,15 @@ export interface MemoryGetByIdInput {
   stated_dates_only?: boolean;
   omit_high_value?: boolean;
   include_reviews?: boolean;
+  include_review_text?: boolean;
   with_entity_types?: boolean;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface DecisionReviewText {
+  outcome: string;
+  reasoning: string;
+  alternatives: string[];
 }
 
 export interface MemoryGetByIdOutput {
@@ -22779,6 +22786,7 @@ export interface MemoryGetByIdOutput {
   found: boolean;
   coverage?: Coverage | null;
   status?: string | null;
+  review_text?: DecisionReviewText | null;
   memory_id?: string;
   namespace?: string;
   access?: string;
