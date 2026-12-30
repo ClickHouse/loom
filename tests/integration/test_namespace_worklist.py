@@ -682,7 +682,7 @@ class _Tenant:
                     "semantic",
                     f"stored value of {key}",
                     version,
-                    at,
+                    columns.pop("created_at", at),
                     at,
                     mid,
                     status,
@@ -1085,6 +1085,191 @@ def test_the_duplicates_are_those_memory_dedup_list_lists(tenant: _Tenant) -> No
     assert [d["memory_id"] for c in clusters for d in c["duplicates"]] == [duplicate]
     assert _totals(out)[DUPLICATE] == sum(c["dup_count"] for c in clusters) == 1
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [(DUPLICATE, duplicate)]
+
+
+@pytest.mark.parametrize("side", ["original", "copy"])
+def test_duplicate_decisions_recheck_the_session_when_an_id_moves(
+    tenant: _Tenant, side: str
+) -> None:
+    """A restored pair can have one holder per ID, with the same versions under a new session."""
+    original = tenant.row("original", "active", created_at=BASE_AT)
+    copy = tenant.row("copy", "duplicate", duplicate_of=original, created_at=BASE_AT)
+    (before,) = tenant.call("memory.dedup_list")["clusters"]
+    mid = original if side == "original" else copy
+    status = "active" if side == "original" else "duplicate"
+    link = "" if side == "original" else original
+    tenant.row(
+        side,
+        status,
+        memory_id=mid,
+        duplicate_of=link,
+        tombstoned=True,
+        version=2,
+        created_at=BASE_AT,
+    )
+    tenant.row(
+        side,
+        status,
+        memory_id=mid,
+        duplicate_of=link,
+        session="restored",
+        created_at=BASE_AT,
+    )
+    (after,) = tenant.call("memory.dedup_list")["clusters"]
+    assert (
+        before["bulk_revision"]
+        and after["bulk_revision"]
+        and before["bulk_revision"] != after["bulk_revision"]
+    )
+    revision = before["duplicates"][0]["pair_revision"]
+    assert revision and after["duplicates"][0]["pair_revision"] != revision
+    result = tenant.post(
+        "memory.dedup_resolve",
+        {
+            "canonical_id": original,
+            "duplicate_id": copy,
+            "decision": "keep_both",
+            "confirm_canonical_key": "original",
+            "if_match_pair": revision,
+        },
+    )
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "DEDUP_PAIR_CHANGED"
+    assert tenant.call("memory.dedup_list")["clusters"] == [after]
+
+
+@pytest.mark.parametrize("side", ["original", "copy"])
+def test_duplicate_decisions_refuse_an_id_shared_by_two_live_sessions(
+    tenant: _Tenant, side: str
+) -> None:
+    original = tenant.row("original", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+    tenant.row(
+        side,
+        "active",
+        session="restored",
+        memory_id=original if side == "original" else copy,
+        version=2,
+    )
+    # Even a second row outside the duplicate list makes the id unsafe to act on.
+    (group,) = tenant.call("memory.dedup_list")["clusters"]
+    assert group["dup_count"] == 1
+    assert not group["bulk_revision"]
+    assert group["ambiguous_ids"] == [original if side == "original" else copy]
+    assert not group["duplicates"][0]["pair_revision"]
+    for decision in ("keep_canonical", "keep_duplicate", "keep_both"):
+        result = tenant.post(
+            "memory.dedup_resolve",
+            {
+                "canonical_id": original,
+                "duplicate_id": copy,
+                "decision": decision,
+                "confirm_canonical_key": "original",
+            },
+        )
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"]["code"] == "DEDUP_AMBIGUOUS_ID"
+    assert tenant.call("memory.dedup_list")["clusters"] == [group]
+
+    tenant.row(
+        side,
+        "active",
+        session="restored",
+        memory_id=original if side == "original" else copy,
+        tombstoned=True,
+        version=3,
+    )
+    (recovered,) = tenant.call("memory.dedup_list")["clusters"]
+    assert not recovered["ambiguous_ids"] and recovered["bulk_revision"]
+    assert recovered["duplicates"][0]["pair_revision"]
+
+
+@pytest.mark.parametrize("side", ["original", "copy"])
+def test_duplicate_decisions_check_the_pair_after_a_rewrite(tenant: _Tenant, side: str) -> None:
+    original = tenant.row("original", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+    (group,) = tenant.call("memory.dedup_list")["clusters"]
+    revision = group["duplicates"][0]["pair_revision"]
+    assert revision
+    if side == "original":
+        tenant.row(side, "active", memory_id=original, version=2)
+    else:
+        tenant.row(side, "duplicate", memory_id=copy, version=2, duplicate_of=original)
+    (fresh,) = tenant.call("memory.dedup_list")["clusters"]
+    assert fresh["duplicates"][0]["pair_revision"] != revision
+    for decision in ("keep_canonical", "keep_duplicate", "keep_both"):
+        result = tenant.post(
+            "memory.dedup_resolve",
+            {
+                "canonical_id": original,
+                "duplicate_id": copy,
+                "decision": decision,
+                "confirm_canonical_key": "original",
+                "if_match_pair": revision,
+            },
+        )
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"]["code"] == "DEDUP_PAIR_CHANGED"
+    assert tenant.call("memory.dedup_list")["clusters"] == [fresh]
+
+
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+def test_duplicate_decisions_use_the_preview_for_each_copy(tenant: _Tenant, decision: str) -> None:
+    """A sibling can leave without invalidating this copy's revision."""
+    original = tenant.row("original", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+    sibling = tenant.row("sibling", "duplicate", duplicate_of=original)
+    (group,) = tenant.call("memory.dedup_list")["clusters"]
+    revisions = {row["memory_id"]: row["pair_revision"] for row in group["duplicates"]}
+    assert revisions[sibling] and revisions[copy] and revisions[sibling] != revisions[copy]
+
+    def decide(mid: str, keep: str) -> dict[str, Any]:
+        return tenant.call(
+            "memory.dedup_resolve",
+            {
+                "canonical_id": original,
+                "duplicate_id": mid,
+                "confirm_canonical_key": "original",
+                "decision": keep,
+                "if_match_pair": revisions[mid],
+            },
+        )
+
+    assert decide(sibling, "keep_canonical")["duplicate_tombstoned"]
+    (remaining,) = tenant.call("memory.dedup_list")["clusters"]
+    assert remaining["dup_count"] == 1
+    assert remaining["duplicates"][0]["pair_revision"] == revisions[copy]
+    answer = decide(copy, decision)
+    assert answer["canonical_tombstoned"] is (decision == "keep_duplicate")
+    assert answer["duplicate_tombstoned"] is (decision == "keep_canonical")
+    assert tenant.call("memory.dedup_list")["clusters"] == []
+    for key, deleted in (
+        ("sibling", True),
+        ("original", answer["canonical_tombstoned"]),
+        ("copy", answer["duplicate_tombstoned"]),
+    ):
+        row = tenant.call("memory.get", {"agent": "bot", "memory_key": key})
+        assert row["found"] is not deleted
+        if not deleted:
+            assert row["status"] == "active" and not row["duplicate_of"]
+            assert row["value"] == f"stored value of {key}"
+
+
+def test_duplicate_list_names_a_deleted_original_but_not_an_unknown_one(tenant: _Tenant) -> None:
+    """Only a visible tombstone can identify an orphan for repair."""
+    original = tenant.row("original", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+    unknown = tenant.row("unknown", "duplicate", duplicate_of=str(uuid.uuid4()))
+    tenant.row("original", "active", memory_id=original, tombstoned=True, version=2)
+    groups = tenant.call("memory.dedup_list")["clusters"]
+    by_copy = {g["duplicates"][0]["memory_id"]: g for g in groups}
+    assert set(by_copy) == {copy, unknown}
+    assert by_copy[copy]["canonical_id"] == original
+    assert by_copy[unknown]["canonical_id"] == ""
+    for group in groups:
+        assert not group["canonical_key"] and not group["canonical_agent"]
+        assert not group["ambiguous_ids"] and not group["bulk_revision"]
+        assert not group["duplicates"][0]["pair_revision"]
 
 
 def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:

@@ -604,11 +604,11 @@ def _no_field_classes() -> Iterator[Any]:
 @pytest.fixture(autouse=True)
 def _no_namespace_soft_deleted() -> Iterator[None]:
     """An op addressed by a memory id reads the org's soft-deleted namespaces, which hold
-    no id, and answers as for a missing id when the directory cannot be read. A unit
-    test has no connected client: here none is soft-deleted, with no read; a test of a
-    deleted holder replaces the read with
-    `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not `monkeypatch`, as
-    `_no_usage_meter_state` says.)"""
+    no id, and answers as for a missing id when the directory cannot be read; the
+    worklist's declined publication requests make the same read. A unit test has no
+    connected client: here none is soft-deleted, with no read; a test of a deleted holder
+    replaces the read with `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import id_namespace
 
     async def none_deleted(org: str) -> frozenset[str]:
@@ -898,6 +898,28 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
         retention_overrides.fetch_org_defaults,
         retention_state.note_defaults,
     ) = before
+
+
+@pytest.fixture(autouse=True)
+def _no_erasure_hold(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document, a working-memory block and a conversation turn, its vector and its
+    save read the erasure ledger before they are stored (`erasure_hold.hold`,
+    `refusals.hold_stored`). The unit fakes answer only their own statements, so the read
+    finds no erasure unless a test is marked `erasure_hold` and answers it. No
+    `monkeypatch`, as `_no_page_documents`."""
+    from server.knowledge.store import erasure_hold
+    from server.memory.store import refusals
+
+    before = (erasure_hold.hold, refusals.hold_stored)
+    if not request.node.get_closest_marker("erasure_hold"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        erasure_hold.hold = _none  # type: ignore[assignment]
+        refusals.hold_stored = _none  # type: ignore[assignment]
+    yield
+    erasure_hold.hold, refusals.hold_stored = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

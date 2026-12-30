@@ -5,7 +5,9 @@ An ingest job records its class as `failure_class`; a sync item's class is read 
 the reason its `file_waits` entry keeps (`[revision, passes, reason]`), so the entry's
 shape is the same for every build. A dependency failure holds the pass only once the
 dependency is confirmed down (`server.knowledge.app.dependency_checks`); one whose
-dependency answers is charged to the item, with class `dependency`.
+dependency answers is charged to the item, with class `dependency`. A write an unfinished
+erasure held back is of class `dependency` on both paths, though no dependency is down
+(`ERASURE_WAIT`).
 
 Pure: an exception names its dependency through a `failure_dependency` attribute (a
 class attribute, or a property where the answer depends on a status), so this module
@@ -15,7 +17,9 @@ imports neither the clients nor the stores.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, TypeGuard, get_args
+from typing import Any, Final, Literal, TypeGuard, get_args
+
+from server.core.errors import ErasureUnfinished
 
 FailureClass = Literal["item", "dependency"]
 Dependency = Literal["embedder", "extractor", "store", "upstream"]
@@ -71,6 +75,11 @@ UPSTREAM_AT_FETCH: frozenset[str] = frozenset(
 )
 # The steps of a wait reason that name the failure's class after the colon.
 _NAMED_STEPS = frozenset({"fetch_failed", "write_failed"})
+# The wait reason of an item an unfinished erasure held back (`ErasureUnfinished`, raised
+# before anything was sent). No dependency is down, so a sync item is charged at once and
+# holds no pass; its class is `dependency`, as a held ingest job's, since the item waits
+# on work outside it and nothing in it is wrong.
+ERASURE_WAIT: Final = "erasure_unfinished"
 
 
 def dependency_of(exc: BaseException) -> Dependency | None:
@@ -81,7 +90,8 @@ def dependency_of(exc: BaseException) -> Dependency | None:
 
 
 def failure_class(exc: BaseException) -> FailureClass:
-    return "dependency" if dependency_of(exc) else "item"
+    held = isinstance(exc, ErasureUnfinished)  # a wait on an erasure (`ERASURE_WAIT`)
+    return "dependency" if held or dependency_of(exc) else "item"
 
 
 def failed_reason(step: str, exc: BaseException) -> str:
@@ -89,7 +99,10 @@ def failed_reason(step: str, exc: BaseException) -> str:
     `<step>:<class name>`. A failure that names a dependency records the nearest class of
     its MRO that names the same one at `step` (an `ObjectStoreError` as
     `BackendUnavailableError`), so the stored reason reads back with the class the failure
-    had when it was handled (`dependency_of_reason`)."""
+    had when it was handled (`dependency_of_reason`). A write an unfinished erasure held
+    back records `ERASURE_WAIT`."""
+    if isinstance(exc, ErasureUnfinished):
+        return ERASURE_WAIT
     if (dep := dependency_of(exc)) is not None:
         for cls in type(exc).__mro__:
             if _named(step, cls.__name__) == dep:
@@ -118,7 +131,8 @@ def _named(step: str, name: str) -> Dependency | None:
 
 
 def reason_class(reason: str) -> FailureClass:
-    return "dependency" if dependency_of_reason(reason) else "item"
+    held = reason == ERASURE_WAIT
+    return "dependency" if held or dependency_of_reason(reason) else "item"
 
 
 def wait_passes(entry: Any) -> int | None:

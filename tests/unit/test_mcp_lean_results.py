@@ -2355,3 +2355,66 @@ def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_the
 def test_an_empty_declaration_list_survives_beside_a_file_with_no_listing() -> None:
     payload = {"files": [{"path": "one.py", "declarations": []}, {"path": "two.py"}]}
     assert lean(payload) == payload
+
+
+def _served_tour(
+    monkeypatch: pytest.MonkeyPatch, *, extra: str = "", **kwargs: Any
+) -> dict[str, Any]:
+    from server.code.domain.scope import reset_code_scope, set_code_scope
+
+    source = (
+        "Indexed commit " + "a" * 40 + "\n# Repo map\n## Runtime tour\n"
+        "### Main paths\n- `src/start.ts` `start:1-8` calls `4→send (12)`\n"
+        "### Entry points and nearby code\n- `src/start.ts` (module)\n"
+        "## Test examples\n- `tests/start.test.ts` imports `src/start.ts`"
+    )
+    bound = set_code_scope("acme/code-repo")
+    try:
+        return _served(
+            monkeypatch,
+            "code.context_pack",
+            {"org": "acme", "namespace": "code-repo", **kwargs},
+            {"source": "orientation", "context": source + extra},
+            toolset="coding",
+            schema_profile="graph",
+        )["structuredContent"]
+    finally:
+        reset_code_scope(bound)
+
+
+def test_only_complete_repository_tours_suggest_answering(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.observability import degradations
+    from server.transport.code_lean import tour_evidence
+
+    out = _served_tour(monkeypatch)
+    assert out["next"]["action"] == "answer"
+    assert out["evidence"]["revision"] == "Indexed commit " + "a" * 40
+    payload = {"source": "orientation", "context": out["context"]}
+    assert "next" not in tour_evidence(payload, {"page": "page"})
+    for other in [
+        dict(payload, partial=True),
+        dict(payload, source="task"),
+        dict(payload, context=out["context"].split("## Test examples")[0]),
+    ]:
+        assert "next" not in tour_evidence(other, {})
+    assert "next" not in _served_tour(monkeypatch, task="debug queue")
+    assert "next" not in _served_tour(monkeypatch, pr_number=10)
+    assert "next" not in _served_tour(monkeypatch, extra=" [context truncated to token budget]")
+    with degradations.scoped():
+        degradations.partial("git_mirror", "source_unread")
+        degraded = _served_tour(monkeypatch)
+        assert degraded["degraded"] and "next" not in degraded
+
+
+def test_cut_tours_continue_through_the_listed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.read_envelope import ReplyBudget, bind_budget
+
+    with bind_budget(ReplyBudget(2048, "call")):
+        first = _served_tour(monkeypatch, extra="x" * 4200)
+        assert first["cut"]["next"]["tool"] == "loom_op"
+        assert first["cut"]["next"]["arguments"]["op"] == "code.context_pack"
+        assert "next" not in first and "evidence" not in first
+        last = _served_tour(monkeypatch, extra="x" * 4200, reply_offset=3500)
+        assert "next" not in last and "evidence" not in last
+        tight = _served_tour(monkeypatch, extra="x" * 1200)
+        assert "cut" not in tight and "next" not in tight

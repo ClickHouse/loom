@@ -1098,10 +1098,15 @@ tombstone heads; save and unsave write saved heads and version rows of the
   in microseconds and rises with every write of the head, so the projection's
   `ReplacingMergeTree(version)` orders the versions as Postgres committed them. A key
   Postgres cannot store (`pg.unstorable`) has no head.
-- **The saver.** `claim_saved` claims a head nobody else owns and no tombstone holds,
-  then, in the same transaction, checks that no unfinished erasure recorded the key in
+- **The saver.** `claim_saved` takes the namespace's heads lock shared, claims a head
+  nobody else owns and no tombstone holds, then, in the same transaction, reads the
+  erasure ledger and answers the retryable 503 `ErasureUnfinished` while an unfinished
+  erasure of the namespace's target, of a list that names it or of the thread may reach
+  it (`stored_hold`), checks that no unfinished erasure recorded the key in
   `erased_messages` and reads ClickHouse for a tombstone, a landed one whose head is gone
-  included; either check rolls the claim back. On a self-managed replicated cluster that
+  included; any of them rolls the claim back. An erasure page of the namespace's or a
+  session's heads takes the heads lock alone, so it waits for a first save it cannot see
+  yet. On a self-managed replicated cluster that
   read asks every replica (`clusterAllReplicas`) and fails closed when one does not
   answer; on SharedMergeTree it is one sequential read. A compaction's tombstone skips a
   saved head, so a message is never both.
@@ -2504,7 +2509,9 @@ the expression the reads compare (`folded`: ASCII letters folded alone, as Click
 `lower()` does), each read keeping its exact match beside the folded key where
 ClickHouse-only matches exactly (`exactly`); `owner_email` and `contact_email` within an org
 in the form the grant map compares with an alias, ASCII letters folded and the Kelvin sign
-read as the `k` that `str.lower()` lowers it to, for its check of who else holds the alias
+read as the `k` that `str.lower()` lowers it to, for its check of who else holds the alias,
+and the first of them for the read of the handles that are a name in any case
+(`aliases.account_handles`), where no other capital beyond ASCII lowers into the name
 (`schemas/pg_migrations/185_namespaces_address_indexes.sql`); and a GIN index over the
 released spellings of the rows that keep one. Erasure deletes the org's replay answers in
 Postgres `idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
