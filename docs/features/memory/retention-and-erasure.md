@@ -1303,7 +1303,9 @@ written by a build that keeps no census. The receipt's fields:
     show it.
   - `residue`: rows or objects left, or null when the store is not counted.
   - `rows` and `step`: the step that owns the store and, when it owns this store alone,
-    the rows it removed in this run; for `mirrors`, the mirrors reached.
+    the rows it removed in this run; the count of a step that deletes a row an answer
+    lists includes the cached `memory.ask` answers and precedents it deleted; for
+    `mirrors`, the mirrors reached.
   - `gone_by`: for a copy that expires by itself, when it is gone at the latest (UTC).
   - `note`: why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of
     n days expires the earlier versions), `no_noncurrent_expiry`, `not_versioned`,
