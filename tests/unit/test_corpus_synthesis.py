@@ -1049,6 +1049,13 @@ _READ_AS_A_CITATION_CASES = {
         ("x y", [], ["cafe\u200d\u0301 #9"]),
     ),
     "decomposed-accent": ("x [cafe\u0301 #0] y", ("x [caf\u00e9#0] y", ["caf\u00e9#0"], [])),
+    # a control that a page shows as nothing is no blank: the parts read as joined, so
+    # the bracket is a citation whatever document it names
+    "separator-control-read": ("x [doc://a\x1c#0] y", ("x [doc://a#0] y", ["doc://a#0"], [])),
+    "separator-control-unread": ("x [doc://z\x1f#1] y", ("x y", [], ["doc://z\x1f#1"])),
+    "next-line-control-unread": ("x [doc://z\x85#1] y", ("x y", [], ["doc://z\x85#1"])),
+    "line-tabulation-unread": ("x [doc://z\x0b#1] y", ("x y", [], ["doc://z\x0b#1"])),
+    "line-separator-unread": ("x [doc://z\u2028#1] y", ("x y", [], ["doc://z\u2028#1"])),
     # with a blank, a bracket that names no document of the call is prose
     "blank-and-another-source": ("x [doc://z #1] y", ("x [doc://z #1] y", [], [])),
     "prose-issue-number": ("see [issue #12, #13] y", ("see [issue #12, #13] y", [], [])),

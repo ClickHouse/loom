@@ -70,10 +70,14 @@ _SOURCE_TEXT: Final = re.compile(_SOURCE)
 # joiner, the Brahmi number joiner), the Braille blank, the Khitan filler and the null
 # notehead. A mark that puts the next consonant under the one before it is none of them:
 # a virama, the Zanabazar Square and Soyombo subjoiners and the Kawi conjoiner change
-# which signs are drawn, so a reader sees them.
+# which signs are drawn, so a reader sees them. The set also holds the characters that
+# `str.isspace` takes as a blank and a page can show as nothing (the line tabulation,
+# the four information separators, the next-line control and the line and paragraph
+# separators), so that a citation's parts with one between them read as joined.
 _UNSEEN: Final = re.compile(
     rf"[{BLANK_LETTERS}\u034f\u17b4\u17b5\u180b-\u180d\u180f\u2800\u2d7f\ufe00-\ufe0f"
-    r"\U0001107f\U00016fe4\U0001d159\U000e0100-\U000e01ef]"
+    r"\U0001107f\U00016fe4\U0001d159\U000e0100-\U000e01ef"
+    r"\x0b\x1c-\x1f\x85\u2028\u2029]"
 )
 # not a setting: the hex characters of its SHA-256 that end the printed form of an address
 # that prints with them (`printed_source`), so that two such addresses print apart; two
@@ -511,7 +515,7 @@ def _as_read(text: str) -> str:
         return text  # its own folded form, every character seen
     form = folded_text(text)
     seen = "".join(
-        ch for ch in form if ch.isspace() or (ch.isprintable() and _UNSEEN.match(ch) is None)
+        ch for ch in form if _UNSEEN.match(ch) is None and (ch.isspace() or ch.isprintable())
     )
     return form if len(seen) == len(form) else folded_text(seen)
 
