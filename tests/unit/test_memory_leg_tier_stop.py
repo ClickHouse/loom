@@ -238,6 +238,7 @@ def pages(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
         }
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
 
 
 @pytest.mark.usefixtures("pages")

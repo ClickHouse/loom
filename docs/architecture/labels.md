@@ -2243,6 +2243,39 @@ holding a text by address: the target's and its shadow's at one address count on
 take one place a section key. A place carries the namespace of the record that holds it,
 the target's when both do, and the report names it from that record.
 
+A read that adds a served row's trust, review or date fields from its key's current head
+reads that head under the request's condition (`reads.guidance_heads` and
+`reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
+of the targets of the names the heads are stored under (`label_scope.where_stored`), on the
+rules of `loom.memory` (the sets read on the request's own rows alone included) and with no
+version an open publication request lets in, which no search serves. A key holds one head
+in a shadow, so a version written there under a set the request does not read replaces the
+version that was served. That version lends the row no origin, confirmation, attestation,
+review state, stage, writer or date: the key answers as one with no head, with the same
+fields, in the same statement.
+
+`memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
+does every decision trust read that lacks the head's columns, a search hit's and a
+`context.pack` section's among them. `memory.timeline`, `memory.related`, search,
+`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
+included, key each such row by the name it is stored under, a shadow's included, so the
+head they read is that of the row served. Search reads its guidance, review and taken-up
+checks and its date window this way too, and a fresh search drops a hit whose head it
+cannot read, as it drops one whose head is gone. The other readers of those heads read them
+under the condition as well: the marker check of `memory.instructions_sync` and the
+decisions a links read resolves as ends.
+
+`memory.for_file` and `memory.stack` serve the holder of an open publication request the
+version it lets in, so the head check of their rows under the Postgres authority
+(`for_file.current_file_rows`) lets in what their read let in, and a requested version
+keeps its row. Their rows carry every column a decision's trust fields are folded from, so
+the trust read reads no head beside them.
+
+A parked search page tests each row on its head under the reading caller's condition, so
+its label test reads every head and judges each with `admits`, with no requested version,
+as a fresh search reads its heads (`reads.judged_heads`): a row whose head the condition
+leaves out is withheld and not served.
+
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
 reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a
