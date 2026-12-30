@@ -1425,6 +1425,7 @@ _LINK_ROWS = rows_by_substring(
         "loom.memory_belief_sources": [
             {
                 "name": [NS, "a", "u", "-", "k1"],
+                "namespace": NS,
                 "evidence_id": "00000000-0000-0000-0000-000000000003",
             }
         ]

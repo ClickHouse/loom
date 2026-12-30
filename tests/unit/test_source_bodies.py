@@ -15,6 +15,14 @@ from server.memory.domain.search_types import SHARED_AGENT
 NONCE = "0a1b2c3d"
 
 
+def _stored(passages, params):
+    """`passages` as the evidence read answers its `(namespace, evidence_id)` pairs: each
+    stored under the name that asks for it."""
+    return [
+        {**p, "namespace": ns} for ns, eid in params["pairs"] for p in passages if p["eid"] == eid
+    ]
+
+
 class _FakeCH:
     def __init__(self, links, passages):
         self.links, self.passages, self.sql = links, passages, []
@@ -23,12 +31,13 @@ class _FakeCH:
         self.sql.append((sql, params))
         if "memory_belief_sources" in sql:
             return self.links
-        return self.passages
+        return _stored(self.passages, params)
 
 
 def _link(key, eid, user="u", ns="ns"):
-    """A link as the read returns it: under the name a hit has for its memory."""
-    return {"name": [ns, "a", user, "-", key], "evidence_id": eid}
+    """A link as the read returns it: under the name a hit has for its memory, stored
+    beside it."""
+    return {"name": [ns, "a", user, "-", key], "namespace": ns, "evidence_id": eid}
 
 
 def _hit(key, ns="ns", ents=None, user="u"):
@@ -96,7 +105,10 @@ async def test_one_passage_per_evidence_by_rank_within_budget(monkeypatch):
     link_sql, _ = ch.sql[0]
     assert "FINAL" not in link_sql and "FINAL" not in ev_sql
     assert "argMax(content, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
-    assert "Array(UUID)" in ev_sql
+    # One read for every turn of the page, each keyed by the name its link is stored in.
+    assert len(ch.sql) == 2
+    assert "(namespace, evidence_id) IN {pairs:Array(Tuple(String, UUID))}" in ev_sql
+    assert ev_params["pairs"] == [("ns", "e1"), ("ns", "e2"), ("ns", "e3")]
 
 
 @pytest.mark.asyncio
@@ -151,7 +163,7 @@ async def test_a_scoped_read_serves_its_own_users_passage_not_the_oldest_link(mo
                 return self.links
             # the passage read answers only rows of the bound user
             assert params.get("uid") == "alice" and params.get("sid") == "s1"
-            return [{"eid": "e-mine", "body": "mine"}]
+            return _stored([{"eid": "e-mine", "body": "mine"}], params)
 
     ch = _Scoped(links, [])
     monkeypatch.setattr(h, "get_client", lambda: ch)
@@ -202,7 +214,10 @@ async def test_a_labelled_row_serves_its_passage_only_under_its_targets_label_sc
     assert labelled.content_excerpt == "labelled turn"
     assert reads == [("ns",)]
     sql, params = ch.sql[0]
-    assert params["nss"] == ["ns~derived"]
+    # Its links are read under the shadow and the target, each joined to a memory of the
+    # shadow.
+    assert params["linked"] == ["ns", "ns~derived"]
+    assert params["homes"] == [("ns", "ns~derived"), ("ns~derived", "ns~derived")]
     # The shadow's rows are admitted on the sets the request holds there, and no other.
     [ids] = [k for k, v in params.items() if v == [7]]
     assert "label_set_id" in sql and "{" + ids + ":Array(" in sql
@@ -218,9 +233,9 @@ async def test_a_record_serves_the_passage_of_the_memory_it_cites_or_its_writers
         return hit
 
     links = [
-        {"name": ["ns", cited], "evidence_id": "e-cited"},
+        {"name": ["ns", cited], "namespace": "ns", "evidence_id": "e-cited"},
         _link("writer", "e-writer", "bob"),
-        {"name": ["ns", "bob", "s1", "agentless"], "evidence_id": "e-agentless"},
+        {"name": ["ns", "bob", "s1", "agentless"], "namespace": "ns", "evidence_id": "e-agentless"},
     ]
     passages = [{"eid": link["evidence_id"], "body": link["evidence_id"]} for link in links]
     ch = _FakeCH(links, passages)
@@ -358,7 +373,8 @@ async def test_probation_holds_a_records_unclassed_passage_of_an_external_memory
     (`memory_held`, which the link read answers), as the deep pass holds that turn. Fails
     when the record's own class alone decides, and such a passage stays in the pool."""
     cited = "00000000-0000-0000-0000-00000000000c"
-    link = {"name": ["ns", cited], "evidence_id": "e1", "memory_held": int(memory_held)}
+    link = {"name": ["ns", cited], "namespace": "ns", "evidence_id": "e1"}
+    link["memory_held"] = int(memory_held)
     ch = _FakeCH([link], [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
     monkeypatch.setattr(h, "get_client", lambda: ch)
     record = _hit("cites")
