@@ -10438,6 +10438,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
     "loom_conflicts_list": "conflicts.list",
+    "loom_conflicts_propose_revision": "conflicts.propose_revision",
     "loom_conflicts_resolve": "conflicts.resolve",
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",

@@ -1922,9 +1922,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts: memories flagged as contradicting "
-        "another, each with its peers' ids in `conflict_with`. Read it "
-        "before settling one with conflicts.resolve."
+        "List unresolved conflicts and the memory IDs in each row's `conflict_with`. "
+        "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
+    ),
+    "conflicts.propose_revision": (
+        "Get a conflict suggestion based on pins and matching keys without changing any memories. "
+        "Pass `memory_id` and `peer_id` from conflicts.list to compare one pair. "
+        "Omit `peer_id` to consider all the memory's visible peers. "
+        "Check both sources and dates before deciding. "
+        "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (
         "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
