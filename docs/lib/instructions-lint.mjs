@@ -628,7 +628,11 @@ export async function checkRepository(input, options = {}) {
       const leftover = segments.slice(length).join("/");
       const entries = Array.isArray(attempt.body?.tree) ? attempt.body.tree : [];
       if (leftover && !pathInTree(entries, leftover)) {
-        return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
+        return {
+          ok: false,
+          kind: "missing",
+          message: "That branch was found. The rest of the URL is not in its tree.",
+        };
       }
       tree = attempt;
       resolved = candidate;

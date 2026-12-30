@@ -188,6 +188,20 @@ test("a missing slash branch is not replaced by a shorter branch", async () => {
   });
   assert.equal(result.ok, false);
   assert.equal(result.kind, "missing");
+  assert.equal(result.message, "That branch was found. The rest of the URL is not in its tree.");
+});
+
+test("a branch that does not exist says so", async () => {
+  const result = await checkRepository("https://github.com/acme/widgets/tree/missing", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/missing")) return jsonResponse(404, { message: "Not Found" });
+      throw new Error(`unexpected fetch ${href}`);
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "That branch was not found on this repository.");
 });
 
 test("the longest real branch is kept when the extra path is missing", async () => {
@@ -217,6 +231,7 @@ test("the longest real branch is kept when the extra path is missing", async () 
   });
   assert.equal(result.ok, false);
   assert.equal(result.kind, "missing");
+  assert.equal(result.message, "That branch was found. The rest of the URL is not in its tree.");
   assert.deepEqual(trees, [
     "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2%2Fdocs?recursive=1",
     "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1",
