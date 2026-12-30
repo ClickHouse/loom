@@ -1084,12 +1084,13 @@ An ask reads raw conversation turns inside what its caller may read. The dated t
 scope. The turns an ordering question reads from the time window it names, and those
 recalled for the second reading of an answer that says the memories do not record the
 fact, are those of the session the ask is bounded to, when it is bounded to one. The turns
-that state a value a count question names and the turns of a batch still
-waiting for extraction are read inside the same reach and scope, the first only from the
-user the ask names, when it names one. Where the caller reads only its own sessions,
-another writer's turn joins no pool and counts as no statement. Under an `audience` that
-narrows the read, an ask reads these turns only from a namespace that records
-conversations, and there only the turns stored for no one user
+that state a value a count question names and the turns of a batch still waiting for
+extraction are read inside the same reach and scope and, for an ask bounded to a session,
+from that session alone, the first only from the user the ask names, when it names one.
+Where the caller reads only its own sessions, another writer's turn joins no pool and
+counts as no statement. Under an `audience` that narrows the read, an ask reads these
+turns only from a namespace that records conversations, and there only the turns stored
+for no one user
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)). The
 source turns behind the selected facts are the evidence of memories the caller reads. A
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;

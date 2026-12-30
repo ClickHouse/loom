@@ -109,7 +109,9 @@ async def _pending_evidence_stage(search_input: Any, question: str, *, held_out:
     scope has extraction batches in flight, the turns they hold are read as raw
     rows for the pool, so the answer knows what was just said. LLM-free, bounded,
     fail-open. Returns those rows ([] when nothing was pending), less the turns
-    of the batches probation holds when `held_out` (`pending_batches`)."""
+    of the batches probation holds when `held_out` (`pending_batches`). The batches
+    are those of the session and the session set `search_input` is bounded to: an
+    input that holds neither field reads none."""
     from server.settings import settings as _settings
 
     try:
@@ -134,6 +136,8 @@ async def _pending_evidence_stage(search_input: Any, question: str, *, held_out:
                     namespace=str(getattr(search_input, "namespace", "") or ""),
                     agent=str(getattr(search_input, "agent", "") or "") or None,
                     user_id=_uid_or_none,
+                    session_id=search_input.session_id,
+                    session_ids=list(search_input.session_ids),
                     held_out=held_out,
                     max_turns=int(_settings.memory_ask_pending_evidence_turns),
                     max_batches=int(_settings.memory_ask_pending_evidence_batches),

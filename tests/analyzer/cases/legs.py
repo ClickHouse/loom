@@ -1422,6 +1422,8 @@ async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         held_out=c["held"],
         reach=reach,
+        session_id="s1" if asked else None,
+        session_ids=["s1", "s2"] if asked else [],
         user_id="u1" if asked else None,
         ch=ch,
     )
@@ -1459,6 +1461,8 @@ async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=own if narrowed else WHOLE_NAMESPACE,
         reach=reach,
         held_out=c["held"],
+        session_id="s1" if narrowed else None,
+        session_ids=["s1", "s2"] if narrowed else [],
         agent="a" if narrowed else None,
         user_id="u1" if narrowed else None,
         limit=5,

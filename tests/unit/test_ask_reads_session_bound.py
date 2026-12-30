@@ -532,3 +532,69 @@ async def test_the_ask_reads_its_added_chunks_parents_under_the_bound_of_its_sea
     )
     await identifiers._with_chunk_parents(search, [dict(_CHUNK)])
     assert asked == [completion._identity_kwargs(search)]
+
+
+# ------------------------------------------------ the turns still waiting for extraction
+
+
+async def test_the_pending_stage_reads_the_batches_of_the_session_of_the_asks_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pending-evidence stage hands the read of the waiting batches the session and
+    the session set of the ask's search input, read off the input itself: an input that
+    holds neither field reads no batch. Fails when the stage reads the waiting turns of
+    every session for an ask bounded to one."""
+    asked: list[dict[str, Any]] = []
+
+    async def waiting(**_: Any) -> int:
+        return 1
+
+    async def hits(question: str, **kwargs: Any) -> list[Any]:
+        asked.append(kwargs)
+        return []
+
+    monkeypatch.setattr("server.memory.app.pending_disclosure.pending_extraction", waiting)
+    monkeypatch.setattr("server.memory.app.pending_evidence.pending_evidence_for", hits)
+    search = MemorySearchInput(
+        org="o", namespace="n", agent="a", query="q", session_id="s1", session_ids=["s1", "s2"]
+    )
+    assert await retrieval_legs._pending_evidence_stage(search, "q", held_out=True) == []
+    (bound,) = asked
+    assert (bound["session_id"], bound["session_ids"]) == ("s1", ["s1", "s2"])
+    bare = SimpleNamespace(org="o", namespace="n", agent="a", user_id="u1")
+    assert await retrieval_legs._pending_evidence_stage(bare, "q", held_out=True) == []
+    assert len(asked) == 1
+
+
+# ------------------------------------------------ the answer an ask stores
+
+
+async def test_a_stored_answer_is_keyed_apart_from_one_whose_ask_read_outside_its_bounds() -> None:
+    """Every shape a stored answer is keyed by carries the mark that its ask read the rows
+    beside its searches inside the bounds of the read. A build whose ask read them
+    outside those bounds hashes the same shape without the mark, so its stored answers
+    are served to no ask of this build, and this build's to none of its asks. Fails when
+    the shape of an ask is the one such a build hashes for it."""
+    import hashlib
+    import json
+
+    from server.core.label_scope import LabelScope
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    asked = MemoryAskInput(org="o", namespace="ns", agent="a", query="what did we decide?")
+    scopes = {"ns": LabelScope(targets=("ns",))}
+    live = Settings(_env_file=None)
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["held_turns"] = True
+    unmarked["read_no_turn"] = True
+    hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
+    assert hashed == digest({**unmarked, "side_reads_in_bounds": True})
+    assert hashed != digest(unmarked)

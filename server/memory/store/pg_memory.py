@@ -4955,6 +4955,28 @@ def _user_session_and(
     return terms
 
 
+def _parent_reach(
+    args: list[Any],
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    sessions: Sequence[str],
+    run_id: str | None,
+) -> str:
+    """The ` AND` terms that keep `parent_heads`' key heads to the read's agent, user,
+    session, session set and run; their values go on the end of `args`."""
+    reach = ""
+    if agent is not None:
+        args.append(agent)
+        reach = f" AND c.agent = ${len(args)}"
+    reach += _user_session_and(args, user_id, session_id, sessions)
+    if run_id is not None:
+        # A row written for no run stores none (`SPARSE_DEFAULTS`).
+        args.append(run_id)
+        reach += f" AND coalesce(c.row->>'run_id', '-') = ${len(args)}"
+    return reach
+
+
 async def parent_heads(
     org: str,
     namespace: str,
@@ -4982,7 +5004,7 @@ async def parent_heads(
     cannot store names no head."""
     exact = [(org, *k) for k in keys if not pg.unstorable((org, *k))]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
-    sessions = [s for s in session_ids if not pg.unstorable(s)]
+    sessions = pg.storable(session_ids)
     if pg.unstorable([agent, user_id, session_id, run_id]) or (session_ids and not sessions):
         memory_keys = []
     out = ParentRead({}, {})
@@ -4992,16 +5014,11 @@ async def parent_heads(
     in_label = await label_scope.where_pg(
         args, org=org, targets=[namespace], alias="c", table="loom.memory"
     )
-    reach = ""
-    if agent is not None:
-        args.append(agent)
-        reach = f" AND c.agent = ${len(args)}"
-    reach += _user_session_and(args, user_id, session_id, sessions)
-    if run_id is not None:
-        # A row written for no run stores none (`SPARSE_DEFAULTS`).
-        args.append(run_id)
-        reach += f" AND coalesce(c.row->>'run_id', '-') = ${len(args)}"
-    sql = _PARENT_HEADS.replace("/*label*/", in_label).replace("/*reach*/", reach)
+    sql = _PARENT_HEADS.replace("/*label*/", in_label)
+    # The bounds are on the key heads alone, and are bound only while a key is read:
+    # with none, a bound Postgres cannot store is in no argument.
+    reach = _parent_reach(args, agent, user_id, session_id, sessions, run_id) if memory_keys else ""
+    sql = sql.replace("/*reach*/", reach)
     rows = await pg.fetch(sql, *args)
     for r in rows:
         if r["kind"] == "key":
@@ -5037,7 +5054,7 @@ async def usage_rows(
     sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
-    sessions = [s for s in session_ids if not pg.unstorable(s)]
+    sessions = pg.storable(session_ids)
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
         return []
     if session_ids and not sessions:

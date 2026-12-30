@@ -476,6 +476,8 @@ async def test_the_literal_read_holds_outside_the_version_pick(held: bool) -> No
         held_out=held,
         reach=everyone("n"),
         ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     pick, outer = ch.sql[0].split("LIMIT 1 BY evidence_id")
     assert "'external'" not in pick
@@ -487,7 +489,14 @@ def _run(question: str, ranked: list[Any], *, held: bool) -> pool._AskRun:
     """An ask's run over `ranked`, under the hold the ask read (`held`)."""
     run = pool._AskRun(
         search_input=NS(
-            query=question, namespace="n", org="o", agent="a", user_id="-", observation_date=None
+            query=question,
+            namespace="n",
+            org="o",
+            agent="a",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            observation_date=None,
         ),
         question=question,
         settings=settings,
@@ -1062,7 +1071,11 @@ def _evidence_table(monkeypatch: pytest.MonkeyPatch, *versions: str) -> None:
 
 async def _literal_hits(*, held: bool, max_hits: int = 40) -> list[Any]:
     return await le.literal_complete(
-        NS(org="o", namespace="n"), _COUNT_QUESTION, [], max_hits=max_hits, held_out=held
+        NS(org="o", namespace="n", session_id=None, session_ids=[]),
+        _COUNT_QUESTION,
+        [],
+        max_hits=max_hits,
+        held_out=held,
     )
 
 
@@ -1284,6 +1297,7 @@ async def test_an_answer_of_a_build_that_stores_an_ask_that_read_a_turn_is_keyed
     unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
     unmarked["held_turns"] = True
+    unmarked["side_reads_in_bounds"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "read_no_turn": True})
     assert hashed != digest(unmarked)

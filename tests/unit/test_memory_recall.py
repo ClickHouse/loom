@@ -333,9 +333,9 @@ async def test_the_asks_dated_turns_stay_inside_the_requests_session(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The dated turns `memory.ask` reads through the recall, its statements run on the
-    table, in a namespace where every reader reads every session. The recall the ask
-    makes names only the user, so with no scope bound for the request it reads the user's
-    turns of every session. For a request whose read scope is `own_session` it reads the
+    table, in a namespace where every reader reads every session. This recall names
+    only the user, so with no scope bound for the request it reads the user's turns of
+    every session. For a request whose read scope is `own_session` it reads the
     turns of the request's session alone. Fails when the recall reads without the
     request's read scope."""
 

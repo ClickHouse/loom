@@ -28463,48 +28463,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1110. **A search's tier rows, chunk parent rows, mention entities and usage counters, and
       the rows, chunks and turns an ask adds beside its searches, are read inside the
       read's session bound** (no migration, no setting; no wire field added or removed; no
-      stored row changes shape). On N, for a `memory.search` bounded to a session or to a
-      set of sessions (`session_id`, `session_ids`, or `read_scope` `own_session`), the
-      `recent_first` and `anchor_first` rows are rows of that session or set, where N-1
-      reads the rows written for no session under a set alone; the rows that give a chunk
-      its parent's entity overlap, dates and classes are rows of the parent key inside the
-      read's agent, user, session and run bounds, under either memory authority; the
-      entities `mention_boost` weighs are read from rows of the read's user, session, set
-      and run and, when the search names an agent, from that agent's rows and the shared
-      rows; a hit's `include_usage` counters are read from rows of the set too; and
+      stored row changes shape). On N, a `memory.search` bounded to a session or to a set
+      of sessions (`session_id`, `session_ids`, or `read_scope` `own_session`) reads its
+      `recent_first` and `anchor_first` rows, the entities `mention_boost` weighs and the
+      rows of a hit's `include_usage` counters from that session or set, and
       `retrieval_cost_estimate` counts no entity-vector read under a session bound and no
-      graph read for a search the graph stages do not run for. For a `memory.ask` bounded
-      to a session, the rows and chunks it adds beside its searches (those the question
-      names and each hop of their chase, the chunks of the sessions its dates mention, the
-      rows that state an option, and bridge and facet completion) are rows and chunks of
-      that session, a chunk it adds takes its parent's classes from rows of the parent key
-      under the ask's agent, user and session, and the turns it recalls (those of the time
-      window an ordering question names, and those for the second reading of an answer
-      that says the memories do not record the fact) are turns of that session. N-1 reads
-      those rows and chunks under the ask's agent and user alone and those parent rows
-      under any identity of the namespace; it recalls those turns under the ask's agent
-      and user alone for an ask that names its session in `session_id`, and under
-      `read_scope` `own_session` neither build recalls a turn of another session. While
-      both builds serve, the same request can carry on N-1 a tier row, an added row or
-      chunk, or a recalled turn of another session that N does not serve, can date, class,
-      hold or rank a chunk on N-1 by a row of its parent key under another identity, can
-      weigh on N-1 an entity read from a row outside the read's bounds, and can count on
-      N-1 a usage row of a session outside the set. With stored answers on
-      (`memory_ask_precedents`, off by default, or an ask's `precedents` field), N serves
-      an answer N-1 stored for the same ask before it retrieves anything, while no write
-      has reached the namespaces that answer read and for up to
-      `memory_ask_precedents_fast_max_age_hours` (one hour by default; 0 sets no limit),
-      so an ask bounded to a session can return on N an answer N-1 wrote from rows of
-      another session; under the Postgres memory authority no stored answer is served
-      before retrieval. A request bounded to no agent, user, session or run reads the same
-      rows on both builds; a search bounded to an agent, a user or a run and to no session
-      differs only in the rows its chunk joins and its mention boost read, which N keeps
-      to those bounds. A process answers by its own build, and a page of a list N-1 parked
-      can serve that list's rows on N until the list expires after `search_page_ttl_s`, so
-      the bound holds for every such request once every process runs N, those lists have
-      expired and no answer N-1 stored is served. The change stores nothing, no operator
-      step is needed and a rollback needs none.
-      `tests/unit/test_ask_reads_session_bound.py` and
+      graph read for a search the graph stages do not run for. The rows that give a chunk
+      its parent's entity overlap, dates and classes are rows of the parent key inside the
+      read's agent, user, session and run bounds, under either memory authority, and the
+      mention entities are read inside the read's user and run too and, when the search
+      names an agent, from that agent's rows and the shared rows. A `memory.ask` bounded
+      to a session adds beside its searches rows, chunks and turns of that session alone:
+      the rows and chunks the question names and each hop of their chase, the chunks of
+      the sessions its dates mention, the rows that state an option, bridge and facet
+      completion, the turns that state a value a count question names, the turns of a
+      batch still waiting for extraction, the turns of the time window an ordering
+      question names, and those for the second reading of an answer that says the memories
+      do not record the fact. A chunk an ask adds takes its parent's classes from rows of
+      the parent key under the ask's agent, user and session. N-1 runs these reads with
+      fewer of those bounds or with none, so while both builds serve, the same request can
+      be answered on N-1 from rows N does not read; under `read_scope` `own_session`
+      neither build recalls a turn of another session. A request bounded to no agent,
+      user, session or run reads the same rows on both builds. An answer an ask stores
+      (`memory_ask_precedents`, off by default, or an ask's `precedents` field) is keyed
+      by a shape that carries a mark N-1 does not hash, so neither build serves an answer
+      the other stored: after the upgrade an ask whose answer N-1 stored is answered from
+      retrieval once and stored again. A process answers by its own build, and a page of a
+      list N-1 parked can serve that list's rows on N until the list expires after
+      `search_page_ttl_s`, so the bounds hold for every request once every process runs N
+      and those lists have expired. The change stores nothing else, no operator step is
+      needed and a rollback needs none. `tests/unit/test_ask_reads_session_bound.py` and
       `tests/unit/test_search_reads_session_bound.py` check N's side; the mixed-version
       gate does not check this rule.
 

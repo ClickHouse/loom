@@ -240,6 +240,31 @@ async def test_the_postgres_parent_heads_are_those_inside_the_reads_bounds(
     assert len(calls) == 2
 
 
+async def test_the_postgres_parent_heads_bind_no_bound_postgres_cannot_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk's own parent head is read by its whole key whatever the read's bounds. With
+    such a head to read, a bound Postgres cannot store still names no key head and is in
+    no argument of the statement, which Postgres would refuse for it. Fails when the
+    statement that reads the parent's own head binds the bound."""
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        calls.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    everyone: dict[str, Any] = dict.fromkeys(("agent", "user_id", "session_id"))
+    own = pg_memory.RowKey("n", "a", "-", "-", "p")
+    read = await pg_memory.parent_heads(
+        "o", "n", [own], ["p"], session_ids=[], run_id="bad\x00", **everyone
+    )
+    assert read == pg_memory.ParentRead({}, {})
+    ((sql, args),) = calls
+    assert "bad\x00" not in args and [] in args
+    assert "run_id" not in sql.split("UNION ALL")[1]
+
+
 @pytest.mark.parametrize(
     ("named", "agent"),
     [({}, "a"), ({"agent": "*"}, None), ({"scope": "shared"}, None)],
