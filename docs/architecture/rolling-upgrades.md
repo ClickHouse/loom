@@ -28236,6 +28236,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_request_ch_cost.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1102. **`memory.dedup_collapse` restamps each duplicate's search documents under the name
+      that stores it** (no migration, no setting; no wire field added or removed; no
+      stored row changes shape; the values of `pairs`, `canonical_live`, `orphans`,
+      `mirror_stale`, `restamped` and `sample` differ by build). A labelled duplicate is
+      stored in the target's derived shadow, and a kept version there shares the identity
+      and memory id of the target's row. N lists each duplicate the caller reads with the
+      name it is stored under, each stored row a pair of its own, and reads and restamps
+      each pair's `loom.memory_embeddings` rows under its name, only those that carry the
+      label set and removals of the row it read, with the mirror reads as private work
+      that counts in no `Server-Timing`. N-1 reads and restamps the target's rows alone,
+      every one at the identity and key, and counts its mirror read in `Server-Timing`: it
+      restamps `duplicate` the documents of the target's row at a labelled duplicate's
+      identity, an active row included, which then drops out of the dense leg for every
+      reader of the target; it leaves the labelled duplicate's own documents active; and
+      it lists one pair for two rows that hold one memory id, a kept version and the
+      target's row or two keys of the target, so one of them keeps active documents. While
+      both serve, a pass on N-1 can still do so. A document N-1 restamped over an active
+      row stays `duplicate` once every process runs N:
+      `loom reconcile-status --org <org> --namespace <target> --apply` mirrors each row's
+      status onto its documents again, and a pass on N restamps the duplicates N-1 left
+      active. A rollback needs no other step. `tests/unit/test_duplicates_not_served.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

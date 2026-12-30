@@ -792,6 +792,22 @@ though the other key's head is one it reads. With the label sets unread the scop
 no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
+`memory.dedup_collapse` takes the duplicates the caller may read, those of the derived
+shadow included, each stored row a pair of its own, and reads and restamps each one's
+search documents under the name that stores it. A kept version in the shadow shares the
+identity of the target's row, so only that name tells their documents apart. Labels decide
+who reads a document, and a key keeps a document per embedding model while a rewrite
+replaces only its own model's, so another model's document can be of an earlier version
+under a label set the caller does not read: the pass restamps only the documents that
+carry the label set and removals of the row it read. A relabel in place whose vector
+re-emit failed (`labels.relabel_in_place`) leaves the row's documents under the old label,
+so the pass leaves them active too;
+`loom reconcile-status --org <org> --namespace <name> --apply`, run on the name that
+stores the row, mirrors the row's status onto them. The mirror reads take every live
+document at the keys, those under a set the caller does not read included, so they run as
+private work (`diagnostics.private_work`, with `ch.op_named`): their rows and bytes count
+in no part of `Server-Timing`, and a pass reads the same whether or not such a document
+lies at a key.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
