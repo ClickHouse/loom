@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import namespace_labels, reach, working
 from server.auth.answer_tokens import is_answer_token
@@ -203,19 +203,20 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     takes an answer read inside, so none runs fewer statements for it. With `shared`, the
     memos are those of every block of the request under that name while it reads as one
     principal (`request_work.kept_apart`): the first takes the copies, and the others, a
-    block inside one too, read and fill them."""
+    block inside one too, read and fill them. Their gate checks and item loads start from
+    copies of what the request had judged when the first took them
+    (`GateChecks.seeded`, `ItemMemo.seeded`), so a scope a block builds again loads and
+    checks nothing the request judged; nothing goes the other way."""
     held = None if shared is None else request_work.kept_apart(shared)
-    bound = namespace_labels.items_memo.get()
-    # The request's item memo, or a block's own inside it, names the principal the memos
-    # are for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
-    kept = None if held is None or bound is None else held.get("principal")
-    if kept is not None and (bound is kept[0] or bound is kept[1]):
-        apart = kept[2]
-    else:
-        apart = _memos_apart(bound)
+    auth, bound = current_auth_var.get(), namespace_labels.items_memo.get()
+    # The request's item memo, or a block's own inside it, names the read the memos are
+    # for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
+    kept: _Copies | None = None if held is None else held.principal
+    if kept is None or kept.auth is not auth or not (bound is kept.items or bound is kept.own):
+        kept = _copies(auth, bound, seeded=held is not None)
         if held is not None and bound is not None:
-            held["principal"] = (bound, apart[-1][1], apart)
-    tokens = [(memo, memo.set(value)) for memo, value in apart]
+            held.principal = kept
+    tokens = [(memo, memo.set(value)) for memo, value in kept.values]
     try:
         yield
     finally:
@@ -223,23 +224,38 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
             memo.reset(token)
 
 
-def _memos_apart(items: tuple[object, Any] | None) -> list[tuple[ContextVar[Any], Any]]:
-    """The values `request_memos_apart` binds, `items` the request's item memo."""
+class _Copies(NamedTuple):
+    """What `request_memos_apart` binds: each memo with its copy (`values`), taken for
+    `auth` from the request's item memo `items`; `own` is the copy of that memo."""
+
+    auth: Any
+    items: tuple[object, Any] | None
+    own: tuple[object, Any] | None
+    values: list[tuple[ContextVar[Any], Any]]
+
+
+def _copies(auth: Any, items: tuple[object, Any] | None, *, seeded: bool) -> _Copies:
+    """The copies `request_memos_apart` binds, `items` the request's item memo: with
+    `seeded`, gate checks and item loads that start from the request's, else empty ones."""
     labels = namespace_labels
-    reads, scopes = labels.reads_memo.get(), labels.scope_memo.get()
-    return [
+    reads, scopes, gates = labels.reads_memo.get(), labels.scope_memo.get(), labels.reach_memo.get()
+    own = None
+    if items is not None:
+        own = (items[0], items[1].seeded() if seeded else labels.ItemMemo(apart=items[1].apart))
+    values: list[tuple[ContextVar[Any], Any]] = [
         (fanout_memo, _copied(fanout_memo.get())),
         (creator_grant_memo, _copied(creator_grant_memo.get())),
         (working.repository_memo, _copied(working.repository_memo.get())),
         (labels.reads_memo, None if reads is None else (reads[0], dict(reads[1]))),
         (labels.reader_memo, _copied(labels.reader_memo.get())),
         (labels.scope_memo, None if scopes is None else (scopes[0], {})),
-        (labels.reach_memo, None if labels.reach_memo.get() is None else labels.GateChecks()),
         (
-            labels.items_memo,
-            None if items is None else (items[0], labels.ItemMemo(apart=items[1].apart)),
+            labels.reach_memo,
+            None if gates is None else gates.seeded() if seeded else labels.GateChecks(),
         ),
+        (labels.items_memo, own),
     ]
+    return _Copies(auth, items, own, values)
 
 
 def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:

@@ -386,8 +386,8 @@ class LinkWorld:
             return items
 
         if self.mirror_sources and not per_item_scope.current().checks_rows:
-            # As `source_access.prepare` does, a plan that binds a mirror for a read that
-            # serves it marks the request before any of its reads runs.
+            # A plan that binds sources marks the request before any of its reads runs,
+            # outside a check of rows' items alone (`source_access.prepare`).
             request_work.mark_mirrored()
         return SimpleNamespace(
             sources=dict(self.mirror_sources),

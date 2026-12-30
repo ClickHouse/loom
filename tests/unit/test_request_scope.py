@@ -409,7 +409,8 @@ def test_blocks_apart_under_one_name_share_their_copies_for_one_principal() -> N
     """Fails when two blocks of a request kept apart under one name read different copies
     of its memos, so each reads again what the other read, a block inside another
     included, or when a block after the request binds another principal reads the copies
-    made for the first; or when a block under another name, or the request, reads them."""
+    made for the first, a principal bound with no memos of its own (a probe that runs as a
+    viewer) too; or when a block under another name, or the request, reads them."""
 
     def held(value: Any) -> Any:
         return value[1] if isinstance(value, tuple) else value
@@ -434,12 +435,78 @@ def test_blocks_apart_under_one_name_share_their_copies_for_one_principal() -> N
         with request_work.memos_apart("other"), context.request_memos_apart("other"):
             assert request_work.memo("m") == {}
             assert [m.name for m in memos if held(m.get()) is held(first[m])] == []
+        token = context.current_auth_var.set(dataclasses.replace(auth, subject="u"))
+        with context.request_memos_apart("links"):
+            assert [m.name for m in memos if held(m.get()) is held(first[m])] == []
+        context.current_auth_var.reset(token)
         set_current_auth(dataclasses.replace(auth, subject="v"))
         context.fanout_memo.set({})
         with context.request_memos_apart("links"):
             assert [m.name for m in memos if held(m.get()) is held(first[m])] == []
 
     contextvars.copy_context().run(request)
+
+
+async def test_blocks_apart_under_a_name_start_from_what_the_request_judged() -> None:
+    """Fails when the item loads and gate checks of blocks kept apart under a name start
+    empty, so a label scope a block builds again loads and checks what the request judged,
+    and a check that fails only then leaves marks a read without the block does not; or
+    when one of them is the request's, so a later read of the request takes what a block
+    learned. A gate check that raised or still runs is the block's to start again."""
+    item = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+    other = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/b")
+
+    async def verdict() -> Any:
+        return namespace_labels._Verdict(True, False)
+
+    async def raised() -> Any:
+        raise ConnectionError("gate unreachable")
+
+    set_current_auth(_caller())
+    request_work.begin()
+    memo = namespace_labels.items_memo.get()[1]
+    memo.sets[(ORG, 7)] = (item,)
+    memo.items[(ORG, "view")] = {item: True}
+    memo.unverified[(ORG, "view")] = {other}
+    memo.facts["decision_mirror.admit"] = {(ORG, "c"): {item: True}}
+    memo.loaded = 1
+    gates = namespace_labels.reach_memo.get()
+    answered, failed = asyncio.create_task(verdict()), asyncio.create_task(raised())
+    running = asyncio.create_task(asyncio.sleep(1))
+    await asyncio.wait([answered, failed])
+    for name, task in (("t", answered), ("r", failed), ("s", running)):
+        gates.started[(ORG, name, None)] = namespace_labels._GateCheck(task)
+    try:
+        with context.request_memos_apart("links"):
+            own = namespace_labels.items_memo.get()[1]
+            seeded = namespace_labels.reach_memo.get()
+            assert own is not memo and own.lock is not memo.lock and own.apart is memo.apart
+            assert (own.sets, own.items, own.unverified, own.facts, own.loaded) == (
+                memo.sets,
+                memo.items,
+                memo.unverified,
+                memo.facts,
+                memo.loaded,
+            )
+            assert [(k, c.task) for k, c in seeded.started.items()] == [
+                ((ORG, "t", None), answered)
+            ]
+            own.sets[(ORG, 8)] = (other,)
+            own.items[(ORG, "view")][other] = False
+            own.unverified[(ORG, "view")].add(item)
+            own.facts["decision_mirror.admit"][(ORG, "c")][other] = False
+            own.loaded += 1
+            seeded.started.clear()
+        assert (memo.sets, memo.items, memo.unverified, memo.facts, memo.loaded) == (
+            {(ORG, 7): (item,)},
+            {(ORG, "view"): {item: True}},
+            {(ORG, "view"): {other}},
+            {"decision_mirror.admit": {(ORG, "c"): {item: True}}},
+            1,
+        )
+        assert len(gates.started) == 3
+    finally:
+        running.cancel()
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(
