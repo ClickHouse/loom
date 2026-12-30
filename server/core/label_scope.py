@@ -1864,13 +1864,17 @@ def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
     versions out before it groups a key's versions, so they decide nothing for this reader
     (`memory.store.past_time`). A kept set the loader did not reach (a shadow read short, a
     set stored since the copy was loaded) is not among them: its version stays among the
-    key's versions and is judged as any hidden version is."""
+    key's versions and is judged as any hidden version is. Empty when the read names no
+    set of the shadow, since it then reads none of the shadow's rows (`key_sql`)."""
     shadow = naming.shadow_of(target)
     kept = scope.kept.get(shadow, frozenset())
     if not kept:
         return frozenset()
-    mode = _render(scope, Rows.ADMITTED, "", "").mode
-    return kept.difference(i for s in _readable_shadows(scope, [target], mode) for i in s.ids)
+    render = _render(scope, Rows.ADMITTED, "", "")
+    read = _readable_shadows(scope, [target], render.mode, render.owns)
+    if not read:
+        return frozenset()
+    return kept.difference(i for s in read for i in s.ids)
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

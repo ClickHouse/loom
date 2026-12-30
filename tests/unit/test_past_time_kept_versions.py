@@ -3,18 +3,23 @@ clickhouse-local against the production tables.
 
 A key's shared version lies in the namespace and a person's kept version of it beside it in
 the derived shadow, under the same identity and memory id. A reader who does not read the
-kept version's label set gets, at a past time, the answer and the statements a namespace
-that never held the kept version gives: by key (`memory.get`), in a list (`memory.list`), in
-a search (`memory.search`) and in the guards of a history (`memory.history`). The holder of
-the kept version is still served it. A hidden version that is not kept still decides as it
-did: the key is `high` when such a version is (docs/architecture/labels.md, a read at a past
-record time).
+kept version's label set gets, at a past time, the answer a namespace that never held the
+kept version gives, by statements that do not depend on whether the key has one: by key
+(`memory.get`), by named version, in a list and the heads its history lacks
+(`memory.list`), in a search (`memory.search`), in the guards of a history
+(`memory.history`), in the changes and their counts (`memory.changes`,
+`namespace.history_coverage`) and in where retained history starts. The holder of the kept
+version is still served it. A hidden version that is not kept still decides as it did: the
+key is `high` when such a version is (docs/architecture/labels.md, a read at a past record
+time). The kept sets are bound in parameters that each fit one form field, and a reader of
+no set of the shadow, which reads none of its rows, sends no term for them.
 
-A defect these fail on: a version, bounds or reduction statement that groups a key's
-versions across the namespace and its shadow with another person's kept version among them,
-so that version hides the key, deletes it, labels it `high` or names the version a search
-ranks; or one that leaves out a kept version its holder reads, or a hidden version that is
-not kept.
+A defect these fail on: a version, bounds, reduction, change or history statement that
+groups a key's versions across the namespace and its shadow with another person's kept
+version among them, so that version hides the key, deletes it, labels it `high`, names the
+version a search ranks or a change compares, or starts the history; one that leaves out a
+kept version its holder reads, or a hidden version that is not kept; or one that binds
+every kept set in one parameter.
 """
 
 from __future__ import annotations
@@ -27,14 +32,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core import label_scope, naming
+from server.core.ch_params import FIELD_BYTES
 from server.core.label_scope import LabelScope
 from server.core.past_time import Instants
 from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import past_time
 from server.memory.app.past_time import ReadRule
+from server.memory.store import history as history_store
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.history import HistoryVersion
@@ -63,7 +71,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, sensitivity"
+    " label_set_id, sensitivity, expires_at"
 )
 # When every version was first written, and the times a row would otherwise take from the
 # clock.
@@ -82,25 +90,32 @@ def _row(
     deleted: bool = False,
     high: bool = False,
     key: str = KEY,
+    expires: int | None = None,
 ) -> str:
-    """A version of `key` under `IDENTITY`, in `namespace` under the label set `label`."""
+    """A version of `key` under `IDENTITY`, in `namespace` under the label set `label`,
+    expiring at the version stamp `expires`."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
+    expires_at = "NULL" if expires is None else f"toDateTime({expires // 1_000_000_000}, 'UTC')"
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', '{MEMORY_ID}', 'semantic',"
         f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{'high' if high else ''}')"
+        f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at})"
     )
 
 
 class _Local(LocalCH):
-    """A `LocalCH` that keeps each statement and its parameters, and answers a time as
-    a datetime."""
+    """A `LocalCH` that keeps each statement and its parameters, answers a time as a
+    datetime, and refuses a parameter longer than one form field carries (`FIELD_BYTES`), as
+    ClickHouse refuses one past its `http_max_field_value_size`."""
 
     def __init__(self, *setup: str) -> None:
         super().__init__(*setup)
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        for name, value in (params or {}).items():
+            size = len(format_bind_value(value).encode())
+            assert size <= FIELD_BYTES, f"{name}: {size} bytes"
         self.sent.append((" ".join(sql.split()), dict(params or {})))
         rows = await super().query_all(sql, params, **kw)
         return [{k: _timed(v) for k, v in r.items()} for r in rows]
@@ -126,8 +141,9 @@ def _store(history: tuple[str, ...], heads: tuple[str, ...]) -> _Local:
         ddl("org_retention"),
         ddl("erasure_requests"),
         ddl("memory_refusals"),
-        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(history)}",
     ]
+    if history:
+        setup.append(f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(history)}")
     if heads:
         setup.append(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(heads)}")
     return _Local(*setup)
@@ -178,7 +194,7 @@ async def test_a_read_by_key_answers_as_if_the_kept_version_were_absent(
     kept: tuple[str, ...], served_by: Any
 ) -> None:
     """A reader who does not read the kept set is served the shared version, with the
-    fields and the statements of a namespace that never held the kept version; the holder
+    fields of a namespace that never held the kept version and the same statements; the holder
     is served the kept version while it lives. Fails when the kept version decides the
     key for the reader: the key answers as missing, or as deleted."""
     at = _at(V4)
@@ -394,3 +410,235 @@ async def test_a_hidden_version_that_is_not_kept_still_labels_the_key_high(
     read = await past_time.read_keys(ORG, NS, IDENTITY, [KEY, "risk"], _at(V1))
     assert read.answers["risk"].found and read.answers["risk"].sensitivity == "high"
     assert read.answers[KEY].found and read.answers[KEY].sensitivity == ""
+
+
+def _changes_query(since: int, until: int) -> store.ChangeQuery:
+    """The changes of the namespace between the record bounds after `since` and `until`,
+    judged an hour after the last version."""
+    return store.ChangeQuery(
+        ORG, NS, None, None, None, since + 1, until + 1, now_s=V4 // 1_000_000_000 + 3600
+    )
+
+
+async def _changes(ch: _Local, query: store.ChangeQuery) -> tuple[Any, dict[str, int], list[Any]]:
+    page = await store.changed_keys(query, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10)
+    counts = await store.change_counts(query, scope=WHOLE_NAMESPACE)
+    return page, counts, ch.sent
+
+
+# Histories of the key with a kept version, its heads, the change window and the kind a
+# reader who does not read the kept set is told.
+CHANGE_CASES = {
+    # The kept version is the newest at the later bound.
+    "kept_newest": (
+        (SHARED, _row(NS, V2, "C"), _row(SHADOW, V3, "B", label=KEPT)),
+        (_row(NS, V2, "C"), _row(SHADOW, V3, "B", label=KEPT)),
+        (V1, V4),
+        "revised",
+    ),
+    # The kept version is the one that counts at the earlier bound.
+    "kept_at_since": (
+        (SHARED, _row(SHADOW, V2, "B", label=KEPT), _row(NS, V3, "C")),
+        (_row(NS, V3, "C"), _row(SHADOW, V2, "B", label=KEPT)),
+        (V2, V4),
+        "revised",
+    ),
+    # The shared version is deleted, and the kept version after the later bound: the
+    # history's newest delete is the kept one.
+    "kept_delete_after": (
+        (
+            SHARED,
+            _row(SHADOW, V2, "B", label=KEPT),
+            _row(NS, V3, "A", deleted=True),
+            _row(SHADOW, V4, "B", label=KEPT, deleted=True),
+        ),
+        (_row(NS, V3, "A", deleted=True), _row(SHADOW, V4, "B", label=KEPT, deleted=True)),
+        (V2, V3),
+        "deleted",
+    ),
+    # The shared head is past its expiry, and only the kept version is `high`.
+    "kept_high": (
+        (_row(NS, V1, "A", expires=V3), _row(SHADOW, V2, "B", label=KEPT, high=True)),
+        (_row(NS, V1, "A", expires=V3), _row(SHADOW, V2, "B", label=KEPT, high=True)),
+        (V1 - 3_600_000_000_000, V1),
+        "added",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(CHANGE_CASES))
+async def test_a_change_read_lists_the_key_as_if_the_kept_version_were_absent(
+    case: str, served_by: Any
+) -> None:
+    """`memory.changes` and the counts it and `namespace.history_coverage` give list the
+    key, for a reader who does not read the kept set, as a namespace that never held the
+    kept version lists it, with the same statements. Fails when the change statement
+    reads the kept version: as the version at a bound (the key is on no page, or reads as
+    added), as the history's newest delete (the head's delete reads as an erasure's stamp)
+    or as a `high` version (the head's expiry drops the key)."""
+    history, heads, (since, until), kind = CHANGE_CASES[case]
+    query = _changes_query(since, until)
+    shared = tuple(r for r in history if f"'{SHADOW}'" not in r)
+    shared_heads = tuple(r for r in heads if f"'{SHADOW}'" not in r)
+    page, counts, sent = await _changes(served_by(_store(history, heads), READER), query)
+    absent = await _changes(served_by(_store(shared, shared_heads), READER), query)
+    assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, kind)]
+    assert counts == {kind: 1}
+    assert (page, counts, sent) == absent
+    if case == "kept_newest":
+        held, _, _ = await _changes(served_by(_store(history, heads), HOLDER), query)
+        assert [(k.key, k.version_after) for k in held.keys] == [(KEY_ID, V3)]
+
+
+# Kept sets past what one parameter carries: each id renders in 20 bytes, so 6,000 of them
+# take two form fields. The kept version is under the last.
+MANY_KEPT = tuple(10**18 + i for i in range(6000))
+
+
+async def test_thousands_of_kept_sets_are_bound_in_parameters_that_fit(served_by: Any) -> None:
+    """A shadow whose kept sets the reader does not read pass one parameter's size binds
+    them in as many as they take, each within one form field, and still leaves out a
+    kept version under the last of them. Fails when the sets are bound whole in one
+    parameter, which ClickHouse refuses, so every read of the past of that namespace
+    fails for such a reader."""
+    reader = replace(READER, kept={SHADOW: frozenset(MANY_KEPT)})
+    ch = served_by(_store((SHARED, _row(SHADOW, V2, "B", label=MANY_KEPT[-1])), (SHARED,)), reader)
+    answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
+    assert answer.serves_value and answer.row is not None and answer.row.version == V1
+    assert any("uk_sets_1" in params for _, params in ch.sent)
+
+
+async def test_a_reader_of_no_set_of_the_shadow_sends_no_kept_term(served_by: Any) -> None:
+    """A reader who reads no set of the shadow reads none of its rows, so its statements
+    carry no term for the shadow's kept sets: they are those of a scope that holds none.
+    Fails when the term is sent for a shadow the read does not name."""
+    unread = LabelScope(targets=(NS,), kept={SHADOW: frozenset({KEPT})})
+    assert label_scope.kept_unread(unread, NS) == frozenset()
+
+    async def read(label: LabelScope) -> tuple[Any, list[Any]]:
+        ch = served_by(_with_kept(KEPT_LIVE), label)
+        return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))), ch.sent
+
+    with_kept, sent = await read(unread)
+    answer = with_kept.answers[KEY]
+    assert answer.serves_value and answer.row is not None and answer.row.version == V1
+    assert (with_kept, sent) == await read(LabelScope(targets=(NS,)))
+
+
+def _query() -> ScopeQuery:
+    return ScopeQuery(ORG, NS, "*", "*", "*", head=HeadFilters(served=SERVED))
+
+
+async def test_a_head_whose_history_holds_only_a_kept_version_is_behind(served_by: Any) -> None:
+    """A shared head whose own history row is missing, beside another person's kept
+    version of its key, is a head the history lacks for a reader who does not read the
+    kept set, as it is where the kept version was never written: the list counts it in
+    its gap. Fails when the kept version's row counts as the key's history, so the key
+    is neither listed nor behind."""
+
+    async def behind(ch: _Local) -> tuple[dict[Any, Any], list[Any]]:
+        served_by(ch, READER)
+        heads = await store.heads_behind(
+            _query(),
+            V4 + 1,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            up_to=None,
+            since_s=0,
+            margin_s=0,
+        )
+        return heads, ch.sent
+
+    kept = (_row(SHADOW, V2, "B", label=KEPT),)
+    found, sent = await behind(_store(kept, (SHARED,)))
+    assert list(found) == [KEY_ID] and found[KEY_ID].version == V1
+    assert (found, sent) == await behind(_store((), (SHARED,)))
+
+
+async def test_retained_history_starts_at_the_readers_oldest_version(served_by: Any) -> None:
+    """Where the history starts, for a reader who does not read the kept set, is its
+    oldest version that is not another person's kept version: a time before it is before
+    retained history, as where the kept version was never written. The holder's history
+    starts at the kept version. Fails when the kept version counts as the start."""
+    history = (_row(SHADOW, V1, "B", label=KEPT), _row(NS, V2, "A"))
+
+    async def start(ch: _Local, label: LabelScope) -> tuple[int, bool, list[Any]]:
+        served_by(ch, label)
+        oldest = await history_store.earliest_version_in_namespace(ORG, NS, scope=WHOLE_NAMESPACE)
+        before = await store.before_retained_history(ORG, NS, V1 + 1, scope=WHOLE_NAMESPACE)
+        return oldest, before, ch.sent
+
+    oldest, before, sent = await start(_store(history, ()), READER)
+    assert (oldest, before) == (V2, True)
+    assert (oldest, before, sent) == await start(_store(history[1:], ()), READER)
+    held = await start(_store(history, ()), HOLDER)
+    assert held[:2] == (V1, False)
+
+
+KEPT_HIGH = (_row(SHADOW, V2, "B", label=KEPT, high=True),)
+ALL_KEPT = pytest.mark.parametrize(
+    "kept", [KEPT_LIVE, KEPT_DELETED, KEPT_HIGH], ids=["kept_live", "kept_deleted", "kept_high"]
+)
+
+
+@ALL_KEPT
+async def test_a_named_version_reads_as_if_the_kept_version_were_absent(
+    kept: tuple[str, ...], served_by: Any
+) -> None:
+    """A read of named versions (`read_versions`, over `versions_naming`) lists, for a
+    reader who does not read the kept set, the key's other versions alone, and answers the
+    shared version as a namespace that never held the kept version answers it, with the
+    same statements. The holder's list holds the kept version. Fails when the named read
+    lists the kept version, or its bounds take it as the key's newest, delete or `high`
+    version."""
+    named = [(KEY_ID, V1)]
+
+    async def named_read(ch: _Local, label: LabelScope) -> tuple[Any, Any, list[Any]]:
+        served_by(ch, label)
+        listed = await store.versions_naming(ORG, NS, named, V4, scope=WHOLE_NAMESPACE)
+        read = await past_time.read_versions(
+            ORG, NS, named, started_s=int(START.timestamp()), admitted=True
+        )
+        return listed, read, ch.sent
+
+    listed, read, sent = await named_read(_with_kept(kept), READER)
+    assert [r.version for r in listed[KEY_ID]] == [V1]
+    answer = read.answers[(KEY_ID, V1)]
+    assert answer.serves_value and answer.row is not None and not answer.high
+    absent = await named_read(_without_kept(), READER)
+    assert (listed, read.answers, read.bounds, sent) == (
+        absent[0],
+        absent[1].answers,
+        absent[1].bounds,
+        absent[2],
+    )
+    held, _, _ = await named_read(_with_kept(kept), HOLDER)
+    assert [r.namespace for r in held[KEY_ID]] == [SHADOW] * len(kept) + [NS]
+
+
+@ALL_KEPT
+async def test_the_bounds_under_the_postgres_authority_leave_out_the_kept_version(
+    kept: tuple[str, ...], served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the bounds are still read from ClickHouse's history
+    (`_bounds`), apart from the authority's heads, and leave out the kept version for a
+    reader who does not read its set, as where it was never written. Fails when the
+    bounds statement reads the kept version: the key's newest version, delete or `high`
+    label is then the kept version's."""
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+
+    async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", no_heads)
+
+    async def bounds(ch: _Local) -> tuple[Any, list[Any]]:
+        served_by(ch, READER)
+        found, heads, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
+        assert heads == {}
+        return found, ch.sent
+
+    found, sent = await bounds(_with_kept(kept))
+    shared = found[KEY_ID]
+    assert (shared.newest, shared.last_delete, shared.high) == (V1, None, False)
+    assert (found, sent) == await bounds(_without_kept())

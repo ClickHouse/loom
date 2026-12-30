@@ -1082,18 +1082,22 @@ The other labelled tables follow the same placement:
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. Another person's kept version is no version of
-  the key for a reader who does not read its set: the version, bounds and reduction
-  statements of `memory.get`, `memory.list`, `memory.history` and `memory.search` at a
-  past time leave out the rows of the shadow's kept sets the request does not read
-  (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a key's versions.
-  Such a reader is answered, with the same statements, as from a namespace that never held
-  the kept version: it is no head, delete, bound or `high` version of the key. Its holder
+  the key for a reader who does not read its set. At a past time, `memory.get`,
+  `memory.list`, `memory.history`, `memory.search`, `memory.changes` and
+  `namespace.history_coverage` leave out the rows of the shadow's kept sets the request
+  does not read (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a
+  key's versions: in the versions, the bounds, the reduction, the search's as-of set, the
+  change statements, the heads the history lacks and the start of retained history. Such
+  a reader gets the answer a namespace that never held the kept version gives: it is no
+  head, delete, bound, change, `high` version or start of history. The statements depend
+  on the kept sets the scope holds, not on whether a key has a kept version. Its holder
   reads the newer of it and the shared version. Every other hidden version stays among
   the key's versions, hides the key where it decides and labels it `high` when it is. A
   kept set the loader did not reach (a shadow read short, a set stored since the copy was
-  loaded) is not left out, and its version is judged as any hidden one is. A request whose
-  shadow holds no kept set it does not read sends the statements it sent without the
-  term. The change feed judges the two versions a change
+  loaded) is not left out, and its version is judged as any hidden one is. A request that
+  reads every kept set of the shadow, reads no set of it, or whose shadow holds none sends
+  the statements it sent without the term; the sets are bound in as many parameters as
+  they take (`ch_params.none_of`). The change feed judges the two versions a change
   compares and counts only the versions the condition admits. The upstream ladder ends a
   key's list above its first hidden version, which then reads as cut, and selects and
   judges the label columns only while the condition reads them. Under the Postgres
@@ -3819,8 +3823,8 @@ function under `server/` that calls `pair_of` without either.
   version and the shared one both match a query can get a hit for each: picking one would
   take a keyed read of every hit's versions on each search. At a past time, a reader who
   does not read the kept set reads the key's other versions alone: the kept version is
-  left out of its versions, its bounds and the keys a list or a search names ([reading
-  labelled rows](#reading-labelled-rows)).
+  left out of its versions, its bounds, the keys a list or a search names and the changes
+  `memory.changes` lists ([reading labelled rows](#reading-labelled-rows)).
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
