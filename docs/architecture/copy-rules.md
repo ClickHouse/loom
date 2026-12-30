@@ -431,7 +431,7 @@ The run reads the source on the owner's standing. The requester's own reach of t
 
 A run recorded `refused` or `failed` answers zeros and no rows; `truncated` is true only for `rule_too_wide`. A preview and the owner's run always answer `served`, with `outcome` and `reason` `null`: both require that the caller reads the source.
 
-The run's audit row holds the source's counts whoever asked, the counts the answer withheld included, and [the projection](#who-reads-a-runs-record) decides who reads them; of the destination it counts what the requester's label scope reads ([answer](#answer)). Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's, `schedule` for the worker's), `executed_as` and `authorized_by`; a preview's subject gains nothing. `outcome`, `reason` and `source_counts` are not in the subject.
+The run's audit row holds the source's counts whoever asked, the counts the answer withheld included, and [the projection](#who-reads-a-runs-record) decides who reads them; of the destination it counts what the requester's label scope reads ([answer](#answer)). Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's), `executed_as` and `authorized_by`; a preview's subject gains nothing. A scheduled run's row has the same fields with `trigger: "schedule"`, and counts what each copy decided ([answer](#answer)). `outcome`, `reason` and `source_counts` are not in the subject.
 
 ### The switch
 
@@ -495,7 +495,7 @@ A row holds what the run did in the destination:
 | `trigger`                   | `schedule`, `request` for one run asked for, or `manual` for the owner's own run. |
 | `started_at`, `finished_at` | When the run started and ended.                                                   |
 | `outcome`, `reason`         | How the run ended and why, from the closed set below.                             |
-| `applied`                   | Proposals the run wrote.                                                          |
+| `applied`                   | Proposals the run wrote that every reader here reads.                             |
 | `failed`                    | Memories whose write failed.                                                      |
 | `pending`                   | Undecided proposals every reader here reads, as the run found them, plus its own. |
 | `from_namespace`            | The rule's source, so that the erasure of a source namespace finds the row.       |
@@ -540,7 +540,7 @@ The list makes one read of the table for a call, by the ids of the rules it list
 
 ### Who reads the reason
 
-The outcome, the times, the revision, the trigger and the three counts describe the destination, and every viewer of the destination reads them. `pending` counts the undecided proposals every reader of the destination reads, as the run found them, and the ones the run wrote, a proposal written over one it found once, so it does not depend on who ran the rule or who reads it. A reason can say that the source is restricted or what the owner can no longer reach, so `last_run.reason` is answered to:
+The outcome, the times, the revision, the trigger and the three counts describe the destination, and every viewer of the destination reads them. So `applied` and `pending` count only proposals every reader of the destination reads, those under its own name with no label set and no removal entry: `applied` the ones the run wrote, and `pending` the undecided ones the run found and the ones it wrote, a proposal written over one it found once. Neither depends on who ran the rule or who reads it, and a labelled proposal, which a viewer outside its set does not read, is in neither. A reason can say that the source is restricted or what the owner can no longer reach, so `last_run.reason` is answered to:
 
 - the rule's owner;
 - a caller with the viewer role on the rule's source;

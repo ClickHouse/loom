@@ -58,7 +58,8 @@ RETRY_WAIT_S = 1.0
 
 class UnattendedRun(NamedTuple):
     """What `run_unattended` did. `recorded`: a run was made and its row stored, with
-    the whole answer, the outcome and reason stored, and `rule`, the rule row that ran.
+    the whole answer, the outcome and reason stored, `rule`, the rule row that ran, and
+    `made`, its evaluation, from which a requested run is answered and audited.
     The other three made no run and stored nothing: `not_scheduled` (the rule is gone
     or its schedule is not live), `not_due` (with `next_due`, when it is) and `busy`
     (another run holds the rule's claim)."""
@@ -69,13 +70,7 @@ class UnattendedRun(NamedTuple):
     reason: str = ""
     next_due: datetime | None = None
     rule: dict[str, Any] | None = None
-    # `output` as the request that started the run is answered of the destination
-    # (`copy_rules.Evaluated.served`).
-    served: MemoryCopyRuleRunOutput | None = None
-    # What the request's audit row keeps of it, and the labels that row carries
-    # (`copy_rules.Evaluated.told`, `copy_rules.Evaluated.told_labels`).
-    told: MemoryCopyRuleRunOutput | None = None
-    told_labels: tuple[dict[str, Any], ...] = ()
+    made: copy_rules.Evaluated | None = None
 
 
 async def run_unattended(
@@ -149,16 +144,7 @@ async def run_unattended(
             actor=requester,
             subject=copy_rules._run_subject(answer, stored, trigger, made.labels),
         )
-    return UnattendedRun(
-        "recorded",
-        answer,
-        outcome,
-        reason,
-        rule=stored,
-        served=made.served.model_copy(update=stated),
-        told=made.told.model_copy(update=stated),
-        told_labels=tuple(made.told_labels),
-    )
+    return UnattendedRun("recorded", answer, outcome, reason, rule=stored, made=made)
 
 
 async def _made(
@@ -232,5 +218,11 @@ def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> copy_rules.E
         dry_run=False,
     )
     return copy_rules.Evaluated(
-        whole=answer, served=answer, told=answer, labels=[], told_labels=[], replaced=0
+        whole=answer,
+        served=answer,
+        told=answer,
+        labels=[],
+        told_labels=[],
+        applied_shared=0,
+        replaced=0,
     )

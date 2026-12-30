@@ -49,11 +49,12 @@ export interface CopyRuleLastRun {
    *  the rule nor reads its source. */
   outcome: string;
   reason: string | null;
-  /** Proposals the run wrote, and memories whose write failed. */
+  /** Proposals the run wrote that every reader of the namespace reads, and memories whose
+   *  write failed. */
   applied: number;
   failed: number;
-  /** The rule's undecided proposals the run found that every reader of the namespace
-   *  reads, and the ones it wrote. */
+  /** The rule's undecided proposals that every reader of the namespace reads, those the
+   *  run found and those it wrote. */
   pending: number;
 }
 

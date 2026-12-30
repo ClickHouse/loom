@@ -224,10 +224,13 @@ class Proposed(NamedTuple):
     """What `copy_one` did: its outcome, and, when the write judged the key again and wrote
     nothing, the source's copy it judged beside (`deciding_copy`), or the locked copy it
     would replace, with the name it is stored under and its label columns, which decided
-    the outcome unless it is a collision; None for any other outcome or with no copy."""
+    the outcome unless it is a collision; None for any other outcome or with no copy.
+    `everyone` holds when the proposal written is stored under the destination's own name
+    with no label set and no removal entry, so every reader of the destination reads it."""
 
     outcome: Outcome
     decided_by: Mapping[str, Any] | None = None
+    everyone: bool = False
 
 
 async def copy_one(
@@ -360,7 +363,8 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    return Proposed(Outcome("applied", "", memory_id))
+    everyone = store == namespace and not label.label_set_id and not label.reach_removed
+    return Proposed(Outcome("applied", "", memory_id), everyone=everyone)
 
 
 async def handle_memory_cross_promote(

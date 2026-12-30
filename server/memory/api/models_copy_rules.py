@@ -42,12 +42,14 @@ class CopyRuleLastRun(BaseModel):
     # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
     # reads its source.
     reason: str | None = None
-    # Proposals the run wrote.
+    # Proposals the run wrote that every reader of the destination reads: under its own
+    # name, with no label set and no removal entry. A labelled proposal is counted for no
+    # one.
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals every reader of the destination reads that the run
-    # found, plus the proposals it wrote.
+    # The rule's undecided proposals every reader of the destination reads: those the run
+    # found, plus those it wrote.
     pending: int
 
 
