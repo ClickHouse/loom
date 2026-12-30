@@ -3059,30 +3059,38 @@ such an account instead.
 A subject revocation, a user erasure and each other change keyed by exact spelling take
 the spellings from one read of every account that names the subject (`aliases.spellings`):
 each pair of handle and address once, its email verified or not, the subject first, then
-an email's lower case, then the tied spellings sorted. The read takes 1,000 pairs, and a
-subject that more pairs name raises (`aliases.TooManySpellings`). A subject revocation
-then records the subject as written, an email under its lower case too, each stored handle
-that is the subject in another case (`aliases.account_handles`), and each spelling, as
-stored, of the accounts that hold it as their handle or verified email (the same read over
-the verified pairs alone; past its bound too, none of those spellings), and fails:
-`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
-"too_many_spellings"` and the `subjects` it revoked, and a session-revoked security event
-revokes in each of its orgs, answers 503 and is not marked handled, so the transmitter
-delivers it again. `audit.reads` answers the same 409 to a `person` filter, and
-`grants.revoke` to an address that no verified account holds and that never held a grant
-of its own in the namespace, taking no row. A `grants.revoke` that takes the address's own
-row revokes the grants of the tokens made under that row and under the address as written,
-and of no token the other accounts naming the address made. While a user erasure of the
-org is unfinished, a check of whether it names such a person answers that it does, so
+an email's lower case, then the tied spellings sorted. A subject revocation also records
+each stored handle that is the subject in another case, with or without an address
+(`aliases.account_handles`, a second read, of the first 1,000 in sort order): a token
+carries its handle as stored, and the token check reads a revocation by exact subject. The
+read of the spellings takes 1,000 pairs, and a subject that more pairs name raises
+(`aliases.TooManySpellings`). A subject revocation then records the subject as written, an
+email under its lower case too, those handles, and each spelling, as stored, of the
+accounts that hold it as their handle or verified email (the same read over the verified
+pairs alone; past its bound too, none of those spellings), and fails:
+`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with
+`reason: "too_many_spellings"` and the `subjects` it revoked, and a session-revoked
+security event revokes in each of its orgs, answers 503 and is not marked handled, so the
+transmitter delivers it again. A subject that more than 1,000 stored handles are in
+another case fails the same way, with its spellings and the first 1,000 of those handles
+recorded. `audit.reads` answers the same 409 to a `person` filter, and `grants.revoke` to
+an address that no verified account holds and that never held a grant of its own in the
+namespace, taking no row. A `grants.revoke` that takes the address's own row revokes the
+grants of the tokens made under that row and under the address as written, and of no token
+the other accounts naming the address made. While a user erasure of the org is unfinished,
+a check of whether it names such a person answers that it does, so
 `assistant.feedback.close` is refused with `ERASURE_RUNNING`. `erasure.request` and
 `erasure.export` answer that 409 for such a user id before anything is recorded, the
-export before a section is read, and so does a review of a decision (`decision.review`,
+export before a section is read and, for a person's export, to an org-wide requester alone
+(any other requester gets a retryable 503). A review of a decision (`decision.review`,
 `memory.verify`, `stewardship.review`) that would store the record of such a person's
-earlier confirmation. The first boot's task copy under the Postgres authority leaves out
-the tasks that name such a user under the id alone. No other caller acts on a part of the
-spellings: a step of a user erasure recorded earlier fails. Release the accounts that
-store the address without holding it ([SSO](../operations/sso.md#accounts)) and send the
-call again.
+earlier confirmation stores it when the erasure ledger holds no user erasure of the org;
+while it holds one, the review answers that 409 to a caller with the admin role on the
+decision's namespace and a retryable 503 to any other caller. The first boot's task copy
+under the Postgres authority leaves out the tasks that name such a user under the id
+alone. No other caller acts on a part of the spellings: a step of a user erasure recorded
+earlier fails. Release the accounts that store the address without holding it
+([SSO](../operations/sso.md#accounts)) and send the call again.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw

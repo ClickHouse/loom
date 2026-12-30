@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
@@ -25,6 +27,8 @@ from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
+from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_memory_verify import _sha, _token, _wire
 
 MID = "22222222-2222-4222-8222-222222222222"
@@ -734,10 +738,7 @@ def ledger(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Ledger:
     monkeypatch.setattr(dr, "_erasure_reaching", _REAL_REACHING)
     monkeypatch.setattr(dr.ledger_reads, "unfinished_reaching", led.unfinished)
 
-    async def spellings(org: str, subject: str) -> list[str]:
-        return [subject, subject.upper()]
-
-    monkeypatch.setattr(dr.aliases, "spellings", spellings)
+    monkeypatch.setattr(dr.aliases, "spellings", _two_spellings)
     return led
 
 
@@ -778,6 +779,43 @@ async def test_an_erased_attesters_record_is_stored_by_the_sentinel(
     assert stored.review_id == _upgrade().review_id
 
 
+async def _past_the_read(org: str, subject: str) -> list[str]:
+    raise dr.aliases.TooManySpellings
+
+
+async def _two_spellings(org: str, subject: str) -> list[str]:
+    return [subject, subject.upper()]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past_the_read", [False, True])
+async def test_a_completed_erasure_of_the_attester_is_met_through_the_ledgers_statement(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past_the_read: bool
+) -> None:
+    """The first read of a store takes the user erasures the ledger holds from its start,
+    completed ones too, through the ledger's own statement on clickhouse-local: an
+    attester whose erasure completed is stored by the sentinel, and one past the
+    spellings read is not stored."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    # Stamped from ClickHouse's clock: a merge drops a row past the ledger's TTL.
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, requested_at, completed_at,"
+        " version) VALUES (generateUUIDv4(), 'o', 'user_id', 'carol', 'r', 'completed',"
+        " now() - toIntervalSecond(1200), now() - toIntervalSecond(600), 2)"
+    )
+    monkeypatch.setattr(dr, "_erasure_reaching", _REAL_REACHING)
+    monkeypatch.setattr(erasure_ledger, "_default_client", lambda: ch)
+    spellings = _past_the_read if past_the_read else _two_spellings
+    monkeypatch.setattr(dr.aliases, "spellings", spellings)
+    stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip")
+    if past_the_read:
+        assert stored is None and world.records == []
+    else:
+        assert stored is not None and stored.actor == ERASED
+        assert [r.actor for r in world.records] == [ERASED]
+
+
 async def test_an_erasure_that_began_meanwhile_replaces_the_stored_record(
     world: _World, ledger: _Ledger
 ) -> None:
@@ -802,22 +840,136 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_stores_nothing(
     assert world.records == []
 
 
+# A user erasure of the org that names another person than the upgrade record's actor.
+_ANOTHER_USER = {"scope_type": "user_id", "scope_value": "dave"}
+
+
 async def test_an_attester_past_the_spellings_read_stores_nothing_and_answers_409(
     world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An upgrade record whose actor more pairs of handle and address name than the
-    spellings read takes is not stored: a request path answers 409 `too_many_spellings`
-    with what to do next, which no retry clears, and a worker path skips the record."""
-
-    async def past_the_read(org: str, subject: str) -> list[str]:
-        raise dr.aliases.TooManySpellings
-
-    monkeypatch.setattr(dr.aliases, "spellings", past_the_read)
+    spellings read takes is not stored while the ledger holds a user erasure of the org,
+    whoever it names: a request path answers 409 `too_many_spellings` with what to do
+    next, which no retry clears, and a worker path skips the record."""
+    ledger.users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    asked = _reach(monkeypatch, admin=True)
     assert await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip") is None
+    assert asked == []  # a worker path asks for no caller's role
+    ledger.calls.clear()  # the next call's reads are a first round again
     with pytest.raises(PreconditionFailedError) as e:
         await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
     assert e.value.extra["reason"] == "too_many_spellings"
     assert "`loom claim-release`" in e.value.message and world.records == []
+    assert asked == [("o", "ns", Role.ADMIN)]
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, *, admin: bool | None) -> list[tuple[str, str, Role]]:
+    """Answer the caller's reach on a namespace: the writer role always, the admin role as
+    `admin` says (None: it could not be verified). The checks asked, in order."""
+    asked: list[tuple[str, str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        asked.append((org, namespace, role))
+        return admin if role >= Role.ADMIN else True
+
+    monkeypatch.setattr(dr, "row_reach", row_reach)
+    return asked
+
+
+@pytest.mark.parametrize("admin", [False, None])
+async def test_an_attester_past_the_spellings_read_answers_503_to_a_caller_who_is_no_admin(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, admin: bool | None
+) -> None:
+    """Fails when a request path's refusal for an actor past the spellings read names the
+    bound to a caller without the admin role on the decision's namespace, one whose role
+    could not be verified included: that caller is answered the retryable 503 of an
+    erasure fence, and nothing is stored."""
+    ledger.users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    asked = _reach(monkeypatch, admin=admin)
+    with pytest.raises(OverloadedError) as e:
+        await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+    detail = e.value.to_detail()
+    assert detail.get("retry_after_s", 2) == 2 and "reason" not in detail
+    assert "pairs" not in e.value.message and "claim-release" not in e.value.message
+    assert asked == [("o", "ns", Role.ADMIN)] and world.records == []
+
+
+@pytest.mark.parametrize("path", ["memory.verify", "stewardship.review"])
+@pytest.mark.parametrize("admin", [True, False])
+async def test_a_review_of_a_decision_a_person_past_the_read_confirmed_answers_by_role(
+    world: _World, monkeypatch: pytest.MonkeyPatch, path: str, admin: bool
+) -> None:
+    """Fails when memory.verify or stewardship.review of a decision whose earlier
+    confirmer is past the spellings read answers a caller with the admin role on its
+    namespace anything but 409 `too_many_spellings`, or any other caller anything but the
+    retryable 503, or stores a record."""
+    world.erasure = "past_bound"
+    attested = _decision(verified_by="human:carol", verified_sha256=SHA, verified_at=T0)
+    world.heads[MID] = attested
+    _wire(monkeypatch, attested)
+    set_current_auth(_token("bob"))
+    _reach(monkeypatch, admin=admin)
+    with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
+        if path == "memory.verify":
+            await _verify()
+        else:
+            await dr.on_stewardship(attested, result="confirmed", actor="human:bob")
+    detail = e.value.to_detail()
+    if admin:
+        assert detail["reason"] == "too_many_spellings"
+    else:
+        assert detail.get("retry_after_s", 2) == 2 and "reason" not in detail
+    assert world.records == []
+
+
+@pytest.mark.parametrize("on_unread", ["skip", "refuse"])
+async def test_an_attester_past_the_spellings_read_is_stored_where_no_user_is_erased(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, on_unread: Any
+) -> None:
+    """Fails when an upgrade record whose actor is past the spellings read is refused or
+    skipped in an org whose ledger holds no user erasure: no erasure could name the actor,
+    so the record is stored as it is, on a request path and on a worker path."""
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread=on_unread)
+    assert stored == _upgrade() and world.records == [_upgrade()]
+    assert world.deleted == []
+
+
+async def test_a_namespace_erasure_is_answered_before_an_attester_past_the_spellings_read(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a running namespace erasure answers the 409 of an actor past the
+    spellings read: the erasure ends, so the request path answers the retryable 503."""
+    ledger.users = [_ANOTHER_USER]
+    ledger.namespaces = [{"scope_type": "namespace", "scope_value": "ns"}]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    with pytest.raises(OverloadedError):
+        await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+    assert world.records == []
+
+
+@pytest.mark.parametrize("on_unread", ["skip", "refuse"])
+async def test_a_user_erasure_that_began_meanwhile_removes_the_record_of_an_attester_past_the_read(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, on_unread: Any
+) -> None:
+    """Fails when the read after the insert leaves the record of an actor past the
+    spellings read stored beside a user erasure that began since the first read: the
+    record is deleted, a request path answers 409 `too_many_spellings` and a worker path
+    skips it."""
+    ledger.later_users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    if on_unread == "skip":
+        stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip")
+        assert stored is None
+    else:
+        with pytest.raises(PreconditionFailedError) as e:
+            await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+        assert e.value.extra["reason"] == "too_many_spellings"
+    assert world.deleted == [[_upgrade().review_id]] and world.records == []
+    # The second read reaches back to the first read's start, not the ledger's.
+    assert [since for _ns, since in ledger.calls[2:]] == [ledger.calls[1][1]] * 2
 
 
 async def test_a_process_attestation_is_stored_as_is_during_a_persons_erasure(
