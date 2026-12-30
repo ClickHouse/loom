@@ -87,8 +87,9 @@ async def look(shards: Mapping[str, int], over: Mapping[str, str]) -> list[dict[
     one, which does not count again, so every shard is due one now, whatever
     `content_backup_hours` says. The worker looks again while another process looks at a
     shard. A shard is read until a backup that counts is complete, or one failed, or `WAIT_S`
-    passed; one whose look raised is read once, since no backup of it may have started, and
-    without one that counts it answers the look's error as `unread`."""
+    passed. One whose look raised is read on only while it takes a backup, which that look or
+    an earlier one started; without one that counts it then answers the look's error as
+    `unread`. An error of the look as a whole is raised: no shard was looked at."""
     from server.knowledge.app import content_backups
     from server.settings import settings
     from server.workers import pass_context
@@ -131,6 +132,8 @@ async def _read(name: str, shard: int, over: str, until: float, raised: str) -> 
     try:
         client = await content_directory.writer_client(shard)
         while True:
+            # Before the listing, so a backup that ends in between is listed complete.
+            running = bool(raised) and await store.running(client, f"{dest.url}/{path}/")
             listed = await store.listed(dest, path)
             rows = await client.query_all(_FAILED, {"under": f"{dest.url}/"})
             # A backup's name starts with the time it started, so names sort by it.
@@ -139,9 +142,10 @@ async def _read(name: str, shard: int, over: str, until: float, raised: str) -> 
             found["failed"] = [f"{r['name']} {r['status']}: {r['why']}" for r in rows]
             if found["complete"] or found["failed"]:
                 return found
-            if raised:
+            late = time.monotonic() >= until
+            if raised and (late or not running):
                 return {**found, "unread": f"its look raised {raised}"}
-            if time.monotonic() >= until:
+            if late:
                 return found
             await asyncio.sleep(_POLL_S)
     except Exception as e:  # noqa: BLE001 — a shard or a store not read is a violation of I5

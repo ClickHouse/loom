@@ -924,23 +924,25 @@ class Runner:
             self.deleted,
             two_stores=self.d.two_stores,
         )
-        statements, reads = await self.blocking(self.d.search_reads)
-        cold_reads.judge(statements, reads, self.windows, report)
-        await self.blocking(self.d.judge_backups, report)
-        marks = [t for _, _, t in self.marks]
-        for line in await wl.visibility(marks, self.deleted):
-            report.add("I1", "search", line)
-        report.violations = self.violations + report.violations
-        self.violations = []
-        self.report["oracles"].append(
-            {
-                "phase": self.phase,
-                "violations": [str(v) for v in report.violations],
-                "derived": report.derived,
-                "notes": report.notes,
-                "markers": snap.markers,
-            }
-        )
+        try:
+            statements, reads = await self.blocking(self.d.search_reads)
+            cold_reads.judge(statements, reads, self.windows, report)
+            await self.blocking(self.d.judge_backups, report)
+            marks = [t for _, _, t in self.marks]
+            for line in await wl.visibility(marks, self.deleted):
+                report.add("I1", "search", line)
+        finally:  # a read that raises ends the run, whose report keeps what was found
+            report.violations = self.violations + report.violations
+            self.violations = []
+            self.report["oracles"].append(
+                {
+                    "phase": self.phase,
+                    "violations": [str(v) for v in report.violations],
+                    "derived": report.derived,
+                    "notes": report.notes,
+                    "markers": snap.markers,
+                }
+            )
 
 
 def _web_worker(pid: int) -> bool:

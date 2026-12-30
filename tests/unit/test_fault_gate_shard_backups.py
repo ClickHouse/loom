@@ -5,7 +5,7 @@ the gate; a shard with a complete backup and no failed one passes."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,10 +13,15 @@ from typing import Any, cast
 
 import pytest
 
-from scripts.gates.testsupport.fault_gate import shard_backups
-from scripts.gates.testsupport.fault_gate.deployment import SHARDS, ContentDeployment, Deployment
+from scripts.gates.testsupport.fault_gate import cold_reads, shard_backups
+from scripts.gates.testsupport.fault_gate.deployment import (
+    SHARDS,
+    ContentDeployment,
+    Deployment,
+    GateError,
+)
 from scripts.gates.testsupport.fault_gate.faults import Runner
-from scripts.gates.testsupport.fault_gate.oracle import Report
+from scripts.gates.testsupport.fault_gate.oracle import Report, Violation
 from scripts.gates.testsupport.fault_gate.shard_backups import ShardBackups, judge
 from scripts.gates.testsupport.fault_gate.workload import Workload
 from server.core import content_backups as backups
@@ -70,6 +75,8 @@ class _Store:
         self.first = False  # each shard lists the complete backup of an earlier look too
         self.error: Exception | None = None
         self.reads = {1: 0, 2: 0}
+        self.running_for = {1: 0, 2: 0}  # shard -> its reads that find a backup running
+        self.raises: Exception | None = None  # what a look as a whole raises
         self.looks = 0
         self.turned_away: list[content_backups.Result] = []  # what the first looks answer
         self.noted: list[tuple[Exception, str]] = []  # what each look notes on its pass
@@ -80,10 +87,13 @@ class _Store:
         monkeypatch.setattr(shard_backups, "_POLL_S", 0.0)
         monkeypatch.setattr(content_backups, "run", self.run)
         monkeypatch.setattr(store, "listed", self.listed)
+        monkeypatch.setattr(store, "running", self.running)
         monkeypatch.setattr(content_directory, "writer_client", self.client)
 
     async def run(self) -> content_backups.Result:
         self.looks += 1
+        if self.raises is not None:
+            raise self.raises
         self.every.append(settings.content_backup_hours)
         for e, what in self.noted:
             pass_context.note_failure(e, what)
@@ -102,6 +112,10 @@ class _Store:
             SimpleNamespace(name=FIRST, complete=self.first),
             SimpleNamespace(name=SECOND, complete=done),
         ]
+
+    async def running(self, _client: Any, under: str) -> set[str]:
+        shard = int(under.rstrip("/").rsplit("/", 1)[1])
+        return {SECOND} if self.reads[shard] < self.running_for[shard] else set()
 
     async def client(self, shard: int) -> Any:
         async def query_all(_sql: str, params: Mapping[str, str]) -> list[dict[str, str]]:
@@ -192,8 +206,8 @@ async def test_a_look_turned_away_from_a_shard_is_taken_again(
 async def test_a_look_that_raised_is_named_unless_a_newer_backup_is_there(
     monkeypatch: pytest.MonkeyPatch, newer: bool
 ) -> None:
-    """Fails when a shard whose look raised is waited for: no backup of it was started, so
-    the wait ends at `WAIT_S` and the violation names no cause. What the look reports of the
+    """Fails when a shard whose look raised is waited for while it takes no backup: the wait
+    ends at `WAIT_S` and the violation names no cause. What the look reports of the
     other shard's schedule is no error of it."""
     world = _Store(monkeypatch)
     world.first = True
@@ -209,12 +223,41 @@ async def test_a_look_that_raised_is_named_unless_a_newer_backup_is_there(
     assert world.reads[2] == 1
 
 
-@pytest.mark.parametrize("healthy", [True, False])
-async def test_the_gates_oracle_fails_on_a_failed_backup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, healthy: bool
+@pytest.mark.parametrize("ends", ["complete", "gone", "never"])
+async def test_a_backup_running_after_its_look_raised_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch, ends: str
 ) -> None:
-    """The gate's own exit code, from the answer of the `backups` child: fails when the
-    oracle leaves the shards' backups unread."""
+    """A look can raise once it sent its `BACKUP` (a delete of an old one that failed), or
+    after an earlier look sent it. Fails when the shard is read once, or without a bound."""
+    world = _Store(monkeypatch)
+    world.noted = [(ConnectionError("reset"), "content shard 2")]
+    world.running_for[2] = 10**9 if ends == "never" else 3
+    world.complete_after[2] = 3 if ends == "complete" else 10**9
+    if ends == "never":
+        monkeypatch.setattr(shard_backups, "WAIT_S", 0.05)
+    found = (await _look())["pooled-2"]
+    if ends == "complete":
+        assert found == ShardBackups("pooled-2", complete=True, newest=SECOND)
+    else:
+        assert found == ShardBackups("pooled-2", unread="its look raised ConnectionError: reset")
+    assert world.reads[2] == 4 if ends != "never" else world.reads[2] > 1
+
+
+async def test_a_look_that_raises_as_a_whole_is_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child then fails, which ends the run as a harness error: no shard was looked at,
+    so no violation names one."""
+    world = _Store(monkeypatch)
+    world.raises = RuntimeError("no destination")
+    with pytest.raises(RuntimeError, match="no destination"):
+        await _look()
+    assert world.reads == {1: 0, 2: 0}
+
+
+def _runner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backups_child: Callable[[Any], Any]
+) -> Runner:
+    """A runner over an empty deployment whose `backups` child is `backups_child`, given the
+    payload's `over`."""
     empty = {
         **dict.fromkeys(("pg_heads", "pg_shown", "key_heads", "extracted", "pg_docs"), {}),
         **dict.fromkeys(("residue", "census"), {}),
@@ -222,16 +265,12 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
         **dict.fromkeys(("mirror_mismatches", "present", "finds", "vectors", "unreadable"), []),
         "markers": 0,
     }
-    failed = [] if healthy else ["b1 BACKUP_FAILED: Code: 499"]
-    answer = [
-        {"shard": s, "complete": True, "failed": [], "unread": "", "newest": FIRST} for s in SHARDS
-    ]
-    answer[1]["failed"] = failed
-    asked: list[tuple[str, Any]] = []
 
     def child(command: str, payload: dict[str, Any]) -> Any:
-        asked.append((command, json.loads(json.dumps(payload)).get("over")))
-        return {"snapshot": empty, "backups": answer}[command]
+        if command == "snapshot":
+            return empty
+        assert command == "backups"
+        return backups_child(json.loads(json.dumps(payload))["over"])
 
     d = ContentDeployment("unit", tmp_path)
     d.shard_ports = {s: 9000 + n for n, s in enumerate(SHARDS)}
@@ -243,12 +282,31 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
         return {}, {}
 
     monkeypatch.setattr(load, "readback", readback)
-    runner = Runner(d, load, 7)
+    return Runner(d, load, 7)
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+async def test_the_gates_oracle_fails_on_a_failed_backup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, healthy: bool
+) -> None:
+    """The gate's own exit code, from the answer of the `backups` child: fails when the
+    oracle leaves the shards' backups unread."""
+    failed = [] if healthy else ["b1 BACKUP_FAILED: Code: 499"]
+    answer = [
+        {"shard": s, "complete": True, "failed": [], "unread": "", "newest": FIRST} for s in SHARDS
+    ]
+    answer[1]["failed"] = failed
+    over: list[Any] = []
+
+    def child(newest: Any) -> Any:
+        over.append(newest)
+        return answer
+
+    runner = _runner(monkeypatch, tmp_path, child)
     await runner.oracle()
     await runner.oracle()
-    await load.client.close()
+    await runner.wl.client.close()
     # The second oracle names the backups the first one found.
-    over = [o for command, o in asked if command == "backups"]
     assert over == [{}, dict.fromkeys(SHARDS, FIRST)]
     violations = runner.report["oracles"][0]["violations"]
     if healthy:
@@ -256,6 +314,26 @@ async def test_the_gates_oracle_fails_on_a_failed_backup(
     else:
         assert violations == ["I5 backups of pooled-2: failed: b1 BACKUP_FAILED: Code: 499"]
         assert runner.exit_code() == 1
+
+
+async def test_a_backups_child_that_fails_leaves_the_violations_found_in_the_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the oracle's entry is written only once every check answered."""
+
+    def child(_newest: Any) -> Any:
+        raise GateError("child backups failed")
+
+    runner = _runner(monkeypatch, tmp_path, child)
+    runner.violations = [Violation("I2", "org D deletion", "ended stuck")]
+    monkeypatch.setattr(
+        cold_reads, "judge", lambda _s, _r, _w, report: report.add("R", "search", "a cold read")
+    )
+    with pytest.raises(GateError, match="child backups failed"):
+        await runner.oracle()
+    await runner.wl.client.close()
+    (entry,) = runner.report["oracles"]
+    assert entry["violations"] == ["I2 org D deletion: ended stuck", "R search: a cold read"]
 
 
 def test_a_deployment_without_shards_judges_no_backup(tmp_path: Path) -> None:
