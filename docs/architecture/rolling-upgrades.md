@@ -28292,6 +28292,74 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1104. **A labelled memory's instruction-file refs are its namespace's, stored under the
+      name its key had when first synced and read where the key lives now** (no migration;
+      no wire field added or removed; no stored row changes shape). A ref copies its
+      memory's identity when a sync first records it, so both builds store a labelled
+      memory's ref under the namespace's derived shadow, and neither moves a ref when a
+      later write moves the key between the namespace and its shadow with its id. N
+      records a `present` ref of a labelled memory whose marker a commit holds, where N-1
+      resolves the marker and writes nothing for it, since the shadow is no namespace the
+      call writes. N applies a commit to the shadow's refs with the namespace's: a commit
+      without the marker declines the shadow's `present` or `kept` ref, and an undecline
+      finds the shadow's decline. N-1 does neither, and answers a marker or an undecline
+      whose only ref is the shadow's as unmatched. N judges every ref of the namespaces a
+      call names by the request's read scope and by its key's label head under the ref's
+      name, or under the other name when the version under the ref's name is the one a
+      move left (`superseded:label`), so a ref follows a moved key and not a person's kept
+      version beside its shared row, and a ref of a row the caller does not read (another
+      user's under a narrowed token, a shadow's set it does not read, a removal it does
+      not hold, no row at all) is not there for the call: its marker is unmatched, its
+      undo is unmatched, and the commit applies to it counted nowhere. N-1's sync judges
+      no stored ref, by read scope or by label: every ref of the namespace's own name is
+      there for the call and counts in its answer, whoever calls. A sync N-1 applies moves
+      the namespace's watermark past a commit without the marker and leaves the shadow's
+      `present` ref as it was, so a session in the repository keeps not receiving that
+      memory at that hash until N applies a later commit, which declines it. N's sync and
+      N's lists under `instruction_state` leave their statement counts and bytes read out
+      of `Server-Timing`, and N's `memory.get`, `memory.get_by_id` and `memory.list` read
+      a memory's refs as private work, counted in no request; N-1 counts those reads and
+      answers every store part. N hides a served row by a ref of its key under either
+      name; N-1 (`instruction_hide._present_masks`) by the name the ref is stored under,
+      so on N-1 a ref synced before its key moved hides nothing, and a shadow's ref still
+      hides the shadow's row. N's `memory.list` probes and matches `instruction_state`
+      over the namespace and its shadow by a row's name and id: a ref's own name, or the
+      other name when the version under the ref's name is the one a move left. It reads
+      each entry's `instruction_refs` the same way, and a list whose answer notes what the
+      per-item scope leaves out or asks for skips the probe; N-1 reads the namespace's own
+      name, by id alone, so N-1 lists a labelled memory, and serves it refs on the list,
+      only through a ref of its id under the namespace's own name: a key moved into the
+      shadow after its ref was synced, or a person's kept version beside a shared row that
+      has a ref, which N-1 lists with the shared row's ref. N's `memory.get` and
+      `memory.get_by_id` read a row's refs by the same rule; N-1's by the name the row is
+      stored under and its id. While both serve, a sync's counts and a list's matches
+      depend on the replica that served the call. After a rollback the shadow's `present`
+      refs N wrote stay: N-1's hide reads them by the shadow's identity, so such a memory
+      stays out of sessions in the repository while its ref is at its hash, and N-1
+      declines none of them, until N serves again and applies a later commit. No operator
+      step is needed, and none deletes them. `tests/unit/test_instructions_sync.py`,
+      `tests/unit/test_instruction_hide.py` and
+      `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1105. **A changed experiment outcome removes the caller's own row of the outcome it
+      replaces and leaves every other author's** (no migration, no wire field, no stored
+      form; `kind_records.handle_experiment_record`). N tombstones the caller's live rows
+      of the experiment's other evidence links to a tested hypothesis, and only those.
+      When only other authors' rows hold the outcome the caller states, with the same
+      assessment, N writes the caller's own row of it carrying the link's `declared_at`.
+      N reads whether an outcome is new from the caller's own row of the link, and N-1
+      from the link's newest row. N-1 tombstones every author's row of the outcome it
+      replaces and writes nothing over an outcome another author's row holds, so a
+      changed outcome that N-1 serves still drops the other authors' rows; such an author
+      records the experiment or links the outcome again to hold it. N-1 may also write a
+      caller's unchanged outcome again, dated anew, when another author's newer row of
+      that link names another result. Each build reads the rows the other writes as any
+      author's rows of the link, and a row N writes for a standing assessment carries the
+      link's declaration, so the status it sets dates the same on both builds. A rollback
+      needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1104. **A document read at a past time leaves out another person's kept revision** (no
       migration, no setting, no wire field; `label_scope.unkept_and`). A person's kept
       revision of a shared document lies in the namespace's derived shadow at the

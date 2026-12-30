@@ -299,14 +299,20 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     tag = uuid.uuid4().hex[:6]
     uris = [f"drive://budget/{tag}-{i:04d}" for i in range(ADDED_LISTED + 1)]
     _synced(org, o, uris)
-    org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    # The token outlives the wait for the erasure's end below.
+    org_admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin"], ttl_seconds=2400
+    )
     # Random words beside the email, so no memory reads as a duplicate of another.
     facts = [
         {"memory_key": f"budget/{i:04d}", "value": f"{token_hex(6)} {token_hex(6)} {EMAIL}"}
         for i in range(ADDED_PAGE_KEYS + 1)
     ]
     scope = {"org": org, "namespace": o, "agent": "w"}
-    _post(url, org_admin, "memory.bulk_set", {**scope, "entries": facts})
+    # In parts, each published within its own request under the Postgres authority.
+    for start in range(0, len(facts), 100):
+        part = facts[start : start + 100]
+        _post(url, org_admin, "memory.bulk_set", {**scope, "entries": part})
     request = {"org": org, "namespaces": [e], "identifiers": {"emails": [EMAIL]}}
     pages = parse_added_text(_search(url, org_admin, org, o))
     over = len(uris) - ADDED_PAGE_KEYS
@@ -341,8 +347,7 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     sent = json.dumps(body)
     assert not any(r["key"] in sent for r in listed)
     started = _post(url, org_admin, "erasure.request", {"org": org, **body})
-    # Each memory is purged by its own mutations, about half a second a memory under the
-    # Postgres authority.
+    # Each memory is purged by its own mutations, one memory after another.
     status = _finished(url, org_admin, org, started["erasure_id"], max_wait=1200)
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
