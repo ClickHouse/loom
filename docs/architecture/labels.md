@@ -3688,17 +3688,17 @@ tombstoned one included.
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
   set by its id. An outline holds the sections of the served document's chunks under the
-  name it is stored under, and a check compares the text stored there. The outline and a
-  proposal's document source note no row on the run's record, so a reply that notes
-  none, as the outline and `memory.proposals` do, records every set its label scopes
-  admit (`run_reads`), its other rows' among them. A reply that notes a row records the
-  sets of the noted rows alone, so the citation check notes each document row it serves
-  with its label columns, the head it resolves and the row it compares, beside the
-  reply's own rows (`read_receipts.note_served_aside`, `request_work.Served.aside`): the
-  record takes their sets whichever rows the reply notes and in whatever order, as when
-  memory.get notes a draft's memory citation or memory.get_by_id a correction plan's
-  target, and a reply that notes no row of its own, as the structured check, still
-  records every set its label scopes admit. A head the request is not served there
+  name it is stored under, and a check compares the text stored there. The outline notes
+  no row on the run's record, so its reply records every set its label scopes admit
+  (`run_reads`), its other rows' among them. A reply that notes a row records the sets
+  of the noted rows alone, so the citation check notes each document row it serves with
+  its label columns, the head it resolves and the row it compares, beside the reply's
+  own rows (`read_receipts.note_served_aside`, `request_work.Served.aside`), and so does
+  a proposal's document source with each head it finds: the record takes their sets and
+  namespaces whichever rows the reply notes and in whatever order, as when memory.get
+  notes a draft's memory citation or memory.get_by_id a correction plan's target, and a
+  reply that notes no row of its own, as the structured check and `memory.proposals`,
+  still records every set its label scopes admit. A head the request is not served there
   answers as an address that holds nothing and costs, as in `knowledge.get`, the
   statements such an address costs under the ClickHouse authority, and under the Postgres
   authority the confirm and purge reads sent for a head in its state.

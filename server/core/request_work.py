@@ -600,9 +600,9 @@ class Served:
     its sets in SQL, with the entries the request holds, which every set served there is
     made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
     item set of each task or run line whose text is served (`note_served_item_set`).
-    `aside`: the targets of rows noted beside the reply's own (`note_served_aside`), which
-    the record takes with their label columns while they leave `namespaces`, and so the
-    record's fallback for a reply that noted no row, as they were."""
+    `aside`: the targets of rows a shared read noted beside the reply's own
+    (`note_served_aside`); the record takes them with their label columns, and they stay
+    out of `namespaces`, so a reply that noted no row keeps its fallback."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False

@@ -443,15 +443,17 @@ async def test_unreadable_label_state_reads_no_shadow_document(
 _PROPOSED = 9  # the label set of a labelled proposal, under the shadow of `n`
 
 
-async def test_a_proposals_reply_notes_no_row_so_its_record_takes_every_set_its_scope_admits(
+async def test_a_proposals_reply_notes_its_document_sources_aside_and_takes_every_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `memory.proposals` notes a row on the run's record, as a note of the
-    document a source names would: its proposals, read from the namespace's shadow too,
-    and their memory sources are noted by no read, and a reply that notes a row records
-    the sets of the noted rows alone (`run_reads`), so a write drawn from the page would
-    carry no labelled proposal's set. Noting none, its record takes every set its label
-    scopes admit, the labelled proposal's and the served document's."""
+    """Fails when `memory.proposals` notes the document a source names as a row of its
+    own: its proposals, read from the namespace's shadow too, and their memory sources
+    are noted by no read, and a reply that notes a row records the sets of the noted
+    rows alone (`run_reads`), so a write drawn from the page would carry no labelled
+    proposal's set. Fails too when the document is not noted at all. Noted beside the
+    reply's rows, the document's set is recorded whatever the reply notes, and the reply,
+    which notes no row, still takes every set its label scopes admit, the labelled
+    proposal's among them."""
     from server.auth import namespace_labels
     from server.core import label_scope, request_work
     from server.memory.app import run_reads
@@ -475,7 +477,8 @@ async def test_a_proposals_reply_notes_no_row_so_its_record_takes_every_set_its_
     [proposal] = out.proposals
     assert proposal.source is not None
     assert (proposal.source.kind, proposal.source.state) == ("document", "readable")
-    assert served.namespaces == set() and served.label_sets == set()
+    assert served.namespaces == set() and served.aside == {"n"}
+    assert served.label_sets == {("n~derived", _LABELLED)}
     assert served.admitted["n~derived"] == {_LABELLED, _PROPOSED}
     assert not run_reads._served_none(OPERATIONS_BY_NAME["memory.proposals"], out)
 

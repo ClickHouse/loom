@@ -324,15 +324,14 @@ def _for_one_user(
     beside the shared document, answer as no document: the writer cites the shared
     document or an address that holds none, and a refusal would tell them a document
     they do not read is there."""
-    own_ok = own is not None and label_scope.admits(own, scope)
-    shadow_ok = shadow is not None and label_scope.admits(shadow, scope)
-    if own_ok and own is not None and own["user_id"] != "-":
+    own = own if own is not None and label_scope.admits(own, scope) else None
+    shadow = shadow if shadow is not None and label_scope.admits(shadow, scope) else None
+    if own is not None and own["user_id"] != "-":
         return True
     return (
-        shadow_ok
-        and shadow is not None
+        shadow is not None
         and shadow["user_id"] != "-"
-        and (not own_ok or own is None or int(shadow["version"]) > int(own["version"]))
+        and (own is None or int(shadow["version"]) > int(own["version"]))
     )
 
 

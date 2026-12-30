@@ -27901,9 +27901,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1094. **A citation check, an outline and a proposal's document source read a labelled
-      document where `knowledge.get` serves it, and a proposal for the whole namespace
-      may not cite a document of one user the writer is served from the derived shadow**
-      (no migration, no wire field, no stored form; `citations.served_revision_heads`,
+      document where `knowledge.get` serves it, and a proposal for the whole namespace may
+      not cite a document of one user the writer is served from the derived shadow** (no
+      migration, no wire field, no stored form; `citations.served_revision_heads`,
       `citations.first_unshared`, `handle_knowledge_outline`,
       `proposal_sources._documents`). N reads each address under the namespace and, when
       the request's label scope may read a row there, its derived shadow, and keeps the
@@ -27914,29 +27914,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reader whose labels admit it. N-1 reads the namespace alone and answers the same
       document `missing`, `found: false` or `unavailable`. A shadow document the scope
       leaves out answers as an absent one on both builds. Under the Postgres authority N
-      confirms a published head whose version ClickHouse does not hold, as after a
-      restore of ClickHouse before the reconcile, and answers from ClickHouse's row as
+      confirms a published head whose version ClickHouse does not hold, as after a restore
+      of ClickHouse before the reconcile, and answers from ClickHouse's row as
       `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
       proposal source answers such a head `readable` where N answers `unavailable` when
-      ClickHouse holds no row of the document. N's citation check notes each document row
-      it serves on the run's record with its label columns, beside the reply's own rows,
-      so a reply that also reads a memory (a draft's memory citation, a correction plan's
-      target, the target an accept reads again) records the document's set whatever it
-      notes and in whatever order, and one that notes no row of its own still records
-      every set its label scopes admit; N-1's check notes none, and its record of a reply
-      that noted a memory row takes the noted memory rows alone. The outline and a
-      proposal's document source note no row on either build, so their record takes
-      every set their label scopes admit. N refuses a proposal or a correction item every reader of the namespace
-      reads, with 422 `citation_not_shared`, when it cites a live document of one user
-      that the writer reads under the namespace, or one under the shadow that is the head
-      the writer is served; a one-user head the writer does not read or is not served
-      answers as no document. N-1 refuses any live document of one user under the
-      namespace and stores a reference to a document under the shadow. Both builds read
-      rows each build writes, so a rollback needs no step.
-      `tests/unit/test_citation_check.py`, `tests/unit/test_citation_check_text.py`,
-      `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py`,
-      `tests/unit/test_correction_plan.py` and `tests/unit/test_proposal_citations_write.py`
-      check N's side; the mixed-version gate does not check this rule.
+      ClickHouse holds no row of the document. N's citation check and a proposal's
+      document source note each document row they serve on the run's record with its label
+      columns, beside the reply's own rows: a reply that also reads a memory (a draft's
+      memory citation, a correction plan's target, the target an accept reads again)
+      records the document's set whatever it notes and in whatever order, one that notes
+      no row of its own still records every set its label scopes admit, and the record
+      names the document's namespace, so a citation of an unlabelled document of a
+      namespace the call does not address is recorded there. N-1 notes none: its record of
+      a reply that noted a memory row takes the noted memory rows alone, and it leaves out
+      the namespace of a cited unlabelled document the call does not address. The outline
+      notes no row on either build, so its record takes every set its label scopes admit.
+      N refuses a proposal or a correction item every reader of the namespace reads, with
+      422 `citation_not_shared`, when it cites a live document of one user that the writer
+      reads under the namespace, or one under the shadow that is the head the writer is
+      served; a one-user head the writer does not read or is not served answers as no
+      document. N-1 refuses any live document of one user under the namespace and stores a
+      reference to a document under the shadow. Both builds read rows each build writes,
+      so a rollback needs no step. `tests/unit/test_citation_check.py`,
+      `tests/unit/test_citation_check_text.py`, `tests/unit/test_knowledge_outline.py`,
+      `tests/unit/test_proposal_sources.py`, `tests/unit/test_correction_plan.py`,
+      `tests/unit/test_proposal_citations_write.py` and
+      `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

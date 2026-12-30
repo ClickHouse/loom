@@ -1648,6 +1648,23 @@ async def test_a_reply_whose_handler_noted_no_row_records_each_admitted_shadows_
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
 
 
+@pytest.mark.parametrize("noted", [False, True], ids=["nothing_noted", "a_row_noted"])
+async def test_a_citation_check_records_the_namespace_of_a_document_it_served_aside(
+    store: _CH, noted: bool
+) -> None:
+    # A check addressed to `team` serves an unlabelled document of `docs`, noted beside
+    # the reply's own rows (`Served.aside`): no shadow its scope admitted and no removal
+    # names `docs`, so the record takes it from that note alone, whether the reply noted
+    # no row or a row of `team` before it.
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    with request_work.collect_served() as served:
+        if noted:
+            request_work.note_served_row("team", label_set_id=0, reach_removed=[])
+        request_work.note_served_aside("docs", label_set_id=None, reach_removed=[])
+    await _record(_bot(), served, op=check)
+    assert _recorded(store) == [("docs", 0), ("team", 0)] and FALLBACKS == []
+
+
 async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: _CH) -> None:
     # A keyed read that found nothing and a search with no hit served no row of the shadow
     # their label scopes admitted: each records the namespace it read alone.

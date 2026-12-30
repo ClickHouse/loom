@@ -321,7 +321,7 @@ async def served_document_heads(
     set is read by its id. An address with no served document is absent. Each one served
     is noted for the request's audit rows that name its address (`audit_label.note`); the
     caller notes it on the run's record beside the reply's own rows
-    (`citations.served_revision_heads`)."""
+    (`citations.served_revision_heads`, `proposal_sources._documents`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
