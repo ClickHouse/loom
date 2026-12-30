@@ -2410,7 +2410,8 @@ CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
     `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
     `writer` LowCardinality(String) DEFAULT '',
     `label_set_id` UInt64 DEFAULT 0,
-    `reach_removed` Array(String) DEFAULT []
+    `reach_removed` Array(String) DEFAULT [],
+    `repo` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMM(ts)

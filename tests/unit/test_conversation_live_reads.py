@@ -281,7 +281,7 @@ DIGESTS = {
     "live_threads": "8a3a6aff736237ad",
     "live_turns": "8a942bcac23aca28",
     "message_exists": "3a67416dd7e94817",
-    "message_state": "4f9fa6042ce5067d",
+    "message_state": "89df06ec6c5a1062",
     "opening_turns": "5dfd4a88e284a71a",
     "rank_conversations": "8a6b79a3c1974954",
     "rank_conversations.saved": "43f63b872838fa0b",
@@ -294,7 +294,7 @@ DIGESTS = {
     "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
     "tombstone_embedding_if_message_gone": "ac87768dc6c452f5",
-    "tombstone_embeddings": "1840344f1d1df98f",
+    "tombstone_embeddings": "347f656abe6a5384",
 }
 # Builders only the Postgres authority calls, and those whose ClickHouse-only text is its
 # own: none has a digest.

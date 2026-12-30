@@ -275,8 +275,8 @@ extraction read, are never searched. It fans out over the caller's namespaces by
 - **One repository.** `repo` (a repository id, with or without its `repo:` prefix) keeps
   the turns whose metadata names that repository: the kept turns of a capture tagged
   `repo:<id>`, as the coding plugins tag each capture from a checkout, and the recorded
-  turns a client appended with `metadata.repo`. The embeddings carry no repository, so such
-  a search reads by words alone.
+  turns a client appended with `metadata.repo`, across both the words and meaning legs.
+  Turns without a matching `repo` stamp never match.
 
 A query needs one of `query`, `phrase`, `since`/`until` or `thread_id`. A turn several
 agents logged, or several extraction windows kept, is one hit, and one session gives at

@@ -110,8 +110,7 @@ class SessionQuery:
     lexical_weight: float
     # The request's read scope (`request_scope`).
     scope: ReadFilters
-    # Only the turns whose metadata names this repository id. The embeddings carry none,
-    # so a search with it reads by words alone.
+    # Only the turns whose metadata names this repository id.
     repo: str | None = None
     # Every session but this one (the caller's current session, already in its context).
     exclude_thread: str | None = None
@@ -179,10 +178,7 @@ async def _search(q: SessionQuery) -> SessionPage:
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
         meaning_wanted = (
-            q.mode != "lexical"
-            and bool(q.query.strip())
-            and q.repo is None
-            and "conversation" in q.sources
+            q.mode != "lexical" and bool(q.query.strip()) and "conversation" in q.sources
         )
         if meaning_wanted and q.phrase is not None:
             # The meaning leg reads only the recorded turns that hold the phrase, in their
@@ -458,6 +454,7 @@ async def _meaning(
             named_session=True,
             since=q.since,
             until=q.until,
+            repo=q.repo,
             keys=None if keys is None else keys[namespace],
         )
 

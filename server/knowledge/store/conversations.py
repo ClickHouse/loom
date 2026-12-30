@@ -232,6 +232,8 @@ class ConversationEmbeddingRow(TypedDict):
     ts: datetime
     # The turn's writer, copied from its message row.
     writer: str
+    # The turn metadata's repository id, '' when absent.
+    repo: str
     # The turn's label set, for a turn its target's derived shadow holds.
     label_set_id: NotRequired[int]
 
@@ -478,6 +480,8 @@ class StoredMessage(BaseModel):
     unsaved: int
     # The latest row's writer, which a re-embed of the stored turn keeps.
     writer: str = ""
+    # The latest row's metadata `repo` string, '' when absent.
+    repo: str = ""
     # The latest row's label set (`MessageInsert.label_set_id`), which its vector row takes.
     label_set_id: int = 0
 
@@ -509,6 +513,7 @@ async def message_state(
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    argMax(writer, ts) AS writer,
+                   argMax(JSONExtractString(metadata, 'repo'), ts) AS repo,
                    argMax(label_set_id, ts) AS last_label_set_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -545,6 +550,7 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
+        repo=str(row.get("repo") or ""),
         label_set_id=int(row.get("last_label_set_id") or 0),
     )
     if not pg.enabled():
@@ -2085,7 +2091,8 @@ def _peer_turns(copies: bool) -> str:
         )
         joined = turn_saves.state_join(_THREAD_BOUND)
     return f"""
-    SELECT msg_id, agent, role, run_id, {state}, writer, ts,
+    SELECT msg_id, agent, role, run_id, {state}, writer,
+      JSONExtractString(metadata, 'repo') AS repo, ts,
       substringUTF8(content, 1, {{embedded:UInt32}}) AS full
     FROM loom.conversations{joined}
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -2149,6 +2156,7 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         f" if({keep}, p.holder.5, e.is_saved) AS is_saved,"
         f" if({keep}, p.holder.6, e.saved_at) AS saved_at,"
         f" if({keep}, p.holder.7, e.writer) AS writer,"
+        f" if({keep}, p.holder.8, e.repo) AS repo,"
         f" if({keep}, NULL, {{now:DateTime}}) AS tombstoned_at)"
         f" FROM (SELECT u.*, if({own}, s.src, u.content_excerpt) AS embedded,"
         f" ({own}) OR lengthUTF8(u.content_excerpt) != {{short:UInt32}} AS known"
@@ -2159,7 +2167,7 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         + (f" AND {_COPIES}" if copies else "")
         + " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
-        " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
+        " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer, repo), ts) AS holder"
         " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"
         " ON e.msg_id = p.msg_id AND e.embedded = p.full"
     )

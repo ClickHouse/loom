@@ -95,6 +95,7 @@ def _turn() -> conversations.ConversationEmbeddingRow:
         saved_at=None,
         ts=datetime(2026, 5, 1, 12),
         writer="agent-a",
+        repo="",
     )
 
 

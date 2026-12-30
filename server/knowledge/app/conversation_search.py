@@ -50,6 +50,8 @@ class ConversationVectorQuery:
     named_session: bool = False
     since: datetime | None = None
     until: datetime | None = None
+    # Only the turns stamped with this repository id.
+    repo: str | None = None
     # Only these (thread_id, msg_id) turns: the ones holding a searched phrase.
     keys: list[tuple[str, str]] | None = None
 
@@ -95,41 +97,9 @@ async def vector_search(
     # Relevance gate: drop rows beyond max_distance so a short query doesn't
     # return every thread in the namespace ranked by distance.
     where.append("cosineDistance(embedding, {q:Array(Float32)}) <= {maxd:Float64}")
-    # Explicit agent filters to that agent; "*"/"-" spans all agents — mirrors
-    # memory.search so an operator browse sees every agent's threads.
-    if q.agent and q.agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = q.agent
-    if q.thread_id:
-        where.append("thread_id = {thread_id:String}")
-        params["thread_id"] = q.thread_id
-    if q.exclude_thread is not None:
-        where.append("thread_id != {not_thread:String}")
-        params["not_thread"] = q.exclude_thread
-    if q.role:
-        where.append("role = {role:String}")
-        params["role"] = q.role
-    if q.run_id is not None:
-        where.append("run_id = {run_id:String}")
-        params["run_id"] = q.run_id
-    if q.user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = q.user_id
+    where.extend(_filter_predicates(q, params))
     scoped = scope_where(q.scope, params)
     where.extend(scoped)
-    if q.saved_only:
-        where.append("is_saved")
-    if q.named_session:
-        where.append("thread_id NOT IN ('', '-')")
-    if q.since is not None:
-        where.append("ts >= {since:DateTime64(3, 'UTC')}")
-        params["since"] = ms_text(q.since)
-    if q.until is not None:
-        where.append("ts <= {until:DateTime64(3, 'UTC')}")
-        params["until"] = ms_text(q.until)
-    if q.keys is not None:
-        where.append("(thread_id, msg_id) IN {keys:Array(Tuple(String, String))}")
-        params["keys"] = q.keys
 
     base = BASES["conversation_embeddings"]
 
@@ -194,9 +164,51 @@ async def vector_search(
     return hits
 
 
+def _filter_predicates(q: ConversationVectorQuery, params: dict[str, Any]) -> list[str]:
+    """Optional `WHERE` predicates for `vector_search`, binding their values in `params`."""
+    where: list[str] = []
+    # Explicit agent filters to that agent; "*"/"-" spans all agents — mirrors
+    # memory.search so an operator browse sees every agent's threads.
+    if q.agent and q.agent not in ("*", "-"):
+        where.append("agent = {agent:String}")
+        params["agent"] = q.agent
+    if q.thread_id:
+        where.append("thread_id = {thread_id:String}")
+        params["thread_id"] = q.thread_id
+    if q.exclude_thread is not None:
+        where.append("thread_id != {not_thread:String}")
+        params["not_thread"] = q.exclude_thread
+    if q.role:
+        where.append("role = {role:String}")
+        params["role"] = q.role
+    if q.run_id is not None:
+        where.append("run_id = {run_id:String}")
+        params["run_id"] = q.run_id
+    if q.user_id is not None:
+        where.append("user_id = {user_id:String}")
+        params["user_id"] = q.user_id
+    if q.repo is not None:
+        where.append("repo = {repo:String}")
+        params["repo"] = q.repo
+    if q.saved_only:
+        where.append("is_saved")
+    if q.named_session:
+        where.append("thread_id NOT IN ('', '-')")
+    if q.since is not None:
+        where.append("ts >= {since:DateTime64(3, 'UTC')}")
+        params["since"] = ms_text(q.since)
+    if q.until is not None:
+        where.append("ts <= {until:DateTime64(3, 'UTC')}")
+        params["until"] = ms_text(q.until)
+    if q.keys is not None:
+        where.append("(thread_id, msg_id) IN {keys:Array(Tuple(String, String))}")
+        params["keys"] = q.keys
+    return where
+
+
 def _narrowed(q: ConversationVectorQuery) -> bool:
     """Whether the read keeps only a part of a scope's turns by a term of its own: a
-    thread, role, run, user, saved session, time window or set of keys, or the turns of
+    thread, role, run, user, repo, saved session, time window or set of keys, or the turns of
     the caller's writer list alone, in a namespace where not every session is the
     caller's to read or with the caller's own sessions asked for. A read of named
     sessions alone counts as the whole scope: it leaves out only turns appended under
@@ -213,6 +225,7 @@ def _narrowed(q: ConversationVectorQuery) -> bool:
         or q.role
         or q.run_id is not None
         or q.user_id is not None
+        or q.repo is not None
         or q.saved_only
         or q.since is not None
         or q.until is not None

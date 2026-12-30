@@ -116,6 +116,7 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     clickhouse_refuses,
     metadata_object,
+    repo_of_metadata,
 )
 from server.knowledge.domain.data_uris import (
     SENSITIVITY_CHANGE,
@@ -630,6 +631,7 @@ async def _embed_and_store(
         content=stored.content,
         user_id=stored.user_id,
         run_id=stored.run_id,
+        metadata=_repo_metadata(stored.repo),
         is_saved=stored.saved_at is not None,
         saved_at=stored.saved_at,
         ts=stored_ts,
@@ -1048,6 +1050,11 @@ def _not_stored(row: MessageInsert, why: str) -> None:
     )
 
 
+def _repo_metadata(repo: str) -> str:
+    """Minimal turn metadata carrying only `repo`, or '{}' when absent."""
+    return json.dumps({"repo": repo}, separators=(",", ":")) if repo else "{}"
+
+
 def _embed_after_answer(conversation_repo: Any, msg_row: MessageInsert) -> bool:
     """Queue an appended turn for its vector after the answer; whether it was queued. One
     task a queue (`after_write.schedule`) embeds its turns `_STORE_BATCH` at a time, one
@@ -1065,8 +1072,11 @@ def _embed_after_answer(conversation_repo: Any, msg_row: MessageInsert) -> bool:
             )
         return False
     excerpt = msg_row.content[:EMBEDDED_EXCERPT_CHARS]
+    repo = repo_of_metadata(msg_row.metadata)
     turn = _Queued(
-        msg_row.model_copy(update={"content": excerpt, "reasoning": "", "metadata": "{}"}),
+        msg_row.model_copy(
+            update={"content": excerpt, "reasoning": "", "metadata": _repo_metadata(repo)}
+        ),
         sha256_text(msg_row.content),
     )
     key = (msg_row.org, msg_row.namespace, msg_row.thread_id, customer.attribution())
@@ -1420,6 +1430,7 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "saved_at": msg.saved_at,
         "ts": msg.ts,
         "writer": msg.writer,
+        "repo": repo_of_metadata(msg.metadata),
     }
     if msg.label_set_id:
         # A turn its thread's derived shadow holds: its vector is read under its label.
@@ -1677,6 +1688,7 @@ async def _save_message(
                 content=stored.content,
                 user_id=user_id,
                 run_id=stored.run_id,
+                metadata=_repo_metadata(stored.repo),
                 is_saved=True,
                 saved_at=stored.saved_at,
                 ts=max(stored.ts, emb.key_version_ts or stored.ts),
