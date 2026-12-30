@@ -388,7 +388,7 @@ def _under_namespace(rows: list[AuditListRow], held: list[str], namespace: str) 
 _NOT_FILTERS = frozenset({"org", "limit", "cursor", "fields", *ReplyResume.model_fields})
 
 
-def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str = "audit.list") -> list[str]:
+def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[str]:
     """What the cursor of a page of `op` is bound to (`audit_pages.scope`): the caller and
     every argument that decides the rows, so it pages no other listing."""
     filters = input.model_dump(mode="json", exclude=set(_NOT_FILTERS))
@@ -468,7 +468,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         term=ontology_term,
         ch=ch,
     )
-    listing = list_scope(input)
+    listing = list_scope(input, "audit.list")
     before = audit_pages.opened(listing, input.cursor) if input.cursor else None
     # Filled past the rows the caller is not served, so neither the page nor its cursor
     # tells of them.

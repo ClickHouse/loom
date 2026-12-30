@@ -314,6 +314,10 @@ async def test_the_mirrors_purges_page_under_a_cursor_bound_to_the_namespace(
             await handler.handle_audit_mirror_purges(
                 AuditMirrorPurgesInput(org=ORG, namespace=OTHER, limit=1, cursor=cursors[0])
             )
-        listing = handler.list_scope(AuditListInput(org=ORG, namespace=NS, limit=1))
+        # The first page's filters under `audit.list`'s name: only the op tells them apart.
+        first = AuditMirrorPurgesInput(org=ORG, namespace=NS, limit=1)
+        with pytest.raises(CursorInvalidError):
+            audit_pages.opened(handler.list_scope(first, "audit.list"), cursors[0])
+        listing = handler.list_scope(AuditListInput(org=ORG, namespace=NS, limit=1), "audit.list")
         with pytest.raises(CursorInvalidError):
             audit_pages.opened(listing, cursors[0])
