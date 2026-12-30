@@ -28596,6 +28596,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stores nothing, so a rollback needs no step.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
+1113. **A list of memory at a past time names no key the caller's labels hide at the time
+      asked** (no migration, no setting, no wire field; `past_time.scope_reduction`). N's
+      statement that names the keys of `memory.list` with `known_as_of` or `as_of` tests
+      the caller's label condition on each version and leaves out a key whose head at the
+      record time, or about a world time whose every version counted then, is one the
+      caller may not read. N-1 names such a key by the namespace's names alone, reads its
+      bounds and head, and drops it after. So for a caller who may not read every key N
+      sends fewer statements and counts fewer in `Server-Timing`, and the entries are the
+      same on both builds. About a world time N-1 also counts a hidden key that no version
+      decides among the keys a page judges without listing, so a page that ends at that
+      bound can end at another key on N-1 than on N. A cursor holds a key position either
+      build continues after, so the pages of one list served by both builds skip no key
+      and list none twice. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

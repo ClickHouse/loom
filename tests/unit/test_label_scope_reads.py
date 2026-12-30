@@ -1199,7 +1199,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.past_time:_span_end",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time:scope_reduction",
             "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),

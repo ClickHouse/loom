@@ -1236,7 +1236,15 @@ The other labelled tables follow the same placement:
   there, though a cut the ladder made under that name before the history holds the head
   still stands. A statement that only names keys or versions, or reads a fact of a key's
   whole history (its newest version, whether any version is `high`), reads the names
-  alone, and the text of a version is read again under the whole condition. Where the
+  alone, and the text of a version is read again under the whole condition. The statement
+  that names the keys of `memory.list` at a past time (`past_time.scope_reduction`) tests
+  the whole condition on each version too, and names no key the condition leaves out at
+  the bound: with `known_as_of` alone one whose head then is hidden, and with `as_of` one
+  whose every version counted then is hidden. Such a key takes no place among the keys a
+  page names and checks, so the page sends the statements, with their parameters, of a
+  namespace without it; the statement reads each version's label columns to judge it. A
+  key it names is judged as a read of it is, so about a world time a key whose hidden
+  version decides is still read and then dropped. Where the
   namespace's history starts, which a read at a past time reports as
   `before_retained_history` and `retained_from`, is read under the whole condition on
   each version (`past_time.oldest_version`, `before_retained_history`), and a read that

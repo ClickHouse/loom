@@ -20,10 +20,13 @@ each version (`oldest_version`, `before_retained_history`).
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
-bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
-version rows and half again over 50,000: `tests/integration/test_past_time_list_scale.py`),
-so it flags a key whose head version holds rows that differ and leaves that key to the
-statements above, which do read with `FINAL`.
+bound. It tests the whole condition on each version and names no key whose version that
+may decide at the bound the request may not read, so such a key costs a page no
+statement. It reads without `FINAL` (measured at an eighth more time with it over
+2,500,000 version rows and half again over 50,000:
+`tests/integration/test_past_time_list_scale.py`), so it flags a key whose head version
+holds rows that differ and leaves that key to the statements above, which do read with
+`FINAL`.
 """
 
 from __future__ import annotations
@@ -690,6 +693,15 @@ def _head_of(column: str, order: str) -> str:
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
 
 
+# Whether the label condition admits a version of the key that may decide at the record
+# bound (`scope_reduction`): about the record alone a row of the newest counted version,
+# its head then, preferring an admitted row where rows share that version; about a world
+# time any counted version. The condition is tested on each row, as on every row of an
+# append-only table.
+_ADMITTED_HEAD = f"tupleElement(maxIf((version, /*label*/), {_COUNTED}), 2)"
+_ADMITTED_ANY = f"maxIf(/*label*/, {_COUNTED})"
+
+
 def _reduction_params(
     query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
 ) -> dict[str, Any]:
@@ -747,8 +759,15 @@ def scope_reduction(
     state, so a key whose head version holds rows that differ in a column the statement
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
-    reads with `FINAL`. The namespace is read by the names of `label` alone: the
-    versions of a key it names are read again under the whole condition."""
+    reads with `FINAL`.
+
+    A key `label` leaves out at the bound is not returned, so it takes no place among
+    the keys a page names and checks, and the page sends the statements of a scope
+    without it: about the record alone the version that decides is the head then, so a
+    key is returned when a row of that version is one `label` admits, and about a world
+    time any version counted then may decide, so a key is returned when one of those is
+    (`_ADMITTED_HEAD`, `_ADMITTED_ANY`). The caller still judges each key it names over
+    its versions, read by the names alone with their label columns."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -791,12 +810,13 @@ def scope_reduction(
         SELECT {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows
+               countIf({_COUNTED}) AS counted_rows,
+               {_ADMITTED_HEAD if head is not None else _ADMITTED_ANY} AS admitted
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
         GROUP BY {_KEY_COLS}
-        HAVING counted_rows > 0 AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0 AND admitted AND (head_differs OR ({passes}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         """
