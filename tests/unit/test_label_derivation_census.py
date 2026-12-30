@@ -1,15 +1,15 @@
 """Every way content reaches a labelled or dependent table is accounted for: each op that
 may take content computes a label per write or per entry, is listed with how it labels
 what it rewrites (`REVISES`) or stores in the namespace itself (`IN_NAMESPACE`), or is
-listed with the reason it does not yet; each op listed in `DERIVES` that stores rows built from rows it read says
-whether they carry those rows' labels; each statement that inserts into such a table,
-its table named or listed in `_insert_sites.UNRESOLVED`, is listed with what labels or
-carries its rows; and each background worker states how it treats labels
-(`server.workers.derivation_census`). An op may take content when its input has a field a
-tag or name rule calls content, or a string field no rule classifies (an input model need
-not classify its fields, so a text field under any other name counts), or when a hook
-sends it session text (`session_content`). An op that takes no content and stores rows it
-read is found by review, not by this test: `DERIVES` is its list.
+listed with the reason it does not yet; each op listed in `DERIVES` that stores rows
+built from rows it read says whether they carry those rows' labels; each statement that
+inserts into such a table, its table named or listed in `_insert_sites.UNRESOLVED`, is
+listed with what labels or carries its rows; and each background worker states how it
+treats labels (`server.workers.derivation_census`). An op may take content when its input
+has a field a tag or name rule calls content, or a string field no rule classifies (an
+input model need not classify its fields, so a text field under any other name counts),
+or when a hook sends it session text (`session_content`). An op that takes no content and
+stores rows it read is found by review, not by this test: `DERIVES` is its list.
 
 A defect this fails on: a new op, worker or insert that stores content built from
 restricted reads in the namespace itself, where readers without those namespaces are

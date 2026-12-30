@@ -296,29 +296,31 @@ CARRIED_OUTCOME_TEXT: Final = (
     "Nothing was stored; move it to another key."
 )
 RENAMED_READERS_TEXT: Final = (
-    "This move was refused: with its value, the moved row would be read by other readers "
-    "than the row it renames, which the move retires: kept for one person or withheld for "
-    "its writer where that row is not, shared where that row is kept, or filed under "
-    "another user. Nothing was stored; save the value with memory.set, or move the row "
-    "without a value."
+    "This move was refused: with its value, tags or entities, the moved row would be read "
+    "by other readers than the row it renames, which the move retires: kept for one person "
+    "or withheld for its writer where that row is not, shared where that row is kept, or "
+    "filed under another user. Nothing was stored; save the content with memory.set, or "
+    "move the row without a value, tags or entities."
 )
-# A kind row's value drawn from per-item reads (`refuse_drawn_from_items`), as the
-# decision and record ops refuse such text: its record is kept beside it in its namespace.
+# A kind row's value, tags or entities drawn from per-item reads
+# (`refuse_drawn_from_items`), as the decision and record ops refuse such text: its record
+# is kept beside it in its namespace.
 KIND_FROM_ITEMS_TEXT: Final = (
-    "This value draws on restricted documents this writer read, each served through its "
-    "own access list, and a decision, requirement, hypothesis or experiment is served to "
-    "every reader of its namespace; nothing was stored. Save it with memory.set, which "
-    "serves it only to readers those documents admit, or move it from a run that read none "
-    "once this writer's reads of them have left labels_token_run_window_s."
+    "This move's value, tags or entities draw on restricted documents this writer read, "
+    "each served through its own access list, and a decision, requirement, hypothesis or "
+    "experiment is served to every reader of its namespace; nothing was stored. Save the "
+    "content with memory.set, which serves it only to readers those documents admit, or "
+    "move it from a run that read none once this writer's reads of them have left "
+    "labels_token_run_window_s."
 )
-# A kind row's value move whose label would store it in the derived shadow
-# (`not_carried`): its record is kept only beside a row of its namespace.
+# A kind row's move with a value, tags or entities whose label would store it in the
+# derived shadow (`not_carried`): its record is kept only beside a row of its namespace.
 KIND_LABEL_TEXT: Final = (
     "A decision, requirement, hypothesis or experiment is stored in its namespace and "
-    "served to every reader there, and the label of this move's value names namespaces or "
-    "a person that not every reader of it reads: {names}. Nothing was stored; save the "
-    "value with memory.set, which serves it only to the readers its label admits, or move "
-    "it from a run that read none of them."
+    "served to every reader there, and the label of this move's value, tags or entities "
+    "names namespaces or a person that not every reader of it reads: {names}. Nothing was "
+    "stored; save the content with memory.set, which serves it only to the readers its "
+    "label admits, or move it from a run that read none of them."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "

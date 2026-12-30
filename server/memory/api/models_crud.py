@@ -2173,8 +2173,9 @@ class MemoryUpdateByIdInput(DisclosureFields):
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
     # Not on the wire: the label the writer's reads give a revision that sends content
-    # (`write.revision_label`), joined with the row's under the key's lock; None for one
-    # that sends none and for an in-process caller's.
+    # (`write.revision_label`), joined with the label of the head the version is written
+    # over, which the insert refuses once it moved; None for one that sends none and for
+    # an in-process caller's.
     _label: LabelSet | None = PrivateAttr(default=None)
 
 

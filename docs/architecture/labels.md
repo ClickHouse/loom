@@ -1775,7 +1775,10 @@ amend's correction of a past span is written beside the row's head. A revision t
 content (`value`, `tags`, `concepts`, `entities`, `entity_types` or `relations`; every
 amend) computes the writer's label in its wire handler, before any lock, as `memory.set`
 computes a write's (`write.revision_label`): from the request's run, its token's run and
-the per-item reads that attribute it, under the same writer rules. The ops take no
+the per-item reads that attribute it, under the same writer rules. A keyed
+`memory.update` or `memory.update_by_id` computes it only once its resend found no
+revision its key recorded, so a resend is answered `idempotent_replay: committed`
+whatever its runs read since. The ops take no
 declaration, so a revision stands on an implicit `labels: []` when no run of the request
 recorded a read: a bot that read nothing is not refused `derivation_required`, and its
 text takes the row's label alone. It is refused as `memory.set` is, 503
@@ -1785,7 +1788,11 @@ text takes the row's label alone. It is refused as `memory.set` is, 503
 server makes (a fact scope's tags, the decision miner's, an accepted change request)
 computes none either.
 
-Under the key's lock, the writer's label is joined with the head's (`write.revised_label`):
+The writer's label is joined with the label of the head the version is written over
+(`write.revised_label`): the head a conditional revision re-reads under the key's lock,
+else the head its handler read. The join holds for the head the version lands over, since
+the insert refuses a head that moved since it was read (`expected_heads`, under Postgres
+`heads_unchanged`), 503 with nothing written:
 
 - A label that adds no entry, removal or item leaves the row's label as it is, the common
   case of a writer that read nothing beyond the row's readers.
@@ -1799,15 +1806,21 @@ Under the key's lock, the writer's label is joined with the head's (`write.revis
   `limit: 0`, naming the namespaces and persons, or 422 `derived_from_mirror` for one that
   carries items, counted as a refused write drawn from a mirror. A kind row (a decision,
   requirement, hypothesis or experiment) of the namespace itself keeps its record only
-  beside a row of that namespace, so over one such a label is refused as
-  `memory.record.write` refuses a record's (`cause: record`,
-  `records.RECORD_FROM_ITEMS_TEXT`), as `memory.move` refuses a kind row's value.
-- A revision never changes who its row is served to: a joined label whose person entries,
-  kept ones among them, differ from the row's is refused 422 (`write.REVISION_OUTCOME_TEXT`)
-  with nothing stored. A shared row a bot revises after reading a person's rows, or one
-  withheld for the bot past `write_label_max_items`, would otherwise become one person's or
-  one writer's in place of the version every other reader reads. The message points at
-  `memory.set`, which stores such text beside that version.
+  beside a row of that namespace, so over one such a label is refused in a kind row's
+  words (`write.REVISION_KIND_LABEL_TEXT` with `cause: record`,
+  `write.REVISION_KIND_FROM_ITEMS_TEXT`), as `memory.record.write` refuses a record's label
+  and `memory.move` a kind row's value.
+- A revision never changes who its row is served to. It follows a move's rule
+  (`labels.same_readers`): a joined label whose kept entries differ from the row's, or
+  whose person entry files it under another user than the row's, is refused 422
+  (`write.REVISION_OUTCOME_TEXT`) with nothing stored, and a person entry that names
+  another user than a named row's is refused 422 `person_entry_user`, as `memory.set`
+  refuses it. A person entry alone leaves the row read by the readers it had when the row
+  is already that person's: a bot reading for x revises x's own row in place, the entry
+  joined. A shared row a bot revises while reading for one person would otherwise be filed
+  under that person, and one withheld for the bot past `write_label_max_items` would
+  become one writer's, in place of the version every other reader reads. The message
+  points at `memory.set`, which stores such text beside that version.
 
 The revision's audit row keeps the label's fields (`labels.audit_fields`), and a stored
 revision is counted by what its label rests on under its own op (`labels.count_stored`).
@@ -1841,11 +1854,11 @@ account of its label:
   `memory.update_by_id`, `memory.amend` and `memory.move`, [revisions](#revisions)), or it
   computes a label and stores its row in the namespace itself, refusing a label that names
   a namespace (`IN_NAMESPACE`: `memory.record.write`, [typed records](#typed-records)). An
-  op may take content when
-  its input has a field a tag or name rule calls content (`content_fields`), a string
-  field no rule classifies (`unclassified`: input models need not classify their fields,
-  so a text field under any other name counts), or when a hook sends it session text
-  (`session_content`). An op that takes no content and stores rows built from rows it
+  op may take content when its input has a field a tag or name rule calls content
+  (`content_fields`), a string field no rule classifies (`unclassified`: input models need
+  not classify their fields, so a text field under any other name counts), or when a hook
+  sends it session text (`session_content`). An op that takes no content and stores rows
+  built from rows it
   read (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry
   their sources' labels or are stored unlabelled; no check finds such an op, so the list
   is kept by review. An op sets at most one mark, and every marked op has an integration

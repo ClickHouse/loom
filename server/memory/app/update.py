@@ -320,8 +320,6 @@ async def handle_memory_update_by_id(
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit
-    if in_namespace is None:
-        await _label_revision(input, existing)
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
@@ -331,6 +329,7 @@ async def handle_memory_update_by_id(
             ch,
             op="memory.update_by_id",
             relabel=None if shared is None else shared.columns,
+            labelled=in_namespace is None,
         )
     if not out.updated:
         return _no_live_row()
@@ -369,10 +368,12 @@ async def _label_revision(
     input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
 ) -> None:
     """The label the writer's reads give a revision of `existing` that sends content
-    (`write.revision_label`), computed once, before the key's lock, and refused as
-    memory.set refuses a write's label; it is joined with the row's label under the lock
-    (`write.revised_label`). A revision that sends none keeps the row's label and reads no
-    run record."""
+    (`write.revision_label`), computed once a keyed resend found no revision its key
+    recorded, and refused as memory.set refuses a write's label. `_write_revision` joins
+    it with the label of the head it writes over (`write.revised_label`), and the join
+    holds for the head the version lands over: the insert refuses a head that moved since
+    (`expected_heads`, under Postgres `heads_unchanged`). A revision that sends none keeps
+    the row's label and reads no run record."""
     if _sends_content(input):
         input._label = await revision_label(input.org, existing)
 
@@ -507,12 +508,11 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
-    await _label_revision(input, existing)
     (noted,) = await write_notes.for_writes(input.org, input.namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         try:
-            out = await _update_live_row(input, existing, ch, op="memory.update")
+            out = await _update_live_row(input, existing, ch, op="memory.update", labelled=True)
         except ContendedBeforeCommitError as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
@@ -1139,6 +1139,7 @@ async def _update_live_row(
     owed_ok: bool = False,
     same_head: bool = False,
     relabel: Mapping[str, Any] | None = None,
+    labelled: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
@@ -1147,11 +1148,14 @@ async def _update_live_row(
     content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
     `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
     the revision its key recorded (`_replayed_revision`), before any precondition that
-    revision has since moved."""
+    revision has since moved, and before the label of a wire call's revision
+    (`labelled`, `_label_revision`), which its run's reads since may refuse."""
     if (bound := idempotency.row_key()) and not pipeline:
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
             return replayed
+    if labelled:
+        await _label_revision(input, existing)
     if not (input.if_match_sha256 or same_head):
         with review_policy.known():
             return await _write_revision(
@@ -1651,12 +1655,14 @@ async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool)
     return _Standing(columns, attested, held)
 
 
-async def _stored_label(input: Any, existing: MemoryRow) -> LabelSet | None:
+async def _stored_label(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+) -> LabelSet | None:
     """The label a caller's revision of `existing`, the head it is written over, stores in
     place of the row's: the writer's (`_label`) joined with the head's
     (`write.revised_label`, which refuses one the row cannot carry where it is); None for a
     revision that computed none, or whose writer's label adds nothing to the head's."""
-    label = getattr(input, "_label", None)
+    label = input._label
     return None if label is None else await revised_label(input.org, label, existing)
 
 
@@ -1807,7 +1813,7 @@ async def _write_revision(
             op=op,
             conflict_result=conflict_result,
             duplicate_of_id=duplicate_of_id,
-            label=getattr(input, "_label", None),
+            label=input._label,
         ),
         op=op,
         own=not pipeline,

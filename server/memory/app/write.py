@@ -714,8 +714,8 @@ async def refuse_as_stored(input: MemorySetInput) -> None:
     settles that label at its key, and store nothing: for the dry run of a write made
     through memory.set (memory.move's preview), which runs no memory.set. The key's heads
     are read under both names in one statement, whatever the request's label scope admits,
-    as the write reads them, and split by it, so only the version the request is served
-    is compared and a hidden one is answered as none (`_settled_at_key`). A kept row filed
+    as the write reads them, and split by it, so it answers what the move would,
+    `row_key_held` included (`_settled_at_key`). A kept row filed
     under its person's user is settled under that user, as the write runs again holding
     that key's lock too (`_FiledUnderPerson`)."""
     import server.memory.store as _mr
@@ -812,6 +812,23 @@ REVISION_FROM_ITEMS_TEXT: Final = (
     "documents admit, or send it from a run that read none once this writer's reads of "
     "them have left labels_token_run_window_s."
 )
+# A kind row's revision drawn from per-item reads, or whose label would store it in the
+# derived shadow (`_refuse_apart`): its record is kept only beside a row of its namespace,
+# as memory.move refuses a kind row's value (`labels.KIND_FROM_ITEMS_TEXT`).
+REVISION_KIND_FROM_ITEMS_TEXT: Final = (
+    "This revision draws on restricted documents this writer read, each served through "
+    "its own access list, and a decision, requirement, hypothesis or experiment is served "
+    "to every reader of its namespace; nothing was written. Save it with memory.set, which "
+    "serves it only to readers those documents admit, or send it from a run that read none "
+    "once this writer's reads of them have left labels_token_run_window_s."
+)
+REVISION_KIND_LABEL_TEXT: Final = (
+    "A decision, requirement, hypothesis or experiment is stored in its namespace and "
+    "served to every reader there, and this revision's label names namespaces or a person "
+    "that not every reader there reads: {names}. Nothing was written. Save the content "
+    "with memory.set, which serves it only to the readers its label admits, or revise the "
+    "memory from a run that read none of them."
+)
 # A revision leaves who its row is served to as it was (`revised_label`).
 REVISION_OUTCOME_TEXT: Final = (
     "This revision was refused: what it draws on would change who its memory is served "
@@ -851,19 +868,17 @@ def _refuse_apart(row: Any, stored: LabelSet) -> None:
     the revision stays. One that carries items is refused 422 `derived_from_mirror`,
     counted as a refused write drawn from a mirror; any other 422 `label_too_wide` with
     limit 0 and cause `revision`. A kind row (`KIND_TYPES`) of the namespace itself keeps
-    its record only beside a row of that namespace, so its refusals are a typed record's
-    (cause `record`), as memory.move refuses a kind row's value."""
-    from server.memory.app.records import RECORD_FROM_ITEMS_TEXT, RECORD_LABEL_TEXT
-
+    its record only beside a row of that namespace, so it is refused in a kind row's words
+    and, past the limit, with cause `record`, as memory.move refuses a kind row's value."""
     if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
         return
     kind = str(row.memory_type) in KIND_TYPES
     if stored.items:
         metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
-        text = RECORD_FROM_ITEMS_TEXT if kind else REVISION_FROM_ITEMS_TEXT
+        text = REVISION_KIND_FROM_ITEMS_TEXT if kind else REVISION_FROM_ITEMS_TEXT
         raise DerivedFromMirrorError(text, namespaces=())
     if kind:
-        raise labels.not_carried(RECORD_LABEL_TEXT, stored.names, cause="record")
+        raise labels.not_carried(REVISION_KIND_LABEL_TEXT, stored.names, cause="record")
     raise labels.not_carried(REVISION_LABEL_TEXT, stored.names, cause="revision")
 
 

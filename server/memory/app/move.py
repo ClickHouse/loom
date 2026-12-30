@@ -296,8 +296,8 @@ async def _refuse_as_moved(
     nothing stored or counted: the label computed as the move computes it (`_labelled`,
     for a dry run, which counts no refusal and stores no item set) and settled at the new
     key as its memory.set would settle it (`write.refuse_as_stored`), which reads the
-    key's versions under both names in one statement and compares only the one the
-    request is served, so a version it is not served answers as none."""
+    key's versions under both names in one statement and splits them by the request's
+    label scope, so it answers what the move would, `row_key_held` included."""
     set_input.dry_run = True
     await _labelled(input, set_input, source)
     await write_mod.refuse_as_stored(set_input)
