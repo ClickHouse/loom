@@ -28,7 +28,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import label_scope, quotes
 from server.core.errors import ValidationError
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, key_names
 from server.identity.app.restricted_access import reads_named_namespace
 from server.knowledge.api.models_citations import (
     MAX_DOCUMENT_BYTES,
@@ -62,6 +62,7 @@ from server.knowledge.domain.citations import (
     token_start,
 )
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain.provenance import fenced_class
@@ -284,19 +285,23 @@ async def recheck_pointers(
 
 async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]) -> int | None:
     """The place of the first citation that names another namespace's document, or a
-    document of `namespace` written for one user; None when every citation names the
-    namespace's own shared documents or an address that holds none. What a row every
-    reader of the namespace reads may cite."""
-    from server.knowledge.app import document_reads
-
+    document of `namespace` written for one user, under the namespace or its derived
+    shadow; None when every citation names the namespace's own shared documents or an
+    address that holds none. What a row every reader of the namespace reads may cite."""
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
-    # Every head, one the label condition hides from the writer included: the row's
-    # readers may hold what the writer does not.
-    heads = await document_reads.served_heads(org, namespace, keys)
+    served = await copy_freshness.served(org, namespace, keys)
+    # Every live head under both names, one the label condition hides from the writer
+    # included: the row's readers may hold what the writer does not.
+    found = await asyncio.gather(
+        *(
+            documents_repo.document_heads(org, name, served, own_write=True)
+            for name in key_names(namespace)
+        )
+    )
+    unshared = {uri for heads in found for uri, head in heads.items() if head.user_id != "-"}
     for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
-        head = heads.get(citation.ref.key)
-        if cited != namespace or (head is not None and head.user_id != "-"):
+        if cited != namespace or citation.ref.key in unshared:
             return n
     return None
 
@@ -346,12 +351,13 @@ def _decided_by_input(
 async def _identified(
     org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
 ) -> dict[tuple[str, str], _Document]:
-    """One identifier read per readable namespace, no text (`served_revision_heads`).
-    Returns the documents whose live row may be the cited text, with the citations that
-    name each; a document `knowledge.get` does not serve the caller has no head there, so
-    it answers as missing before its revision or size is compared. The read sees the
-    caller's own acknowledged write, as `knowledge.get` does: a replica that has not
-    replicated it would answer for the revision the write replaced."""
+    """One identifier read of each name a readable namespace's documents are served under,
+    no text (`served_revision_heads`). Returns the documents whose live row may be the
+    cited text, with the citations that name each; a document `knowledge.get` does not
+    serve the caller has no head there, so it answers as missing before its revision or
+    size is compared. The read sees the caller's own acknowledged write, as `knowledge.get`
+    does: a replica that has not replicated it would answer for the revision the write
+    replaced."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await reads_named_namespace(org, ns, op=OP, transport="citation"):
@@ -539,32 +545,16 @@ async def served_revision_heads(
 ) -> dict[str, ServedHead]:
     """The live head of each of `addresses` a read of `namespace` serves, as `knowledge.get`
     serves the document there: under the namespace or its derived shadow, whichever holds
-    the head the request's label scope admits (`source_claims.served_documents`). Its text
-    size is read under that name alone (`revision_heads`, the names read at once), and kept
-    only while that name's head is still at the revision served, so the size is of the text
-    the served revision holds. An address that holds nothing, that the read withholds
-    (`copy_freshness.served`) or whose every head the scope leaves out is absent, with the
-    same statements as one that holds nothing. The reads see the caller's own acknowledged
-    write."""
-    served = await copy_freshness.served(org, namespace, addresses)
-    heads = await source_claims.served_documents(org, namespace, served)
-    by_name: dict[str, list[str]] = {}
-    for uri, head in heads.items():
-        by_name.setdefault(str(head["namespace"]), []).append(uri)
-    names = sorted(by_name)
-    # Judged above: the size read reads no label again.
-    sized = await asyncio.gather(
-        *(
-            documents_repo.revision_heads(org, name, by_name[name], own_write=True, hidden=())
-            for name in names
-        )
-    )
-    out: dict[str, ServedHead] = {}
-    for name, found in zip(names, sized, strict=True):
-        for uri, size in found.items():
-            if size.revision == int(heads[uri]["revision"]):
-                out[uri] = ServedHead(name, size.revision, size.text_bytes)
-    return out
+    the newest head the request's label scope admits (`source_claims.served_document_heads`),
+    with the size of its text read in the same statement. An address that holds nothing,
+    that the read withholds (`copy_freshness.served`) or whose every head the scope leaves
+    out is absent, with the statements `knowledge.get` sends for it. The reads see the
+    caller's own acknowledged write."""
+    heads = await source_claims.served_document_heads(org, namespace, list(addresses))
+    return {
+        uri: ServedHead(str(head["namespace"]), int(head["revision"]), int(head[CONTENT_BYTES]))
+        for uri, head in heads.items()
+    }
 
 
 def _verdicts(

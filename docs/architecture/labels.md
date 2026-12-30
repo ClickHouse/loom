@@ -2207,8 +2207,9 @@ memory and document builders, `memory.set`, `memory.pin` and a version delete no
 labelled row they write. The reads that serve a request its rows note each labelled row they
 serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
-pair serves (`labels.split_key`), the documents `document_pair`, `served_document` and
-`served_documents` serve, and the chunk read `knowledge.synthesize` serves. So an op that
+pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
+`served_documents` and `served_document_heads` serve, and the chunk read
+`knowledge.synthesize` serves. So an op that
 acts on a row it read there and writes nothing files an audit row that carries the row's
 entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with no pin, a
 repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
@@ -3593,10 +3594,14 @@ tombstoned one included.
   before the row is stored. Its revision still numbers the write's, as the side tables
   of a document are keyed by revision, and a legal hold on its source tags still refuses
   a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
-  proposal's document source read the address as `knowledge.get` serves it
-  (`source_claims.served_document`, `served_documents`): an outline holds the sections of
-  the served document's chunks under the name it is stored under, and a check compares the
-  text stored there.
+  proposal's document source read the address as `knowledge.get` serves it: the outline
+  through `source_claims.served_document`, the other two through
+  `source_claims.served_document_heads`, which reads every address at once and judges each
+  head on the label columns it selects, as `served_document` does, with no read of a label
+  set by its id. An outline holds the sections of the served document's chunks under the
+  name it is stored under, and a check compares the text stored there. A head the request
+  is not served there answers as an address that holds nothing, with the statements
+  `knowledge.get` sends for it.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

@@ -82,7 +82,9 @@ _SERVED = "superseded_at, namespace, revision"
 _LABELS = "SELECT source_uri, version, label_set_id"
 
 
-def _served_head(*, revision: int = 1, entries: tuple[str, ...] = (ENTRY,)) -> dict[str, Any]:
+def _served_head(
+    *, revision: int = 1, text_bytes: int = 19, entries: tuple[str, ...] = (ENTRY,)
+) -> dict[str, Any]:
     """The live head at URI under NS as the read of the heads served finds it."""
     return {
         "source_uri": URI,
@@ -93,6 +95,7 @@ def _served_head(*, revision: int = 1, entries: tuple[str, ...] = (ENTRY,)) -> d
         "label_set_id": 0,
         "input_namespaces": [],
         "reach_removed": [*entries],
+        "content_bytes": text_bytes,
     }
 
 
@@ -108,7 +111,8 @@ def _revision_heads(
     without text, or of the live versions alone, finds."""
     head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
     labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [*entries]}
-    ch = RecordingCH().on(_SERVED, [_served_head(revision=revision, entries=entries)])
+    served_head = _served_head(revision=revision, text_bytes=text_bytes, entries=entries)
+    ch = RecordingCH().on(_SERVED, [served_head])
     ch.on("content.size AS text_bytes", [head | {"deleted": 0}])
     ch.on("reach_removed", [labels]).on("SELECT source_uri, version FROM", [head])
     ch.install(monkeypatch)
@@ -332,9 +336,8 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
 ) -> None:
     """The identifier read answers before the text is read: a hidden head that the
     citation names at another revision, or one past the size bound, answers as missing
-    too, so no answer says the document exists or how large it is, and its size is not
-    read, as for an address that holds nothing. The label columns ride the read of the
-    heads served, and none is read apart."""
+    too, so no answer says the document exists or how large it is: its size rides the
+    read of the heads served, as do its label columns, and nothing is read apart."""
     from server.knowledge.app import citations
 
     async def readable(*_a: Any, **_k: Any) -> bool:
@@ -349,7 +352,7 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
     citations._within_budget(needed, answers)
     assert answers[0].reason == ("missing" if unheld else visible)
     assert len(ch.statements(_SERVED)) == 1 and not ch.statements(_LABELS)
-    assert bool(ch.statements("content.size AS text_bytes")) is not unheld
+    assert not ch.statements("content.size AS text_bytes")
 
 
 async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
@@ -566,7 +569,7 @@ async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     (`document_reads.document_heads`), those stewardship reads
     (`document_reads.document_heads_split`), which shares only the served-head read
     (`served_heads`) with it, and the heads `knowledge.get` serves that a proposal's sources
-    read (`source_claims.served_documents`): a hidden head reads as no live document, and
+    read (`source_claims.served_document_heads`): a hidden head reads as no live document, and
     stewardship leaves its target out, as one it holds no item for, rather than reading it
     `missing`. A proposal's sources read the label columns with the heads served;
     `document_heads` reads them only while the condition leaves rows of the namespace out;

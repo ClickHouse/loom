@@ -154,15 +154,18 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a proposal every reader of the namespace reads keeps a reference to
-    another namespace's document or to one user's, or when a cited address with no
-    document is refused instead of counted as missed."""
-    heads: dict[str, Any] = {}
+    another namespace's document or to one user's, under the namespace or its derived
+    shadow, or when a cited address with no document is refused instead of counted as
+    missed. Every live head under both names is read, whatever the writer may read."""
+    heads: dict[tuple[str, str], Any] = {}
+    asked: list[str] = []
 
     async def document_heads(
         org: str, namespace: str, keys: list[str], **_k: Any
     ) -> dict[str, Any]:
-        assert (org, namespace) == ("o", "kb")
-        return {k: heads[k] for k in keys if k in heads}
+        assert org == "o"
+        asked.append(namespace)
+        return {k: heads[(namespace, k)] for k in keys if (namespace, k) in heads}
 
     async def served(org: str, namespace: str, keys: Any, **_k: Any) -> list[str]:
         return list(keys)
@@ -183,13 +186,21 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
             await proposal_citations.attach(_write(proposed=True, citations=cited))
         assert refused.value.extra == {"reason": "citation_not_shared", "index": index}
 
-    heads["handbook"] = type("Head", (), {"user_id": "alice"})()
-    with pytest.raises(ValidationError) as refused:
-        await proposal_citations.attach(_write(proposed=True))
-    assert refused.value.extra == {"reason": "citation_not_shared", "index": 0}
+    one_user = type("Head", (), {"user_id": "alice"})()
+    shared = type("Head", (), {"user_id": "-"})()
+    for name in ("kb", "kb~derived"):
+        # One user's document under either name, beside a shared one under the other.
+        heads.clear()
+        heads[(name, "handbook")] = one_user
+        heads[({"kb": "kb~derived", "kb~derived": "kb"}[name], "handbook")] = shared
+        asked.clear()
+        with pytest.raises(ValidationError) as refused:
+            await proposal_citations.attach(_write(proposed=True))
+        assert refused.value.extra == {"reason": "citation_not_shared", "index": 0}
+        assert sorted(asked) == ["kb", "kb~derived"]
 
     # No document at the address: stored, and counted as missed.
-    del heads["handbook"]
+    heads.clear()
     absent = _write(proposed=True)
     await proposal_citations.attach(absent)
     assert absent._grounding == CITED

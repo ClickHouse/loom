@@ -317,7 +317,7 @@ async def document_heads(
     (`documents.label_hidden`), which answers as missing. Only the namespace's own rows
     are read, never its derived shadow's, so a document a labelled write stored there is
     absent too: a read that answers as `knowledge.get` does reads
-    `source_claims.served_documents` instead."""
+    `source_claims.served_document_heads` instead."""
     from server.knowledge.store import documents as documents_repo
 
     heads = await served_heads(org, namespace, source_uris)

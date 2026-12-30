@@ -3525,29 +3525,31 @@ A document whose source URI or writer's id holds text a Postgres key column cann
 has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
 a restore) is refused (422), so only an erasure removes it.
 
-`knowledge.citations.check` reads the same two places three times. Its first read takes
-each cited source's revision, version and label columns, without the text, from the newer
-of the head and the latest `loom.documents` row under the namespace and its derived
-shadow, and keeps the document `knowledge.get` serves (`source_claims.served_documents`);
-its second takes the text size of each served document under the name it is stored
-under, kept only at the revision the first read served; its third is `get_many_by_uris`
-for the documents it compares, under that name too. A quote is therefore checked against
-a commit ClickHouse does not have yet, and a document whose delete is committed answers
-`missing` before the delete is published.
+`knowledge.citations.check` reads the same two places twice, as `knowledge.get` reads
+them. Its first read takes each cited source's served head
+(`source_claims.served_document_heads`): its revision, version, label columns and text
+size, without the text, from the newer of the head and the latest `loom.documents` row,
+under the namespace and, when the request's label scope may read a row there
+(`label_scope.reads_shadows`), its derived shadow. Its second is `get_many_by_uris` for
+the documents it compares, under the name each served head is stored under. A quote is
+therefore checked against a commit ClickHouse does not have yet, and a document whose
+delete is committed answers `missing` before the delete is published.
 
-None of the three reads uses sequential consistency: every write that made a document
-live committed its head, and the head answers for the caller's own write. A source with
-no head (a commit taken back, an erasure, a document written before the namespace had
-heads, a key Postgres cannot store) can only have moved toward deleted, absent or an
-earlier row. So when a read finds such a source live, it reads that source
-again with sequential consistency; the text read does so in the statement that already
-confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
-the text read first reads the `purged` privacy removal records at its address, with
-sequential consistency, as `knowledge.get` does (above). A draft's lookup of documents
-by source link reads without sequential consistency too, and a document's head newer
-than the row it found answers whether the document still carries the link, so a link a
-write replaced no longer resolves; a link only a head carries is found once the replica
-that answers holds its commit.
+Neither read of `loom.documents` uses sequential consistency: every write that made a
+document live committed its head, and the head answers for the caller's own write. A
+source with no head (a commit taken back, an erasure, a document written before the
+namespace had heads, a key Postgres cannot store) can only have moved toward deleted,
+absent or an earlier row. So when a read finds such a source live, it reads that source
+again with sequential consistency, in the statement that also confirms a head ClickHouse
+does not show; a head whose version ClickHouse still lacks, as after a restore of
+ClickHouse before the reconcile, is left out and ClickHouse's row answers, as it does
+for `knowledge.get`. For a head still owed above ClickHouse's row each read first reads
+the `purged` privacy removal records at its address, with sequential consistency, as
+`knowledge.get` does (above). A draft's lookup of documents by source link reads
+without sequential consistency too, and a document's head newer than the row it found
+answers whether the document still carries the link, so a link a write replaced no
+longer resolves; a link only a head carries is found once the replica that answers holds
+its commit.
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a

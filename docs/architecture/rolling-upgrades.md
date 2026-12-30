@@ -27719,20 +27719,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1089. **A citation check, an outline and a proposal's document source read a labelled
-      document where `knowledge.get` serves it** (no migration, no wire field, no stored
-      form; `citations.served_revision_heads`, `handle_knowledge_outline`,
-      `proposal_sources._documents`). N reads each address under the namespace and its
-      derived shadow and keeps the head the request's label scope admits
-      (`source_claims.served_document`, `served_documents`), so a labelled document stored
-      in the shadow is `found` or `not_in_cited_revision` in `knowledge.citations.check`,
-      resolves in a draft check, is outlined by `knowledge.outline` and is a `readable`
-      source of a proposal for a reader whose labels admit it. N-1 reads the namespace
-      alone and answers the same document `missing`, `found: false` or `unavailable`. A
-      shadow document the scope leaves out answers as an absent one on both builds. Both
-      builds read rows each build writes, so a rollback needs no step.
+      document where `knowledge.get` serves it, and a proposal for the whole namespace
+      may not cite one user's document stored in the derived shadow** (no migration, no
+      wire field, no stored form; `citations.served_revision_heads`,
+      `citations.first_unshared`, `handle_knowledge_outline`,
+      `proposal_sources._documents`). N reads each address under the namespace and, when
+      the request's label scope may read a row there, its derived shadow, and keeps the
+      newest head the scope admits (`source_claims.served_document`,
+      `served_document_heads`), so a labelled document stored in the shadow is `found` or
+      `not_in_cited_revision` in `knowledge.citations.check`, resolves in a draft check,
+      is outlined by `knowledge.outline` and is a `readable` source of a proposal for a
+      reader whose labels admit it. N-1 reads the namespace alone and answers the same
+      document `missing`, `found: false` or `unavailable`. A shadow document the scope
+      leaves out answers as an absent one on both builds. Under the Postgres authority
+      N's citation check confirms a published head whose version ClickHouse does not
+      hold, as after a restore of ClickHouse before the reconcile, and answers from
+      ClickHouse's row as `knowledge.get` does, where N-1 answers the head's revision.
+      N refuses a proposal or a correction item every reader of the namespace reads, with
+      422 `citation_not_shared`, when it cites a live document of one user under either
+      name; N-1 looks under the namespace alone and stores the reference. Both builds read
+      rows each build writes, so a rollback needs no step.
       `tests/unit/test_citation_check.py`, `tests/unit/test_citation_check_text.py`,
-      `tests/unit/test_knowledge_outline.py` and `tests/unit/test_proposal_sources.py`
-      check N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py` and
+      `tests/unit/test_proposal_citations_write.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -389,6 +389,7 @@ APPLIES = frozenset(
         "knowledge.app.resting_documents.resting_documents",
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
+        "knowledge.app.source_claims.served_document_heads",
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
@@ -638,8 +639,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
-    # a write's label reads the documents it replaces, by their label columns alone; a
-    # reader applies the bound to the addresses before it asks (`copy_freshness.served`)
+    # a write's label reads the documents it replaces, by their label columns alone; the
+    # one reader, a decision's evidence, applies the bound to the addresses before it asks
     "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",

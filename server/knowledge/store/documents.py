@@ -52,6 +52,7 @@ from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY, PARTS_INLINE_KEY
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals
@@ -775,14 +776,22 @@ _HEAD_REACH = ("namespace", "revision", "label_set_id", "input_namespaces", "rea
 
 
 async def head_reach(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    sized: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
-    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
-    cites, so each statement is a decision statement."""
+    `_HEAD_REACH` only, no text (`head_columns`); with `sized`, also the UTF-8 bytes of
+    its text (`CONTENT_BYTES`), read in the same statement as the row they measure. A
+    write's label reads the documents it cites, so each statement is a decision
+    statement."""
+    columns = (*_HEAD_REACH, CONTENT_BYTES) if sized else _HEAD_REACH
     with query_step_tag("label_heads"), decision_reads():
         return await head_columns(
-            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+            org, namespace, source_uris, columns, deleted=False, own_write=True, ch=ch
         )
 
 
@@ -1047,7 +1056,7 @@ def _unanswered(
 
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
     """The live sources no head backs, which an own-write read of heads alone
-    (`revision_heads`, `document_heads`) under the Postgres authority reads again with
+    (`document_heads`) under the Postgres authority reads again with
     sequential consistency: a lagging replica may still show one erased or taken back.
     Without a head a source only moves toward deleted, absent or an earlier row, so a
     stale deleted or absent answer is left as missing there; the read of rows reads a
@@ -1064,6 +1073,12 @@ def _adopt(newest: dict[str, Any], uris: list[str], confirmed: Mapping[str, Any]
             newest[uri] = confirmed[uri]
         else:
             newest.pop(uri)
+
+
+# A column a head keeps in its row that ClickHouse computes: the UTF-8 bytes of the text,
+# `length(content)` read from the size stream (FINAL skips that rewrite of length() and
+# would read every document's text).
+_COLUMN_SQL = {CONTENT_BYTES: f"content.size AS {CONTENT_BYTES}"}
 
 
 async def _read(
@@ -1085,7 +1100,7 @@ async def _read(
     if not include_superseded:
         where.append("superseded_at IS NULL")
     projection = (
-        ", ".join(columns)
+        ", ".join(_COLUMN_SQL.get(c, c) for c in columns)
         if columns
         else """org, namespace, source_uri, doc_id, title, description, content,
                tags, metadata, version, superseded_at, ingested_at, blob_path, blob_size,
@@ -1664,7 +1679,6 @@ async def revision_heads(
     namespace: str,
     source_uris: list[str],
     *,
-    own_write: bool = False,
     hidden: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
@@ -1677,16 +1691,14 @@ async def revision_heads(
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
     it is. A head is not confirmed against ClickHouse here: one that owes nothing
-    answers though ClickHouse holds no row at its version. `own_write` is as in
-    `get_many_by_uris`."""
+    answers though ClickHouse holds no row at its version."""
     from server.core import pg
 
     if not source_uris:
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with _first_read(own_write, postgres=authority):
-        newest = await _revision_rows(ch, org, namespace, source_uris, authority)
+    newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
 
@@ -1700,15 +1712,9 @@ async def revision_heads(
                     RevisionHead(head.revision, head.version, head.text_bytes),
                     head.deleted,
                 )
-        live = (u for u, (_, deleted) in newest.items() if not deleted)
-        headless = _headless(own_write, live, heads)
-        if headless:
-            with sequential_reads():
-                confirmed = await _revision_rows(ch, org, namespace, headless, authority)
-            _adopt(newest, headless, confirmed)
     found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
     if hidden is None:
-        hidden = await label_hidden(org, namespace, list(found), own_write=own_write, ch=ch)
+        hidden = await label_hidden(org, namespace, list(found), ch=ch)
     return {uri: head for uri, head in found.items() if uri not in hidden}
 
 
@@ -1777,7 +1783,7 @@ async def live_uris_by_link(
     stored in the shadow is not found by its link. Raises `LinkScanTooLarge` when the
     statement would read more than `knowledge_citation_link_rows_read` rows.
 
-    `own_write` is as in `revision_heads`: under the ClickHouse authority the statement
+    `own_write` is as in `document_heads`: under the ClickHouse authority the statement
     reads with sequential consistency. Under the Postgres authority it reads without, as
     that head read does, and a document's head newer than the row the statement found
     answers for the document's link (`_linked_at_heads`); a link only a head carries yet

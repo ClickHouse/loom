@@ -23,6 +23,7 @@ from typing import Any
 from server.core import audit_label, label_scope, leases, naming
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
+from server.knowledge.app import copy_freshness
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
@@ -279,10 +280,13 @@ async def served_documents(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """The live document at each of `source_uris` the request is served, by address, as
-    `served_document` chooses one, with its version, revision and label columns alone
+    `labels.key_pair` serves a key's version (a person's kept version to that person
+    alone), with its version, revision and label columns alone
     (`documents_repo.head_reach`): one read of each name for every address, the names read
-    at once. An address with no served document is absent. Each one served is noted for
-    the request's audit rows that name its address (`audit_label.note`)."""
+    at once. A capped shadow's sets the scope did not load take one more read, for every
+    address at once (`labels.with_capped_kept`). An address with no served document is
+    absent. Each one served is noted for the request's audit rows that name its address
+    (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
@@ -296,9 +300,42 @@ async def served_documents(
         for uri, row in found.items():
             held.setdefault(uri, []).append(row)
     out: dict[str, dict[str, Any]] = {}
-    # Every address at once: a capped shadow's unknown sets take one read.
     for uri, served in (await write_labels.served_by(org, held, scope)).items():
         if served is not None:
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})
+    return out
+
+
+async def served_document_heads(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live document at each of `source_uris` that `served_document` serves, by
+    address, read without its text: of the head under the target and, when the scope may
+    read a row there, under its derived shadow, the newest the request's label scope of
+    the target admits (`label_scope.admits`), with its version, revision, label columns
+    and the UTF-8 bytes of its text (`CONTENT_BYTES`), all from one statement
+    (`documents_repo.head_reach`). One read of each name for every address the read of
+    `namespace` does not withhold (`copy_freshness.served`), the names read at once; each
+    head is judged on the columns it carries, as `served_document` judges it, so no label
+    set is read by its id. An address with no served document is absent. Each one served
+    is noted for the request's audit rows that name its address (`audit_label.note`)."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
+    found = await asyncio.gather(
+        *(
+            documents_repo.head_reach(org, name, uris, sized=True)
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for heads in found:
+        for uri, row in heads.items():
+            if label_scope.admits(row, scope) and (
+                uri not in out or int(row["version"]) > int(out[uri]["version"])
+            ):
+                out[uri] = row
+    for uri, row in out.items():
+        audit_label.note({**row, "org": org, "source_uri": uri})
     return out
