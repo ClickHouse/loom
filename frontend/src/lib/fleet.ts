@@ -1,7 +1,7 @@
 // The namespaces a person's views read together, such as the questions bell and tile. One
 // rule, held by tests/fixtures/fleet_namespaces.json, the cases every surface that applies it
 // tests itself against. Shell code: the header bell computes it at boot.
-import type { MyNamespaceEntry } from "../api";
+import type { MineRows, MyNamespaceEntry } from "../api";
 import { rememberedKinds } from "./boot";
 import { COLLECTION_PREFIX, isMemoryNamespace, isReferenceKind, NAMESPACE_NAME } from "./namespace";
 
@@ -48,10 +48,13 @@ export function fleetView(
   membershipSettled: boolean,
   selected: string,
 ): FleetView {
-  if (myNamespaces === null) {
+  const rows = myNamespaces as MineRows | null;
+  if (!myNamespaces || rows?.listUnread) {
     if (!membershipSettled) return { kind: "pending" };
     // The kind the last good membership read gave, when this browser kept it.
-    return isMemoryNamespace(selected, null) && !isReferenceKind(rememberedKinds()[selected])
+    return !rows?.denied?.has(selected) &&
+      isMemoryNamespace(selected, myNamespaces) &&
+      !isReferenceKind(rememberedKinds()[selected])
       ? { kind: "ready", fleet: { namespaces: [selected], total: 1 }, fallback: true }
       : { kind: "empty" };
   }

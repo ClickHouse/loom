@@ -57,6 +57,8 @@ def test_pg_clock_drives_the_loop_and_refuses_misuse(
     pytester.makeconftest("from tests.unit.conftest import pg_clock  # noqa: F401\n")
     pytester.makepyfile(test_inner=_INNER_TESTS)
     result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
     # The leaking test passes its call and errors at teardown.
     result.assert_outcomes(passed=2, errors=2)
     result.stdout.fnmatch_lines(

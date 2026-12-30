@@ -304,6 +304,9 @@ class RequestWork:
     # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
     # the bag, so none outlives the request, and out of the repr.
     memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
+    # What the blocks that keep the request's memos apart under one name share, by that
+    # name (`kept_apart`). Kept with the bag, as `memos` is.
+    apart: dict[str, KeptApart] = field(default_factory=dict, repr=False)
     # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
     # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
     # threshold watch counts each scope's reads, and those a filter or a version
@@ -1140,15 +1143,36 @@ _memos_apart: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = context
 )
 
 
+@dataclass
+class KeptApart:
+    """What every block of a request that keeps its memos apart under one name shares: its
+    copies of the request's memos, by name (`memos_apart`), and those of the memos bound to
+    the principal it read as (`context.request_memos_apart`), None before a block took
+    them."""
+
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict)
+    principal: Any = None
+
+
+def kept_apart(name: str) -> KeptApart | None:
+    """What every block of the request that keeps its memos apart under `name` shares; kept
+    with the bag, so none outlives the request. None where no bag is bound, where each
+    block keeps its own."""
+    bag = _current.get()
+    return None if bag is None else bag.apart.setdefault(name, KeptApart())
+
+
 @contextmanager
-def memos_apart() -> Iterator[None]:
+def memos_apart(shared: str | None = None) -> Iterator[None]:
     """Inside the block, in this task and the tasks it starts, each memo of the request
     (`memo`) is a copy of the request's, taken whole the first time the block asks for it:
     a read inside takes the answers the request's reads learned, and what it learns stays
     in the block. For work whose reads the rows a caller may not read decide (a write's
     citation, `namespace_labels.citing`): a later read of the request runs the statements
-    it would have run had the block not run."""
-    token = _memos_apart.set({})
+    it would have run had the block not run. With `shared`, the copies are those of every
+    block of the request under that name (`kept_apart`), which read and fill them as one."""
+    held = None if shared is None else kept_apart(shared)
+    token = _memos_apart.set({} if held is None else held.memos)
     try:
         yield
     finally:
