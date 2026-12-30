@@ -1681,6 +1681,16 @@ async def converted_joining_a_directory_read(ch, org, ns):
     )
 
 
+async def converted_bounded_by_a_directory_read(ch, org, ns, key="org"):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.memory FINAL WHERE {names} AND org IN (SELECT org FROM "
+        f"loom.namespaces FINAL WHERE org = {{{key}:String}} AND namespace = {{ns:String}})",
+        params,
+    )
+
+
 async def _condition(params, org, ns):
     return await label_scope.where(params, org=org, targets=[ns])
 
@@ -1765,7 +1775,8 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     or a converted read that keeps its own namespace term; or fails one that takes the
     condition itself, through a condition builder, a labelled org scope or a nested
     function, or hands it to a statement builder, or keeps a namespace term on a table
-    without labels read beside it; or passes a term left in a statement that joins a
+    without labels read beside it or in a subquery that bounds it, a value formatted
+    between that table and the term; or passes a term left in a statement that joins a
     labelled table to one without labels."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
@@ -1781,6 +1792,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "converted_keeping_its_term",
         "converted_beside_a_directory_read",
         "converted_joining_a_directory_read",
+        "converted_bounded_by_a_directory_read",
         "through_builder",
         "org_wide",
         "org_wide_unlabelled",

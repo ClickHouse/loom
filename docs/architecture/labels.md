@@ -2675,21 +2675,30 @@ its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
 decision mark its `decisions` warnings are worded from, leave out the others
 (`AnchorOutcome.without`), on every op that writes or deletes a document. A wave whose
-outcome answers no caller (a worker's, a move's, a restore's, and the one that ends what a
+route answers none (a move's, a restore's, a bulk delete's, and the one that ends what a
 document its writer is not served left) reads the open marks without the condition and
-plans over them all (`WaveReads.read`'s `answers`). A move carries to where the document
-goes only the open marks whose episode's newest version is not withheld and carries the
-document's label (`anchoring.carry_code_state`), since each copy is a new episode there,
-which takes the destination's label, served, as in a declassification's move to the
-target; the others close `moved` with no copy. An open mark carried through or raised
-from another text's parse, one whose episode lost its stored versions, and one an earlier
-build opened, whose episode carries no label, are served to no reader: a document whose
-open marks are all such is stale to none, a confirm of its section answers `not_open` and
-leaves it open, a write's answer does not name it, and a move does not carry it. No
-reader reads such an episode again, open or closed, and a reach erasure of its label still
-finds it once its versions merge. An open row and its episode are matched by key, not by
-version: an erasure's scrub rewrites each table apart, at a version of its own
-(`steps_living_documents._scrub_decision_parts`), so a match on versions would hide a
+plans over them all (`WriteContext.answers`). Inside a request, a wave that holds a
+shadow's document reads its records and marks and inserts its plans uncounted in it
+(`ch.uncounted_in_request`): the read returns the marks the caller is not served too, and
+a close of one writes its rows with the labels it reads, so neither may add to the
+request's statements, bytes or `Server-Timing`. A move carries to where the document goes
+only the open marks whose episode's newest version is not withheld and carries the
+document's label, and only while the parse in force was taken from the document's text
+(`anchoring.carry_code_state`), since each copy is a new episode there, which takes the
+destination's label, served, as in a declassification's move to the target; the others
+close `moved` with no copy. It carries the parse record and the anchor rows only while
+that parse is in force too: a write whose effects failed before its parse leaves the
+record, the repositories and scope it names and the anchors of the text before it, which
+the move tombstones where the document was, and the destination's parse starts afresh. A
+carry out of a shadow runs uncounted in its request too. An open mark carried through or
+raised from another text's parse, one whose episode lost its stored versions, and one an
+earlier build opened, whose episode carries no label, are served to no reader: a document
+whose open marks are all such is stale to none, a confirm of its section answers
+`not_open` and leaves it open, a write's answer does not name it, and a move does not
+carry it. No reader reads such an episode again, open or closed, and a reach erasure of
+its label still finds it once its versions merge. An open row and its episode are matched
+by key, not by version: an erasure's scrub rewrites each table apart, at a version of its
+own (`steps_living_documents._scrub_decision_parts`), so a match on versions would hide a
 scrubbed mark from its readers. A replica that holds an open row's new version before the
 episode version written with it judges the row by the episode's older version, so while it
 lags, an open row carried while another text's parse is in force, whose new episode

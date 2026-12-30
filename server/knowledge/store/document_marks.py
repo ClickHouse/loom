@@ -635,9 +635,10 @@ def served_open_term(
         return ""
     params[f"{prefix}_sh"] = sorted(shadows)
     names = label_scope.namespaces_sql(scope, params, prefix=prefix, shadows_only=True)
+    # The shadows' open rows: a namespace term on the open table, which carries no label.
     within = within or (
         "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
-        f" mark_id FROM {OPEN} FINAL WHERE org = {{{org}:String}}"
+        f" mark_id FROM loom.document_open_marks FINAL WHERE org = {{{org}:String}}"
         f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
     )
     return (

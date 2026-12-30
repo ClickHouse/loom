@@ -16,20 +16,25 @@ from typing import Any, NamedTuple, cast
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import ch as ch_client
+from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import anchoring, code_readers, document_effects
+from server.knowledge.app import anchoring, code_readers, document_effects, mark_writes
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.mark_writes import MarkWrites
 from server.knowledge.app.source_claims import ClaimNested
+from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.domain.marks import Mark
 from server.knowledge.store import document_marks
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
+from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
@@ -337,8 +342,17 @@ def _refs(held: Sequence[Mark]) -> list[MarkRef]:
     return [MarkRef(mark_id=m.mark_id, section=m.section_key, cause=m.cause) for m in held]
 
 
+def _noted(rows: int) -> None:
+    """One statement on the bound work as the client notes its summary
+    (`ch_request_cost.note_result_summary`): `rows` read, 100 bytes a row."""
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+    )
+
+
 class _KeptReads(KeptCH):
-    """`KeptCH` that keeps the text of each read it runs."""
+    """`KeptCH` that keeps the text of each read it runs, and notes each statement
+    (`_noted`)."""
 
     def __init__(self, path: Path, *setup: str) -> None:
         super().__init__(path, *setup)
@@ -348,29 +362,65 @@ class _KeptReads(KeptCH):
         self, sql: str, params: dict[str, Any] | None = None, **kw: Any
     ) -> list[Any]:
         self.reads.append(sql)
-        return await super().query_all(sql, params, **kw)
+        rows = await super().query_all(sql, params, **kw)
+        _noted(len(rows))
+        return rows
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        await super().insert(table, rows, *a, **kw)
+        _noted(0)
+
+
+class _NotedCH(RecordingCH):
+    """`RecordingCH` that notes each statement (`_noted`)."""
+
+    def _read(self, kind: str, sql: str, params: dict[str, Any] | None, *a: Any) -> Any:
+        rows = super()._read(kind, sql, params, *a)
+        _noted(len(rows))
+        return rows
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        await super().insert(table, rows, *a, **kw)
+        _noted(0)
 
 
 class _Shadow(NamedTuple):
     ch: RecordingCH  # every other statement
-    kept: _KeptReads  # the open marks and their episodes
+    kept: _KeptReads  # the mark tables
     planned: list[list[str]]  # the ids of the open marks each plan read
+
+
+# B's head at the shadow address, as a wave's label read finds it (`mark_label_heads`).
+HEAD_B: dict[str, Any] = {"version": 3, "superseded_at": None, "label_set_id": 7, "reach_removed": []}
 
 
 async def _at_the_shadow(
     monkeypatch: pytest.MonkeyPatch, path: Path, *, left: bool = True
 ) -> _Shadow:
     """The shadow address's marks on clickhouse-local (B''s marks 1 and 2 only when
-    `left`), its scope set 7's, and plans that settle the marks they read: a revision
-    closes those of sections s1 and s3, a delete every one."""
-    ch = _unlinked(_ch(monkeypatch))
-    kept = _KeptReads(path, ddl("document_open_marks"), ddl("document_marks"))
+    `left`), its head B's, its scope set 7's, each statement noted on the bound work, and
+    plans that settle the marks they read: a revision closes those of sections s1 and s3,
+    a delete every one."""
+    ch = _unlinked(_NotedCH().on(RECORDS, []).on(OPEN_MARKS, []).install(monkeypatch))
+    tables = ("document_open_marks", "document_marks", "document_mark_events")
+    kept = _KeptReads(path, *(ddl(t) for t in tables))
     monkeypatch.setattr(document_marks, "_default_client", lambda: kept)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={SHADOW: (7,)})
 
+    async def newest_rows(org: str, ns: str, uris: list[str], *_: Any) -> dict[str, Any]:
+        found = {u: {"source_uri": u, **HEAD_B} for u in uris if ns == SHADOW}
+        _noted(len(found))
+        return found
+
+    async def body_marks_of(org: str, repo_ids: Any) -> dict[str, Any]:
+        _noted(len(repo_ids))  # the repositories' options (`code.index_states`)
+        return {}
+
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
+    monkeypatch.setattr(mark_writes, "body_marks_of", body_marks_of)
     await _held_at_the_shadow(left=left)
     kept.reads.clear()
     planned: list[list[str]] = []
@@ -453,22 +503,82 @@ async def test_a_writes_statements_are_the_same_whatever_marks_its_caller_is_not
     assert runs[0] == runs[1]
 
 
+CLOSE = marks.Close(how="text_changed", by="human:ada", by_kind="person", channel="", at=T0)
+
+
+async def _closes_mark_1(row: DocumentRow, *, wave: anchoring.WaveReads, **_: Any) -> Any:
+    """A revision whose text no longer holds section s1: it closes mark 1, B''s, when the
+    address holds it, and nothing else."""
+    held = wave.open_marks(row.org, row.namespace, row.source_uri)
+    gone = [m for m in held if m.mark_id == MARK.format(1)]
+    writes = MarkWrites()
+    for m in gone:
+        closed = marks.close_parts(m, {"k1"}, CLOSE)
+        assert closed is not None
+        writes.add(row.org, DocIdentity("-", "-", "-"), before=m, after=closed, actor="human:ada")
+    outcome = AnchorOutcome(
+        marks_cleared=_refs(gone), marks_open=_refs([m for m in held if m not in gone])
+    )
+    return RevisionPlan(
+        row.namespace, row.source_uri, anchors=[], parse=None, outcome=outcome, marks=writes
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("wave", ["worker", "end_left_behind"])
+async def test_a_writes_counted_work_is_the_same_whatever_marks_its_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The caller of set 7 writes B in an HTTP request, over an address that holds B's
+    marks 3 and 4 alone, and again over one that also holds B''s marks 1 and 2, which it
+    is not served, and its plan closes mark 1. The wave reads the marks with their
+    episodes and writes mark 1's close with its labels read (the head, the text stamps,
+    the episode labels, the repositories' options) and its inserts, and the request counts
+    the same work either way: the same statements, rows and bytes, and the same `ch` part
+    of `Server-Timing`. Fails when the bytes of the open marks read, or the statements of
+    a close the caller cannot see, count on the request."""
+    runs: list[tuple[Any, ...]] = []
+    for left in (False, True):
+        await _at_the_shadow(monkeypatch, tmp_path / f"left-{left}", left=left)
+        monkeypatch.setattr(anchoring, "plan_revision", _closes_mark_1)
+        bag = request_work.RequestWork()
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch_client.query_tag("knowledge.upsert req-1"),
+            _set_7_writer(),
+        ):
+            out = await document_effects.after_publish(_shadow_ctx(deleted=False))
+            timing = server_timing_header(5, narrowed=False)
+        answered = sorted(r.mark_id for r in [*out.marks_cleared, *out.marks_open])
+        assert answered == [MARK.format(3), MARK.format(4)]
+        still = await document_marks.open_of_documents("acme", [(SHADOW, "doc://a.md")])
+        assert sorted(m.mark_id for m in still[(SHADOW, "doc://a.md")]) == (
+            [MARK.format(2), *answered] if left else answered
+        )
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements)
+        runs.append((work, [p for p in timing.split(", ") if p.startswith("ch;")]))
+    assert runs[0] == runs[1]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("wave", ["move", "end_left_behind"])
 async def test_a_wave_that_answers_no_one_plans_over_every_open_mark_and_reads_no_label(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wave: str
 ) -> None:
     """A wave whose outcome no caller reads takes the address's open marks without their
-    episodes (`document_marks.open_of_documents`) and plans over all four: a worker's
-    delete of B, with no caller, its context answering no one as each worker's does; and
-    the wave `end_left_behind` runs for a writer of set 7 before its row is stored over B
-    deleted, which closes every mark B left, B''s too, though that writer is served none
-    of them. Fails when such a wave reads the episodes beside its open marks, or plans
-    over fewer marks."""
+    episodes (`document_marks.open_of_documents`) and plans over all four, though a writer
+    of set 7 makes it: the delete of B a move runs where B was, whose context answers no
+    one (`WriteContext.answers`, as a move's and a restore's do); and the wave
+    `end_left_behind` runs before that writer's row is stored over B deleted, which closes
+    every mark B left, B''s too, though the writer is served none of them. Fails when such
+    a wave reads the episodes beside its open marks, or plans over fewer marks."""
     shadow = await _at_the_shadow(monkeypatch, tmp_path)
     ctx = _shadow_ctx(deleted=True)
-    if wave == "worker":
-        out = await document_effects.after_delete(replace(ctx, answers=False))
+    if wave == "move":
+        assert ctx.prior is not None
+        moved = WriteContext.deleted(ctx.prior, route="knowledge.move", actor="ada", answers=False)
+        with _set_7_writer():
+            out = await document_effects.after_delete(moved)
     else:
         written: list[RevisionPlan] = []
 
@@ -492,13 +602,20 @@ async def test_the_open_marks_a_write_that_changed_no_text_answers_are_those_its
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """`anchoring.marks_open`, what a write that changed no text answers (a stored draft's
-    reply), read at the shadow address for a caller of set 7: marks 3 and 4, never B''s.
-    A draft is stored in its target today, so this pins the read itself. Fails when it
-    answers every open mark at the address."""
-    await _at_the_shadow(monkeypatch, tmp_path)
-    with _set_7_writer():
-        refs = await anchoring.marks_open("acme", SHADOW, "doc://a.md")
-    assert sorted(r.mark_id for r in refs) == [MARK.format(3), MARK.format(4)]
+    reply), read at the shadow address in an HTTP request for a caller of set 7, over B's
+    marks alone and again with B''s beside them: marks 3 and 4, never B''s, and the same
+    counted work. A draft is stored in its target today, so this pins the read itself.
+    Fails when it answers every open mark at the address, or when the bytes of B''s count
+    on the request."""
+    runs: list[tuple[Any, ...]] = []
+    for left in (False, True):
+        await _at_the_shadow(monkeypatch, tmp_path / f"left-{left}", left=left)
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag), _set_7_writer():
+            refs = await anchoring.marks_open("acme", SHADOW, "doc://a.md")
+        assert sorted(r.mark_id for r in refs) == [MARK.format(3), MARK.format(4)]
+        runs.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert runs[0] == runs[1]
 
 
 def test_an_outcome_without_a_mark_drops_it_from_its_lists_and_as_its_decision_mark() -> None:

@@ -51,7 +51,7 @@ from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repo_documents import placed, repo_path_of
 from server.core import label_scope, naming
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
@@ -683,9 +683,9 @@ async def _held_marks(
     those of a derived shadow among them the request is not served
     (`document_marks.held_marks`, one statement as for the marks alone): one shadow
     address holds in turn the documents of label sets a writer may not read, whose marks
-    its write plans over and its reply leaves out. A wave that answers no one (a
-    worker's, a move's, the one that ends what a document its writer is not served left)
-    reads no episode."""
+    its write plans over and its reply leaves out. A wave whose route answers none
+    (`WriteContext.answers`: a move's, a restore's, the one that ends what a document its
+    writer is not served left) reads no episode."""
     targets = sorted({naming.target_of(ns) for ns, _ in docs if naming.is_shadow(ns)})
     if not targets or not answers:
         marks = await document_marks.open_of_documents(org, docs)
@@ -696,13 +696,16 @@ async def _held_marks(
 
 async def marks_open(org: str, namespace: str, source_uri: str) -> list[MarkRef]:
     """The document's open marks the request is served, with their open anchors, in text
-    order, read now: what a write that changed no text answers."""
-    wave = await WaveReads.read([(org, namespace, source_uri)], answers=True)
+    order, read now: what a write that changed no text answers. In a derived shadow the
+    read is uncounted in the request (`ch.uncounted_in_request`): it returns the marks the
+    request is not served too, flagged."""
+    with uncounted_in_request(naming.is_shadow(namespace)):
+        wave = await WaveReads.read([(org, namespace, source_uri)], answers=True)
     rec = wave.record(org, namespace, source_uri)
     sections = from_record(rec["sections"]) if rec is not None else []
     unserved = wave.unserved_of(org, namespace, source_uri)
-    held = [m for m in wave.open_marks(org, namespace, source_uri) if m.mark_id not in unserved]
-    return mark_refs.settled(held, (), sections)[1]
+    served = [m for m in wave.open_marks(org, namespace, source_uri) if m.mark_id not in unserved]
+    return mark_refs.settled(served, (), sections)[1]
 
 
 @dataclass(frozen=True)
@@ -2049,16 +2052,19 @@ def _identity(row: DocumentRow) -> DocIdentity:
     return DocIdentity(row.agent, row.user_id, row.session_id)
 
 
-async def _carried(src: DocumentRow, held: Sequence[Mark]) -> list[Mark]:
+async def _carried(src: DocumentRow, held: Sequence[Mark], *, current: bool) -> list[Mark]:
     """Those of `held`, `src`'s open marks, that its readers are served, which a move
-    carries: in a derived shadow, each whose episode's newest stored version is not
-    withheld and carries `src`'s label (`document_marks.episode_labels`, one decision
-    read); in a namespace, every one, since its episodes carry no label. The others
-    describe a version `src`'s readers may not read (carried from the document it was
-    written over, of a label an erasure took, or with no stored version), and a copy's
-    new episode would take the destination's label, served."""
+    carries: in a namespace, every one, since its episodes carry no label; in a derived
+    shadow, none unless the parse in force was taken from `src`'s text (`current`), and
+    then each whose episode's newest stored version is not withheld and carries `src`'s
+    label (`document_marks.episode_labels`, one decision read). The others describe a
+    version `src`'s readers may not read (carried from the document it was written over,
+    of a label an erasure took, or with no stored version), or a text before `src`'s,
+    and a copy's new episode would take the destination's label, served."""
     if not naming.is_shadow(src.namespace) or not held:
         return list(held)
+    if not current:
+        return []
     keys = [(src.org, m.namespace, m.source_uri, m.cause, m.mark_id) for m in held]
     labels = await document_marks.episode_labels(keys)
     own = document_marks.EpisodeLabel((src.label_set_id, tuple(src.reach_removed)), withheld=False)
@@ -2091,19 +2097,40 @@ async def carry_code_state(
     edge_ids: Mapping[str, str] | None = None,
 ) -> None:
     """A moved document's code state, carried to where it went (under both claims, after
-    the destination's publish and before its effects): its anchor rows with their follow
-    state and baselines, each open mark its readers are served as a new episode there
-    (`_carried`), and its parse record, which the destination's parse then reads as its
-    previous one, so nothing re-anchors. The source's rows are tombstoned and its open
-    marks close `moved`; an anchor whose mark was not carried names none there. `edges`
-    are its links copied to `dst` and the ends of those `dst` held
-    (`link_effects.carry_on_move`); the carried source mark's parts take the new ids
-    (`edge_ids`, old -> new)."""
+    the destination's publish and before its effects): each open mark its readers are
+    served as a new episode there (`_carried`), and, when its parse record was taken from
+    its text (`document_parses.is_current`), its anchor rows with their follow state and
+    baselines and the record, which the destination's parse then reads as its previous
+    one, so nothing re-anchors. A record taken from another text (the write of this one
+    failed its effects) is tombstoned where the document was with its anchor rows, and the
+    destination's parse starts afresh. The source's rows are tombstoned and its open marks
+    close `moved`; an anchor whose mark was not carried names none there. `edges` are its
+    links copied to `dst` and the ends of those `dst` held (`link_effects.carry_on_move`);
+    the carried source mark's parts take the new ids (`edge_ids`, old -> new). Out of a
+    derived shadow the carry is uncounted in the request (`ch.uncounted_in_request`): the
+    address holds the open marks of documents the caller may not read, which it reads,
+    labels and closes."""
+    with uncounted_in_request(naming.is_shadow(src.namespace)):
+        await _carried_state(src, dst, actor=actor, at=at, edges=edges, edge_ids=edge_ids)
+
+
+async def _carried_state(
+    src: DocumentRow,
+    dst: DocumentRow,
+    *,
+    actor: str,
+    at: datetime,
+    edges: Sequence[LinkRow],
+    edge_ids: Mapping[str, str] | None,
+) -> None:
     org = src.org
     rec, rows, open_marks = await _held_state(org, src.namespace, src.source_uri)
     if rec is None and not edges:
         return
-    served = {m.mark_id for m in await _carried(src, open_marks)}
+    current = document_parses.is_current(
+        rec, content_sha256=src.content_sha256, version=src.version
+    )
+    served = {m.mark_id for m in await _carried(src, open_marks, current=current)}
     wave = WavePlan(links=list(edges))
     close = housekeeping_close(
         "moved", actor, at, channel=client_channel.resolve(None, actor=actor)
@@ -2132,19 +2159,15 @@ async def carry_code_state(
                 mark_id=holder.get(r["anchor_key"], ""),
             ),
         )
-        for r in rows
+        for r in (rows if current else [])
     ]
     wave.anchors = copies + tombstones(rows, at, actor=actor)
     wave.touched = {(org, r["code_namespace"]) for r in copies if r["code_namespace"]}
-    if rec is not None and rec["tombstoned_at"] is None:
-        wave.parses = [
-            cast(
-                ParseRow,
-                _moved_to(
-                    rec, dst, actor, version_after(rec["version"], at), doc_version=dst.version
-                ),
-            )
-        ]
+    if current and rec is not None:
+        version = version_after(rec["version"], at)
+        wave.parses = [cast(ParseRow, _moved_to(rec, dst, actor, version, doc_version=dst.version))]
+    elif rec is not None and rec["tombstoned_at"] is None:
+        wave.parses = [document_parses.tombstone(rec, at, actor=actor)]
     await write_wave(wave, at=at)
 
 

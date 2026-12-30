@@ -235,7 +235,11 @@ def parse(name: str, path: str, source: str) -> Module:
                     module.imported.setdefault(alias.asname or alias.name, (base, alias.name))
                 continue
             if fn is not None:
-                if isinstance(child, ast.JoinedStr | ast.Constant):
+                # An f-string's literal parts are read within its whole text, never apart: a
+                # part after a formatted value holds a term without the FROM it follows.
+                if isinstance(child, ast.JoinedStr | ast.Constant) and not isinstance(
+                    node, ast.JoinedStr
+                ):
                     text = _text(child)
                     if text is not None:
                         fn.texts.append(text)
