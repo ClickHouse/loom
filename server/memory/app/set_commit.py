@@ -11,7 +11,6 @@ import json
 import logging
 import math
 from collections.abc import Awaitable, Iterable, Mapping
-from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -20,7 +19,6 @@ from fastapi import HTTPException
 
 from server.core import audit_label, pg, pg_lease
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
@@ -989,37 +987,26 @@ async def _land_plain_clickhouse(
             await fence_high([(identity_key(memory_row), int(memory_row["version"]))], ch=ch)
 
 
-async def _insert_stub(stub: dict[str, Any], ch: Any, *, hidden: bool = False) -> None:
+async def _insert_stub(stub: dict[str, Any], ch: Any) -> None:
     """Insert the stub of a row's search document. Never raises: the row is stored, and a
     search serves the value it replaced until its document is in. When the process stops
     first, or ClickHouse stays down through the step, which then queues nothing, the
     worker's walk passes over the key, which holds a document, and its scan of recent
     memories takes it only when the row was written less than the scan's window minus the
-    orphan grace after the key's first write. `hidden`: the stub covers the document of a
-    head the caller is not served, which a write at a new key has no stub for
-    (`set_after_answer._cover_hidden_head`): it is sent as private work, so none of its
-    statements, spans or log lines count for the request, and a failure is noted in no
-    `degraded`: the replaced value then serves the head's readers until the step's
-    document is in."""
+    orphan grace after the key's first write."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
-    with ExitStack() as apart:
-        if hidden:
-            apart.enter_context(degradations.scoped())
-            apart.enter_context(private_work())
-        try:
-            with traced(
-                "ch.insert.memory_embeddings", table="loom.memory_embeddings", embedding_dim=0
-            ):
-                await memory_repo.insert_embedding_rows([stub], ch=ch)
-        except Exception as e:  # noqa: BLE001 — the row is stored; only the stub is lost
-            degradations.partial("memory.set", "replaced_value_served", e)
-            log.warning(
-                "memory.set %s: its document's stub was not written: %s",
-                stub["memory_key"],
-                error_summary(e),
-            )
+    try:
+        with traced("ch.insert.memory_embeddings", table="loom.memory_embeddings", embedding_dim=0):
+            await memory_repo.insert_embedding_rows([stub], ch=ch)
+    except Exception as e:  # noqa: BLE001 — the row is stored; only the stub is lost
+        degradations.partial("memory.set", "replaced_value_served", e)
+        log.warning(
+            "memory.set %s: its document's stub was not written: %s",
+            stub["memory_key"],
+            error_summary(e),
+        )
 
 
 async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
