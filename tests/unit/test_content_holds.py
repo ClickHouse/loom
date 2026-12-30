@@ -241,7 +241,7 @@ async def test_the_release_leg_reaches_content_shards_under_the_postgres_authori
     assert ran == ["holds", "waits"] and (done.holds, done.waits, done.left) == (1, 2, False)
 
 
-async def test_a_content_release_that_fails_is_noted_and_left_for_the_next_pass(
+async def test_a_content_release_that_fails_is_noted_and_left_for_a_later_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     noted: list[str] = []
