@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
@@ -960,6 +962,16 @@ _LOCATE_IDS_SQL = """
           AND org = {org:String} AND namespace = {ns:String}
         """
 
+# `_LOCATE_IDS_SQL` over the ids of the external table `ids`: one statement for any number
+# of ids, where a parameter carries a slice of them per statement, each reading the
+# granules the `memory_id` skip index passes, which past a few hundred ids is nearly all.
+_LOCATE_ID_TABLE_SQL = """
+        SELECT DISTINCT agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE memory_id IN (SELECT memory_id FROM ids)
+          AND org = {org:String} AND namespace = {ns:String}
+        """
+
 
 async def heads_by_ids(
     org: str,
@@ -1028,12 +1040,11 @@ async def heads_by_ids_for_write(
     *,
     ch: _CHClient | None = None,
     strong: bool = False,
-    include_tombstoned: bool = False,
 ) -> dict[str, MemoryRow]:
     """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
-    spelling of the id given. An id that is not a UUID, deleted (kept with
-    `include_tombstoned`), or no longer the head of its key is absent. `strong` reads with
-    sequential consistency, as `get_by_id(strong=True)` does.
+    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
+    its key is absent. `strong` reads with sequential consistency, as
+    `get_by_id(strong=True)` does.
 
     No head is left out by the request's label scope: a write path rewrites every head it
     names, each carrying its label columns into the version written. A read that serves
@@ -1041,28 +1052,78 @@ async def heads_by_ids_for_write(
     (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
     ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
     reads those keys' heads under FINAL, instead of two per id."""
-    canonical: dict[str, str] = {}  # each spelling given -> the id
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_by_ids(org, namespace, ids)
+        heads = {mid: _hydrate(row) for mid, row in found.items()}
+    else:
+        heads = {}
+        # An id found under two keys (a restore) answers with its newer head.
+        for row in await _clickhouse_heads_of_ids(
+            org, namespace, ids, ch=ch, strong=strong, include_tombstoned=False
+        ):
+            mid = str(row.memory_id)
+            if mid not in heads or row.version > heads[mid].version:
+                heads[mid] = row
+    return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
+
+
+async def heads_of_ids_for_write(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+    include_tombstoned: bool = False,
+) -> dict[str, list[MemoryRow]]:
+    """Every head that holds each id in the namespace, one per identity and key, keyed by
+    each spelling of the id given: `heads_by_ids_for_write` keeps the newest of them. A
+    restore keeps a row's id when it writes the row at another agent or files it under its
+    person, so an id can head a key at more than one identity. Read as
+    `heads_by_ids_for_write` reads, except that on ClickHouse one statement locates the
+    keys of every id, sent as an external table, for a restore that reads the heads of all
+    its ids at once."""
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_of_ids(
+            org, namespace, ids, include_tombstoned=include_tombstoned
+        )
+        rows = [_hydrate(row) for row in found]
+    else:
+        rows = await _clickhouse_heads_of_ids(
+            org,
+            namespace,
+            ids,
+            ch=ch,
+            strong=strong,
+            include_tombstoned=include_tombstoned,
+            id_table=True,
+        )
+    held: dict[str, list[MemoryRow]] = {}
+    for row in sorted(rows, key=lambda r: identity_key(r)):
+        held.setdefault(str(row.memory_id), []).append(row)
+    return {given: held[mid] for given, mid in canonical.items() if mid in held}
+
+
+def _canonical_ids(memory_ids: Sequence[str]) -> dict[str, str]:
+    """Each spelling given of a memory id, to the id; one that is not a UUID is left out."""
+    canonical: dict[str, str] = {}
     for mid in map(str, memory_ids):
         try:
             canonical[mid] = str(UUID(mid))
         except ValueError:
             continue
-    ids = sorted(set(canonical.values()))
-    if not ids:
-        return {}
-    if pg.enabled():
-        found = await pg_memory.heads_by_ids(
-            org, namespace, ids, include_tombstoned=include_tombstoned
-        )
-        heads = {mid: _hydrate(row) for mid, row in found.items()}
-    else:
-        heads = await _clickhouse_heads_by_ids(
-            org, namespace, ids, ch=ch, strong=strong, include_tombstoned=include_tombstoned
-        )
-    return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
+    return canonical
 
 
-async def _clickhouse_heads_by_ids(
+async def _clickhouse_heads_of_ids(
     org: str,
     namespace: str,
     ids: list[str],
@@ -1070,15 +1131,29 @@ async def _clickhouse_heads_by_ids(
     ch: _CHClient | None,
     strong: bool,
     include_tombstoned: bool,
-) -> dict[str, MemoryRow]:
+    id_table: bool = False,
+) -> list[MemoryRow]:
+    """The heads of the keys that held one of `ids`, each still holding one of them: a key
+    whose head is another id's row is that id's head. With `id_table`, the keys are
+    located in one statement, the ids sent as an external table (`_LOCATE_ID_TABLE_SQL`)."""
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
-    located = await query_all_sliced(
-        ch,
-        _LOCATE_IDS_SQL + (_SEQUENTIAL if sequential else ""),
-        {"ids": ids, "org": org, "ns": namespace},
-        "ids",
-    )
+    suffix = _SEQUENTIAL if sequential else ""
+    if id_table:
+        located = await ch.query_all(
+            _LOCATE_ID_TABLE_SQL + suffix,
+            {"org": org, "ns": namespace},
+            external_data=ExternalData(
+                file_name="ids",
+                data="\n".join(ids).encode(),
+                fmt="TSV",
+                structure=["memory_id UUID"],
+            ),
+        )
+    else:
+        located = await query_all_sliced(
+            ch, _LOCATE_IDS_SQL + suffix, {"ids": ids, "org": org, "ns": namespace}, "ids"
+        )
     keys = sorted(
         {
             (org, namespace, r["agent"], r["user_id"], r["session_id"], r["memory_key"])
@@ -1088,14 +1163,8 @@ async def _clickhouse_heads_by_ids(
     rows = await memory_rows_by_identity_keys(
         keys, ch=ch, sequential=sequential, include_tombstoned=include_tombstoned
     )
-    # An id found under two keys (a restore) answers with its newer head. A key whose head
-    # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
-    heads: dict[str, MemoryRow] = {}
-    for row in rows.values():
-        mid = str(row.memory_id)
-        if mid not in heads or row.version > heads[mid].version:
-            heads[mid] = row
-    return heads
+    wanted = set(ids)
+    return [row for row in rows.values() if str(row.memory_id) in wanted]
 
 
 async def memory_rows_by_identity_keys(

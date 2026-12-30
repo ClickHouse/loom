@@ -3360,7 +3360,7 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
 
 
 async def _restored_link_retirement(client: _SettingsRecorder) -> None:
-    """A restore batch's reads of the heads of its ids and of its keys in the shadow."""
+    """A restore's read, before its first batch, of every head of its ids in the shadow."""
     row = {
         "org": "acme",
         "namespace": "team~derived",
@@ -3372,7 +3372,7 @@ async def _restored_link_retirement(client: _SettingsRecorder) -> None:
         "input_namespaces": ["hr#0"],
         "reach_removed": [],
     }
-    await snapshot_rows.links_widened([row], ch=client)
+    await snapshot_rows.ShadowHeads.read([row], ch=client)
 
 
 async def _stored_apart_target_recheck(client: _SettingsRecorder) -> None:
@@ -3381,10 +3381,10 @@ async def _stored_apart_target_recheck(client: _SettingsRecorder) -> None:
     head = _HEAD.model_copy(update={"namespace": "team~derived"})
 
     async def found(*a: Any, **kw: Any) -> dict[str, Any]:
-        return {_HEAD.memory_id: head}
+        return {_HEAD.memory_id: [head]}
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(memory_evidence, "heads_by_ids_for_write", found)
+        patch.setattr(memory_evidence, "heads_of_ids_for_write", found)
         await memory_evidence.unlink_moved(
             "acme",
             "team~derived",
@@ -3443,9 +3443,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["00000000-0000-4000-8000-00000000000b"],
         ch=c,
     ),
-    # Which rows a restore puts back in a derived shadow under a label wider than the head
-    # it replaces, whose links it retires.
+    # Which rows a restore puts back in a derived shadow under a label wider than a head of
+    # their ids there, whose links it retires.
     "restored rows' link retirement": _restored_link_retirement,
+    # What a write that lands in a derived shadow where it has no head is judged by: every
+    # head of its id under its key there.
+    "heads of an id under its key": lambda c: labels.heads_under_keys(
+        [
+            {
+                "org": "acme",
+                "namespace": "team~derived",
+                "memory_key": "k",
+                "memory_id": "00000000-0000-4000-8000-00000000000a",
+            }
+        ],
+        ch=c,
+    ),
     # Whether the key of a row stored apart holds a newer version in the target.
     "stored apart link recheck in the target": _stored_apart_target_recheck,
     # What a rollback puts back over, and whose links it retires.

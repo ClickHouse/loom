@@ -716,8 +716,13 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     async def record_write(*args: Any, **named: Any) -> None:
         return None
 
+    async def unlinked(pairs: Any, **_: Any) -> list[bool]:
+        # The copy carries its copy's id into the shadow, judged by the cases below.
+        return [False]
+
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "landings_wider", unlinked)
     one.label = LabelSet(("k#0",), (), "person", "person")
     one.other = _held(status="rejected", content_sha256=H2)
     out = await one.copy()
@@ -773,6 +778,68 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
     expected = [
         ("retired", shadow_of(TEAM), [("a", mid("the-copy"))], 0),
         ("landed", "memory.copy_rule.run", True, 1),
+    ]
+    assert done == (expected if retired else [])
+
+
+@pytest.mark.parametrize(
+    ("beside", "retired"),
+    [(None, True), (("k#0", "legal#0"), True), (("k#0",), False)],
+    ids=["no_head", "narrower_beside", "same_label_beside"],
+)
+async def test_a_copy_that_carries_its_copys_id_into_the_shadow_is_judged_by_its_heads(
+    one: Any, monkeypatch: pytest.MonkeyPatch, beside: tuple[str, ...] | None, retired: bool
+) -> None:
+    """The rule's undecided copy is under the destination's own name, and the source now
+    reads `k`: the copy written into the shadow keeps that copy's id, with no head at its
+    identity there. Fails when its links to the turns stored in the shadow stay live with
+    no head of the id under its key there to judge them by, or beside a head of it at
+    another identity under `k` and `legal`; or when one beside a head under `k` retires
+    them."""
+    from server.memory.app import handlers
+    from server.memory.store import apart_turns
+
+    done: list[Any] = []
+    asked: list[list[Any]] = []
+
+    async def heads(rows: list[Any], **_: Any) -> list[list[Any]]:
+        asked.append([(r["namespace"], r["memory_id"], r["memory_key"]) for r in rows])
+        if beside is None:
+            return [[]]
+        head = _held(
+            namespace=shadow_of(TEAM),
+            agent="b",
+            input_namespaces=beside,
+            label_set_id=LabelSet(beside, (), "person", "person").label_set_id,
+        )
+        return [[head]]
+
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+        done.append(("retired", shadow, rows))
+
+    async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
+        done.append(("landed", op, confirmed))
+
+    async def tombstone(rows: list[Any], **_: Any) -> list[Any]:
+        return list(rows)
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels, "heads_under_keys", heads)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(labels, "retire_landed_rows", landed)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "person", "person")
+    one.other = _held(status="proposed", content_sha256=H2)
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.target_memory_id, row["namespace"]) == (mid("the-copy"), shadow_of(TEAM))
+    assert asked == [[(shadow_of(TEAM), mid("the-copy"), "a")]]
+    expected = [
+        ("retired", shadow_of(TEAM), [("a", mid("the-copy"))]),
+        ("landed", "memory.copy_rule.run", True),
     ]
     assert done == (expected if retired else [])
 

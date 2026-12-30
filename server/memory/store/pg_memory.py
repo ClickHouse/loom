@@ -3968,17 +3968,17 @@ async def revision_heads(
 
 
 async def heads_by_ids(
-    org: str, namespace: str, memory_ids: Sequence[str], *, include_tombstoned: bool = False
+    org: str, namespace: str, memory_ids: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """`head_by_id` over the whole namespace for many canonical ids, in one statement:
-    each live id's head, a deleted one too with `include_tombstoned`, keyed by the id."""
+    each live id's head, keyed by the id."""
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
     rows = await pg.fetch(
         _counted_pick(
             "SELECT DISTINCT ON (memory_id) * FROM loom.memory_current "
             "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
-            + _live_sql(include_tombstoned=include_tombstoned, include_expired=True)
+            + _live_sql(include_tombstoned=False, include_expired=True)
             + " ORDER BY memory_id, version DESC"
         ),
         [UUID(mid) for mid in memory_ids],
@@ -3986,6 +3986,29 @@ async def heads_by_ids(
         namespace,
     )
     return {str(r["memory_id"]): _counted(r) for r in rows}
+
+
+async def heads_of_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, include_tombstoned: bool = False
+) -> list[dict[str, Any]]:
+    """Every head that holds one of many canonical ids in the namespace, one per identity
+    and key, in one statement: `heads_by_ids` keeps the newest of an id a restore wrote at
+    another agent, or filed under its person, beside its version there. A deleted head is
+    read too with `include_tombstoned`."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    rows = await pg.fetch(
+        _counted_pick(
+            "SELECT * FROM loom.memory_current "
+            "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+            + _live_sql(include_tombstoned=include_tombstoned, include_expired=True)
+            + " ORDER BY memory_id, agent, user_id, session_id, memory_key"
+        ),
+        [UUID(mid) for mid in memory_ids],
+        org,
+        namespace,
+    )
+    return [_counted(r) for r in rows]
 
 
 async def live_versions_by_ids(

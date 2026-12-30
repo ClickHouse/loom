@@ -28079,11 +28079,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       memory.set served the target's version whose row lands in the shadow on a head of
       another version it reads wider, N's `namespace.rollback` and copy rule run whose
       row, put back in the shadow, leaves out an entry, a removal or an item of the head
-      it replaces or lands over a head of another id, and N's `namespace.restore` (per
-      batch, in `snapshot_rows.insert_version_rows`) whose row leaves out an entry, a
-      removal or an item of the newest version of its id the shadow holds, at any
-      identity, or carries an id the shadow holds no version of, write a tombstone version
-      of each of the row's links in the shadow that names a turn stored there
+      it replaces or lands over a head of another id, N's memory.set, revision by id and
+      copy rule run whose row carries an id onto no head at its identity in the shadow and
+      leaves out an entry, a removal or an item of a head of that id under its key at
+      another identity, or finds none, and N's `namespace.restore` (per batch, in
+      `snapshot_rows.insert_version_rows`, by heads read once per restore and kept as each
+      batch lands) whose row leaves out an entry, a removal or an item of a head of its id
+      under its key the shadow holds, at any identity, a deleted one too, or carries an id
+      the shadow holds no version of under its key, write a tombstone version of each of
+      the row's links in the shadow that names a turn stored there
       (`apart_turns.retire_links_of`), before the row's insert and again once its insert
       or commit is sent, whatever that and the steps after it answered. A declassify
       confirm that supersedes a row left live in the shadow behind a newer version in the
@@ -28124,19 +28128,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`version_changed`); a row read behind its version, or ids not aligned with the
       failure's keys, leave the failure open. An entry that names a version without its
       label columns is linked at that version alone. Once N's capture or retry has written
-      its links, it reads each row again the same way and retires its own links of a row
-      whose head no longer stands for that version, or whose key holds a newer live
-      version in the target (`evidence.unlink_moved`); a capture whose recheck fails
-      retires its own links of those rows, up to the first retirement that fails, before
-      it records them. A failure N-1 recorded names no version, so N links nothing for it
-      and gives it up (`version_unrecorded`): its turns stay stored in the shadow under
-      the call's user, linked by no fact, where a user, session or namespace erasure
-      reaches them. N-1 ignores `versions`, links by the ids alone and reads no row again,
-      so a link N-1 writes, from a capture or a failure N recorded, can name the turns
-      under the row's later version, a declassified one included, until every replica runs
-      N, unless the second retirement of a write N makes runs after it lands. A rollback
-      needs no step and no operator step is needed.
-      `tests/unit/test_declassified_evidence_links.py` and
+      its links, it reads every head of each row's id under its key again the same way, at
+      every identity, deleted ones too, and retires its own links of a row with no live
+      head there that stands for that version, whose key holds a newer live version in the
+      target, or beside whose head another of those heads reads the links wider
+      (`evidence.unlink_moved`); a capture whose recheck fails retires its own links of
+      those rows, up to the first retirement that fails, before it records them. A failure
+      N-1 recorded names no version, so N links nothing for it and gives it up
+      (`version_unrecorded`): its turns stay stored in the shadow under the call's user,
+      linked by no fact, where a user, session or namespace erasure reaches them. N-1
+      ignores `versions`, links by the ids alone and reads no row again, so a link N-1
+      writes, from a capture or a failure N recorded, can name the turns under the row's
+      later version, a declassified one included, until every replica runs N, unless the
+      second retirement of a write N makes runs after it lands. A rollback needs no step
+      and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 

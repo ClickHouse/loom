@@ -161,6 +161,7 @@ def _head(key: str, memory_id: str, version: int) -> SimpleNamespace:
         agent="a",
         user_id="x",
         session_id="s1",
+        tombstoned_at=None,
     )
 
 
@@ -191,12 +192,13 @@ async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in
         linked.append(kw)
 
     async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
-        """The row stored apart, read again once linked: still at the version stored."""
-        return {i: _head("kept", i, 1) for i in ids}
+        """The row stored apart, read again once linked: still at the version stored, its
+        id's one head."""
+        return {i: [_head("kept", i, 1)] for i in ids}
 
     monkeypatch.setattr(ev, "get_client", Written)
     monkeypatch.setattr(evidence, "link_belief_sources", link)
-    monkeypatch.setattr(evidence, "heads_by_ids_for_write", standing)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", standing)
     monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
     n = await ev._link_written_memories_to_evidence(
@@ -297,6 +299,10 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         asked.append(list(ids))
         return {i: _head("k1", i, 3) for i in ids}
 
+    async def every_head(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        """The recheck's read: each id's one head."""
+        return {i: [head] for i, head in (await heads(org, ns, ids, **kw)).items()}
+
     linked: list[list[tuple[str, str]]] = []
 
     async def link(**kw: Any) -> None:
@@ -304,7 +310,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
 
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
-    monkeypatch.setattr(evidence, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", every_head)
     monkeypatch.setattr(evidence, "memory_rows_by_identity_keys", _none_in_the_target)
     monkeypatch.setattr(
         "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)

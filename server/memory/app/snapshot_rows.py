@@ -43,7 +43,6 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
-from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -70,6 +69,7 @@ from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.history import HistoryTarget
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import (
+    IdentityKey,
     KeyInNamespace,
     identity_key,
     json_column,
@@ -752,41 +752,94 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     return len(done)
 
 
-async def links_widened(
-    rows: Sequence[Mapping[str, Any]], *, ch: Any = None
-) -> list[Mapping[str, Any]]:
-    """Of a restore batch's `rows`, those stored in a derived shadow whose memory id's
-    links to turns stored there may reach readers the turns were not read for: a row whose
-    id the shadow holds, at any key or identity, a deleted version too, under a label the
-    row's leaves out an entry, a removal or an item of (`labels.links_wider`, judged by
-    the newest version of the id there), and a row whose id the shadow holds no version
-    of. Links name a key and an id, not an identity, so a row written at another identity
-    than the version of its id there (its agent rebound, or a kept row filed under its
-    person) reads that version's links. Links of an id with no version there have no label
-    to be judged by: the memory retention window removes a key's versions and leaves its
-    links and turns, which no window reaches, and a restore brings the id back; a write
-    since that gave the key another id left them too. In a shadow that holds none of the
-    ids, as one the restore creates, the retirements read no link and write nothing. One
-    read of the heads of the ids, with sequential consistency and the decision settings,
-    before the batch is written."""
-    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
-    for r in rows:
-        if naming.is_shadow(str(r["namespace"])):
-            groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
-    pairs: list[tuple[Any, Mapping[str, Any]]] = []
-    with sequential_reads(), decision_reads():
-        for (org, shadow), group in groups.items():
-            held = await store.heads_by_ids_for_write(
-                org,
-                shadow,
-                sorted({str(r["memory_id"]) for r in group}),
-                ch=ch,
-                strong=True,
-                include_tombstoned=True,
+# The columns of a head a restore judges a row's links by (`ShadowHeads`).
+_HEAD_COLUMNS = (
+    "org",
+    "namespace",
+    "memory_key",
+    "memory_id",
+    "version",
+    "input_namespaces",
+    "reach_removed",
+    "label_set_id",
+)
+
+
+@dataclass
+class ShadowHeads:
+    """The heads of the ids a restore writes in derived shadows, at every identity and key,
+    deleted ones too, by (org, namespace, id) and identity key: read once, before its
+    first batch (`read`), and kept as each batch lands (`landed`), so a batch is judged by
+    what the batches before it wrote. Only the columns a judgement reads are kept."""
+
+    held: dict[tuple[str, str, str], dict[IdentityKey, dict[str, Any]]]
+    # The id each identity key's head holds, so a row that gives a key another id takes
+    # that head from the id it held.
+    owner: dict[IdentityKey, tuple[str, str, str]]
+
+    @classmethod
+    async def read(cls, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> ShadowHeads:
+        """The heads of the ids of `rows` stored in derived shadows, in one read per
+        shadow (`labels.heads_of_ids`), from the authority, on ClickHouse with sequential
+        consistency and the decision settings; none for a restore that stores no row in
+        a shadow."""
+        heads = cls({}, {})
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        for found in (await labels.heads_of_ids(shadowed, ch=ch)).values():
+            heads._hold(found)
+        return heads
+
+    async def widened(self, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """Of a restore batch's `rows`, those stored in a derived shadow whose links to
+        turns stored there may reach readers the turns were not read for
+        (`labels.links_wider_than_heads`): a row that leaves out an entry, a removal or an
+        item of a head of its id under its key there, at any identity, a deleted one too,
+        and a row whose id has no head under its key there. Links name a key and an id,
+        not an identity, so every such head reads them: a row the restore writes at
+        another agent, or files under its person, reads the links of the id's version at
+        the identity the snapshot held it. Links of an id with no version there have no
+        label to be judged by: the memory retention window removes a key's versions and
+        leaves its links and turns, which no window reaches, and a write since that gave
+        the key another id left them too. In a shadow that holds none of the ids, as one
+        the restore creates, the retirements read no link and write nothing. Nothing is
+        read but the items of label sets the entries and removals leave open."""
+        landings = [
+            (
+                r,
+                [
+                    h
+                    for h in self.held.get(_id_of(r), {}).values()
+                    if h["memory_key"] == str(r["memory_key"])
+                ],
             )
-            pairs += [(held.get(str(r["memory_id"])), r) for r in group]
-    wider = await labels.links_wider(pairs)
-    return [row for (head, row), w in zip(pairs, wider, strict=True) if head is None or w]
+            for r in rows
+            if naming.is_shadow(str(r["namespace"]))
+        ]
+        wider = await labels.links_wider_than_heads(landings)
+        return [row for (row, _), w in zip(landings, wider, strict=True) if w]
+
+    def landed(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Hold `rows`, a batch the restore wrote, as the heads of their keys."""
+        self._hold(
+            sorted(
+                (r for r in rows if naming.is_shadow(str(r["namespace"]))),
+                key=lambda r: int(r["version"]),
+            )
+        )
+
+    def _hold(self, heads: Iterable[Any]) -> None:
+        for head in heads:
+            kept = {c: label_rules.column(head, c) for c in _HEAD_COLUMNS}
+            kept |= {c: str(kept[c]) for c in ("org", "namespace", "memory_key", "memory_id")}
+            at, held = identity_key(head), _id_of(kept)
+            if (was := self.owner.get(at)) is not None and was != held:
+                self.held[was].pop(at, None)
+            self.owner[at] = held
+            self.held.setdefault(held, {})[at] = kept
+
+
+def _id_of(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    return (str(row["org"]), str(row["namespace"]), str(row["memory_id"]))
 
 
 async def without_erased(
@@ -873,8 +926,9 @@ async def insert_version_rows(
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
     set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
-    put an id back in a derived shadow under a label wider than the one it is held under
-    there (`links_widened`) have their links to turns stored there retired around the
+    put an id back in a derived shadow under a label wider than a head of it there, or
+    where it has none (`ShadowHeads.widened`, the heads read once before the first batch
+    and kept as each lands), have their links to turns stored there retired around the
     batch's insert or commit (`labels.links_retired`), each pass of it: a retirement that
     fails before it refuses the restore with the batches before it in, and one after it
     runs once the batch was sent, whatever a later batch does, recording a failure for
@@ -886,12 +940,13 @@ async def insert_version_rows(
     step = _batch_rows()
     publish_now = True
     left: list[Mapping[str, Any]] = []
+    heads = await ShadowHeads.read(rows, ch=ch)
 
     async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """One pass over a batch: the rows of it that went in."""
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
-        wider = await links_widened(kept, ch=ch)
+        wider = await heads.widened(kept)
         async with labels.links_retired(wider, op="namespace.restore", ch=ch) as landing:
             try:
                 await store.insert_memory_versions(
@@ -909,6 +964,7 @@ async def insert_version_rows(
                     "an erasure that removed some of the snapshot's memories from this "
                     "namespace landed while it was restored; restore it again to leave them out"
                 ) from None
+        heads.landed(kept)
         return kept
 
     for start in range(0, len(rows), step):

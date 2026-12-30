@@ -16,17 +16,20 @@ to those turns (`apart_turns.retire_links`), before its insert and again after i
   memory.set served the target's version also retires them when it lands on a head in the
   shadow whose label it reads wider, a version a writer under the other name deleted;
 - a rollback (`namespace_rollback.apply_rollback`), a restore
-  (`snapshot_rows.insert_version_rows`, by `links_widened`) and a copy rule's copy
+  (`snapshot_rows.insert_version_rows`, by `ShadowHeads`) and a copy rule's copy
   (`copy_ops.copy_one`), which put back a stored version, when its label leaves out an
   entry, a removal or an item of the head it replaces, or that head holds another id
-  (`labels.links_wider`, `labels.links_retired`); a restore also judges its rows by the
-  version of each id the shadow holds, at any identity, and retires the links of an id
-  it holds no version of.
+  (`labels.links_wider`, `labels.links_retired`). Links name a key and an id, not an
+  identity, so a restore judges its rows by every head of each id under its key the
+  shadow holds, at every identity, and retires the links of an id it holds no version
+  of; memory.set, a revision by id and a copy that carry an id onto no head at their
+  identity do so too (`labels.landings_wider`).
 
 A capture or a repair that links a row stored apart reads the row again once its links
 are in and retires them when the row's head no longer stands for the version it linked:
 that version, or a later one under the same label, which keeps the links, and not one the
-key holds a newer live version of in the target (`evidence.unlink_moved`,
+key holds a newer live version of in the target, nor one beside a head of the id at
+another identity that reads the links wider (`evidence.unlink_moved`,
 `labels.stands_for`). The repair links a row only while its
 head stands for the version the capture stored, a later version under the same label
 included (`projection_failures._retry_apart_links`). A link to a turn of the target, a
@@ -46,8 +49,9 @@ from unittest.mock import ANY, AsyncMock
 
 import pytest
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import ch as ch_module
-from server.core import jobs, label_scope
+from server.core import diagnostics, jobs, label_scope
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import ItemRef, LabelScope
 from server.core.pg import PostgresUnavailableError
@@ -71,6 +75,7 @@ from server.memory.app.extract.evidence import ApartLink
 from server.memory.app.search import payload
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
@@ -777,8 +782,11 @@ def _stored(version: int, entries: tuple[str, ...], label: int, **cols: Any) -> 
     )
 
 
+# The entries of the captured label, and of `ops` added to them.
+CAPTURED_ENTRIES = ("hr#0", "legal#0")
+OPS_ENTRIES = ("hr#0", "legal#0", "ops#0")
 # The fact's head in `_world`: version 1 under `hr` and `legal`.
-_CAPTURED_HEAD = _stored(1, ("hr#0", "legal#0"), CAPTURED)
+_CAPTURED_HEAD = _stored(1, CAPTURED_ENTRIES, CAPTURED)
 
 
 # A label set of `hr` that also carries a document's item, read per item, and the item.
@@ -786,6 +794,19 @@ HR_ITEM = 13
 DOC = ItemRef("kb-docs", "https://wiki.example.com/p")
 # The items of each label set of the cases below.
 _ITEMS: dict[int, tuple[ItemRef, ...]] = {CAPTURED: (), HR_ONLY: (), OPS: (), HR_ITEM: (DOC,)}
+
+
+def _items_of_sets(monkeypatch: pytest.MonkeyPatch) -> list[set[tuple[str, int]]]:
+    """The label sets' items as `_ITEMS` holds them, read where a judgement asks: each read
+    recorded in the list returned."""
+    asked: list[set[tuple[str, int]]] = []
+
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        asked.append(set(wanted))
+        return {(shadow, s): (s, _ITEMS[s]) for shadow, s in wanted}
+
+    monkeypatch.setattr(app_labels, "items_of_sets", items_of_sets)
+    return asked
 
 
 @pytest.mark.parametrize(
@@ -982,15 +1003,15 @@ async def test_links_a_rollback_cannot_retire_leave_its_batch_unwritten(
 
 
 def _restore_heads(monkeypatch: pytest.MonkeyPatch, by_id: Any) -> list[Any]:
-    """The restore's read of the heads of its ids, answering the heads `by_id` (memory id
-    to head) holds, recorded in the list returned with what it asks."""
+    """The restore's read of every head of its ids, answering the heads `by_id` (memory id
+    to its heads) holds, recorded in the list returned with what it asks."""
     read: list[Any] = []
 
     async def ids(org: str, ns: str, memory_ids: list[str], **kw: Any) -> dict[str, Any]:
         read.append((ns, memory_ids, kw["strong"], kw["include_tombstoned"]))
         return {m: by_id[m] for m in memory_ids if m in by_id}
 
-    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", ids)
+    monkeypatch.setattr("server.memory.store.heads_of_ids_for_write", ids)
     return read
 
 
@@ -1001,27 +1022,49 @@ OTHER = "00000000-0000-0000-0000-0000000000a2"
 async def test_a_restore_retires_the_links_of_rows_it_puts_back_wider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Of a restore's rows, those stored in the shadow whose id it holds under a label they
-    narrow, at any identity, and those of an id it holds no version of retire their links.
-    Fails when a restore of an older snapshot puts the fact back under `hr` over the
-    version under `hr` and `legal`, at its identity or at another (its agent rebound), with
-    its links live; when an id whose versions the retention window removed, which left its
-    links, is not retired; or when a row under the version's label, at another identity
-    too, or one stored in the target, is."""
+    """Of a restore's rows, those stored in the shadow that leave out an entry of a head of
+    their id under their key there, at any identity, and those of an id with no head
+    under their key there, retire their links; every head is read once, before the first
+    batch, and a batch's rows are held as heads once it lands. Fails when a restore of an
+    older snapshot puts the fact back under `hr` with its links live: over its version
+    under `hr` and `legal` at its identity or at another (its agent rebound), or beside a
+    newer version under `hr` at a third identity while the version under `hr` and `legal`
+    stands at the first; when an id whose versions the retention window removed, or whose
+    key an earlier batch gave another id, is not retired; or when a row under the heads'
+    label, at another identity too, or one stored in the target, is."""
     narrower = build_memory_version_row(_stored(0, ("hr#0",), HR_ONLY), version=5)
     rebound = {**narrower, "agent": "b"}
     same = {**rebound, "input_namespaces": ["hr#0", "legal#0"], "label_set_id": CAPTURED}
     unheld = {**same, "memory_key": "gone", "memory_id": OTHER}
     target = {**narrower, "namespace": NS, "input_namespaces": [], "label_set_id": 0}
-    read = _restore_heads(monkeypatch, {FACT: _CAPTURED_HEAD})
+    newer = _stored(3, ("hr#0",), HR_ONLY, agent="c")
+    read = _restore_heads(monkeypatch, {FACT: [_CAPTURED_HEAD, newer]})
+    _items_of_sets(monkeypatch)
+    every = [narrower, rebound, same, unheld, target]
+    heads = await snapshot_rows.ShadowHeads.read(every)
+    assert read == [(SHADOW, sorted([FACT, OTHER]), True, True)]
     for rows, wider in (
         ([narrower, target], [narrower]),
         ([rebound], [rebound]),
         ([same], []),
         ([unheld], [unheld]),
     ):
-        assert await snapshot_rows.links_widened(rows) == wider
-    assert read[0] == (SHADOW, [FACT], True, True)
+        assert await heads.widened(rows) == wider
+    # Without the head under `hr` and `legal`, a row under that label leaves out nothing.
+    alone = snapshot_rows.ShadowHeads({}, {})
+    alone._hold([newer])
+    assert await alone.widened([same]) == []
+    # A batch that lands is a head of its id for the next: under `hr` and `legal` there,
+    # it makes the next batch's row under `hr` alone retire.
+    alone.landed([same])
+    assert await alone.widened([{**narrower, "agent": "d"}]) == [{**narrower, "agent": "d"}]
+    # A row that gives a key another id takes that key's head from the id it held, so a
+    # later row of that id finds no head of it there and retires.
+    took = snapshot_rows.ShadowHeads({}, {})
+    took._hold([_CAPTURED_HEAD])
+    took.landed([{**same, "agent": "a", "memory_id": OTHER}])
+    assert await took.widened([same]) == [same]
+    assert len(read) == 1
 
 
 @needs_ch
@@ -1043,7 +1086,7 @@ async def test_a_restores_batch_retires_its_links_again_whatever_follows_it(
     recorded = _recorder(monkeypatch)
     narrower = build_memory_version_row(_stored(0, ("hr#0",), HR_ONLY), version=5)
     unheld = {**narrower, "memory_key": "gone", "memory_id": OTHER}
-    _restore_heads(monkeypatch, {FACT: _CAPTURED_HEAD})
+    _restore_heads(monkeypatch, {FACT: [_CAPTURED_HEAD]})
     done: list[str] = []
 
     async def insert(rows: list[Any], **kw: Any) -> int:
@@ -1346,6 +1389,199 @@ async def test_a_set_over_a_shadow_version_a_put_back_deleted_under_its_label_ke
 
 
 @needs_ch
+async def test_a_sets_second_retirement_over_a_put_back_head_retires_a_link_stored_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write served the namespace's version stores the fact under `hr` over the shadow
+    version a put-back deleted under `hr` and `legal`, and a capture links the fact while
+    it lands. Fails when the retirement once the row is sent (`write._after_stored`) does
+    not take the judgement made before the insert, which leaves that link live under
+    `hr`."""
+    from server.memory.app import kind_status, write
+
+    ch = _world(tmp_path, monkeypatch)
+    deleted = await _deleted_by_a_put_back(ch)
+    w = _set_write({**_revision(), "version": 4}, _SHARED, deleted)
+    await set_commit._store_label_state(w)
+    await ch.execute(_link(TURN_LATE, "2024-10-04 08:00:00"))
+    await ch.execute(_memory(SHADOW, 4, HR_ONLY))
+    w.inserted = True
+    monkeypatch.setattr(write, "_supersede_other_name", AsyncMock())
+    monkeypatch.setattr(kind_status, "after_set", AsyncMock())
+    await write._after_stored(w)  # type: ignore[arg-type]
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+async def test_a_failed_read_of_a_heads_items_refuses_the_set_before_its_row_only(
+    monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The write served the namespace's version lands on a shadow version a put-back
+    deleted under the same entries, whose label set's items are not read. Fails when the
+    retirement before the row lets the write through without its judgement, or when the
+    one once the row is sent reads them again and fails, instead of retiring by the
+    judgement it was given."""
+    from server.memory.app import kind_status, write
+
+    retired: list[list[tuple[str, str]]] = []
+
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
+        retired.append(list(rows))
+
+    async def unread(org: str, wanted: Any) -> dict[Any, Any]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(app_labels, "items_of_sets", unread)
+    head = _stored(2, ("hr#0",), HR_ITEM, tombstoned_at=datetime(2024, 10, 3))
+    w = _set_write({**_revision(), "version": 4}, _SHARED, head)
+    if when == "before":
+        with pytest.raises(LabelStateUnavailable):
+            await set_commit._store_label_state(w)
+        assert retired == []
+        return
+    w.retiring, w.inserted = True, True
+    monkeypatch.setattr(write, "_supersede_other_name", AsyncMock())
+    monkeypatch.setattr(kind_status, "after_set", AsyncMock())
+    await write._after_stored(w)  # type: ignore[arg-type]
+    assert retired == [[("fact", FACT)]]
+
+
+@needs_ch
+async def test_a_set_where_its_id_has_no_head_at_its_identity_is_judged_by_its_other_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore that rebinds its agent wrote the fact in the namespace at agent `b` while
+    the shadow holds it at agent `a` under `hr` and `legal`, linked to the turn its capture
+    read under `legal`. A write at `b` that reads `hr`, served the namespace's version,
+    stores the fact in the shadow under `hr`, where `b` holds no version of it. Fails when
+    a landing on no head retires nothing: the links name the key and the id, so a reader
+    of `hr` opens the turn through the version at `b`."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.insert("loom.memory", [build_memory_version_row(_CAPTURED_HEAD, version=2)])
+    served = _SHARED.model_copy(update={"agent": "b"})
+    row = {**_revision(), "agent": "b", "version": 4}
+    await set_commit._store_label_state(_set_write(row, served))  # type: ignore[arg-type]
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
+
+
+@needs_ch
+async def test_a_set_where_its_id_has_no_head_under_its_key_retires_the_links_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory retention window removed the fact's shadow versions and left its links;
+    a write served the namespace's version stores it in the shadow again under `hr`. Fails
+    when the links, which no version labels, stay live under the write's label."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute("TRUNCATE TABLE loom.memory")
+    row = {**_revision(), "version": 4}
+    await set_commit._store_label_state(_set_write(row, _SHARED))  # type: ignore[arg-type]
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
+
+
+async def test_a_sets_read_of_its_ids_other_heads_runs_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write served the namespace's version lands where its identity holds no version
+    of its id in the shadow, so it is judged by the heads of the id at the other
+    identities, versions the request may not be served. Fails when that read and its
+    judgement run on the request's counted work and log lines."""
+    private: list[bool] = []
+
+    async def judged(pairs: Any, **kw: Any) -> list[bool]:
+        private.append(diagnostics.codes_only())
+        return [False]
+
+    monkeypatch.setattr(app_labels, "landings_wider", judged)
+    row = {**_revision(), "version": 4}
+    assert await app_labels.retire_narrowed_links(row, _SHARED) is None
+    assert private == [True]
+
+
+async def test_a_restores_heads_read_locates_every_id_in_one_statement() -> None:
+    """A restore reads the heads of all its ids at once, more than one parameter carries.
+    Fails when their keys are located a slice of ids at a time: each such statement reads
+    nearly the whole shadow once its slice passes a few hundred ids."""
+    from server.memory.store import reads
+
+    sent: list[tuple[str, Any, Any]] = []
+
+    class Recorder:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            sent.append((sql, params, kw.get("external_data")))
+            return []
+
+    ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(5000)]
+    assert await reads.heads_of_ids_for_write("o", SHADOW, ids, ch=Recorder()) == {}  # type: ignore[arg-type]
+    ((sql, params, table),) = sent
+    assert "FROM ids" in sql and params == {"org": "o", "ns": SHADOW}
+    assert table.files[0].data.decode().split("\n") == ids
+
+
+@needs_ch
+async def test_a_restore_reads_every_head_of_its_ids_deleted_ones_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restore's read of the heads of its ids, on clickhouse-local: the fact's shadow
+    version under `hr` and `legal`, deleted by a put-back, at agent `a`, and a version
+    under `hr` alone at agent `c`. Fails when the read leaves out the deleted head or the
+    one at another identity: a row the restore writes at agent `b` under `hr` would then
+    retire nothing, and one under `hr` and `legal` is kept."""
+    ch = _world(tmp_path, monkeypatch)
+    await _deleted_by_a_put_back(ch)
+    other = build_memory_version_row(_stored(3, ("hr#0",), HR_ONLY, agent="c"), version=3)
+    await ch.insert("loom.memory", [other])
+    _items_of_sets(monkeypatch)
+    narrower = build_memory_version_row(_stored(0, ("hr#0",), HR_ONLY, agent="b"), version=5)
+    same = {**narrower, "input_namespaces": ["hr#0", "legal#0"], "label_set_id": CAPTURED}
+    heads = await snapshot_rows.ShadowHeads.read([narrower, same], ch=ch)
+    held = heads.held[("o", SHADOW, FACT)]
+    assert {at[2]: h["label_set_id"] for at, h in held.items()} == {"a": CAPTURED, "c": HR_ONLY}
+    assert await heads.widened([narrower]) == [narrower]
+    assert await heads.widened([same]) == []
+
+
+@needs_ch
+async def test_a_captures_link_beside_its_id_at_another_identity_under_fewer_entries_is_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow holds the fact at agent `a` under `hr`. A restore that rebinds its agent
+    writes it at agent `b` under `hr` and `legal`, which leaves out nothing of that head
+    and retires nothing; a capture that read `legal` then revises it at `b` and links its
+    turn. Fails when the capture's recheck judges the version it stored alone, the newest
+    head: the link names the key and the id, so a reader of `hr` opens the turn read under
+    `legal` through the version at `a`."""
+    ch = _world(tmp_path, monkeypatch)
+    _items_of_sets(monkeypatch)
+    await ch.insert("loom.memory", [build_memory_version_row(_stored(2, ("hr#0",), HR_ONLY))])
+    restored = build_memory_version_row(_stored(3, CAPTURED_ENTRIES, CAPTURED, agent="b"))
+    heads = await snapshot_rows.ShadowHeads.read([restored], ch=ch)
+    assert await heads.widened([restored]) == []
+    revised = build_memory_version_row(_stored(4, CAPTURED_ENTRIES, CAPTURED, agent="b"))
+    await ch.insert("loom.memory", [restored, revised])
+    apart = [ApartLink("fact", FACT, "alice", 4, (CAPTURED, ()))]
+    await extract_evidence._link_apart(ch, _capture(), apart, [TURN_LATE], _UNSCOPED)
+    assert await _late_links(ch) == [_late_link(LINKED_AT), _late_link(NOW, NOW)]
+
+
+@needs_ch
+async def test_a_captures_link_beside_its_id_at_another_identity_under_its_label_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the recheck retires a capture's link because the id has a head at
+    another identity under the label the capture stored, or one that adds an entry."""
+    ch = _world(tmp_path, monkeypatch)
+    _items_of_sets(monkeypatch)
+    for agent, entries, label in (("b", CAPTURED_ENTRIES, CAPTURED), ("c", OPS_ENTRIES, OPS)):
+        head = _stored(2, entries, label, agent=agent)
+        await ch.insert("loom.memory", [build_memory_version_row(head)])
+    await ch.insert("loom.memory", [build_memory_version_row(_CAPTURED_HEAD, version=3)])
+    apart = [ApartLink("fact", FACT, "alice", 3, (CAPTURED, ()))]
+    await extract_evidence._link_apart(ch, _capture(), apart, [TURN_LATE], _UNSCOPED)
+    assert await _late_links(ch) == [_late_link(LINKED_AT)]
+
+
+@needs_ch
 async def test_a_revision_that_keeps_the_kept_entry_or_lands_in_the_target_keeps_the_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1469,12 +1705,24 @@ async def test_a_share_whose_landing_fails_once_its_row_is_sent_still_retires_ag
     assert recorded == ([] if failing == "document" else [_unconfirmed("memory.update_by_id")])
 
 
-async def test_a_revision_refused_before_anything_is_written_retires_nothing_again(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("error", "again"),
+    [
+        (update.ContendedBeforeCommitError("the memory changed while it was read"), False),
+        (MemoryProtectedError("fact", "pin", "update", memory_id=FACT, version=1), False),
+        (AdmissionContendedError("the write policy changed while it was checked"), False),
+        (PostgresUnavailableError("lost", outcome_unknown=True), True),
+    ],
+    ids=["head_moved", "protected", "policy_moved", "answer_lost"],
+)
+async def test_a_revision_refused_by_its_commit_retires_nothing_again(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, again: bool
 ) -> None:
-    """Under Postgres the revision's commit is sent and refused for a moved head, which
-    writes nothing. Fails when the refusal runs the second retirement or records a
-    `memory_belief_sources_retire` failure for a row that never lands."""
+    """Under Postgres the revision's commit is sent and refused, for a moved head, a
+    protected memory or a policy that moved at the commit, which writes nothing, or its
+    answer is lost. Fails when a refusal runs the second retirement or records a
+    `memory_belief_sources_retire` failure for a row that never lands, or when a lost
+    answer, whose row may be in, does neither."""
     retired: list[str] = []
     recorded = _recorder(monkeypatch)
 
@@ -1483,12 +1731,13 @@ async def test_a_revision_refused_before_anything_is_written_retires_nothing_aga
 
     async def refused(*a: Any, **kw: Any) -> None:
         kw["on_sent"]()
-        raise update.ContendedBeforeCommitError("the memory changed while it was read")
+        raise error
 
     monkeypatch.setattr(apart_turns, "retire_links_of", retire)
     monkeypatch.setattr(update.pg, "enabled", lambda: True)
+    monkeypatch.setattr(app_labels, "naive_utc_now", lambda: RECORDED_AT)
     monkeypatch.setattr(update, "_land_committed", refused)
-    with pytest.raises(update.ContendedBeforeCommitError):
+    with pytest.raises(type(error)):
         await update._land_revision(
             _kept_row(),
             _revision(),
@@ -1501,24 +1750,77 @@ async def test_a_revision_refused_before_anything_is_written_retires_nothing_aga
             op="memory.update_by_id",
             own=True,
         )
-    assert (retired, recorded) == (["retire"], [])
+    assert retired == ["retire"] * (2 if again else 1)
+    assert recorded == ([_unconfirmed("memory.update_by_id")] if again else [])
 
 
-@pytest.mark.parametrize("refusal", ["head", "scope"])
+async def test_a_revision_by_id_is_judged_by_the_version_it_lands_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision by id stores the fact in the shadow over the version it was built from,
+    at that version's identity, under the same label, while agent `b` holds the id under
+    more entries. Fails when the revision is taken for a landing on no head and judged by
+    the id's heads at the other identities: that reads them on every revision, and retires
+    the links whenever one of them holds more entries."""
+    from server.memory.app import publish_requests
+
+    asked: list[Any] = []
+    retired: list[str] = []
+
+    async def heads(rows: Any, **kw: Any) -> list[list[Any]]:
+        asked.append(rows)
+        return [[_stored(2, OPS_ENTRIES, OPS, agent="b")] for _ in rows]
+
+    async def retire(*a: Any, **kw: Any) -> None:
+        retired.append("retire")
+
+    async def committed(*a: Any, **kw: Any) -> None:
+        kw["on_sent"]()
+        kw["on_confirmed"]()
+
+    monkeypatch.setattr(app_labels, "heads_under_keys", heads)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(update.pg, "enabled", lambda: True)
+    monkeypatch.setattr(update, "_land_committed", committed)
+    monkeypatch.setattr(publish_requests, "withdraw_on_revision", AsyncMock())
+    await update._land_revision(
+        _stored(2, ("hr#0",), HR_ONLY),
+        {**_revision(), "version": 3},
+        [],
+        None,
+        object(),
+        searchable=True,
+        high=False,
+        record=AsyncMock(),
+        op="memory.update_by_id",
+        own=True,
+    )
+    assert asked == [] and retired == []
+
+
+@pytest.mark.parametrize("refusal", ["head", "scope", "protected", "policy", "answer_lost"])
 async def test_a_set_whose_commit_is_refused_is_not_sent(
     monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
-    """Under Postgres memory.set's commit refuses its row for a moved head, or a moved
-    scope that sends it back to its verdict (`VerdictStale`), and writes nothing. Fails
-    when the write still counts as sent: its second retirement then runs and records a
-    `memory_belief_sources_retire` failure for a row that never lands."""
+    """Under Postgres memory.set's commit refuses its row for a moved head, a moved scope
+    that sends it back to its verdict (`VerdictStale`), a protected memory or a policy
+    that moved at the commit, and writes nothing; or its answer is lost. Fails when a
+    refused write still counts as sent: its second retirement then runs and records a
+    `memory_belief_sources_retire` failure for a row that never lands; or when one whose
+    answer was lost, whose row may be in, does not."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.store import pg_memory
 
+    raised: dict[str, BaseException] = {
+        "head": pg_memory.HeadMoved(),
+        "scope": pg_memory.AdmissionMoved({("o", "ns"): 12}),
+        "protected": MemoryProtectedError("fact", "pin", "update", memory_id=FACT, version=1),
+        "policy": AdmissionContendedError("the write policy changed while it was checked"),
+        "answer_lost": PostgresUnavailableError("lost", outcome_unknown=True),
+    }
+
     async def commit(*a: Any, **kw: Any) -> None:
-        if refusal == "head":
-            raise pg_memory.HeadMoved()
-        raise pg_memory.AdmissionMoved({("o", "ns"): 12})
+        raise raised[refusal]
 
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
     row = build_memory_version_row(_kept_row(), version=2)
@@ -1531,9 +1833,9 @@ async def test_a_set_whose_commit_is_refused_is_not_sent(
         memory_row=row,
         generations={("o", "ns"): 10},
     )
-    with pytest.raises((pg_memory.HeadMoved, set_commit.VerdictStale)):
+    with pytest.raises((type(raised[refusal]), set_commit.VerdictStale)):
         await set_commit.commit_set_rows(w, [row], 0)
-    assert w.sent is False
+    assert w.sent is (refusal == "answer_lost")
 
 
 @pytest.mark.parametrize("commit", ["answered", "lost"])
@@ -2075,9 +2377,9 @@ async def test_the_rechecks_read_with_sequential_consistency_whatever_the_settin
     head = _stored(1, ("hr#0", "legal#0"), CAPTURED)
 
     async def heads(*a: Any, **kw: Any) -> dict[str, Any]:
-        return {FACT: head}
+        return {FACT: [head]}
 
-    monkeypatch.setattr(evidence, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(evidence, "heads_of_ids_for_write", heads)
     await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1, None)}, [TURN_LATE], ch=client)
     assert len(client.sequential) > len(found)
     assert client.sequential and all(client.sequential), client.sequential
@@ -2096,16 +2398,15 @@ async def test_under_postgres_a_recheck_reads_the_authoritys_head(
         _kept_row(), version=2, input_namespaces=["hr#0"], label_set_id=HR_ONLY
     )
 
-    async def authority(org: str, namespace: str, ids: list[str], **kw: Any) -> dict[str, Any]:
-        assert (org, namespace, ids, kw) == ("o", SHADOW, [FACT], {"include_tombstoned": False})
-        return {FACT: moved}
+    async def authority(org: str, namespace: str, ids: list[str], **kw: Any) -> list[Any]:
+        assert (org, namespace, ids, kw) == ("o", SHADOW, [FACT], {"include_tombstoned": True})
+        return [moved]
 
     async def in_target(keys: list[Any], **kw: Any) -> dict[Any, Any]:
-        assert keys == [("o", NS, "a", "alice", "-", "fact")]
         return {}
 
     monkeypatch.setattr("server.memory.store.reads.pg.enabled", lambda: True)
-    monkeypatch.setattr("server.memory.store.reads.pg_memory.heads_by_ids", authority)
+    monkeypatch.setattr("server.memory.store.reads.pg_memory.heads_of_ids", authority)
     monkeypatch.setattr("server.memory.store.reads.pg_memory.heads_by_keys", in_target)
     await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1, None)}, [TURN_LATE], ch=ch)
     assert await _late_links(ch) == [

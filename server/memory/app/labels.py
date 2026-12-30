@@ -89,7 +89,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.ch import op_named
+from server.core.ch import decision_reads, op_named, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -1775,47 +1775,40 @@ def is_kept(label: LabelSet | None) -> bool:
     return label is not None and label_scope.holds_kept(label.entries)
 
 
-async def retire_kept_links(
+async def retire_narrowed_links(
     row: Mapping[str, Any], served: Any, head: Any = None, *, items: Collection[ItemRef] = ()
-) -> None:
+) -> bool | None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
-    under its key and id (`apart_turns.retire_links`) when a version it is written over
-    there reads them for fewer readers (`_retiring`). `items`: those of `row`'s label,
-    whose label set may not be stored yet. Called right before the row is written: a
-    retirement that fails raises with the row unwritten, and so does a read of the items
-    of the head's label set."""
+    under its key and id (`apart_turns.retire_links`) when it reads them for more readers
+    than a version it is written over there (`_retiring`), and return that judgement, which
+    the retirement once the row is sent takes (`retire_narrowed_links_landed`). `items`:
+    those of `row`'s label, whose label set may not be stored yet. Called right before the
+    row is written: a retirement that fails raises with the row unwritten, and so does a
+    read of the heads it is judged by or of their items."""
     hidden = await _retiring(row, served, head, items)
-    if hidden is None:
-        return
-    with _private(hidden):
-        await apart_turns.retire_links(
-            str(row["org"]), str(row["namespace"]), str(row["memory_key"]), str(row["memory_id"])
-        )
+    if hidden is not None:
+        with _private(hidden):
+            await apart_turns.retire_links(
+                str(row["org"]),
+                str(row["namespace"]),
+                str(row["memory_key"]),
+                str(row["memory_id"]),
+            )
+    return hidden
 
 
-async def retire_kept_links_landed(
-    row: Mapping[str, Any],
-    served: Any,
-    head: Any = None,
-    *,
-    items: Collection[ItemRef] = (),
-    confirmed: bool,
-    op: str,
+async def retire_narrowed_links_landed(
+    row: Mapping[str, Any], hidden: bool | None, *, confirmed: bool, op: str
 ) -> None:
-    """`retire_kept_links` again once the row's write was sent, answered or not, for a
-    capture's link written between the two (`evidence.unlink_moved`): `retire_landed`,
-    which records a failure for repair under `op`, and does so too when the write is not
-    `confirmed` in. The row may be in, so a read of the head's items that fails retires
-    them as for a head whose items the row drops."""
-    try:
-        hidden = await _retiring(row, served, head, items)
-    except Exception as e:  # noqa: BLE001 — the row may be in; its links are retired
-        log.warning("items of a head a write landed on unread (links retired): %s", e)
-        hidden = True
+    """`retire_narrowed_links` again once the row's write was sent, answered or not, for a
+    capture's link written between the two (`evidence.unlink_moved`), by the judgement
+    that one returned (`hidden`, None for none): `retire_landed_rows`, which records a
+    failure for repair under `op`, and does so too when the write is not `confirmed` in.
+    Nothing is read again before it."""
     if hidden is None:
         return
     with _private(hidden):
-        await retire_landed(row, op=op, confirmed=confirmed)
+        await retire_landed_rows([row], op=op, confirmed=confirmed)
 
 
 async def _retiring(
@@ -1823,18 +1816,21 @@ async def _retiring(
 ) -> bool | None:
     """Whether a write of `row` retires its links in the derived shadow, and over what:
     None for no retirement, False over the version the write is `served`, True over the
-    `head` under the name it lands in alone, a version the request may not be served.
-    Either version, of `row`'s id in the shadow, holds a kept entry `row` drops
-    (`rules.drops_kept`), a deleted head too, whose label columns its tombstone carries;
-    or `row`, carrying the id of the version it is served, lands on a head there that is
-    not that version and whose label it reads wider (`links_wider`), or that holds another
-    id. A keyed write stores the union of the served label, so only a head left by a
-    writer under the other name can be such a one: a put-back writer that tombstoned the
-    shadow version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into the
-    target), whose links stayed. The turns those links name were read under the head's
-    label, and a read judges them by the label of the version whose link it follows. A row
-    stored in the target reads no link of the shadow, so a version it leaves keeps its
-    links."""
+    heads it lands among alone, versions the request may not be served. Either version, of
+    `row`'s id in the shadow, holds a kept entry `row` drops (`rules.drops_kept`), a
+    deleted head too, whose label columns its tombstone carries; or `row`, carrying the id
+    of the version it is served, lands where that version is not (`landings_wider`): on a
+    head there at its identity whose label it reads wider, or that holds another id, or on
+    no head there, and then over the heads of its id under its key at the other identities
+    there, or none. A keyed write stores the union of the served label, so only a writer
+    under the other name leaves such a head: a put-back writer that tombstoned the shadow
+    version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into the
+    target), whose links stayed; and a restore that wrote the id at another agent, or
+    filed it under its person, leaves its heads at another identity. The turns those links
+    name were read under such a head's label, and a read judges them by the label of the
+    version whose link it follows. A row stored in the target reads no link of the shadow,
+    so a version it leaves keeps its links. The heads and items it reads, which depend on
+    versions the request may not be served, are read as private work (`_private`)."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
     if not naming.is_shadow(shadow):
@@ -1855,10 +1851,14 @@ async def _retiring(
     if drops(head):
         return True
     carried = served is not None and str(rules.column(served, "memory_id")) == memory_id
-    if not here(head) or not carried or _same_version(head, served):
+    if not carried or (here(head) and _same_version(head, served)):
         return None
     set_id = int(row.get("label_set_id") or 0)
-    (wider,) = await links_wider([(head, row)], items={set_id: tuple(items)} if set_id else None)
+    with _private(True):
+        (wider,) = await landings_wider(
+            [(head if here(head) else None, row)],
+            items={set_id: tuple(items)} if set_id else None,
+        )
     return True if wider else None
 
 
@@ -1907,17 +1907,85 @@ async def links_wider(
     return [rules.reads_links_wider(head, row, known) for head, row in pairs]
 
 
+async def landings_wider(
+    pairs: Sequence[tuple[Any, Mapping[str, Any]]],
+    *,
+    items: Mapping[int, Collection[ItemRef]] | None = None,
+    ch: Any = None,
+) -> list[bool]:
+    """For each (head, row) of `pairs`, `row` a version a writer stores in a derived shadow
+    under an id it carries and `head` the version at its identity there, a deleted one
+    too, or None for none: whether its links may reach readers the turns they name were
+    not read for. Over a head, as `links_wider` judges; over none, by the heads of its id
+    under its key there at the other identities (`heads_under_keys`, one read for every
+    such row), as `links_wider_than_heads` judges them."""
+    found = iter(await heads_under_keys([row for head, row in pairs if head is None], ch=ch))
+    landings = [(row, [head] if head is not None else next(found)) for head, row in pairs]
+    return await links_wider_than_heads(landings, items=items)
+
+
+async def links_wider_than_heads(
+    landings: Sequence[tuple[Mapping[str, Any], Sequence[Any]]],
+    *,
+    items: Mapping[int, Collection[ItemRef]] | None = None,
+) -> list[bool]:
+    """For each (row, heads) of `landings`, `row` a version a writer stores in a derived
+    shadow and `heads` every head of its id under its key there, at every identity,
+    deleted ones too: whether its links may reach readers the turns they name were not
+    read for. A link names a key and an id, not an identity, so each of those heads reads
+    them. The row reads them wider when it reads them wider than one of the heads
+    (`links_wider`, one read of items for them all), or when there is no head to judge
+    them by: the memory retention window removes a key's versions and leaves its links and
+    turns, which no window reaches, and a write that gave the key another id left them
+    too."""
+    pairs = [(head, row) for row, heads in landings for head in heads]
+    judged = iter(await links_wider(pairs, items=items))
+    return [any([next(judged) for _ in heads]) or not heads for _, heads in landings]
+
+
+async def heads_of_ids(
+    rows: Sequence[Mapping[str, Any]], *, ch: Any = None
+) -> dict[tuple[str, str, str], list[Any]]:
+    """Every head of the ids of `rows`, versions writers store in derived shadows, in the
+    namespace each is stored in, at every identity and key, deleted ones too, by (org,
+    namespace, id): one read per namespace (`heads_of_ids_for_write`), from the authority,
+    on ClickHouse with sequential consistency and the decision settings."""
+    import server.memory.store as store
+
+    groups: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        groups.setdefault((str(row["org"]), str(row["namespace"])), set()).add(
+            str(row["memory_id"])
+        )
+    found: dict[tuple[str, str, str], list[Any]] = {}
+    with sequential_reads(), decision_reads():
+        for (org, namespace), ids in sorted(groups.items()):
+            held = await store.heads_of_ids_for_write(
+                org, namespace, sorted(ids), ch=ch, strong=True, include_tombstoned=True
+            )
+            found |= {(org, namespace, mid): heads for mid, heads in held.items()}
+    return found
+
+
+async def heads_under_keys(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> list[list[Any]]:
+    """For each of `rows`, the heads of its id under its key where it is stored, at every
+    identity, deleted ones too (`heads_of_ids`)."""
+    if not rows:
+        return []
+    found = await heads_of_ids(rows, ch=ch)
+    return [
+        [
+            head
+            for head in found.get((str(r["org"]), str(r["namespace"]), str(r["memory_id"])), [])
+            if str(rules.column(head, "memory_key")) == str(r["memory_key"])
+        ]
+        for r in rows
+    ]
+
+
 # The failure recorded for a write sent and not confirmed in: its row may land after the
 # retirement that followed it.
 UNCONFIRMED = "the write was sent and not confirmed in"
-
-
-async def retire_landed(
-    row: Mapping[str, Any], *, op: str, confirmed: bool, ch: Any = None
-) -> None:
-    """The second retirement of a write that stores `row`, a memory version, in the derived
-    shadow under a label admitting more readers (`retire_landed_rows`)."""
-    await retire_landed_rows([row], op=op, confirmed=confirmed, ch=ch)
 
 
 async def retire_landed_rows(

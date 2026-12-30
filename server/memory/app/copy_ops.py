@@ -260,11 +260,12 @@ async def copy_one(
     the key to the head under the name it is stored in, so two runs at once write one
     copy; a live version under the other name is superseded. A copy stored in the shadow
     under a label that leaves out an entry, a removal or an item of the head it replaces
-    there, or over a head of another id (`labels.links_wider`), has its id's links to the
-    turns stored there retired before its insert and again once it was sent. The destination's
-    blacklist, a label that cannot be stored, a lock on a row the copy would replace, a
-    retirement that fails before the insert and the fences of the insert funnel refuse by
-    raising."""
+    there, or over a head of another id, or with its copy's id from the other name over
+    no head there and a head of that id at another identity it reads wider, or none
+    (`labels.landings_wider`), has its id's links to the turns stored there retired
+    before its insert and again once it was sent. The destination's blacklist, a label
+    that cannot be stored, a lock on a row the copy would replace, a retirement that
+    fails before the insert and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -329,8 +330,15 @@ async def copy_one(
         label=labels.label_columns(label),
     )
     # A copy that replaces a version in the shadow under a label admitting more readers
-    # would serve the turns that version's links name to them (`labels.links_retired`).
-    shadowed = naming.is_shadow(store) and (await labels.links_wider([(head, row)]))[0]
+    # would serve the turns that version's links name to them (`labels.links_retired`);
+    # one that carries its copy's id from the other name onto no head there is judged by
+    # the heads of that id under its key at other identities, or retires with none. A
+    # fresh id has no link.
+    shadowed = (
+        naming.is_shadow(store)
+        and (head is not None or replaced is not None)
+        and (await labels.landings_wider([(head, row)], ch=ch))[0]
+    )
     wider = [row] if shadowed else []
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
         # `exact`: the key is held to the head read, under the fences every memory insert

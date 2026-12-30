@@ -859,9 +859,9 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
     """A key holds a shared version in `c` and Alice's kept version in the shadow under the
     same id, which she deleted. Her labelled write, served the shared version, lands in the
     shadow on the deleted head under that id without the kept entry, so memory.set retires
-    the id's links to the turns stored beside the kept version (`labels.retire_kept_links`)
-    right before its row and again once it is in. Fails when only the version the write is
-    served is checked, which is in `c`."""
+    the id's links to the turns stored beside the kept version
+    (`labels.retire_narrowed_links`) right before its row and again once it is in. Fails
+    when only the version the write is served is checked, which is in `c`."""
     store, events = stored
     memory_id = await _deleted_kept_head(store)
     events.clear()

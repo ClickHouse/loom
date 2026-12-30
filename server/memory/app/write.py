@@ -78,7 +78,6 @@ from server.memory.app.set_commit import (
     finished,
     set_peers,
     settled,
-    stored_items,
 )
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
@@ -1521,22 +1520,19 @@ async def _after_stored(w: _SetWrite) -> None:
     evidence or retype changes, judged over the version the caller is served, which the
     row's fields come from (over a hidden one it is a new row): a retry finds the row as
     the head. Last, whatever those did, and whether or not the row was answered as in, the
-    links the row reads to turns stored beside a kept version it dropped are retired
-    again, for a capture's link written since the retirement before the insert; a failure,
-    or a write not confirmed in, is recorded for repair, never answered
-    (`labels.retire_kept_links_landed`)."""
+    links the row reads in the derived shadow are retired again when the judgement before
+    the insert retired them (`_SetWrite.retiring`): the row drops a kept entry of a
+    version it is written over, or reads them for more readers than a head of its id
+    there, or finds none. That catches a capture's link written since the retirement
+    before the insert; a failure, or a write not confirmed in, is recorded for repair,
+    never answered (`labels.retire_narrowed_links_landed`)."""
     try:
         if w.inserted:
             await _supersede_other_name(w)
             await kind_status.after_set([w.memory_row], [w.existing])
     finally:
-        await labels.retire_kept_links_landed(
-            w.memory_row,
-            w.existing,
-            w.head,
-            items=stored_items(w),
-            confirmed=w.inserted,
-            op="memory.set",
+        await labels.retire_narrowed_links_landed(
+            w.memory_row, w.retiring, confirmed=w.inserted, op="memory.set"
         )
 
 

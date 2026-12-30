@@ -72,7 +72,7 @@ from server.memory.app.edge_links import (
     owes_undeclared_drop,
     project_revised_edges,
 )
-from server.memory.app.high_fence import fence_high, fenced_once_committed
+from server.memory.app.high_fence import fence_high, fenced_once_committed, may_have_landed
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_commit import pinned_peer_refusal
 from server.memory.app.set_entities import (
@@ -1282,15 +1282,18 @@ async def _land_revision(
     a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
     asked about the version this replaced. A revision that drops the head's kept entry, a
     share's (`share.prepare`), retires the head's links to the turns stored beside it in
-    the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
-    raises with nothing written, and again once its row may be in, its insert or commit
-    sent, whatever followed, for a capture's link written between the two
-    (`labels.retire_kept_links_landed`); that one records a failure for repair when it
+    the shadow (`labels.retire_narrowed_links`) before it lands, where a retirement that
+    fails raises with nothing written, and again once its row may be in, its insert or
+    commit sent, whatever followed, for a capture's link written between the two
+    (`labels.retire_narrowed_links_landed`); that one records a failure for repair when it
     fails or the version row is not confirmed in. A refusal before anything was written
-    (`ContendedBeforeCommitError`) leaves nothing to retire again."""
+    (`ContendedBeforeCommitError`), and under Postgres a commit that raised before it was
+    confirmed, which wrote nothing unless its answer was lost (`may_have_landed`: a
+    protected memory's or a moved policy's refusal), leave nothing to retire again."""
     from server.memory.app import publish_requests
 
-    await labels.retire_kept_links(memory_row, existing)
+    # The revision lands over `existing`, at its identity and name.
+    hidden = await labels.retire_narrowed_links(memory_row, existing, existing)
     sent = confirmed = False
 
     def on_sent() -> None:
@@ -1330,12 +1333,17 @@ async def _land_revision(
                 on_confirmed=on_confirmed,
             )
         await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
-    except ContendedBeforeCommitError:
-        sent = False  # refused before the row was sent, or by a commit that wrote nothing
+    except BaseException as e:
+        if isinstance(e, ContendedBeforeCommitError) or (
+            pg.enabled() and not confirmed and not may_have_landed(e)
+        ):
+            sent = False  # refused before the row was sent, or by a commit that wrote nothing
         raise
     finally:
         if sent:
-            await labels.retire_kept_links_landed(memory_row, existing, confirmed=confirmed, op=op)
+            await labels.retire_narrowed_links_landed(
+                memory_row, hidden, confirmed=confirmed, op=op
+            )
     return pending
 
 

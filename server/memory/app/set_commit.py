@@ -57,7 +57,7 @@ from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
 from server.memory.app.graph_holders import states_graph_facts
-from server.memory.app.high_fence import fence_high, fenced_once_committed
+from server.memory.app.high_fence import fence_high, fenced_once_committed, may_have_landed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import (
     project_stated_relations,
@@ -437,8 +437,12 @@ class _SetWrite:
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
     # Its insert or commit was sent: the row may be in, whatever answered. A commit that
-    # refused it (a moved head or scope, which writes nothing) clears it.
+    # raised and so wrote nothing (a refusal, unless its answer was lost) clears it.
     sent: bool = False
+    # Whether the row's links in the derived shadow are retired, and over what
+    # (`labels.retire_narrowed_links`): judged before the row, and taken by the retirement
+    # once it is sent.
+    retiring: bool | None = None
     # The key's live versions under its target and derived shadow (`labels.key_pair`):
     # those under the other name than the row's are tombstoned once it is stored.
     pair: Pair[MemoryRow] | None = None
@@ -499,10 +503,12 @@ async def _store_label_state(w: _SetWrite) -> None:
     is refused here as its commit would refuse it, and so is one that repeats a version its
     request is not served (`early_admission.refuse_hidden_text`). A row stored in the
     shadow that drops the kept entry of a version it is written over there under its id,
-    the one it is served or the head it lands on, a deleted one too, or that lands on a
-    head there whose label it reads wider, first retires the links it would read to the
-    turns stored beside them (`labels.retire_kept_links`); a retirement that fails refuses
-    the write with nothing stored. A dry run stores none."""
+    the one it is served or the head it lands on, a deleted one too, or that lands where
+    the version it is served is not and reads the links wider than a head of its id there,
+    or finds none, first retires the links it would read to the turns stored beside them
+    (`labels.retire_narrowed_links`), and keeps that judgement for the retirement once the
+    row is sent (`_SetWrite.retiring`); a retirement, or a read it is judged by, that fails
+    refuses the write with nothing stored. A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
@@ -510,7 +516,9 @@ async def _store_label_state(w: _SetWrite) -> None:
         if w.label is not None and labels.carries_label(w.label):
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await early_admission.refuse_hidden_text(w.memory_row, w.pair)
-    await labels.retire_kept_links(w.memory_row, w.existing, w.head, items=stored_items(w))
+    w.retiring = await labels.retire_narrowed_links(
+        w.memory_row, w.existing, w.head, items=stored_items(w)
+    )
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write
@@ -519,7 +527,7 @@ async def _store_label_state(w: _SetWrite) -> None:
 
 def stored_items(w: _SetWrite) -> tuple[ItemRef, ...]:
     """The items of the label the write's row stores, whose label set may not be stored
-    when its links are judged (`labels.retire_kept_links`)."""
+    when its links are judged (`labels.retire_narrowed_links`)."""
     return w.label.items if w.label is not None else ()
 
 
@@ -564,7 +572,8 @@ async def commit_set_rows(
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
     too (`_other_name_guard`). The write is `sent` from the commit on, and not once the
-    commit refuses it for a moved head or scope, which writes nothing."""
+    commit raised, which wrote nothing unless its answer was lost (`may_have_landed`): a
+    moved head or scope, a protected memory, or a policy that moved at the commit."""
     compare = bool(w.input.if_match_sha256)
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
@@ -630,6 +639,10 @@ async def commit_set_rows(
         else:
             w.generations, w.peer_rows = absorbed
         raise VerdictStale() from moved
+    except BaseException as e:
+        if not may_have_landed(e):
+            w.sent = False  # refused at the commit, which wrote nothing
+        raise
 
 
 def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
