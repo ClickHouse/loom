@@ -1307,13 +1307,25 @@ def test_a_missing_run_is_not_found_whatever_was_named(env) -> None:
     assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
-def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(env) -> None:
+@pytest.mark.parametrize(
+    ("read_s", "shaped_s", "bound_s"),
+    [(30.0, 30.0, 30), (0.0, 30.0, 30), (10.0, 30.0, 10), (60.0, 30.0, 30), (30.0, 0.5, 1)],
+    ids=["equal", "no_read_deadline", "shorter_deadline", "longer_deadline", "fraction"],
+)
+def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(
+    env, monkeypatch, read_s: float, shaped_s: float, bound_s: int
+) -> None:
     """The receipt read groups the receipts of every key under the run's labels, those of
-    keys the caller is not served too, so no caller-shaped ceiling refuses it: whether one
-    did would follow those receipts. The read deadline bounds its time, and its grouping
-    spills to disk past half the memory a caller-shaped read may use. The point read of
-    the run's row and the one keyed row that says receipts were kept are not caller-shaped
-    either."""
+    keys the caller is not served too, so no caller-shaped row or memory ceiling refuses
+    it: whether one did would follow those receipts. Its grouping spills to disk, and
+    its time is bounded by the caller-shaped time ceiling, in whole seconds, or by the
+    read deadline where that is shorter: with no read deadline (0) the ceiling still
+    bounds it. The point read of the run's row and the one keyed row that says receipts
+    were kept are not caller-shaped either."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", shaped_s)
     fake, h = env
     fake.one.append(_run_row())
     sent: list[tuple[str, bool, dict[str, Any]]] = []
@@ -1341,9 +1353,8 @@ def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(env) -> None
     ]
     read = sent[-1][2]
     assert "max_rows_to_read" not in read and "max_memory_usage" not in read
-    spill = ch_core.caller_shaped_ceilings()["max_memory_usage"] // 2
-    assert read["max_bytes_before_external_group_by"] == spill
-    assert read["max_execution_time"] == ch_core.class_timeout_s("read")
+    assert read["max_bytes_before_external_group_by"] == runs_store._RECEIPTS_SPILL_BYTES
+    assert read["max_execution_time"] == bound_s
 
 
 @pytest.mark.parametrize(

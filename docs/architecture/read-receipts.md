@@ -1284,15 +1284,20 @@ item `reported_and_served`.
   the receipts that carry it, but the statement reads the receipts of keys whose items
   the caller is not served too
   ([reading a shadow](labels.md#reading-a-shadow)). So it runs under no caller-shaped
-  ceiling (`LOOM_CH_CALLER_SHAPED_*`), which counts every row, second and byte the
-  statement takes: whether it answered 422 would tell of those receipts. Its grouping
-  spills to disk past half of `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`, and a read past
-  the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
+  row or memory ceiling, which counts every row and byte the statement takes: whether it
+  answered 422 would tell of those receipts. Its grouping spills to disk past 256 MiB.
+  Time is the bound it keeps: the caller-shaped time ceiling
+  (`LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`, in whole seconds), or the read deadline
+  (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
-  fails the op. With `include_content`, the read of the passages of the documents the
-  answer lists takes their receipts alone and stays under the caller-shaped ceilings:
-  past one it answers 422 and names what narrows it, one run id for each run, or, for a
-  run that names a session's run, the run's close and a new MCP session.
+  where that is shorter, and a read past it fails the op. The read's time still grows
+  with the receipts of hidden keys, and so do whether it ends inside that bound, whether
+  the spill runs out of temporary disk, and the call's latency: no refusal follows them,
+  but a failure past the bound can. With `include_content`, the read of the passages of
+  the documents the answer lists takes their receipts alone and stays under the
+  caller-shaped ceilings: past one it answers 422 and names what narrows it, one run id
+  for each run, or, for a run that names a session's run, the run's close and a new MCP
+  session, or, for a request id, one request id for each request.
 
 ### What the run was served, as it was then
 

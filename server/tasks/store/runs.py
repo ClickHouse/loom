@@ -13,18 +13,14 @@ from __future__ import annotations
 import enum
 import json
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal, label_scope, pg, session_sql
-from server.core.ch import (
-    caller_shaped,
-    caller_shaped_ceilings,
-    sequential_reads,
-    statement_ceilings,
-)
+from server.core.ch import caller_shaped, sequential_reads, statement_ceilings
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
@@ -32,6 +28,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import (
@@ -52,6 +49,9 @@ DERIVED_LIMIT = 500
 RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
+# Bytes past which the receipt read of `receipted_items` spills its grouping to disk.
+# not a setting: a bound on one statement
+_RECEIPTS_SPILL_BYTES = 268_435_456
 
 RUN_COLUMNS = (
     "org",
@@ -977,7 +977,8 @@ def run_label(run_id: str, window: tuple[datetime, datetime], session: str = "")
     start and its close."""
     # A run id on a read is client input and a read grows with the receipts that carry it.
     # The read of the passages of the documents an answer lists is the caller's to shape:
-    # a cap refuses it and says why. The read of the items is not (`receipted_items`).
+    # a cap refuses it and says why. The read of the items is not (why: at its statement
+    # in `receipted_items`).
     if not session:
         return ReceiptLabel(
             "run_id = {rid:String}", {"rid": run_id}, "one run id for each run", window
@@ -1032,9 +1033,8 @@ async def receipted_items(
     a cut answer. `others` are the other namespaces the caller named and may read: a
     receipt of one counts only inside the label's window. `keys` keeps the items of those
     keys alone. A memory item of a namespace `memory_in` leaves out takes no place in the
-    limit. No caller-shaped ceiling refuses the read, which reads the receipts of items
-    the caller is not served too: the read deadline bounds its time, and its grouping
-    spills to disk."""
+    limit. No caller-shaped row or memory ceiling refuses the read; its bounds, and why,
+    are at its statement."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1098,12 +1098,18 @@ async def receipted_items(
         LIMIT {{lim:UInt32}}
         """
     # The statement groups the receipts of every key under the label, those of keys whose
-    # items the caller is not served too. A caller-shaped ceiling counts every row, second
-    # and byte it takes, so its refusal would tell of them: it runs under none. The read
-    # deadline bounds its time, and its grouping spills to disk past half the memory a
-    # caller-shaped read may use.
-    spill = int(caller_shaped_ceilings()["max_memory_usage"]) // 2
-    with statement_ceilings(max_bytes_before_external_group_by=spill):
+    # items the caller is not served too. A caller-shaped ceiling counts every row and
+    # byte it takes, so its 422 would tell of them: it runs under no row or memory
+    # ceiling, and its grouping spills to disk past `_RECEIPTS_SPILL_BYTES`. Time is the
+    # bound it keeps: the caller-shaped time ceiling, or the read deadline where that is
+    # shorter, past which the op fails. Its time still grows with those receipts, and so
+    # do whether it ends inside that bound, whether the spill runs out of temporary disk,
+    # and its latency: no refusal follows them, but a failure past the bound can. The
+    # ceiling is whole seconds, a fraction rounded up, so it never reads as none.
+    with statement_ceilings(
+        max_execution_time=math.ceil(settings.ch_caller_shaped_max_execution_s),
+        max_bytes_before_external_group_by=_RECEIPTS_SPILL_BYTES,
+    ):
         rows = await ch.query_all(statement, params=params)
     return [
         Served(

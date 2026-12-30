@@ -1614,12 +1614,15 @@ kept, then the items served most recently.
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one
 long-lived client sends on every read is the costly case: it is one list of every read
-labelled with it, and a run id of its own for each run keeps the read short. The read
+labelled with it, and a run id of its own for each run keeps the read short. Each other
+namespace a call names adds the receipts it keeps to the one statement's cost. The read
 also takes the receipts of keys whose items the caller is not served, so it runs under no
-caller-shaped cap (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` and its time and memory
-peers), which would count them: its grouping spills to disk past half of
-`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`, and the read deadline bounds its time. A call
-that names other namespaces is one statement over all of them.
+caller-shaped row or memory cap (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`,
+`LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`), which would count them: its grouping spills to
+disk past 256 MiB, and its time is bounded by `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S` or
+by the read deadline, whichever is shorter. Its time, and so whether it ends inside that
+bound, still grows with those receipts, as do its latency and whether the spill runs out
+of temporary disk: none of them answers 422, but a read past the bound fails the op.
 
 For [a run opened in an MCP session](#a-run-opened-in-an-mcp-session) the cost also grows
 with the receipts of the session's run, and a run id of its own does not keep it short:
@@ -1630,10 +1633,11 @@ opened in a session that has read the namespace for weeks reads the granules tha
 those weeks' receipts. Closing the run bounds what is grouped. A new MCP session bounds
 what is read: its run starts with no receipt, and a run opened in it names that run.
 
-A read past the read deadline (`LOOM_CH_TIMEOUT_READ_S`, 30 s by default) fails the op,
-and no failed read answers a partial list. With `include_content`, the read of the
-passages of the documents listed takes their receipts alone and runs under the
-caller-shaped caps: past one it answers 422 and says what narrows it.
+A read past that bound (each setting 30 s by default, the read deadline being
+`LOOM_CH_TIMEOUT_READ_S`) fails the op, and no failed read answers a partial list. With
+`include_content`, the read of the passages of the documents listed takes their receipts
+alone and runs under the caller-shaped caps: past one it answers 422 and says what
+narrows it.
 [The op that reads a run](../architecture/read-receipts.md#the-op-that-reads-a-run) gives
 the measured cost.
 

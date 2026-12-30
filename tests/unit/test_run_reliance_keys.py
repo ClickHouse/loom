@@ -25,6 +25,7 @@ import pytest
 
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
 from server.tasks.api.models_run import RunRelianceInput
+from server.tasks.domain.reliance import Reported
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_run_ledger import (
@@ -425,7 +426,12 @@ _LIMITS = (
 
 class _LimitedCH(KeptCH):
     """KeptCH whose reads carry the limits the client sends them with
-    (`ch.statement_settings`), and whose cap errors answer as the client answers them."""
+    (`ch.statement_settings`), with the settings of `extra`, and whose cap errors answer
+    as the client answers them."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.extra: dict[str, Any] = {}
 
     async def query_all(
         self,
@@ -438,7 +444,7 @@ class _LimitedCH(KeptCH):
         from server.core import ch as ch_core
 
         sent = ch_core.statement_settings(sql, settings)
-        limits = {k: v for k, v in sent.items() if k in _LIMITS}
+        limits = {k: v for k, v in sent.items() if k in _LIMITS} | self.extra
         try:
             return await super().query_all(
                 sql, params, settings=limits, external_data=external_data
@@ -505,3 +511,62 @@ def test_receipts_of_keys_hidden_from_the_caller_take_no_part_in_the_reads_ceili
         assert listed == [(DOCUMENT, "docs://guide"), (MEMORY, "ci:flaky")]
     else:
         assert listed == [(DOCUMENT, "docs://guide")]
+
+
+# A clickhouse-local configuration that keeps a query log.
+_QUERY_LOG = (
+    "<clickhouse><query_log><database>system</database><table>query_log</table></query_log>"
+    "</clickhouse>"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_receipt_read_answers_the_same_when_its_grouping_spills_to_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Fails when the receipt read answers otherwise once its grouping spills to disk, or
+    when the threshold it is sent does not make it spill. Over the receipts of 20,000
+    items, forty each, a threshold of one byte makes ClickHouse write the grouping out,
+    and the items, their order, their pairs and the cut are those of the read that kept
+    it in memory."""
+    from tests.unit.clickhouse_local import run
+
+    opened = _opened()
+    at = (opened + timedelta(seconds=1)).isoformat(sep=" ", timespec="seconds")
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    path = tmp_path / "db"
+    path.mkdir()
+    ch = _LimitedCH(path, ddl("read_receipts"))
+    ch.create(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" content_sha256, operation, run_id) SELECT toDateTime('{at}') + number % 4, 'o',"
+        " 'n', if(number % 50 = 0, 'document', 'memory'), concat('k', toString(number % 20000)),"
+        " intDiv(number, 20000), toString(number % 7), 'memory.get', 'r1' FROM numbers(800000)",
+    )
+    ch.config = config
+    label = runs_store.run_label("r1", (opened, opened + timedelta(seconds=5)))
+    reported = [Reported("k7", 7)]
+
+    def read(tag: str) -> list[Any]:
+        ch.extra = {"log_queries": 1, "log_comment": tag}
+        return asyncio.run(
+            runs_store.receipted_items(ch, "o", "n", label, reported, memory_in=["n"])
+        )
+
+    kept = read("kept")
+    monkeypatch.setattr(runs_store, "_RECEIPTS_SPILL_BYTES", 1)
+    spilled = read("spilled")
+
+    assert spilled == kept
+    assert len(kept) == runs_store.DERIVED_LIMIT + 1 and kept[0].key == "k7"
+    assert any(len(item.seen) > runs_store.RECEIPT_PAIRS for item in kept)
+    logged = run(
+        ["SYSTEM FLUSH LOGS"],
+        "SELECT log_comment, ProfileEvents['ExternalAggregationWritePart'] AS parts"
+        " FROM system.query_log WHERE type = 'QueryFinish' AND log_comment != ''",
+        path=path,
+        config=config,
+    )
+    parts = {row["log_comment"]: int(row["parts"]) for row in logged}
+    assert parts["kept"] == 0 and parts["spilled"] > 0
