@@ -28840,10 +28840,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before their links are read (`_placed`), and the head read and check of the item
       stored at an issue's address that a closure or a bisect reads the links at
       (`address_keys` under `closing._readable` and `bisect_causes._cause_ends`), whose
-      statements follow rows the reader's checks drop. Those statements count in no `ch` or `pg` part of
-      `Server-Timing` and in none of the ledger row's statement figures, and carry no
-      request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
-      them out; the links reads of a request share one set of copies of its memos and of
+      statements follow rows the reader's checks drop. Those statements count in no `ch`
+      or `pg` part of `Server-Timing` and in none of the ledger row's statement figures,
+      and carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
+      compute CPU leaves them out; the links reads of a request share one set of copies of its memos and of
       those bound to its principal (`request_work.memos_apart`,
       `context.request_memos_apart`), whose gate checks and item loads start from what the
       request had judged, so a label scope they build again checks no item the request
@@ -28861,7 +28861,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1114. **A links read asks no reach for a row its label scope drops, and an issue's keys
+1121. **A links read asks no reach for a row its label scope drops, and an issue's keys
       take the aliases of the item at its address only where the caller may read it**
       (no migration, no setting, no wire field; no stored row changes shape;
       `item_links_read.visible`, `item_links_read.address_keys`). N's check of the rows a
