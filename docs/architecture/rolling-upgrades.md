@@ -8332,30 +8332,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them; N's
      `UNKNOWN_FIELD` gives the count of the fields a record's schema does not declare
-     the same way, where N-1 writes the list as `repr` does. N's code or tracker index
-     refusal over MCP writes the token's subject quoted, N-1 bare; N's
-     `memory.record.write` and `knowledge.links.confirm` refusals of the relation a
-     record schema's `link` names write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE`
-     writes its namespace quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`,
-     `UNKNOWN_BRANCH`, the refusal of branches that could not be checked, the record
-     refusals that name a schema or a field a caller chose (`SCHEMA_NOT_FOUND`,
-     `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`,
-     `BAD_FIELD_NAME`) and the transports' own errors that quote a name the caller sent
-     read the same on both builds for a name that can be listed, holds no quote mark and
-     no character that renders as nothing, and whose quoted form is within the bound; N
-     writes a name that holds one by the same rule, and `(name not shown)` for one that
-     cannot be listed or whose quoted form is past the bound. N quotes the value
-     `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` refuse in at most
-     500 characters, a longer one cut and ending in `…`, where N-1 quotes it whole.
-     Codes, statuses and fields are the same on both builds, except for a name that
-     cannot be listed: N's index refusal has no `namespace` field, N's `UNKNOWN_BRANCH`
-     has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when the undeclared
-     names cannot be listed together; and except for an argument name that can be listed
-     and whose quoted form is past the bound: N's nesting refusal has no `field`. A
-     client reads the code and the fields, never the words. The ledger row's error text
-     is built from the text each build answers, within the same 200 characters, so the
-     same refused call can read differently on the two builds. No fleet gate, and a
-     rollback leaves nothing behind. `tests/unit/test_refusal_scope_names.py` and
+     the same way, where N-1 writes the list as `repr` does. N's `ENUM_VIOLATION` lists
+     the values of a field's enumeration, and N's `profile_schema.set` refusal the
+     keywords it does not support, by the same rule, or gives their count, where N-1
+     writes each list whole as `repr` does. N's code or tracker index refusal over MCP
+     writes the token's subject quoted, N-1 bare; N's `memory.record.write` and
+     `knowledge.links.confirm` refusals of the relation a record schema's `link` names
+     write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE` writes its namespace quoted,
+     N-1 bare; N's `memory_schema.register` and `memory_schema.propose` refusals of a
+     schema's `link` write the field or the relation it names quoted, N-1 bare; N's
+     refusals of `hypothesis.record`, `requirement.record`, `experiment.record` and
+     `memory.set_aside` that name a memory key write it, and the type of the row it
+     holds, quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`,
+     the refusal of branches that could not be checked, the record refusals that name a
+     schema or a field a caller chose (`SCHEMA_NOT_FOUND`, `UNKNOWN_FIELD`,
+     `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`, `BAD_FIELD_NAME`), the
+     `NOT_FOUND` of `memory.set_aside` and `memory.chain` for a key with no live row,
+     the `profile_schema.set` refusal of a property's name and the transports' own
+     errors that quote a name the caller sent read the same on both builds for a name
+     that can be listed, holds no quote mark and no character that renders as nothing,
+     and whose quoted form is within the bound; N writes a name that holds one by the
+     same rule, and `(name not shown)` for one that cannot be listed or whose quoted
+     form is past the bound. N quotes the value `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and
+     `CONSTRAINT_VIOLATION` refuse, and the `type` its `profile_schema.set` refuses, in
+     at most 500 characters, a longer one cut and ending in `…`, where N-1 quotes it
+     whole. Codes, statuses and fields are the same on both builds, except for a name
+     that cannot be listed: N's index refusal has no `namespace` field, N's
+     `UNKNOWN_BRANCH` has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when
+     the undeclared names cannot be listed together; and except for an argument name
+     that can be listed and whose quoted form is past the bound: N's nesting refusal has
+     no `field`. A client reads the code and the fields, never the words. The ledger
+     row's error text is built from the text each build answers, within the same 200
+     characters, so the same refused call can read differently on the two builds. No
+     fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_refusal_scope_names.py` and
      `tests/unit/test_handler_refusal_names.py` check N's answers;
      `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
      `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
@@ -8363,8 +8373,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_record_identity.py`, `tests/unit/test_record_schemas_pg.py`,
      `tests/unit/test_memory_schema_propose.py`,
      `tests/unit/test_record_constraints.py`, `tests/unit/test_memory_record_query.py`,
-     `tests/unit/test_findings_write.py` and `tests/unit/test_findings_confirm.py` check
-     the record refusals. The mixed-version gate does not check this rule.
+     `tests/unit/test_findings_write.py`, `tests/unit/test_findings_confirm.py`,
+     `tests/unit/test_findings_domain.py` and `tests/unit/test_memory_schema_link.py`
+     check the record refusals; `tests/unit/test_kind_records.py`,
+     `tests/unit/test_set_aside.py` and `tests/unit/test_profile_schema.py` check those
+     of the kind records and of the profile schema. The mixed-version gate does not
+     check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -27936,6 +27950,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_current_state_observation.py` and
       `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
       check this rule.
+
+1095. **A write that cites a document stored under a label takes that label** (no
+      migration, no setting, no wire field; `document_reads.readable_heads`). A write's
+      label reads each `knowledge:` document its `derived_from` cites. N reads it under
+      the cited namespace and the namespace's derived shadow, which holds the documents
+      stored under a label, and takes the newest head the writer's label scope admits. N-1
+      reads the namespace's own documents and its mirrors' copies alone. So a write that
+      cites such a document carries its label and is stored in the target's derived shadow
+      on N, while on N-1 it carries none of it and is stored in the target, read by every
+      reader of the target, until N-1 stops serving. A writer whose scope does not admit
+      the document is labelled alike on both builds, as for a missing document. N reads a
+      cited memory or document under a scope that checks the items of the label sets the
+      cited heads carry alone, and reads by id a cited set the shadow's loaded sets lack,
+      one stored since they were cached or past a capped shadow's read. N-1 reads a cited
+      memory under the request's own scope, whose bounds on every set of the shadow may
+      leave out a set a read of the writer's own rows served, and which leaves out a set
+      its loaded copy lacks: such a memory labels the write on N and adds nothing on N-1.
+      N refuses a write that cites a memory or a document 503 `derivation_pending` when
+      that scope may leave out a cited row (its label sets, a grant one names, an item's
+      check or load, the removals or the gate check that holds a lapsed removal unread) or
+      when a cited memory's head was stored again as the write read it or the cited
+      memories hold more than 20,000 heads in one shadow, and 503
+      `label_state_unavailable` when the cited sets whose entries the writer holds that
+      carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item rows),
+      where N-1 labels the write without the item the scope leaves out. A cited set the
+      writer lacks refuses nothing on either build. Both builds store and read labelled
+      rows, so a rollback leaves N's rows readable as stored and needs no step. No pass
+      labels again a row written before the rollout or by N-1.
+      `tests/unit/test_readable_heads_mirrors.py`, `tests/unit/test_label_for_write.py`,
+      `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1096. **A `user_id` erasure deletes the cached responses of `memory.ask` and the
+      precedents that list a row it deletes under the row's own key, and those that list a
+      current-state observation of one of the user's keys** (no migration, no wire field,
+      no stored form; the statements of seven steps of `USER_STEPS`): both builds delete
+      from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
+      statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
+      within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
+      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
+      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
+      of the two tables that list one, before their own rows and again after, and
+      `memory.retire` does so around the copies and chunks it deletes again;
+      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
+      user's memories and of the summaries built from them, `observation:<key>`
+      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
+      list. Rule 1080 says which keys a row lists on each build; a row either build stored
+      lists each hit under the hit's own key, which N's steps match. So those rows are
+      deleted by a step build N runs. One of the four row steps or an answer step that
+      either build recorded as completed is run again only when the saga's last census
+      counted a row of a table it owns in the user scope; a copy the census counted runs
+      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
+      erasure requested once every replica runs N deletes by every key. A rollback
+      restores N-1's statements, and nothing is left behind.
+      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
+      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

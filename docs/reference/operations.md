@@ -1154,13 +1154,13 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.admin.remove`](operations/org.md#orgadminremove) | Remove an org admin of the org, ending its tokens that carry the role; the org's last org admin is refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`). | org_admin | idempotent | hidden | yes |
 | [`org.apply_ontology`](operations/org.md#orgapply_ontology) | Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org inheriting the result; send the plan's expect to apply exactly what it previewed. | org_admin | idempotent | no | yes |
 | [`org.create`](operations/org.md#orgcreate) | Create an active org with a one-time owner claim, under a router on the open cell with the most room. | platform_admin | idempotent, no replay | hidden | yes |
-| [`org.delete`](operations/org.md#orgdelete) | Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`… | platform_admin | idempotent, no replay | hidden | yes |
+| [`org.delete`](operations/org.md#orgdelete) | Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which org.update state=active cancels, or with a platform admin's `immediate` start it now. | platform_admin, or org_admin of its own org | idempotent, no replay | hidden | yes |
 | [`org.domain.add`](operations/org.md#orgdomainadd) | Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored. | org_admin | idempotent | hidden |  |
 | [`org.domain.list`](operations/org.md#orgdomainlist) | List the mail domains the org verified, each with when it was verified. | org_admin | idempotent | hidden |  |
 | [`org.domain.remove`](operations/org.md#orgdomainremove) | Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed. | org_admin | idempotent | hidden | yes |
 | [`org.domain.verify`](operations/org.md#orgdomainverify) | Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org. | org_admin | idempotent | hidden | yes |
 | [`org.export_ontology`](operations/org.md#orgexport_ontology) | Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. | org_admin | idempotent | no |  |
-| [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
+| [`org.get`](operations/org.md#orgget) | The org's row with its deletion's receipt. | platform_admin | idempotent | hidden |  |
 | [`org.identity_source`](operations/org.md#orgidentity_source) | Read the org's identity source and its last complete identity turn. | org_admin | idempotent | hidden |  |
 | [`org.issuers.delete`](operations/org.md#orgissuersdelete) | Remove one of the org's own end-user token issuers. | org_admin | idempotent | hidden | yes |
 | [`org.issuers.get`](operations/org.md#orgissuersget) | List the org's own end-user token issuers, enabled or not. | org_admin | idempotent | hidden |  |

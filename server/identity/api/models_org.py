@@ -1,6 +1,7 @@
-"""Wire models of the `org.*` operations: a platform admin's org administration, served from
-the router's org directory, or with no router under the ClickHouse authority the
-deployment's own (docs/architecture/cells.md, "The org directory")."""
+"""Wire models of the `org.*` operations: a platform admin's org administration, and an org
+admin's deletion of its own org, served from the router's org directory, or with no router
+under the ClickHouse authority the deployment's own (docs/architecture/cells.md, "The org
+directory")."""
 
 from __future__ import annotations
 
@@ -9,6 +10,55 @@ from pydantic import BaseModel, Field
 from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin, OrgState
 
 _NAME = "The org's name."
+
+
+class OrgDeletion(BaseModel):
+    """Where an org's deletion is: what its receipt link answers, and org.get to a platform
+    admin."""
+
+    org: str = Field(description=_NAME)
+    state: str = Field(description="`suspended` while scheduled, then `deleting`, `deleted`.")
+    delete_after: str | None = Field(
+        description="When the scheduled deletion starts (ISO 8601); null for one started at once."
+    )
+    deleting_at: str | None = Field(
+        description="When the deletion started (ISO 8601); null while scheduled."
+    )
+    deleted_at: str | None = Field(
+        description="When nothing of the org was left and it became `deleted` (ISO 8601)."
+    )
+    step: str | None = Field(
+        description="The org_delete job's step: `wait`, then on a cell `content_keys`, `pg` "
+        "and `content_shards`, then `erase`, `delete`, `count`, `close` and `done`, or "
+        "`stuck`; null before it starts, and where the org's own cell is not the one "
+        "answering."
+    )
+    wait_ends_at: str | None = Field(
+        description="When the job's stop wait ends and erasing may start (ISO 8601); null "
+        "before the job starts."
+    )
+    unreadable_at: str | None = Field(
+        description="On a cell, when the org's content keys were deleted, after which no "
+        "sealed byte of the org opens, in a content shard or a backup (ISO 8601); null "
+        "before, for an org with no content namespace, and with no router."
+    )
+    backups_expire_at: str | None = Field(
+        description="On a cell, when the last backup of a content shard that held the org's "
+        "rows expires (ISO 8601); null before the job dropped them, for an org with no "
+        "content namespace, and with no router."
+    )
+    counts: dict[str, int] | None = Field(
+        description="Once the job counted nothing left: each store it counted "
+        "(`clickhouse`, `postgres`, `pre_copy`, `objects`), each 0, since only a count that "
+        "found no row is kept; null before."
+    )
+    final_sums: dict[str, dict[str, int]] | None = Field(
+        description="Once the job counted nothing left: the org's usage meter totals per "
+        "month and meter, read before its meter rows went; null before."
+    )
+    verified_at: str | None = Field(
+        description="When the job counted nothing left of the org (ISO 8601); null before."
+    )
 
 
 class Org(BaseModel):
@@ -53,6 +103,55 @@ class Org(BaseModel):
         default=None,
         description="When nothing of the org was left and it became `deleted` (ISO 8601); "
         "null before.",
+    )
+    delete_after: str | None = Field(
+        default=None,
+        description="When the deletion org.delete scheduled starts (ISO 8601); null while "
+        "none is scheduled, and for one started at once.",
+    )
+    delete_requested_by: str = Field(
+        default="",
+        description="Who asked for the org's deletion; empty while none is scheduled, and "
+        "once the org is deleted.",
+    )
+    delete_reason: str = Field(
+        default="",
+        description="The reason the deletion was asked with; empty while none is scheduled, "
+        "and once the org is deleted.",
+    )
+
+
+class OrgWithDeletion(Org):
+    """What org.get answers: the row and where its deletion is."""
+
+    deletion: OrgDeletion | None = Field(
+        description="The deletion's receipt, as its link answers it; null while no deletion "
+        "was asked."
+    )
+
+
+class OrgLegalHold(BaseModel):
+    namespace: str = Field(description="The namespace the hold is on.")
+    hold_id: str = Field(description="The hold's id, H-<number>.")
+
+
+class OrgDeleted(Org):
+    receipt: str = Field(
+        repr=False,
+        description="The deletion receipt: a secret that opens its progress at `receipt_url` "
+        "with the org's name and no token, from the schedule to the count that found nothing "
+        "left. Answered by the call that schedules or starts the deletion, and by "
+        "`reissue_receipt`; empty for a resend and for a start of a scheduled deletion, which "
+        "keep the earlier one.",
+    )
+    receipt_url: str = Field(description="Where the receipt is posted, with `org` and `receipt`.")
+    emailed: bool = Field(
+        default=False,
+        description="Whether the receipt was mailed to the caller's sign-in address too.",
+    )
+    legal_holds: list[OrgLegalHold] | None = Field(
+        description="The org's active legal holds, which go with it; null where the org's "
+        "rows are on another cell than the one answering."
     )
 
 
@@ -122,7 +221,9 @@ class OrgUpdateInput(BaseModel):
     state: OrgState | None = Field(
         default=None,
         description="`suspended`, which a token acting in the org cannot set (422), refuses "
-        "every call and worker pass in it, deleting nothing; `active` serves it again.",
+        "every call and worker pass in it, deleting nothing; `active` serves it again and "
+        "cancels a deletion org.delete scheduled, the only way to stop one. Suspending an "
+        "active org leaves it no scheduled deletion.",
     )
     add_org_admin: str = Field(
         default="",
@@ -140,16 +241,27 @@ class OrgUpdateInput(BaseModel):
 
 
 class OrgDeleteInput(BaseModel):
-    name: str = Field(min_length=1, max_length=2048, description=_NAME)
+    name: str = Field(
+        min_length=1, max_length=2048, description="The org's name: an org admin's own org."
+    )
     immediate: bool = Field(
         default=False,
-        description="Delete now, before the grace after the suspension "
-        "(`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`.",
+        description="A platform admin's alone (422 for an org admin): start the deletion now, "
+        "with no grace (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default); needs a `reason`.",
     )
     reason: str = Field(
         default="",
         max_length=500,
-        description="Why the org is deleted, kept in the audit rows; needed with `immediate`.",
+        description="Why the org is deleted, kept in the directory row and the audit rows; "
+        "needed with `immediate`.",
+    )
+    reissue_receipt: bool = Field(
+        default=False,
+        description="Replace the receipt of the org's deletion (scheduled, under way or "
+        "ended) with a new one, which the answer carries, and change nothing else: the "
+        "earlier receipt stops answering. How a platform admin gives a lost receipt back once "
+        "the org's own tokens are refused; it takes no `immediate` or `reason` (422), and an "
+        "org with no deletion answers 409.",
     )
 
 
