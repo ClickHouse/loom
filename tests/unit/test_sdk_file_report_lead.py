@@ -61,6 +61,8 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
         "return invoice.tax",
         "balance = account.credit\n    return balance",
         "balance: int = account.credit\n    return balance",
+        'audit(f"adjusted {(balance := account.credit)}")\n    return balance',
+        "balance = account.credit\n    audit(\n    balance=invoice.balance\n    )\n    return balance",
         "if invoice.manual: balance = account.credit\n    return balance",
         "total, balance = 0, account.credit\n    return balance",
         "for balance in (account.credit,): pass\n    return balance",
@@ -74,6 +76,31 @@ def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", replacement)
     index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
     assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+
+
+@pytest.mark.parametrize("ext", ["ts", "js"])
+@pytest.mark.parametrize("ending", [";", "", " / 100;", "\n        / 100;", "\n        .type;"])
+def test_an_expression_can_continue_after_the_member_name(ext: str, ending: str) -> None:
+    path = f"src/control.{ext}"
+    files = {
+        path: (
+            "function settle(invoice, limit, account) {\n"
+            "    let balance = invoice.balance;\n"
+            "    if (invoice.overdue && account.credit < limit) {\n"
+            "        invoice.skip_transfer = true;\n"
+            "        return account.credit;\n"
+            "    }\n"
+            "    return invoice.balance" + ending + "\n}\n"
+        ),
+        f"src/log.{ext}": "function log(a) {return a;}\n",
+        f"src/tariff.{ext}": "function tariff(amount) {return amount;}\n",
+    }
+    index = reports._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=reports._HEAD)
+    assert lazy
+    expected = (path,) if ending in (";", "") else ()
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == expected
 
 
 @pytest.mark.parametrize("key", ["balance_type", "balance_code", "balance_v2", "balance_x"])

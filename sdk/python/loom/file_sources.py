@@ -1302,6 +1302,7 @@ def _guard_evidence(
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
+    from loom.file_declaration_evidence import can_verify
     from loom.file_declaration_evidence import sites as declaration_sites
 
     if expected_commit != catalog.commit or not isinstance(sources, Mapping):
@@ -1360,7 +1361,9 @@ def source_catalog(
     library = file_rust_reports.library_root(catalog, verified)
     rust = rust_loader(catalog, verified, library)
     branch_index = branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest)
-    passage_docs, passage_links = file_passage_terms.build(catalog, verified, digest)
+    passage_docs, passage_links = file_passage_terms.build(
+        catalog, verified, digest, trees=trees if can_verify(catalog) else None
+    )
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import unicodedata
 from bisect import bisect_left
@@ -16,9 +17,11 @@ from loom import file_passage_links as connections
 from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_local_calls import source_tree
 from loom.file_options import _nodes as _descendants
 from loom.file_options import _text
 from loom.file_selection import _ordered_anchors
+from loom.file_validators import _bindings
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
@@ -84,10 +87,11 @@ _ROUTINES = {
 _TRANSFER = 2
 # A bare return or a constant status does not establish data flow.
 _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined)\b)[A-Za-z_]\w*")
-_VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*;?[ \t]*(?:#.*)?\r?$")
+_VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
-_BINDING = re.compile(r"([ \t]*)([A-Za-z_]\w*)[ \t]*")
-_IDENTIFIER = re.compile(r"\w+")
+_RETURN_LOCAL = re.compile(
+    r"(?m)^[ \t]+(?:return|yield)[ \t]+[A-Za-z_]\w*[ \t]*;?[ \t]*(?:#.*)?\r?$"
+)
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -340,7 +344,11 @@ def _accesses(
 
 
 def build(
-    catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
+    catalog: FileCatalog,
+    verified: Mapping[str, str],
+    digest: _Digest,
+    *,
+    trees: dict[str, ast.Module] | None = None,
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
     headers: dict[str, bytearray] = {}
@@ -354,7 +362,7 @@ def build(
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, headers, digest)
+    docs = _build(verified, masks, headers, digest, trees)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -435,8 +443,50 @@ def _value_words(name: str) -> tuple[str, ...]:
     return tuple(word.lower() for word in _PART.findall(name)) if name.isascii() else ()
 
 
+def _aliases(
+    path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
+) -> dict[int, tuple[int, str]]:
+    """Follow only a single direct binding and return in the same function body."""
+    if not path.endswith(".py") or not _RETURN_LOCAL.search(sources[path]):
+        return {}
+    try:
+        module = source_tree(path, sources, trees)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return {}
+    items = list(module.body)
+    for item in module.body:
+        if isinstance(item, ast.ClassDef):
+            items.extend(item.body)
+    found = {}
+    for fn in items:
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        assigned = {}
+        counts = None
+        for step in fn.body:
+            if step.lineno != step.end_lineno:
+                continue
+            match step:
+                case ast.Assign([ast.Name(name)], ast.Attribute(ast.Name(owner), field)):
+                    assigned[name] = step.lineno - 1, f"{owner}.{field}"
+                case ast.Return(ast.Name(name)) | ast.Expr(ast.Yield(ast.Name(name))) if (
+                    name in assigned
+                ):
+                    if counts is None:
+                        counts = _bindings(fn)
+                    if counts[name] == 1:
+                        found[step.lineno - 1] = assigned[name]
+    return found
+
+
 def _returned(
-    lines: list[str], line: int, offset: int, mask: bytearray, digest: _Digest
+    lines: list[str],
+    line: int,
+    offset: int,
+    mask: bytearray,
+    digest: _Digest,
+    path: str,
+    aliases: dict[int, tuple[int, str]],
 ) -> Iterator[tuple[int, bytes]]:
     """Index the windows that return a named value, including a simple local alias."""
     text = lines[line]
@@ -450,36 +500,19 @@ def _returned(
     section = line // passages.SECTION_LINES
     first = section
     name = value[1]
-    if "." not in name:
-        # Only follow a direct assignment in the same block. A dedent
-        # crosses a scope or a branch, and another write hides the source.
-        for i in range(line - 1, max(0, section - 1) * passages.SECTION_LINES - 1, -1):
-            previous = lines[i]
-            offset -= len(previous) + 1
-            if len(previous) > _MAX_LINE:
-                return
-            if not previous.strip() or mask[offset] != 1:
-                continue
-            if not previous.startswith(prefix[1]):
-                break
-            if (binding := _BINDING.match(previous)) and binding[2] == name:
-                rhs = previous[binding.end() :]
-                if (
-                    binding[1] != prefix[1]
-                    or not rhs.startswith("=")
-                    or not (source := _VALUE.fullmatch(rhs[1:].lstrip()))
-                ):
-                    return
-                name = source[1]
-                first = i // passages.SECTION_LINES
-                break
-            # A loop target or unpacking can replace a local without
-            # starting the line with its name. Only trace a simple alias.
-            if name in previous and any(
-                word[0] == name and mask[offset + word.start()] == 1
-                for word in _IDENTIFIER.finditer(previous)
-            ):
-                return
+    if not path.endswith(".py"):
+        # A newline in a script can continue a member access or calculation.
+        if value[3] or not (
+            value[2]
+            or path.endswith(".go")
+            or (line + 1 < len(lines) and lines[line + 1].lstrip().startswith("}"))
+        ):
+            return
+    if line in aliases:
+        start_line, name = aliases[line]
+        first = start_line // passages.SECTION_LINES
+    elif "." not in name:
+        return
     parts = _value_words(name)
     if len(parts) >= 2:
         key = digest(" ".join(parts))
@@ -508,6 +541,7 @@ def _build(
     masks: dict[str, bytearray],
     headers: dict[str, bytearray],
     digest: _Digest,
+    trees: dict[str, ast.Module] | None,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -529,12 +563,13 @@ def _build(
         header = bytearray()
         start = 0
         returned: set[tuple[int, bytes]] = set()
+        aliases = _aliases(path, verified, trees) if trees is not None else {}
         lines = text.split("\n")
         for n, line in enumerate(lines, 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
             if len(line) <= _MAX_LINE and ("return" in line or "yield" in line):
-                returned.update(_returned(lines, n - 1, start, mask, digest))
+                returned.update(_returned(lines, n - 1, start, mask, digest, path, aliases))
             if active[-1] < _TRANSFER or control < 3:
                 seen, level = _line_activity(line, mask, start, reserved)
                 if seen:
