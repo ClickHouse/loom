@@ -432,7 +432,9 @@ async def test_a_keyed_call_that_committed_names_the_entries_a_5xx_left_out(
     ]
     assert out["written"][0]["version"] and not any(r["version"] for r in out["written"][1:])
     assert out["written"][1]["next"].startswith("BACKEND_UNAVAILABLE: ")
-    assert out["written"][3]["next"] == "INTERNAL_ERROR: internal error"
+    again = "To store the entry, send it again under another idempotency key"
+    assert out["written"][3]["next"] == f"INTERNAL_ERROR: internal error. {again}"
+    assert all(r["next"].endswith(again) and r["label_checked"] for r in out["written"][1:])
     assert [b.value for b in calls.alone].count("2") == 0  # never written over a failed one
     assert await key.send(body) == out  # the answer is the key's
 
@@ -456,6 +458,51 @@ async def test_a_keyed_call_not_yet_published_names_the_entries_a_5xx_left_out(
     )
     assert detail.get("code") == "PUBLICATION_PENDING"
     assert detail["refused_entries"] == [{"index": 2, "key": "down", "reason": "REQUEST_DEADLINE"}]
+
+
+@pytest.mark.parametrize("lost", [False, True])
+async def test_an_entry_after_a_failed_one_of_its_key_counts_rejected(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """Fails when an entry never sent, since an earlier one of its key failed, ticks nothing
+    on `loom.memory.writes`, or the failed one, which its write counts, ticks twice."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+    key = _KeyRow(calls, monkeypatch)
+    if lost:
+        key.lost = {"down": False}
+    else:
+        calls.raises = {"down": BackendUnavailableError("down")}
+    out = await key.call(
+        _input(
+            {"memory_key": "plain", "value": "0"},
+            *({"memory_key": "down", "value": str(n), "labels": ["r1"]} for n in range(3)),
+        )
+    )
+    assert [r["conflict_verdict"] for r in out["written"]] == ["", *["write_refused"] * 3]
+    assert counted == ["rejected"] * 2
+
+
+async def test_a_step_that_failed_after_a_commit_is_not_logged_as_a_failed_write(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls.raises = {"down": BackendUnavailableError("down")}
+    key = _KeyRow(calls, monkeypatch)
+    key.late = {"batch": BackendUnavailableError("graph"), "late": RuntimeError("mark")}
+    with caplog.at_level("WARNING", logger=bulk_labels.log.name):
+        await key.call(
+            _input(
+                {"memory_key": "plain", "value": "0"},
+                {"memory_key": "late", "value": "1", "labels": ["r1"]},
+                {"memory_key": "down", "value": "2", "labels": ["r1"]},
+            )
+        )
+    said = sorted(m.partition(" failed")[0] for m in caplog.messages if " failed" in m)
+    assert said == [
+        "a labelled entry's write",
+        "a step after a bulk write's commit",
+        "a step after a labelled entry's commit",
+    ]
 
 
 async def test_an_entry_a_later_step_failed_is_answered_as_stored(
@@ -568,11 +615,15 @@ async def test_an_entry_whose_commits_answer_was_lost_is_named_as_unknown(
     written = (await key.call(body))["written"]
     first = written[0 if lost == "batch" else 1]
     assert (first["version"], first["conflict_verdict"]) == (0, "write_refused")
-    assert "may be stored; read its key" in first["next"]
+    assert "may be stored. Read its key" in first["next"]
+    assert first["next"].endswith("send it again under another idempotency key")
     if lost == "labelled":
         later = written[2]
         assert (later["version"], later["conflict_verdict"]) == (0, "write_refused")
-        assert later["next"] == "not tried: an earlier entry of this key has an unknown outcome"
+        assert later["next"] == (
+            "not tried: an earlier entry of this key has an unknown outcome. "
+            "Read the key, then send it again under another idempotency key"
+        )
         assert later["label_checked"]
 
 

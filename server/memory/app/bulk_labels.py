@@ -87,6 +87,8 @@ MEMORY_SET_FROM_MESSAGES: Final = "memory.set_from_messages"
 OUTCOME_UNKNOWN: Final = "outcome_unknown"
 # In one word, why an entry after such a one of its key is not written.
 NOT_TRIED: Final = "not_tried"
+# What `next` says of an entry left out of a call whose key a repeat only replays.
+_RESEND: Final = "send it again under another idempotency key"
 
 # The verdict of an entry written alone that its write refused, by the refusal's code; any
 # other 4xx answers `WRITE_REFUSED`.
@@ -335,7 +337,8 @@ async def _write_plain(
         if any(r.lost for r in rows):
             _answer_lost(out)
         else:
-            code = labels.refused_detail(_failure(e))["code"]
+            failure = _failure(e, "a step after a bulk write's commit")
+            code = labels.refused_detail(failure)["code"]
             for r in out.written:
                 if r.version:
                     r.next = " ".join(filter(None, [r.next, _late_step(code)]))
@@ -353,8 +356,8 @@ def _lost_result(memory_key: str) -> _BulkSetResult:
         memory_key=memory_key,
         version=0,
         conflict_verdict=WRITE_REFUSED,
-        next="POSTGRES_UNAVAILABLE: the commit's answer was lost, so the entry may be stored; "
-        "read its key before sending it again",
+        next="POSTGRES_UNAVAILABLE: the commit's answer was lost, so the entry may be stored. "
+        f"Read its key; if it is not there, {_RESEND}",
     )
     result._refusal_word = OUTCOME_UNKNOWN
     return result
@@ -365,7 +368,8 @@ def _not_tried(memory_key: str) -> _BulkSetResult:
         memory_key=memory_key,
         version=0,
         conflict_verdict=WRITE_REFUSED,
-        next="not tried: an earlier entry of this key has an unknown outcome",
+        next="not tried: an earlier entry of this key has an unknown outcome. "
+        f"Read the key, then {_RESEND}",
     )
     result._refusal_word = NOT_TRIED
     return result
@@ -500,7 +504,7 @@ async def _write_keys(
     too, a repeat runs nothing (`idempotency.committed`), so a 5xx does not fail the call:
     an entry whose own row is in comes to that row (`_stored_past`), one whose commit's
     answer was lost to `_lost_result`, with the later ones of its key to `_not_tried`, and
-    any other, with the later ones of its key, to the error."""
+    any other to the error, with the later ones of its key (`_left_out`)."""
     by_key: dict[str, list[int]] = {}
     for i, (body, _) in labelled.items():
         by_key.setdefault(body.memory_key, []).append(i)
@@ -508,6 +512,7 @@ async def _write_keys(
     done: dict[int, _Done] = {}
     unpublished: list[PublicationPending] = []
     failed: dict[int, Exception] = {}
+    unsent: dict[int, int] = {}  # an entry after a failed one of its key -> that one
 
     async def one_key(indices: list[int]) -> None:
         for n, i in enumerate(indices):
@@ -535,7 +540,7 @@ async def _write_keys(
                     done[j] = answer.model_copy(update=update)
                 return
             if i in failed:
-                failed.update(dict.fromkeys(indices[n:], error))
+                unsent.update(dict.fromkeys(indices[n + 1 :], i))
                 return
 
     keys = list(by_key.values())
@@ -548,7 +553,10 @@ async def _write_keys(
     if failed:
         if not idempotency.committed():
             raise failed[min(failed)]
-        done.update({i: _failure(e) for i, e in failed.items()})
+        ended_in = {i: _failure(e, "a labelled entry's write") for i, e in failed.items()}
+        done.update(ended_in)
+        for j, i in unsent.items():
+            done[j] = _left_out(labelled[j][0].memory_key, ended_in[i], labelled[j][1])
     return done, unpublished
 
 
@@ -563,13 +571,13 @@ def _row_since(before: int, key: str) -> idempotency.CommittedRow | None:
     return next((r for r in idempotency.committed()[before:] if r.memory_key == key), None)
 
 
-def _failure(e: Exception) -> HTTPException | LoomServerError:
-    """The 5xx an entry answers for `e`: an error with no code of its own as the transports
-    answer it, its text, which can quote a statement, in the log alone."""
+def _failure(e: Exception, what: str) -> HTTPException | LoomServerError:
+    """What an entry answers for `e`, in which `what` ended: an error with no code of its own
+    as the transports answer it, its text, which can quote a statement, in the log alone."""
     if isinstance(e, HTTPException | LoomServerError):
-        log.warning("a labelled entry's write failed: %s", error_summary(e))
+        log.warning("%s failed: %s", what, error_summary(e))
         return e
-    log.error("a labelled entry's write failed", exc_info=e)
+    log.error("%s failed", what, exc_info=e)
     return HTTPException(500, {"code": "INTERNAL_ERROR", "message": "internal error"})
 
 
@@ -577,7 +585,8 @@ def _stored_past(key: str, row: idempotency.CommittedRow | None, e: Exception) -
     """The answer of a write alone that is committed and failed with `e` after it: its `row`,
     as a repeat of the call answers it (None: not noted, under no key). Its verdict and what
     followed it are not known."""
-    code = str(labels.refused_detail(_failure(e))["code"])
+    failure = _failure(e, "a step after a labelled entry's commit")
+    code = str(labels.refused_detail(failure)["code"])
     return MemorySetOutput(
         version=row.version if row is not None else 0,
         memory_id=row.memory_id if row is not None else "",
@@ -678,19 +687,33 @@ def _list(out: MemoryBulkSetOutput, memory_key: str, written: MemorySetOutput) -
 def _write_refused(
     memory_key: str, e: HTTPException | LoomServerError, out: MemoryBulkSetOutput, label: LabelSet
 ) -> _BulkSetResult:
-    """The result of a labelled entry its own write refused with a 4xx, or that a 5xx left
-    unwritten (`_answer_refusal`);
+    """The result of a labelled entry its own write refused with a 4xx (`_answer_refusal`),
+    or that a 5xx left unwritten (`_left_out`);
     a refusal that names no code is answered by its status. Past `kept_label_max_items`
     once settled over the version it revises, the entry is answered as when its own reads
     pass it (`_refused`): one cause, one reason."""
     if isinstance(e, PerItemLabelOverLimitError):
         return _refused(memory_key, e)
+    if e.status_code >= 500:
+        return _left_out(memory_key, e, label)
     # Served as the batch serves its own: the entry carried its value.
     held = [
         suite_holds.held_entry(h, value_carried=True)
         for h in (e.held if isinstance(e, ChecksRequiredError) else ())
     ]
     return _answer_refusal(memory_key, labels.refused_detail(e), out, label, held=held)
+
+
+def _left_out(
+    memory_key: str, e: HTTPException | LoomServerError, label: LabelSet
+) -> _BulkSetResult:
+    """The result of an entry the 5xx `e` of its write, or of an earlier one of its key, left
+    unwritten in a call whose repeat replays its commit (`_write_keys`)."""
+    no = labels.refused_detail(e)
+    code, message = str(no["code"]), str(no.get("message", "")).rstrip(".")
+    result = _write_refused_result(memory_key, code, message, str(no.get("reason", "")))
+    result.next += f". To store the entry, {_RESEND}"
+    return result.model_copy(update=labels.reply_fields(label, stored=False))
 
 
 def _answer_refusal(
@@ -701,11 +724,11 @@ def _answer_refusal(
     *,
     held: Sequence[ChecksHeld] = (),
 ) -> _BulkSetResult:
-    """The result of a labelled entry its write alone refuses with `detail` (its message
-    saying why; `held`, a required suite's entries), or whose write failed with that 5xx
-    (`_write_keys`): a code the batch path answers per entry (a pinned, protected or locked
-    key, a pinned peer, the blacklist, a required suite, a key that holds an accepted fact)
-    as the batch answers and lists it, any other as `WRITE_REFUSED` with the code in `next`."""
+    """The result of a labelled entry its write alone refuses with `detail` (its message saying
+    why; `held`, a required suite's entries): a code the batch path answers per entry (a
+    pinned, protected or locked key, a pinned peer, the blacklist, a required suite, a key that
+    holds an accepted fact) as the batch answers and lists it, any other as `WRITE_REFUSED`
+    with the code in `next`."""
     code = str(detail.get("code", ""))
     verdict = _VERDICT_OF_CODE.get(code)
     message = str(detail.get("message", ""))

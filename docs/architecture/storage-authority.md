@@ -1370,7 +1370,8 @@ call answers no 5xx for an entry, but its result:
 
 - An entry that failed before its commit, and the later ones of its key, which the call did
   not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
-  not yet published, in `refused_entries`. The caller sends those again under another key.
+  not yet published, in `refused_entries`. The caller sends those again under another key,
+  as `next` says.
 - An entry whose row is in and that failed in a later step is answered with the version and
   id of that row, `next` naming the code.
 - When a later step of the batch itself fails, its entries are answered in the same way and
@@ -1400,7 +1401,9 @@ four keys at once: about 255 seconds with the batch when every write waits it ou
 one key are written one after another, so a `memory.bulk_set` with many of one key can reach
 the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
 No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
-its key are not tried, and the call answers as for any 5xx, above.
+its key are not tried, and the call answers as for any 5xx, above. A 200 answered past the
+deadline is not stored under the call's key (`server/transport/post_rows.py`), so a repeat
+under that key answers the committed rows alone and does not name what was left out.
 
 The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
 (`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops
