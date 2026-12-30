@@ -15,16 +15,17 @@ import pytest
 from tests.unit.test_memory_search_service import StubCH, _q
 
 _PARENT_IN = "c.parent_memory_key IN (SELECT memory_key FROM loom.memory_embeddings FINAL"
+# A chunk's parent is the row of its identity in the namespace the chunk is stored in.
 _PARENT_NOT_IN = (
-    "(c.agent, if(c.user_id = '', '-', c.user_id), "
+    "(c.namespace, c.agent, if(c.user_id = '', '-', c.user_id), "
     "if(c.session_id = '', '-', c.session_id), c.parent_memory_key) NOT IN "
-    "(SELECT agent, if(user_id = '', '-', user_id), "
+    "(SELECT namespace, agent, if(user_id = '', '-', user_id), "
     "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL"
 )
 
 # The parents of the chunks a statement names, in both anonymous spellings.
 _KEYED = (
-    "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
+    "(namespace, agent, user_id, session_id, memory_key) IN (SELECT namespace, agent, "
     "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
     "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
     "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "

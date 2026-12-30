@@ -1186,7 +1186,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.near_duplicates:_copied",
             "server.knowledge.store.vector_copy:distances",
-            "server.memory.app.procedure:_load_key_embeddings",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
