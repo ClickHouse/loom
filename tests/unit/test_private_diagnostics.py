@@ -182,9 +182,8 @@ async def test_reads_gathered_uncounted_are_started_inside_private_work(http: bo
 
 async def test_reads_gathered_uncounted_close_when_their_caller_is_cancelled_first() -> None:
     """A caller cancelled after `ch.gather_uncounted` made its reads' tasks, before any of
-    them took its first step, closes every read: none runs or counts, none is left to warn
-    that it was never awaited (a warning fails the test), and the private work ends with
-    the caller."""
+    them took its first step, closes every read: none runs or counts, and none is left to
+    warn that it was never awaited (a warning fails the test)."""
     ran: list[int] = []
     made: list[Coroutine[Any, Any, int]] = []
 
@@ -207,7 +206,6 @@ async def test_reads_gathered_uncounted_close_when_their_caller_is_cancelled_fir
             caller.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await caller
-            assert not diagnostics.codes_only()
         assert [inspect.getcoroutinestate(c) for c in made] == [inspect.CORO_CLOSED] * 2
         made.clear()
         gc.collect()

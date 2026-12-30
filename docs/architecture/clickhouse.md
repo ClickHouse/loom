@@ -4734,17 +4734,16 @@ one run as the analyst, gets the hash alone. A new background loop calls
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
-and grouped `idp_group` reads of `cost.summary` (`ch.gather_uncounted`), a derived
-shadow's document heads read by address and the read that fills one of the process caches
-below, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns
-one), and it records no span. Its statements are left out of the statement capture
-(`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
-(`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
-(`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches empty or
-expired fills it as private work, and one that joins a fill under way counts none of it.
-Each holds state past the caller's scope that every caller of the process reads, so what a
-request counts does not depend on other namespaces' rows or on whether another request read
-first:
+and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
+address and the read that fills one of the process caches below, `ch.uncounted_in_request`),
+it sends no `query_id` of Loom's (ClickHouse assigns one), and it records no span. Its
+statements are left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their
+`log_comment` carries no shape digest (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no
+`seq@<site>` (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches
+empty or expired fills it as private work, and one that joins a fill under way counts none
+of it. Each holds state past the caller's scope that every caller of the process reads, so
+what a request counts does not depend on other namespaces' rows or on whether another
+request read first:
 
 - the fleet's processes and replicas: the cached rollout gates
   (`instances.fleet_at_cached`), the egress and decision review gates, the newest beat of
