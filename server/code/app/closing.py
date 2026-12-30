@@ -96,14 +96,18 @@ def _cut(row: Mapping[str, Any]) -> bool:
 
 
 async def note_remote(cfg: Any, repo: Any) -> None:
-    """Mark the ledger before the first write from a differently named remote."""
-    if cfg.remote_repo != cfg.repo and not await has_remote_history(cfg, repo):
-        await repo.set_state(cfg.org, cfg.namespace, REMOTE_HISTORY, "1")
+    """Mark the ledger with a differently named remote before the first write from it, and
+    again when the entry has another such remote: the time of the mark is where its history
+    starts. A "1" names no remote and stands."""
+    if cfg.remote_repo == cfg.repo:
+        return
+    if await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY) not in ("1", cfg.remote_repo):
+        await repo.set_state(cfg.org, cfg.namespace, REMOTE_HISTORY, cfg.remote_repo)
 
 
 async def has_remote_history(cfg: Any, repo: Any) -> bool:
     """A ledger keyed only by PR number may contain another repository's rows."""
-    return bool(await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY) == "1")
+    return bool(await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY))
 
 
 def _reread(verify: bool, row: Mapping[str, Any]) -> bool:

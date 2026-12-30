@@ -15,6 +15,7 @@ Needs LOOM_BASE_URL and the deployment's code repository (LOOM_CODE_ORG).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -466,7 +467,7 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     """The statements behind the merge lookups and the doctor line, on ClickHouse, with
     the pass that reads the fork: a row from before it never counts, its first batch does."""
     from server.clients.github import MergedPR
-    from server.code.app import pr_misattributed
+    from server.code.app import closing, pr_misattributed
     from server.code.app.pr_keep_out import KeepOut
     from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
@@ -533,3 +534,10 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     await worker._sync_repo(cfg, CodeRepo(), worker.CodePrHistoryResult(), KeepOut(cfg, "test"))
     assert await merged() == ["f" * 40] and await warned() == 0
     assert await by_commit() == [[7], {}]
+
+    # The entry moves to another fork: the first one's pull request counts no more.
+    entries[1]["git_remote"] = moved = "https://github.com/another/widgets.git"
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    await closing.note_remote(dataclasses.replace(cfg, git_remote=moved), CodeRepo())
+    assert await merged() == [] and await warned() == 1
+    assert await by_commit() == [[], {}]

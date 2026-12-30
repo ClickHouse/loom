@@ -27,7 +27,7 @@ async def findings(ch: Any) -> list[str]:
         if n := await CodeRepo(ch).prs_before_mark(c.org, c.namespace, REMOTE_HISTORY):
             found.append(
                 f"{n} pull requests stored for {c.remote_repo} ({c.namespace}) were read from "
-                f"{c.repo}, the entry's name, by an earlier build; they may be another "
-                "repository's"
+                f"{c.repo}, the entry's name, by an earlier build, or from an earlier remote; "
+                "they may be another repository's"
             )
     return found

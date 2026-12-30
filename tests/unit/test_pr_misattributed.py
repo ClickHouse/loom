@@ -40,7 +40,7 @@ ORIGINAL = _entry("code-a", "Acme/w")
 FORK = _entry("code-z-fork", "SomeFork/w")
 LINE = (
     "12 pull requests stored for SomeFork/w (code-z-fork) were read from Acme/w, the entry's "
-    "name, by an earlier build; they may be another repository's"
+    "name, by an earlier build, or from an earlier remote; they may be another repository's"
 )
 # The fork beside its original, and left alone (the original removed, or a renamed repository).
 NAMED = pytest.mark.parametrize("entries", [[ORIGINAL, FORK], [FORK]], ids=["beside", "alone"])
