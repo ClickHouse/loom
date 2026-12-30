@@ -29,7 +29,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
-from server.core.naming import key_names
+from server.core.naming import key_names, target_of
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
@@ -1847,20 +1847,22 @@ async def tombstone_cascade_by_ids(
     if not written:
         return []
     # A kind's record goes with its writer's row, as on memory.delete; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`). The record is
+    # the key's, written under its target whichever name the row is stored under.
     if pg.enabled():
         return tombstoned
+    target = target_of(namespace)
     for kind, keys in sorted(kinds.items()):
         try:
             await tombstone_kind_records(
-                org, namespace, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
+                org, target, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
             )
         except Exception as e:  # noqa: BLE001 — the row tombstones stand
             _log.warning(
                 "%s records not retired in %s/%s for %d key(s): %s",
                 kind,
                 org,
-                namespace,
+                target,
                 len(keys),
                 error_summary(e),
             )
@@ -1876,9 +1878,11 @@ async def tombstone_by_id(
     skip: Callable[[MemoryRow], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone `namespace`'s row of memory_id (UUID), cascading to the embeddings
-    tier (see tombstone_cascade_by_ids), and return what that returns; `skip(head)`
-    leaves the head, read current, as it is. A head that moves before the tombstone lands
-    is read and asked of `skip` again, `CONTENDED_TRIES` times in all, then 503.
+    tier (see tombstone_cascade_by_ids), and return what that returns; `namespace` is the
+    name the row is stored under, a labelled row's derived shadow. `skip(head)` leaves the
+    head, read current with no label condition, as it is. A head that moves before the
+    tombstone lands is read and asked of `skip` again, `CONTENDED_TRIES` times in all,
+    then 503.
 
     Used by `memory.dedup_resolve` when the decision is to kill one
     side of the duplicate pair, keyed on the surrogate UUID rather
