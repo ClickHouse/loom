@@ -1055,7 +1055,14 @@ The other labelled tables follow the same placement:
   the bound, so a hidden one is absent, and a record history to each version after
   `FINAL`, which keeps the last row inserted of a version. About a
   world time it applies to the record that applied, once it is chosen, so a hidden record
-  hides its key instead of bringing back the record it superseded. The decision reads
+  hides its key instead of bringing back the record it superseded. A person's kept record
+  supersedes nothing, so one the condition does not admit is left out before the record
+  is chosen (`label_scope.kept_sql`), and the shared record of its key answers as it
+  would with no kept record there. The kept sets are the ones the shadow's loaded copy
+  holds, or, for a capped shadow or one with more than `SHADOW_IDS_BOUND_MAX` kept sets,
+  every set `loom.label_sets` stores there with a kept entry, read in the same statement.
+  Under the Postgres authority, where no statement reads the sets, a capped shadow has
+  every row the condition does not admit left out before the pick. The decision reads
   serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
   condition admits the row, so a record whose writer's row is hidden reads as headless,
   as one whose row is gone. A record write reads that row whatever its label
@@ -3962,7 +3969,9 @@ function under `server/` that calls `pair_of` without either.
 - **Serve.** A request whose person is the kept version's person is served the newer of
   that version and the shared one, under any per-item mode but `none`; a read sent with
   `include_per_item: false` is served the shared version and names nothing of the kept
-  one. Every other reader is served the shared version. A kept version of a
+  one. Every other reader is served the shared version, and a record query about a world
+  time chooses each key's record with the kept records that reader cannot read left out
+  ([reading labelled rows](#reading-labelled-rows)). A kept version of a
   writer identity is served to that writer identity alone. A kept version stored under
   the identity of the shared one is a revision of that memory and keeps its `memory_id`,
   so `memory.get_by_id` serves each reader the version of the id it is served, as

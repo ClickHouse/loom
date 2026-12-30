@@ -27968,6 +27968,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1096. **A record query about a world time is not decided by a kept record its reader
+      cannot read** (no migration, no setting, no wire field; `record_query._kept_aside`,
+      `label_scope.kept_sql`). `memory.record.query` with `as_of` chooses one record for
+      each logical key. N leaves out, before that choice, each record of a kept label set
+      that the request's label condition does not admit. N-1 makes the choice first and
+      applies the condition to the record chosen, so a person's kept record written after
+      the shared record of its key hides that key from every other reader on N-1, while N
+      serves them the shared record. Under the Postgres authority N leaves out, in a
+      capped shadow, every record the condition does not admit before the choice, so there
+      a readable record superseded by one the reader cannot read can answer on N where N-1
+      answers nothing. While both builds serve, the same request can get the record from N
+      and nothing from N-1. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_record_query_world_kept.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

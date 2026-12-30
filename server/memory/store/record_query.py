@@ -299,11 +299,14 @@ _AT_K = f"""{_ROWS_AT_K}
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
 # with no key is its own logical key. The label condition applies to that record, so a
-# hidden one hides its key and never gives its place to the record it superseded.
+# hidden one hides its key and never gives its place to the record it superseded. A
+# person's kept record supersedes nothing and is read by that person alone, so one the
+# request does not read is left out before the pick (`/*kept_label*/`, `_kept_aside`):
+# it never hides the shared record of its key.
 _DECIDERS = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
-        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}/*kept_label*/
         ORDER BY a.first_version DESC, a.record_id DESC
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
@@ -313,19 +316,30 @@ _DECIDERS = f"""
 # A decision's versions tile by said time (`decision_current`), and one said before the
 # current version is written after it: the record that applied at `as_of` is the one whose
 # interval holds it, among the key's active or superseded records at the bound, the one
-# that started latest, then first written last. Every other schema takes `_DECIDERS`.
+# that started latest, then first written last. Every other schema takes `_DECIDERS`, and
+# both leave out the kept records the request does not read before the pick.
 _DECIDERS_BY_INTERVAL = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
         WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
           AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
-          AND {record_holds_sql("{as_of:DateTime}", "a")}
+          AND {record_holds_sql("{as_of:DateTime}", "a")}/*kept_label*/
         ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
                  a.record_id DESC
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
     )
     WHERE /*label*/"""
+
+
+def _kept_aside(label: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """The term that leaves out, before a world-time pick (`/*kept_label*/`), each record
+    of a kept set (`label_scope.kept_sql`) that `label`'s condition does not admit; '' when
+    the scope knows of no kept set in a shadow it reads, so the statement is the one a
+    scope with none renders."""
+    kept = label_scope.kept_sql(label, params, alias="a")
+    return f"\n          AND (NOT {kept} OR /*label:a*/)" if kept else ""
+
 
 # The record time the bound `k` stands for.
 _K_TIME = "fromUnixTimestamp64Nano(toInt64({k:UInt64}))"
@@ -374,7 +388,8 @@ def _build_record_query_at(
         deciders = (
             _DECIDERS_BY_INTERVAL if input.schema_name == decision_schema.SCHEMA_NAME else _DECIDERS
         )
-        source, served = deciders, _SERVED_AS_OF
+        source = deciders.replace("/*kept_label*/", _kept_aside(label, params))
+        served = _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
     source = source.replace("/*row_labels*/", _ROW_LABELS if label.reads_labels else "")
