@@ -43,7 +43,7 @@ from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import AuthInsufficientError, CursorInvalidError
-from server.core.naming import named
+from server.core.naming import is_shadow, named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -71,7 +71,6 @@ from server.memory.domain.okf_evidence import (
     evidence_keys,
     imported_trace,
 )
-from server.memory.domain.provenance import OKF_TRACE_PREFIX
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.memory.store.reads import HiddenKeys, WriterKey
 from server.observability import audit as _audit
@@ -295,23 +294,43 @@ def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
     )
 
 
+# A chunk's position under the name it is stored in: its namespace, session and index.
+type Position = tuple[str, str, int]
+
+
+def _position(row: dict[str, Any]) -> Position:
+    return str(row["namespace"]), str(row["session_id"]), int(row["chunk_index"])
+
+
 def _link_at(row: dict[str, Any]) -> LinkAddress:
-    """The links a chunk is exported with. A capture's identify a position, even across
-    edits; an import stores each link with its chunk's hash, so two imported chunks at one
-    position are named with their own. A chunk's links are stored beside it: a labelled
-    chunk's in the derived shadow."""
+    """The links a chunk is exported with, read under the name it is stored in: a labelled
+    chunk's in the derived shadow. Which links name it depends on that name and its bound
+    importer alone. A chunk bound to an importer is named by its hash. A chunk with no user
+    in the target is named with every link at its position, even across edits: each is
+    one of the namespace's own rows. One in the shadow is named by its hash, since a
+    position there holds the links of chunks under label sets the caller's read may not
+    admit. The link table keeps one row per position and key for a chunk with no user,
+    carrying the hash of its last writer (`loom.memory_chunk_sources`' sort key), so a
+    chunk in the shadow is exported without the keys a newer chunk at its position shares:
+    an edited re-import's older copy loses the keys its newer copy shares."""
     session, index, owner, sha = _chunk_at(row)
-    imported = str(row.get("source_url") or "").startswith(OKF_TRACE_PREFIX)
-    return str(row["namespace"]), session, index, owner, sha if owner or imported else ""
+    ns = str(row["namespace"])
+    return ns, session, index, owner, sha if owner or is_shadow(ns) else ""
 
 
-def _hold_at(row: dict[str, Any]) -> LinkAddress:
-    """The links that judge a chunk's hold: every link at its position for a chunk with no
-    user. The link table keeps one row per position and key for those
-    (`loom.memory_chunk_sources`' sort key), so a key two imported chunks at one position
-    share is stored with one hash alone, and the other chunk is still held by it."""
-    ns, session, index, owner, sha = _link_at(row)
-    return ns, session, index, owner, sha if owner else ""
+def _held_at(row: dict[str, Any], admitted: dict[Position, set[str]]) -> list[LinkAddress]:
+    """The links that hold a chunk back: those it is named with (`_link_at`), and for a
+    chunk with no user in the shadow, those of each chunk with no user the caller admits at
+    its position (`admitted`, by hash). A key a newer chunk shares with it is stored with
+    the newer chunk's hash alone, and still holds it; a link of a chunk the caller does not
+    admit holds nothing."""
+    at = _link_at(row)
+    ns, session, index, owner, sha = at
+    if owner or not is_shadow(ns):
+        return [at]
+    return [
+        (ns, session, index, "", h) for h in sorted(admitted.get(_position(row), set()) | {sha})
+    ]
 
 
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
@@ -335,6 +354,7 @@ async def _export_chunks(
 
     ch = get_client()
     links: dict[LinkAddress, list[str]] = {}
+    admitted: dict[Position, set[str]] = {}
     hidden: set[str] = set()
 
     async def read_chunks(after: ChunkAddress | None, size: int) -> list[dict[str, Any]]:
@@ -359,11 +379,35 @@ async def _export_chunks(
             params=bound,
         )
 
+    async def read_admitted(rows: list[dict[str, Any]]) -> None:
+        # The hashes of the chunks with no user the caller admits at the shadow positions of
+        # `rows`, under the page's own condition (`_held_at`).
+        apart = [r for r in rows if not r["import_user_id"] and is_shadow(str(r["namespace"]))]
+        if not apart:
+            return
+        found = await ch.query_all(
+            f"""
+            SELECT namespace, session_id, chunk_index, toString(content_sha256) AS sha
+            FROM loom.memory_chunks FINAL
+            WHERE {" AND ".join(where)} AND import_user_id = ''
+              AND namespace IN {{apart_names:Array(String)}}
+              AND session_id IN {{apart_sessions:Array(String)}}
+            """,
+            params={
+                **params,
+                "apart_names": sorted({str(r["namespace"]) for r in apart}),
+                "apart_sessions": sorted({str(r["session_id"]) for r in apart}),
+            },
+        )
+        for r in found:
+            admitted.setdefault(_position(r), set()).add(str(r["sha"]))
+
     async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # A chunk follows the row it was cut from, its parent key at its writer: it is left
         # out when the caller reads no row of that key or does not read one of its writer's
         # rows of it, and its link to a key the caller reads no row of is dropped.
-        at = [a for r in rows for a in (_link_at(r), _hold_at(r))]
+        await read_admitted(rows)
+        at = [a for r in rows for a in (_link_at(r), *_held_at(r, admitted))]
         found = await chunk_memory_keys(ch, org=input.org, chunks=at)
         links.update(found)
         parents = [_parent(r) for r in rows]
@@ -417,7 +461,7 @@ async def _export_chunks(
         chunks,
         [int(r.get("embedding_dim") or 0) == 0 for r in shown],
         hidden,
-        [links.get(_hold_at(r), []) for r in shown],
+        [[k for a in _held_at(r, admitted) for k in links.get(a, [])] for r in shown],
     )
     # The run's record takes each chunk served with the label columns of its own row.
     served = {id(c) for c in kept}
@@ -457,7 +501,7 @@ async def _exported(
     from one read of their linked keys (`evidence_marks`). With `include_high` every item is
     exported, and each one that would have been kept back is audited as a key read of a
     'high' row is. A chunk is held back by every key it is linked to, `hidden` (keys the
-    caller reads no row of) included, and by each key `held_by` names for it (`_hold_at`),
+    caller reads no row of) included, and by each key `held_by` names for it (`_held_at`),
     and then names, in the answer and its audit row, only the others."""
     if not items:
         return items
@@ -490,7 +534,7 @@ async def _exported(
                 "kind": input.kind,
                 "session_id": item.session_id,
                 **({"chunk_index": item.chunk_index} if input.kind == "chunks" else {}),
-                "memory_keys": _audited_keys(item, own, hidden),
+                "memory_keys": _audited_keys(item, own, hidden, marks.high),
             }
             for item, h, own in zip(items, held, more, strict=True)
             if h
@@ -499,11 +543,14 @@ async def _exported(
     return items
 
 
-def _audited_keys(item: Any, held_by: list[str], hidden: Collection[str]) -> list[str]:
+def _audited_keys(
+    item: Any, held_by: list[str], hidden: Collection[str], high: Collection[str]
+) -> list[str]:
     """The keys an audit row of a held item names: those it is exported with, then those
-    of `held_by` the caller reads a row of."""
+    of `held_by` that hold it back (`high`) and that the caller reads a row of."""
     named = [k for k in evidence_keys(item) if k]
-    return named + [k for k in dict.fromkeys(held_by) if k and k not in hidden and k not in named]
+    extra = [k for k in dict.fromkeys(held_by) if k in high and k not in hidden]
+    return named + [k for k in extra if k not in named]
 
 
 def _importer_user(input: MemoryImportEvidenceInput) -> str | None:

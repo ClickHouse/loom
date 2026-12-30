@@ -4,11 +4,11 @@ removals, rows whose label carries items (below the release whose writes keep a 
 items, too) or link target checks that carry removals exist, below the release that
 leaves a kept version beside the shared one while such a pair exists, below the release
 that reads a source's disclosure option while a source turned it off, and below the
-releases that hold a conversation turn or a capture's turns in a derived shadow while one
-is held there, and below the release that erases an import's chunks stored with no user in
-a shadow while one is stored there; it warns while per-item reads an older build cannot erase are held or a
-bot keeps contexts apart, and never passes on a store it could not read. The registered
-bots and the blocks come from the store that holds them, and a writer's age from
+releases that hold a conversation turn or a capture's turns in a derived shadow while one is
+held there, and below the release that erases an import's chunks stored with no user in a
+shadow while one is stored there; it warns while per-item reads an older build cannot erase
+are held or a bot keeps contexts apart, and never passes on a store it could not read. The
+registered bots and the blocks come from the store that holds them, and a writer's age from
 ClickHouse's clock."""
 
 from __future__ import annotations

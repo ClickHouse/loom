@@ -565,6 +565,8 @@ async def test_a_chunk_page_notes_each_chunk_it_serves_with_its_label_columns(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "AS sha" in sql:  # the chunks at the page's shadow positions (`_held_at`)
+                return []
             assert "namespace, label_set_id, reach_removed" in sql
             return stored[: params["lim"]]
 

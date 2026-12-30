@@ -129,13 +129,18 @@ def _insert(table: str, rows: list[dict[str, Any]]) -> str:
 
 
 class _Read(KeptCH):
-    """A `KeptCH` that keeps the parent keys of the chunks each chunk statement read."""
+    """A `KeptCH` that keeps the parent keys of the chunks each page statement read, and
+    the hashes each read of the chunks at a page's shadow positions found
+    (`evidence_transfer._held_at`)."""
 
     chunks: list[list[str]]
+    held: list[set[str]]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         rows = await super().query_all(sql, params, **kw)
-        if "FROM loom.memory_chunks" in sql:
+        if "FROM loom.memory_chunks" in sql and "AS sha" in sql:
+            self.held.append({str(r["sha"]) for r in rows})
+        elif "FROM loom.memory_chunks" in sql:
             self.chunks.append([str(r["parent_memory_key"]) for r in rows])
         return rows
 
@@ -158,7 +163,7 @@ def local(stored: Path, monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: 
     `none`, with no chunk linked to a key and no key marked."""
     ch = _Read(stored)
     ch.tables |= {"loom.memory", "loom.memory_chunks"}
-    ch.chunks = []
+    ch.chunks, ch.held = [], []
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == ["team"]
@@ -196,3 +201,6 @@ async def test_a_chunk_page_reads_only_the_chunks_of_the_rows_it_serves(
         )
     assert sorted(c.parent_memory_key for c in page.chunks) == served
     assert [sorted(read) for read in local.chunks] == [served]
+    # The hold reads the chunks at the page's shadow positions under the page's condition:
+    # none the page would not read.
+    assert all(held <= {c.content_sha256 for c in page.chunks} for held in local.held)

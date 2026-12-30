@@ -1,7 +1,10 @@
 """A labelled memory.import_evidence as real SQL on clickhouse-local: the chunk a label
 stores in the derived shadow, with its link to a memory key beside it there, is exported
-again with that link, and two chunks imported at one session and index are each named with
-their own links, while a key linked at their position holds both. A user erasure of a key's
+again with that link. Of two chunks imported at one session and index, those in the target
+are each named with every link there and those in the shadow with their own, a key a newer
+copy shares landing on it alone; a link of a chunk the caller admits there holds both, one
+of a chunk it does not admit holds nothing, and an audit row of a chunk released on request
+names a key that held it only when the caller reads its row. A user erasure of a key's
 writer deletes a chunk stored with no user, and its link, when the writer's row of the key
 lies under the same target, in the target or the shadow, as the erasure census counts them;
 the chunks of another target and of another user stay. A capture's chunk a label stores in
@@ -31,6 +34,7 @@ from server.memory.app import evidence_transfer as transfer
 from server.memory.app import labels
 from server.memory.app.chunk_links import SOURCES_TABLE
 from server.memory.domain.labels import LabelSet
+from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.evidence_import_world import ImportCH
 from tests.unit.evidence_import_world import wired as wired  # the fixture
@@ -39,12 +43,10 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 ORG, NS, SHADOW = "acme", "ns", "ns~derived"
 VAULT = LabelSet(("vault#0",), (), "bot", "service_account")
+ATTIC = LabelSet(("attic#0",), (), "bot", "service_account")
+UNLABELLED = LabelSet((), (), "bot", "agent", declaration="implicit")
 TEXT = "the vault opens at the north door"
 OTHER_TEXT = "the attic stays locked all winter"
-
-
-async def _labelled(input: Any, chunks: Any, user: str | None) -> Any:
-    return VAULT, user
 
 
 async def _stored_set(*_a: Any, **_k: Any) -> None:
@@ -55,16 +57,21 @@ async def _imported(
     tmp_path: Path,
     wired: tuple[ImportCH, list[str]],
     monkeypatch: pytest.MonkeyPatch,
-    chunks: list[EvidenceChunk],
+    *calls: tuple[LabelSet, list[EvidenceChunk]],
 ) -> KeptCH:
-    """The rows a labelled import of `chunks`, each with no user, writes, in clickhouse-local
-    beside u1's row of `vault_door` in the target."""
+    """The rows the imports of `calls`, each of chunks with no user under its label, write
+    in turn, in clickhouse-local beside u1's row of `vault_door` in the target."""
     writes, _ = wired
-    monkeypatch.setattr(transfer, "_chunk_label", _labelled)
     monkeypatch.setattr(labels, "record_write", _stored_set)
-    body = MemoryImportEvidenceInput(org=ORG, namespace=NS, agent="a", chunks=chunks)
-    out = await transfer.handle_memory_import_evidence(body)
-    assert out.chunks_written == len(chunks)
+    for label, chunks in calls:
+
+        async def labelled(input: Any, sent: Any, user: str | None, label: LabelSet = label) -> Any:
+            return label, user
+
+        monkeypatch.setattr(transfer, "_chunk_label", labelled)
+        body = MemoryImportEvidenceInput(org=ORG, namespace=NS, agent="a", chunks=chunks)
+        out = await transfer.handle_memory_import_evidence(body)
+        assert out.chunks_written == len(chunks)
     ch = KeptCH(
         tmp_path,
         ddl_less_vector_codec("memory_chunks"),
@@ -78,7 +85,8 @@ async def _imported(
     for table, rows in writes.inserts.items():
         await ch.insert(table, rows)
     found = await ch.query_all("SELECT namespace, user_id FROM loom.memory_chunks FINAL")
-    assert [(r["namespace"], r["user_id"]) for r in found] == [(SHADOW, "-")] * len(chunks)
+    stored = sorted((SHADOW if label.stored_apart else NS, "-") for label, c in calls for _ in c)
+    assert sorted((r["namespace"], r["user_id"]) for r in found) == stored
     return ch
 
 
@@ -88,14 +96,17 @@ async def stored(
 ) -> KeptCH:
     """A labelled import of one chunk with no user, linked to `vault_door`."""
     chunk = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
-    return await _imported(tmp_path, wired, monkeypatch, [chunk])
+    return await _imported(tmp_path, wired, monkeypatch, (VAULT, [chunk]))
 
 
 async def _export(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, high: Collection[str] = ()
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    high: Collection[str] = (),
+    include_high: bool = False,
 ) -> MemoryExportEvidenceOutput:
-    """Session s1's chunks exported from `ch` to a reader of the shadow's label, with the
-    keys of `high` held home."""
+    """Session s1's chunks exported from `ch` to a reader of the target and of `VAULT` in
+    the shadow, with the keys of `high` held home."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == [NS]
@@ -108,7 +119,7 @@ async def _export(
     monkeypatch.setattr(transfer, "get_client", lambda: ch)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     return await transfer.handle_memory_export_evidence(
-        MemoryExportEvidenceInput(org=ORG, namespace=NS, session_id="s1")
+        MemoryExportEvidenceInput(org=ORG, namespace=NS, session_id="s1", include_high=include_high)
     )
 
 
@@ -122,29 +133,93 @@ async def test_a_labelled_chunk_is_exported_again_with_its_link_from_the_shadow(
     assert [(c.content, c.memory_keys) for c in page.chunks] == [(TEXT, ["vault_door"])]
 
 
-async def test_two_chunks_imported_at_one_position_are_each_named_with_their_own_links(
+@pytest.mark.parametrize(
+    ("label", "older", "newer"),
+    [
+        (UNLABELLED, {"vault_door", "attic_key", "shared"}, {"vault_door", "attic_key", "shared"}),
+        (VAULT, {"vault_door"}, {"attic_key", "shared"}),
+    ],
+    ids=["target", "shadow"],
+)
+async def test_an_edited_reimport_names_each_copy_by_the_name_it_is_stored_in(
+    tmp_path: Path,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+    label: LabelSet,
+    older: set[str],
+    newer: set[str],
+) -> None:
+    """An import, then an edited one at the same session and index sharing the key
+    `shared`: both copies stay live. Fails when a copy in the target is named with less
+    than every link at its position, as before labels, or a copy in the shadow with links
+    of another chunk there, which can be under a label set the caller does not admit. The
+    link table keeps one row per position and key, with the newer copy's hash, so in the
+    shadow `shared` names the newer copy alone. `vault_door`, linked to the older copy
+    alone, holds both either way."""
+    first = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door", "shared"])
+    edited = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key", "shared"])
+    ch = await _imported(tmp_path, wired, monkeypatch, (label, [first]), (label, [edited]))
+    page = await _export(ch, monkeypatch)
+    named = {c.content: set(c.memory_keys) for c in page.chunks}
+    assert named == {TEXT: older, OTHER_TEXT: newer}
+    held = await _export(ch, monkeypatch, high={"vault_door"})
+    assert (held.chunks, held.held_high) == ([], 2)
+
+
+async def test_a_link_of_a_chunk_the_caller_does_not_admit_holds_nothing(
     tmp_path: Path,
     wired: tuple[ImportCH, list[str]],
     every_row_read: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an imported chunk with no user is named with every link at its session
-    and index: two chunks imported there would each be exported with the other's keys. A
-    key linked at the position still holds both, since the link table keeps one row per
-    position and key for chunks with no user."""
-    chunks = [
-        EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door", "shared"]),
-        EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key", "shared"]),
-    ]
-    ch = await _imported(tmp_path, wired, monkeypatch, chunks)
-    page = await _export(ch, monkeypatch)
-    named = {c.content: set(c.memory_keys) for c in page.chunks}
-    assert set(named) == {TEXT, OTHER_TEXT}
-    assert named[TEXT] - {"shared"} == {"vault_door"}
-    assert named[OTHER_TEXT] - {"shared"} == {"attic_key"}
-    # `vault_door` is linked to the first chunk alone, and holds both.
-    held = await _export(ch, monkeypatch, high={"vault_door"})
-    assert (held.chunks, held.held_high) == ([], 2)
+    """Fails when a chunk in the shadow is held back by a link of another chunk at its
+    position whose label the caller's read does not admit: `held_high` would tell the
+    caller that such a chunk is linked to a key held home."""
+    mine = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    theirs = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key"])
+    ch = await _imported(tmp_path, wired, monkeypatch, (VAULT, [mine]), (ATTIC, [theirs]))
+    page = await _export(ch, monkeypatch, high={"attic_key"})
+    assert ([c.content for c in page.chunks], page.held_high) == ([TEXT], 0)
+
+
+@pytest.mark.parametrize(
+    ("readable", "audited"),
+    [
+        (True, [["attic_key", "attic_key"], ["vault_door", "vault_door", "attic_key"]]),
+        # The sibling's own parent key is hidden too: it is left out, and audited with nothing.
+        (False, [["vault_door", "vault_door"]]),
+    ],
+    ids=["readable", "hidden"],
+)
+async def test_an_audit_row_names_a_key_that_held_its_chunk_only_when_the_caller_reads_it(
+    tmp_path: Path,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
+    audited: list[list[str]],
+) -> None:
+    """A chunk in the shadow held back by `attic_key`, the link of another chunk the caller
+    admits at its position, and released on request (`include_high`). Fails when its
+    `memory.sensitive_read` row leaves out that key while the caller reads a row of it, or
+    names it while the caller reads none (`hidden_keys`)."""
+    mine = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    sibling = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key"])
+    ch = await _imported(tmp_path, wired, monkeypatch, (VAULT, [mine]), (VAULT, [sibling]))
+    subjects: list[dict[str, Any]] = []
+
+    async def emit_many(_event: str, **kw: Any) -> None:
+        subjects.extend(kw["subjects"])
+
+    async def hidden_keys(*_a: Any, **_k: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set() if readable else {"attic_key"}, set())
+
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    page = await _export(ch, monkeypatch, high={"attic_key"}, include_high=True)
+    assert TEXT in {c.content for c in page.chunks}
+    assert sorted(s["memory_keys"] for s in subjects) == audited
 
 
 def _counts(ch: KeptCH) -> dict[str, str]:
