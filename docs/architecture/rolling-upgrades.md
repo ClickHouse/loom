@@ -28985,9 +28985,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1111. **A narrowed decision lands in the mirror under its list origin's key once every
+1124. **A narrowed decision lands in the mirror under its list origin's key once every
       live process writes it there, and a decision of the whole collection takes its key
-      whatever a mirror holds** (migration 533, a comment-only gate; no wire field added
+      whatever a mirror holds** (migration 534, a comment-only gate; no wire field added
       or removed; no stored row changes shape). When a narrowing leaves no version of a
       decision in the collection
       ([narrowing a source](decision-lineage.md#narrowing-a-source)), N moves the part
@@ -28997,7 +28997,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       renamed to that key, and copies each other part under a new memory id at the base
       key with its part's digest; N-1 moves the decision under its own key and copies a
       part after the decision's whole key. N writes its key forms only once every live
-      process runs migration 533 (`decision_gates.narrowing_keys_ready`); before then it
+      process runs migration 534 (`decision_gates.narrowing_keys_ready`); before then it
       writes N-1's (`decision_scope.after_key`), so N-1 reads every narrowing N writes as
       its own: a move N stopped partway is at the decision's own key, where N-1 goes on
       with it, and a part N copied is at N-1's copy key, where N-1 goes on from it. The
