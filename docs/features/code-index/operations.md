@@ -145,6 +145,8 @@ definitions, call paths, numbered source lines and related tests.
 Each arrow links a call line to a definition. A bare line number in
 parentheses stays in the caller's file. A file and line switch to that
 file for the next step. Each path shows up to three static calls.
+If the tour exceeds the token budget, Loom moves up to three call paths
+ahead of the module excerpts.
 A test can import the module or share its name. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 

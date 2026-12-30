@@ -12,6 +12,7 @@ from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import in_type_test_dir
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import estimate_tokens
 
 # Compiled packages sometimes name only their build output. Also look for
 # conventional entry modules, keeping those separate from declared entries.
@@ -138,6 +139,9 @@ def _label(value: str) -> str:
     return code(value if value.isprintable() else " ".join(value.split()))
 
 
+_DELEGATION = ("return ", "await ")
+
+
 def _calls(rows: list[Row], targets: dict[str, Row], excerpts: Excerpts) -> dict[str, list[Row]]:
     """Rank distinct destinations. A guard or logger can be called repeatedly
     before the caller delegates the work to another module."""
@@ -159,7 +163,7 @@ def _calls(rows: list[Row], targets: dict[str, Row], excerpts: Excerpts) -> dict
         line = excerpts.get(site["path"], {}).get(site["line"], "").strip()
         return (
             _span(targets[dest]) <= 0,
-            not line.startswith(("return ", "await ")),
+            not line.startswith(_DELEGATION),
             dest not in outgoing,
             not line.startswith("return "),
             site["line"],
@@ -180,8 +184,8 @@ def _route(
     targets: dict[str, Row],
     expanded: set[str],
     source: dict[int, str],
-) -> str:
-    """Follow one static path. If it ends at the first call, show a sibling."""
+) -> tuple[str, int]:
+    """Return a static path and its depth. Sibling calls add no depth."""
 
     def step(site: Row) -> str:
         dest = targets[site["to_symbol_id"]]
@@ -205,10 +209,10 @@ def _route(
         current = site["to_symbol_id"]
         seen.add(current)
     if not route:
-        return ""
+        return "", 0
     direct = calls[caller]
     if len(route) == 1 and current not in expanded:
-        return ", ".join(step(r) for r in direct[:2])
+        return ", ".join(step(r) for r in direct[:2]), 1
     # Show an earlier initializer alongside the path. A call edge
     # establishes neither data flow nor the runtime receiver.
     first = min(direct, key=lambda r: r["line"])
@@ -216,8 +220,8 @@ def _route(
     if first["line"] < direct[0]["line"] and source.get(first["line"], "").lstrip().startswith(
         ("const ", "let ", "var ")
     ):
-        return f"{step(first)}, {path}"
-    return path
+        return f"{step(first)}, {path}", len(route)
+    return path, len(route)
 
 
 def _stem(path: str) -> str:
@@ -513,6 +517,8 @@ def render(
     tests: list[Row],
     excerpts: Excerpts,
     usage: Counter[str],
+    *,
+    token_budget: int = 0,
 ) -> list[str]:
     calls = _calls(sites, targets, excerpts)
     selected = _modules(paths, entries, imports, symbols, usage, excerpts)
@@ -522,6 +528,8 @@ def render(
         "Static paths show call line → target (definition line or file:line). "
         "Tests illustrate usage without proving coverage.",
     ]
+    first_module = len(lines)
+    leads: list[tuple[bool, bool, bool, int, str, str]] = []
     expanded: set[str] = set()
     for path in selected:
         links = dict.fromkeys(
@@ -544,10 +552,18 @@ def render(
         source = excerpts.get(path, {})
         for row in members[:5]:
             text = f"{_name(row)}:{row['start_line']}-{row['end_line']}"
-            line = f"  * {_label(text)}"
-            if route := _route(row["symbol_id"], calls, targets, expanded, source):
+            line = _label(text)
+            caller = row["symbol_id"]
+            route, depth = _route(caller, calls, targets, expanded, source)
+            if route:
                 line += " calls " + route
-            lines.append(line)
+                if token_budget:
+                    site = calls[caller][0]
+                    delegates = source.get(site["line"], "").lstrip().startswith(_DELEGATION)
+                    leads.append(
+                        (path not in entries, not delegates, depth < 2, len(lines), path, line)
+                    )
+            lines.append("  * " + line)
         for snippet in _snippets(source, usage, 8 if path in entries else 5, members):
             lines.append(f"  {_label(snippet)}")
     if tests:
@@ -561,4 +577,16 @@ def render(
     if tests[6:]:
         lines.append("More related tests by import or name")
         lines.extend(f"- {_label(row['path'])}" for row in tests[6:])
+    if leads and estimate_tokens("\n".join(lines)) > token_budget:
+        # A large entry can fill a short map with exports alone. Move a
+        # few paths ahead of the modules, keeping each citation on one line.
+        promoted: dict[str, tuple[int, str]] = {}
+        for _, _, _, offset, path, line in sorted(leads):
+            promoted.setdefault(path, (offset, line))
+            if len(promoted) == 3:
+                break
+        first = [f"- {_label(path)} {line}" for path, (_, line) in promoted.items()]
+        for offset, _ in sorted(promoted.values(), reverse=True):
+            del lines[offset]
+        lines[first_module:first_module] = first
     return lines

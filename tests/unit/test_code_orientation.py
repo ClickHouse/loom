@@ -417,3 +417,41 @@ def test_a_call_path_keeps_the_factory_that_supplies_the_receiver() -> None:
     )
     start = next(line for line in lines if "run:1-7" in line)
     assert "2→makeWriter" in start and "3→send" in start and "22→flush" in start
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_limited_pack_reserves_space_for_revision_and_call_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_context import CodeContextPackInput
+    from server.code.app import context
+    from server.settings import settings
+
+    project = _Project()
+    project.head = "c" * 40
+    read = project.chunks_for_paths
+
+    async def with_exports(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        rows = await read(*args, **kw)
+        body = "\n".join(
+            f"export {{ send{i} }} from './large-public-module-{i}';" for i in range(1, 14)
+        )
+        rows.append(dict(path=project.entry, kind="file", start_line=1, end_line=13, content=body))
+        return rows
+
+    async def no_docs(org: str, ns: str, text: str, budget: int) -> str:
+        return text
+
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(project, "chunks_for_paths", with_exports)
+    monkeypatch.setattr(context, "CodeRepo", lambda: project)
+    monkeypatch.setattr(context, "_with_repo_docs", no_docs)
+    monkeypatch.setattr(context, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900, name="code.map", maxsize=10))
+    answer = await context.handle_code_context_pack(
+        CodeContextPackInput(org="o", namespace="code-chan", token_budget=180)
+    )
+    assert answer.tokens_used <= 180
+    assert answer.context.startswith(f"Indexed commit {project.head}\n")
+    assert answer.context.count("context truncated") == 1
+    assert "22→write" in answer.context and project.impl in answer.context

@@ -176,9 +176,13 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             out._searched = searched
             return out
 
-    # Orientation mode: repo map + top module cards.
+    # Leave room for the revision. Clipping a full map again after adding
+    # its header drops a second set of lines and repeats the cut notice.
+    budget = input.token_budget
+    if budget:
+        budget = max(1, budget - estimate_tokens(f"Indexed commit {'0' * 40}\n"))
     with code_span("context_pack.orientation"):
-        artifact = await _render_map(repo, org, ns, "", input.token_budget)
+        artifact = await _render_map(repo, org, ns, "", budget)
     text = artifact.text
     if artifact.commit_sha:
         text = f"Indexed commit {artifact.commit_sha}\n{text}"
@@ -329,7 +333,8 @@ async def _build_map_text(
         from server.code.app.orientation import reading_list
 
         try:
-            lines.extend(await reading_list(repo, org, ns, model))
+            room = max(1, token_budget - estimate_tokens(lines[0] + "\n")) if token_budget else 0
+            lines.extend(await reading_list(repo, org, ns, model, room))
         except Exception as exc:  # noqa: BLE001 — weekly symbol stats can still answer
             degradations.partial("code_index", "entry_modules_dropped", exc)
     for entry in blend_map_entries(rows, callers, cards):

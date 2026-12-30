@@ -111,7 +111,9 @@ async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str
     return result
 
 
-async def reading_list(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
+async def reading_list(
+    repo: CodeRepo, org: str, ns: str, model: str, token_budget: int
+) -> list[str]:
     declared = tuple(await declared_entries(repo, org, ns, model))
     entries = await _roots(repo, org, ns, declared)
     if not entries:
@@ -149,5 +151,15 @@ async def reading_list(repo: CodeRepo, org: str, ns: str, model: str) -> list[st
         spans = await repo.symbol_spans_by_ids(org, ns, missing)
         targets.update((s["symbol_id"], s) for s in spans if tour.source(s["path"]))
     return tour.render(
-        entries, declared, paths, imports, symbols, sites, targets, tests, excerpts, usage
+        entries,
+        declared,
+        paths,
+        imports,
+        symbols,
+        sites,
+        targets,
+        tests,
+        excerpts,
+        usage,
+        token_budget=token_budget,
     )
