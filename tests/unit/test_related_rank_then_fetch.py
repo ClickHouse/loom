@@ -17,7 +17,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
-from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS
+from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS, WILDCARD_KEY_ORDER
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
 
@@ -139,6 +139,19 @@ async def test_the_source_and_each_hit_carry_their_stored_namespace_and_label_co
         ("k1", "n~derived", 41),
         ("k2", "n", 0),
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_source_is_the_row_a_keyed_read_answers() -> None:
+    """The target and its shadow can both hold the source's key under the caller's
+    identity: the read takes the one `memory.get` answers, a served row before any other,
+    then the newest. Fails when the pick is left to the order rows come in."""
+    ch: Any = _CH()  # answers the reads the statements make
+    await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    source = " ".join(ch.sqls[0].split())
+    assert f"ORDER BY {' '.join(WILDCARD_KEY_ORDER.split())} LIMIT 1" in source
 
 
 @pytest.mark.asyncio

@@ -605,8 +605,9 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
     request_work.note_served_row(str(source["namespace"]), **row_label(source))
     note_selected(input.namespace, rows)
     source_class = copied_of(str(source.get("source_class") or ""))
-    hits = [
-        _MemoryRelatedHit(
+    hits: list[_MemoryRelatedHit] = []
+    for r in rows:
+        hit = _MemoryRelatedHit(
             memory_key=r["memory_key"],
             memory_type=r["memory_type"],
             content_excerpt=r["content_excerpt"],
@@ -614,8 +615,9 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             shared_entities=list(r["shared_entities"]),
             source_class=copied_of(str(r.get("source_class") or "")),
         )
-        for r in rows
-    ]
+        # The receipt names the row where it is stored, where the read noted its version.
+        hit._row_namespace = str(r["namespace"])
+        hits.append(hit)
     await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []

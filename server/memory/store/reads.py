@@ -2721,7 +2721,9 @@ async def find_related_by_entities(
     snapshot: a match whose scanned version is gone before the fetch is left out. A row
     the request may not read (`label_scope`) is neither the source nor a match. The source
     and each match carry the namespace they are stored under, a derived shadow's included,
-    and their label columns, which the run's record takes (`note_served_row`).
+    and their label columns, which the run's record takes (`note_served_row`). Of a key
+    the target and its shadow both hold, the source is the row a keyed read answers
+    (`WILDCARD_KEY_ORDER`).
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
@@ -2745,6 +2747,8 @@ async def find_related_by_entities(
           AND memory_key = {{key:String}}
           AND tombstoned_at IS NULL
           {source_scope}
+        -- a key the target and its shadow both hold: the row a keyed read answers
+        ORDER BY {WILDCARD_KEY_ORDER}
         LIMIT 1
         """,
         params=source_params,

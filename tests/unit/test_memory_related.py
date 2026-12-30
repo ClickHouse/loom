@@ -24,10 +24,19 @@ def _source(namespace: str, source_class: str = "asserted") -> dict[str, Any]:
     }
 
 
-def _row(*, key: str, overlap: int, shared: list[str], mtype: str = "semantic") -> dict[str, Any]:
+def _row(
+    *,
+    key: str,
+    overlap: int,
+    shared: list[str],
+    mtype: str = "semantic",
+    namespace: str = "finance",
+) -> dict[str, Any]:
+    """A match as the store reads it, with the namespace it is stored in."""
     return {
         "memory_key": key,
         "memory_type": mtype,
+        "namespace": namespace,
         "content_excerpt": f"excerpt for {key}",
         "shared_entities": shared,
         "overlap_count": overlap,
@@ -269,7 +278,7 @@ async def test_a_cluster_counts_once_and_a_hidden_entity_shares_nothing(
         seen["groups"] = await groups(["tom", "thomas", "misc"])
         return (
             ["tom", "thomas", "misc"],
-            [_row(key="bar", overlap=1, shared=["tommy"])],
+            [_row(key="bar", overlap=1, shared=["tommy"], namespace="n")],
             _source("n"),
         )
 
@@ -299,7 +308,7 @@ async def test_related_names_the_class_of_the_source_and_of_each_hit(
     from server.memory.app.dedup import handle_memory_related
 
     rows = [
-        {**_row(key=f"k{i}", overlap=1, shared=["kafka"]), "source_class": cls}
+        {**_row(key=f"k{i}", overlap=1, shared=["kafka"], namespace="n"), "source_class": cls}
         for i, cls in enumerate(["asserted", "imported", "external", ""])
     ]
 

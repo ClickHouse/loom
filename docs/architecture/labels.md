@@ -2127,14 +2127,15 @@ apply the same rule. A person entry the caller holds and a narrowed audience doe
 as a person's own rows when they read for a group, is noted as cut by the audience, as such
 a namespace is.
 
-An org-wide read never serves a shadow row, an org admin's included: a labelled row is read
-through a read that names its target. A keyed memory read over a key the target and its
-shadow both hold answers one row, a served one before a retired or proposed one and then
-the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
-`memory.bulk_get` pick the same row, under either authority. A past-time read by key,
-`memory.history` and `memory.changes` judge the key by that row too
-(`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
-authority), so `memory.changes` lists and counts the key once.
+An org-wide read never serves a shadow row, an org admin's included: a labelled row is
+read through a read that names its target. A keyed memory read over a key the target and
+its shadow both hold answers one row, a served one before a retired or proposed one and
+then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
+`memory.bulk_get` pick the same row, under either authority, and `memory.related` picks
+its source row the same way. A past-time read by key, `memory.history` and
+`memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
+`pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
+counts the key once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
@@ -2430,14 +2431,13 @@ digest or a typed link as a row of its namespace, a link with the rows read at i
 serves, each under the namespace it is stored in and with its label columns, so a match or
 source in the derived shadow records its set. `session.brief_get` notes the head of the
 brief it finds, whose fields every answer of it carries, a deleted brief's and a missing
-revision's too, and the revision it serves, and
-`profile.render` each section it serves, with their label columns: a profile reads every
-section the caller's check admits under a wider scope than the request's rows, whose sets
-the record would otherwise take. Each such fallback is counted once per namespace and
-reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
-does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
-A set or summary that cannot be read refuses the record, which fails closed as any record
-does.
+revision's too, and the revision it serves, and `profile.render` each section it serves,
+with their label columns: a profile reads every section the caller's check admits under a
+wider scope than the request's rows, whose sets the record would otherwise take. Each such
+fallback is counted once per namespace and reply (`loom.run.reads_label_fallback{kind}`,
+`shadow` or `target`), so a read path that does not select the columns shows there
+([monitoring](../operations/monitoring.md#watch)). A set or summary that cannot be read
+refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves

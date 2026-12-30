@@ -5,7 +5,8 @@ lets in the shadow rows whose label set the caller holds. The source row, whose 
 the answer serves, and each match, whose excerpt it serves, go to the run's record with
 their stored namespace and label columns, so a shadow row adds its label set, and a write
 the run makes next carries the set's entries, never landing unlabelled in the target. The
-answer names no shadow, and a decision's trust fields are read from the row served.
+answer names no shadow, and a decision's trust fields are read from the row served. A
+match's receipt names the namespace the row is stored in, at the version the read noted.
 """
 
 from __future__ import annotations
@@ -19,9 +20,12 @@ from server.core import request_work
 from server.memory import store as memory_repo
 from server.memory.api.models_graph import MemoryRelatedInput, MemoryRelatedOutput
 from server.memory.app import dedup, labels, run_reads
+from server.memory.app import read_receipts as rr
 from server.memory.domain.labels import token_run_key
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import run_reads as run_reads_store
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.receipt_fakes import captured_inserts, receipt, receipts_of, run
 from tests.unit.test_label_for_write import LABEL_READS, STABLE, World
 from tests.unit.test_label_for_write import world as world  # the fixture
 from tests.unit.test_run_reads_record import _CH, ORG, SETS, _bot, _recorded, recording_store
@@ -106,24 +110,84 @@ def _input() -> MemoryRelatedInput:
 async def test_each_served_row_is_noted_under_its_stored_namespace_and_label(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a match or the source is noted under the namespace asked without its
-    label columns: a shadow row then records no set, and a target row its target's
-    removal summary in place of its own removals."""
+    """The served op: the handler under its receipts wrapper. Fails when a match or the
+    source is noted under the namespace asked without its label columns: a shadow row
+    then records no set, and a target row its target's removal summary in place of its
+    own removals."""
     trusted = _finds(
         monkeypatch,
         _stored("src0", SHADOW, 7, []),
         [_stored("k1", SHADOW, 41, []), _stored("k2", "team", 0, ["e1#4:everyone"])],
     )
     with request_work.collect_served() as served:
-        out = await dedup.handle_memory_related(_input())
+        out = await RELATED.handler(_input())
+    assert isinstance(out, MemoryRelatedOutput)
     assert served.label_sets == {(SHADOW, 7), (SHADOW, 41)}
     assert served.removals == {"e1#4"}
     assert served.namespaces == {"team"}
-    assert served.fallback_shadows == set() and served.fallback_targets == set()
+    # The wrapper also notes each item's namespace without label columns
+    # (`read_receipts._note_items`), which records what any row there could carry beside
+    # what the handler noted, never less.
+    assert served.fallback_shadows == {SHADOW} and served.fallback_targets == {"team"}
     # Each decision's trust fields are read from the row served, the shadow's included.
     assert trusted == [[(SHADOW, "k1"), ("team", "k2")]]
     assert [h.memory_key for h in out.results] == ["k1", "k2"]
     assert "~derived" not in out.model_dump_json()
+
+
+async def test_a_shadow_source_records_its_set_beside_target_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The source is no item of the answer, so only the handler's note records the set of
+    a source stored in the shadow. Fails when the source is not noted: every item is a
+    row of `team`, and the run's record then holds no set of the shadow."""
+    _finds(monkeypatch, _stored("src0", SHADOW, 7, []), [_stored("k2", "team", 0, [])])
+    with request_work.collect_served() as served:
+        await RELATED.handler(_input())
+    assert served.label_sets == {(SHADOW, 7)} and served.fallback_shadows == set()
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    """Receipts on and every live replica able to erase them: the rows of each insert."""
+    yield from captured_inserts(monkeypatch)
+
+
+@pytest.fixture
+def private_written(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> list[list[dict[str, Any]]]:
+    """The rows of each insert into the private store, beside `written`'s."""
+    batches: list[list[dict[str, Any]]] = []
+
+    async def insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
+        batches.append(rows)
+
+    monkeypatch.setattr(rr.PRIVATE, "insert", insert)
+    return batches
+
+
+def test_a_shadow_matchs_receipt_names_the_shadow_at_the_version_read(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read notes a match's version under the namespace the row is stored in, and the
+    receipt names the row there: a shadow's, which sends the answer whole to the private
+    store, as a search's or a timeline's goes. Fails when the receipt names the namespace
+    asked, where no read noted a version: the match is then filed at version 0."""
+    _finds(
+        monkeypatch,
+        _stored("src0", "team", 0, []),
+        [_stored("k1", SHADOW, 41, []), _stored("k2", "team", 0, [])],
+    )
+    out = run(RELATED.handler, _input())
+    assert [h.memory_key for h in out.results] == ["k1", "k2"]
+    assert written == []
+    assert sorted(receipts_of(private_written)) == [
+        receipt(MEMORY, "team", "k2", 3),
+        receipt(MEMORY, SHADOW, "k1", 3),
+    ]
 
 
 @pytest.fixture
@@ -149,7 +213,7 @@ async def test_a_write_after_a_related_read_of_a_shadow_row_carries_its_set(
         request_work.note_admitted({SHADOW: (41,)}, {})
         rec = await run_reads.recording(RELATED, auth, ORG, _input(), "team")
         assert rec is not None
-        answer: MemoryRelatedOutput = await dedup.handle_memory_related(_input())
+        answer = await RELATED.handler(_input())
     await run_reads.record_reply(rec, RELATED, "team", served, answer)
     assert _recorded(store) == [("hr", 0), ("team", 0)]
 
