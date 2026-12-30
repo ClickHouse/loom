@@ -212,6 +212,43 @@ async def test_a_link_whose_owner_the_caller_cannot_read_names_nothing(
     assert got == bisect_causes.IssueCauses() and tracker.reads == []
 
 
+async def test_the_alias_read_at_an_issue_no_check_admitted_counts_in_no_request(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the aliases the item stored at the issue's address asserts
+    counts in the request: no check admitted that item, here one the reader may not read,
+    so the rows and bytes of the read would tell it from an address that holds none."""
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    read = item_links_read.store.owned_alias_addresses
+
+    async def counted(*args: Any, **kw: Any) -> Any:
+        got = await read(*args, **kw)
+        request_work.note_ch_summary(
+            {"read_rows": len(got), "read_bytes": 4096 * len(got), "elapsed_ns": 10**6}
+        )
+        return got
+
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", counted)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            got = await causes(Tracker(77))
+            header = server_timing_header(9, 8, narrowed=False)
+        return got, header, request_work_columns(bag)
+
+    missing = await figures()
+    world.doc(ISSUE, ns=TRACKER)
+    world.withheld.add((TRACKER, ISSUE))
+    world.alias(f"{ISSUE}-moved", ISSUE, ns=TRACKER, reason="moved")
+    hidden = await figures()
+    assert world.alias_reads == 2
+    assert hidden == missing
+    assert missing[1] == "app;dur=9, handler;dur=8"
+
+
 async def test_a_cause_a_labelled_document_names_notes_its_row_on_the_run_s_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
