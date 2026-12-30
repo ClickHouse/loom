@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 
 from server.core.errors import LabelledCopyRefusedError
-from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.copy_outcome import (
+    Outcome,
+    deciding_copy,
+    outcome_with,
+    source_exclusion,
+)
 from server.memory.domain.labels import refuse_labelled_copy
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
@@ -62,7 +67,8 @@ def held(**over: Any) -> dict[str, Any]:
 
 
 def outcome(*rows: dict[str, Any], src: Any = None) -> Outcome:
-    return destination_outcome(src or source(), list(rows))
+    src = src or source()
+    return outcome_with(src, list(rows), deciding_copy(src, list(rows)))
 
 
 # ---------------------------------------------------------------- the outcome table

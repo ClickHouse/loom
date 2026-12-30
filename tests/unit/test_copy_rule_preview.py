@@ -24,7 +24,7 @@ from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.app import copy_rules
 from server.memory.app.pg_admission import ProjectionBehindError
-from server.memory.domain.copy_outcome import destination_outcome
+from server.memory.domain.copy_outcome import deciding_copy, outcome_with
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, STOPPED_LISTED
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
@@ -558,7 +558,7 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
 
     def outcome(key: str, sha256: str = H1) -> tuple[str, str]:
         source = SimpleNamespace(memory_id=mid(key), namespace=SOURCE, content_sha256=sha256)
-        judged = destination_outcome(source, at_key[key])
+        judged = outcome_with(source, at_key[key], deciding_copy(source, at_key[key]))
         return judged.status, judged.reason
 
     # The copy is one of the two rows, whatever else holds the key.

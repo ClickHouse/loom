@@ -221,9 +221,10 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
 
 
 class Proposed(NamedTuple):
-    """What `copy_one` did: its outcome, and the destination's row that answers for the
-    source when the write judged the key again and wrote nothing (`deciding_copy`), with
-    the name it is stored under and its label columns; None for any other outcome."""
+    """What `copy_one` did: its outcome, and, when the write judged the key again and wrote
+    nothing, the source's copy it judged beside (`deciding_copy`), with the name it is
+    stored under and its label columns, which decided the outcome unless it is a
+    collision; None for any other outcome or with no copy."""
 
     outcome: Outcome
     decided_by: Mapping[str, Any] | None = None
@@ -257,7 +258,7 @@ async def copy_one(
     label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
     that names a namespace is stored in the destination's derived shadow, its label
     entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`destination_outcome`), and the insert holds
+    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
     copy; a live version under the other name is superseded. The destination's blacklist,
     a label that cannot be stored, a lock on a row the copy would replace and the fences

@@ -703,8 +703,9 @@ async def evaluated(
 
 
 class _Made(NamedTuple):
-    """What a call did with one candidate: its outcome, and the destination's row that
-    decided it, None when no copy did."""
+    """What a call did with one candidate: its outcome, and the source's copy the outcome
+    was judged beside, which decided it unless the outcome is a collision; None for an
+    outcome no copy decided."""
 
     outcome: Outcome
     decider: Mapping[str, Any] | None
@@ -712,9 +713,9 @@ class _Made(NamedTuple):
 
 def _same_row(row: Mapping[str, Any], other: Mapping[str, Any] | None) -> bool:
     """Whether `row` is `other`: the same id under the same name."""
-    return other is not None and (str(row["memory_id"]), row.get("namespace")) == (
+    return other is not None and (str(row["memory_id"]), row["namespace"]) == (
         str(other["memory_id"]),
-        other.get("namespace"),
+        other["namespace"],
     )
 
 
@@ -736,12 +737,14 @@ class Evaluated(NamedTuple):
 
 def _as_served(outcome: Outcome, *, hidden: bool, by_copy: bool) -> Outcome:
     """`outcome`, what the call did with a candidate, as its caller is answered; `hidden`
-    when the copy that answered for the candidate is a row the caller does not read, and
-    `by_copy` when that copy decided the outcome. Such a copy tells the caller nothing: an
-    outcome it decided answers as a live row of another identity at the key does, `refused`
-    with `collision` and no id, and any other outcome, which the source, the caller's own
-    labels or the write decided and which would be the same with no copy, keeps its status
-    and reason and names no copy. A proposal written names its copy."""
+    when the copy that answered for the candidate is a row the caller does not read, or a
+    write judged the key again beside a copy written since the evaluation, which it is not
+    known to read, and `by_copy` when that copy decided the outcome. Such a copy tells the
+    caller nothing: an outcome it decided answers as a live row of another identity at the
+    key does, `refused` with `collision` and no id, and any other outcome, which the
+    source, the caller's own labels or the write decided and which would be the same with
+    no copy, keeps its status and reason and names no copy. A proposal written names its
+    copy."""
     if not hidden or outcome.status == "applied":
         return outcome
     if by_copy:

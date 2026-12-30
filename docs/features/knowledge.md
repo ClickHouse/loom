@@ -12669,9 +12669,9 @@ searches near rewritten documents then fall back to the scan.
   lands during a pass keeps the version it made live. A document rewritten more often
   than that keeps its replaced versions until a pass begins ten minutes after a write.
 - A purged version is gone from `knowledge.get` with `revision`, from the `revisions`
-  of `knowledge.inspect`, and from a read with `known_as_of`: where the caller is served
-  a document of class `imported`, in the namespace or its derived shadow, a time older
-  than the setting lists the `retention_window` gap
+  of `knowledge.inspect`, and from a read with `known_as_of`: where the caller may read
+  a document of class `imported`, a deleted one included, in the namespace or its derived
+  shadow, a time older than the setting lists the `retention_window` gap
   ([reading a document at a past time](#reading-a-document-at-a-past-time)). A labelled
   write stores its document in the shadow, and the purge deletes its replaced versions
   there too. A namespace whose imported documents were all written again under another
