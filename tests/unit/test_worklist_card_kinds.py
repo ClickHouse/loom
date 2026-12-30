@@ -4,7 +4,7 @@ frontend/src/views/assistant/cards/WorklistBody.tsx are the server's kinds. A ki
 section shows by its words and its rows open nothing. The dashboard page names the
 card's first section by the heading of the first kind, and the namespaces page's row of
 the op names that kind in words. The count up to which the card takes a suggestions list
-that ends short of its limit as whole, and the page's number for it, are the scan of the
+that ends short of its limit as whole, and each page's number for it, are the scan of the
 suggestions' list read (`server.memory.domain.link_suggestions.LIST_SCAN`). Read as text,
 a regex over the TypeScript files; the sections of the Review queue's Other tab are held
 to the page in frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's kinds
@@ -74,13 +74,12 @@ def test_the_pages_name_the_first_kind_of_the_fixed_order() -> None:
     assert f"by kind in a fixed order that starts with the {words}" in NAMESPACES
 
 
-def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> None:
+def test_the_card_and_its_pages_hold_the_scan_of_the_suggestions_list_read() -> None:
     """Fails when `LIST_SCAN` changes and the card still takes a suggestions list that ends
-    short of its limit as every row a read shows the caller up to the old count, or the
-    dashboard page still gives the old count: past the scan a suggestion the caller may be
-    shown can wait unlisted, which the card's cut line and its line on the newest
-    suggestions say and its count line does not. Each needle runs through the delimiter
-    after the number."""
+    short of its limit as every row a read shows the caller up to the old count, or a page
+    still gives the old count: past the scan a suggestion the caller may be shown can wait
+    unlisted, which the card's cut line and its line on the newest suggestions say and its
+    count line does not. Each needle runs through the delimiter after the number."""
     m = re.search(r"^const SUGGESTIONS_SCAN = (\d+);$", CARD_TSX, re.M)
     assert m, (
         f"{_CARD} has no line `const SUGGESTIONS_SCAN = <digits>;`, the one form this case "
@@ -91,3 +90,5 @@ def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> N
     assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
     assert f"of a count of at most {LIST_SCAN}, the line on what the count includes" in page
     assert f'the line is "The newest {LIST_SCAN} suggestions name memories' in page
+    # The op's page: which suggestions the kind's entries are taken from.
+    assert f"among the newest {LIST_SCAN} pending suggestions" in _flat(NAMESPACES)
