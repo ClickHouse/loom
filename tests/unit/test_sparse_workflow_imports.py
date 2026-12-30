@@ -225,17 +225,16 @@ def _under(node: yaml.Node, key: str) -> yaml.Node:
     return next(value for name, value in node.value if name.value == key)
 
 
-def _line(text: str, event: str) -> str:
+def _line(triggers: yaml.Node | None, event: str) -> str:
     """How the workflow's source writes an entry of the event's filter, with `{}` in the
     entry's place: `- {}` in a block list, `"{}",` in a flow list written over several lines
     and `"{}"` in one written on one line, each with the quotes of the filter's first entry.
-    Two filters may differ in form. The filter is the `paths` of the event's key under `on`
-    in the parsed document, so a key of the event's name elsewhere, such as an input of
-    `workflow_dispatch` named `push`, is not taken for it. With no source, the form is the
-    block one."""
-    if not text:
+    Two filters may differ in form. The filter is the `paths` of the event's key under
+    `triggers`, the `on` node of the parsed document, so a key of the event's name
+    elsewhere, such as an input of `workflow_dispatch` named `push`, is not taken for it.
+    With no source, where `triggers` is None, the form is the block one."""
+    if triggers is None:
         return "- {}"
-    triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on")
     paths = _under(_under(triggers, event), "paths")
     quote = paths.value[0].style or ""
     entry = f"{quote}{{}}{quote}"
@@ -256,11 +255,14 @@ def _filters(workflow: dict, text: str = "") -> dict[str, tuple[list[str], str, 
     """Each path filter of the workflow, on whichever trigger holds one (pull_request,
     pull_request_target and push take `paths`): its location, its entries, how a line reads
     in `text`, the workflow's source, and False for no sparse checkout. A trigger without a
-    filter runs on every change and has no list to hold."""
+    filter runs on every change and has no list to hold. The source is parsed once for the
+    forms of all its filters, and not at all for a workflow with none."""
+    held = {
+        event: body["paths"] for event, body in _triggers(workflow).items() if body.get("paths")
+    }
+    triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on") if text and held else None
     return {
-        f"on.{event}.paths": (body["paths"], _line(text, event), False)
-        for event, body in _triggers(workflow).items()
-        if body.get("paths")
+        f"on.{event}.paths": (paths, _line(triggers, event), False) for event, paths in held.items()
     }
 
 
