@@ -160,6 +160,44 @@ async def test_an_instruction_or_competing_operation_cannot_resolve_locally(quer
     assert not index.shortlist(query, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "under the billing directory",
+        "under the billing directory exclusively",
+        "inside the billing folder",
+        "in the billing package",
+        "within the billing module",
+        "from the billing source",
+        "under the billing path",
+        "outside the billing directories",
+        "in the billing subtree",
+        "under the billing subdirectory",
+    ],
+)
+async def test_an_action_cannot_set_a_location_for_a_new_candidate(scope: str) -> None:
+    query = _REPORT.replace("applied?", f"applied {scope}?")
+    index = _catalog(text=_LOCAL, linked=False)
+    deferred = index.catalog.defer_sources(
+        lambda *_: pytest.fail("no candidate in this location"), expected_commit=_HEAD
+    )
+    assert deferred and not deferred.shortlist(query, expected_commit=_HEAD)
+    assert not index.shortlist(query, expected_commit=_HEAD)
+    assert not await _compare(_QUERY.replace("restored?", f"restored {scope}?"))
+
+
+@pytest.mark.parametrize("item", ["directory", "folder", "package"])
+async def test_a_location_can_be_the_input_to_a_reported_operation(item: str) -> None:
+    query = _REPORT.replace("automatic transfer.", f"automatic transfer from a {item}.")
+    index = _catalog(text=_LOCAL, linked=False)
+    question = query.replace("applied?", f"applied to the {item} contents?")
+    assert index.shortlist(question, expected_commit=_HEAD) == (_OWNER,)
+    for named in (f"under the billing {item}", f"in the {item} named billing"):
+        assert not index.shortlist(
+            query.replace("applied?", f"applied {named}?"), expected_commit=_HEAD
+        )
+
+
 async def test_a_tie_or_a_quoted_message_alone_cannot_resolve_locally() -> None:
     alternatives = [
         {**_LOCAL, "src/other.py": _LOCAL[_OWNER].replace("settle", "collect")},

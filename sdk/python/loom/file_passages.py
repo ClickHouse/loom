@@ -239,7 +239,8 @@ _REPORT_TARGET = re.compile(
     re.I,
 )
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|source code)\b",
+    r"\b(?:modules?|packages?|files?|(?:sub)?folders?|(?:sub)?director(?:ies|y)|"
+    r"(?:sub)?dirs?|subtrees?|sources?|paths?|repo(?:s|sitor(?:y|ies))?)\b",
     re.I,
 )
 _QUALIFIED_SOURCE = re.compile(
@@ -281,6 +282,19 @@ def _qualifies_location(query: str) -> bool:
         # exclusion verb. Preserve an event such as "After loading a module".
         prefix, comma, _ = clause.partition(",")
         if comma and _SOURCE_LOCATION.search(prefix) and not _CIRCUMSTANCE.match(prefix):
+            return True
+    return False
+
+
+def _location_request(question: str, observation: str) -> bool:
+    # A named location needs a path check. An input already introduced in
+    # the report ("a folder", then "the folder contents") need not name one.
+    for noun in _SOURCE_LOCATION.finditer(question):
+        if (
+            not question[: noun.start()].endswith("the ")
+            or not re.search(rf"\ban? {noun[0]}\b", observation, re.I)
+            or not re.match(r" (?!named\b|called\b)[a-z]+\b", question[noun.end() :])
+        ):
             return True
     return False
 
@@ -451,7 +465,12 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or any(
             not _ask(part)
             or len(part.split()) < 3
-            or (not preview_only and (_named_actor(part) or _ordered_anchors(part)))
+            or (
+                not preview_only
+                and (
+                    _location_request(part, context) or _named_actor(part) or _ordered_anchors(part)
+                )
+            )
             or _OUTPUT_REQUEST.search(part)
             or _DIRECTIVE.search(part)
             or _SCOPE.search(_scope_words(part))
