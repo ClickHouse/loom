@@ -6213,7 +6213,9 @@ record: a day that keeps other messages is rewritten without it and its older ve
 are purged the same way; a day whose messages all moved is retired through `sync.retire`
 and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
-at most 100.
+at most 100 of each, oldest first; of the moved days, the 100 oldest that neither the
+legal holds the turn read at its start nor one at its read beside the call covers
+([older versions and originals](legal-holds.md#older-versions-and-originals)).
 
 Slack can stop returning a channel's older history, under the workspace's plan or
 message retention settings, and then answers a thread below that limit as not found. So
