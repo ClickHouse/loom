@@ -320,8 +320,8 @@ async def _admitted_item(
     document the caller may not read answer alike. The copy's proof is retained and
     answered beside the row, None on a namespace source: a refusal that names the
     document is checked before it is sent, and a call that goes on to write discards the
-    proof and keeps its stored answer; a purge a legal hold refuses after that admits the
-    copy again (`_admitted_again`)."""
+    proof and keeps its stored answer; a release or a purge a legal hold refuses after
+    that admits the copy again (`_admitted_again`)."""
     home = _home(src)
     row = await held_items.item(src.org, home, src.name, item_id) if home else None
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
@@ -417,7 +417,7 @@ async def _purge(
     repeat finishes what an interrupted purge left. The handler has refused a document a
     legal hold covers before the decision, and the purge asks again before its delete: a
     hold that covers the document then leaves the decision and the rewritten head and
-    deletes nothing."""
+    deletes no version of the document."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
