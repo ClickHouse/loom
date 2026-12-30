@@ -323,10 +323,14 @@ def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
 
 
 def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds) -> datetime | None:
-    """When the first version above `row` began to count (`counts_from`): a judged
-    retirement from its `invalid_at`, after its stamp."""
-    above = [counts_from(r) for r in rows if r.version > row.version]
-    nxt = min(above) if above else bounds.next_above
+    """When the first version above `row` began to count (`counts_from`): the lower of
+    the times the versions read above it under its name count from, as a judged
+    retirement counts from its `invalid_at`, after its stamp, and the first time above
+    the bound the bounds statement finds (`KeyBounds.next_above`)."""
+    above = (
+        counts_from(r) for r in rows if r.namespace == row.namespace and r.version > row.version
+    )
+    nxt = min((t for t in (*above, bounds.next_above) if t is not None), default=None)
     return None if nxt is None else version_time(nxt)
 
 

@@ -439,13 +439,15 @@ version there and is not listed.
 Each entry names the key and its identity, the `kind` of the change, the versions
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
-`versions_in_window`. `changed_at` is when the change took effect: the time a judged
-retirement names; for an after version under the other name, the time from which its
-name's version last stood in place of the other's, and never before `since` (the after
-version itself, or the version that ended the before version's stand: a delete, a version
-stored as a duplicate, a judged retirement from when it counts, or a version you may not
-read, whose time a read at a past time already gives as `superseded_at`); else the time
-the after version was recorded. The `actor` is who wrote the value the after version holds: for a
+`versions_in_window`. `changed_at` is when the change took effect: the latest of the
+time the after version was recorded, the time a judged retirement names and, for an after
+version under the other name, the time from which its name's versions last stood in place
+of a version of the other name you may read that is no delete, never before `since`: the
+time of the version that ended the other name's stand, whether a version of either name,
+a delete, a version stored as a duplicate, a judged retirement from when it counts, or a
+version you may not read, whose time a read at a past time gives as `superseded_at`. A
+version you may not read that follows a delete of its name ends no version you read, and
+dates nothing. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
 [the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
 text its writer sent, so the op is a content read: it takes `audience` and answers only

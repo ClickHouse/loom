@@ -72,6 +72,7 @@ V1, V2, V3, V4, V5 = (
     int((START + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in range(5)
 )
 NOW = START + timedelta(days=1)
+HALF_HOUR = 1_800_000_000_000
 SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
@@ -639,6 +640,37 @@ async def test_a_change_and_superseded_at_date_a_turn_at_a_hidden_version_alike(
     assert await _changed(ch, V2, V5) == [("revised", V2, V1, bound_time(V4))]
 
 
+# The reader of set 25 reads the shadow's version over the shared delete, then the shadow's
+# delete of it, which ends the key for the reader, then a version of a set it does not
+# read, which leaves the shared delete standing in place of the shadow's, then a version it
+# reads again.
+HIDDEN_AFTER_DELETE = (
+    SHARED,
+    _row(NS, V2, "A", deleted=True),
+    _row(SHADOW, V3, "C", label=OTHER),
+    _row(SHADOW, V3 + HALF_HOUR, "C", label=OTHER, deleted=True),
+    _row(SHADOW, V4, "D", label=LABELLED),
+    _row(SHADOW, V5, "E", label=OTHER),
+)
+
+
+@pytest.mark.parametrize(
+    ("until", "after"),
+    [(V3 + HALF_HOUR + HALF_HOUR // 2, V3 + HALF_HOUR), (V4, V2), (V4 + HALF_HOUR, V2)],
+    ids=["before_the_hidden_version", "at_the_hidden_version", "after_the_hidden_version"],
+)
+async def test_a_hidden_version_after_a_delete_of_its_line_dates_no_change(
+    until: int, after: int, served_by: Any
+) -> None:
+    """The key the reader of set 25 read at V3 is deleted for it from the shadow's delete on,
+    whatever `until` the change feed reads past it: the version it may not read swaps one
+    delete for another and changes nothing the reader reads. Fails when a version the
+    reader may not read dates the turn wherever it ends the line it lies under, so the
+    change is dated at V4 once `until` passes it."""
+    ch = served_by(_store(HIDDEN_AFTER_DELETE), STRANGER)
+    assert await _changed(ch, V3, until) == [("deleted", V3, after, bound_time(V3 + HALF_HOUR))]
+
+
 # The holder's kept version, then a judged retirement of it stamped before V3 that takes
 # effect at V4: the shared version stands again from V4 on.
 RETIRED_LATER = (
@@ -646,7 +678,7 @@ RETIRED_LATER = (
     KEPT_LIVE,
     _row(
         SHADOW,
-        V2 + 1_800_000_000_000,
+        V2 + HALF_HOUR,
         "B",
         label=KEPT,
         status="superseded",
@@ -668,6 +700,52 @@ async def test_a_judged_retirement_dates_a_turn_from_when_it_counts(served_by: A
     )
     ch = served_by(_store(RETIRED_LATER), HOLDER)
     assert await _changed(ch, V3, V5) == [("revised", V2, V1, bound_time(V4))]
+
+
+# The same retirement under a shared version written at V3, which ranks with the kept
+# version and stands as the newer from V3, before the retirement counts.
+RETIRED_UNDER_NEWER = (*RETIRED_LATER, _row(NS, V3, "C"))
+
+
+async def test_a_version_superseded_before_its_retirement_counts_is_superseded_then(
+    served_by: Any,
+) -> None:
+    """The kept version read after its retirement's stamp and before it counts is
+    superseded at V3, where the shared version stands as the newer, and the change feed
+    from that bound dates the change at V3 too. Fails when `superseded_at` takes the time
+    the retirement counts from whenever the versions read hold it, V4, which the change
+    feed contradicts."""
+    at = V2 + HALF_HOUR
+    assert _served(await _get(_store(RETIRED_UNDER_NEWER), HOLDER, served_by, at)) == (
+        V2,
+        "changed",
+        version_time(V3),
+    )
+    ch = served_by(_store(RETIRED_UNDER_NEWER), HOLDER)
+    assert await _changed(ch, at, V5) == [("revised", V2, V3, bound_time(V3))]
+
+
+# A namespace's version and a judged retirement of it stamped before V2 that takes effect
+# at V3, read by a reader of the namespace alone.
+RETIRED_ALONE = (
+    SHARED,
+    _row(NS, V1 + HALF_HOUR, "A", status="superseded", invalid_s=V3 // 1_000_000_000),
+)
+
+
+async def test_a_judged_retirement_under_one_name_supersedes_from_when_it_counts(
+    served_by: Any,
+) -> None:
+    """A reader of no shadow is served the version at V2+1, superseded at V3, where its
+    retirement counts, and the change feed from V2 dates the retirement at V3 too. Fails
+    when `superseded_at` is the retirement's stamp, a version above the one it retired."""
+    assert _served(await _get(_store(RETIRED_ALONE), PLAIN, served_by, V2)) == (
+        V1,
+        "changed",
+        version_time(V3),
+    )
+    ch = served_by(_store(RETIRED_ALONE), PLAIN)
+    assert await _changed(ch, V2, V4) == [("retired", V1, V1 + HALF_HOUR, bound_time(V3))]
 
 
 # The same retirement beside a shared version stored as a duplicate at V3: from V4 the two
@@ -695,6 +773,152 @@ async def test_a_judged_retirement_that_ranks_with_the_other_name_yields_to_the_
     )
     ch = served_by(_store(RETIRED_TIE), HOLDER)
     assert await _changed(ch, V3, V5) == [("retired", V2, V3, bound_time(V4))]
+
+
+# The holder's kept version stored as a duplicate, judged and retired later, at V4, and a
+# shared version stored as a duplicate at V2 between: the retirement is stamped one above
+# the version it retires (`lifecycle.supersede_duplicates`), below the shared one, which
+# ranks with it and stays the newer.
+RETIRED_BELOW = (
+    _row(SHADOW, V1 + HALF_HOUR, "B", label=KEPT, status="duplicate"),
+    _row(
+        SHADOW,
+        V1 + HALF_HOUR + 1,
+        "B",
+        label=KEPT,
+        status="superseded",
+        invalid_s=V4 // 1_000_000_000,
+    ),
+    _row(NS, V2, "A", status="duplicate"),
+)
+
+
+async def test_a_retirement_stamped_below_a_version_that_ranks_with_it_supersedes_nothing(
+    served_by: Any,
+) -> None:
+    """The shared duplicate stands at V3+1 and still stands after the kept version's
+    retirement counts, at V4: it is current and superseded by none. Fails when a version
+    of the other name that ranks with the head is taken as newer whenever it counts after
+    the bound, so `superseded_at` is V4 while `since` says current."""
+    assert _served(await _get(_store(RETIRED_BELOW), HOLDER, served_by, V3)) == (
+        V2,
+        "current",
+        None,
+    )
+
+
+# The shared version stored as a duplicate under the holder's kept version, a judged
+# retirement of the kept version that counts from V4, and the holder's delete of the kept
+# version at V3, which drew its stamp before the judgment and landed after the resolver
+# read the kept version: the delete is the shadow's newest version from V3 on, and the
+# retirement, stamped below it, never is.
+RACED = (
+    _row(NS, V1, "A", status="duplicate"),
+    KEPT_LIVE,
+    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
+    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
+)
+# The same, with the shared duplicate deleted after the retirement counts.
+RACED_GONE = (*RACED, _row(NS, V4 + HALF_HOUR, "A", deleted=True))
+
+
+@pytest.mark.parametrize(
+    ("history", "since", "entry"),
+    [
+        (RACED, "changed", ("retired", V2, V1, bound_time(V3))),
+        (RACED_GONE, "deleted", ("deleted", V2, V4 + HALF_HOUR, bound_time(V4 + HALF_HOUR))),
+    ],
+    ids=["turn", "delete"],
+)
+async def test_a_retirement_that_a_newer_version_of_its_name_overtook_moves_nothing(
+    history: tuple[str, ...], since: str, entry: tuple[Any, ...], served_by: Any
+) -> None:
+    """The kept version read at V2+30min+1 is superseded at V3, where its delete leaves the
+    shared duplicate standing; the change feed from that bound dates the change at V3 too,
+    and the shared duplicate's delete ends the key, as the kept name's newest version is
+    a delete. Fails when the replays place the retirement as the kept name's version from
+    V4 on, by the time it counts rather than its stamp: the kept line stands again there,
+    so the change is dated at `since` and the delete ends the shared line alone."""
+    at = V2 + HALF_HOUR
+    assert _served(await _get(_store(history), HOLDER, served_by, at)) == (
+        V2,
+        since,
+        version_time(V3),
+    )
+    ch = served_by(_store(history), HOLDER)
+    assert await _changed(ch, at, V5) == [entry]
+
+
+# The holder's kept version over the shared version, the retirement and the delete that
+# overtook it as in `RACED`, and a delete of the shared version after the retirement counts.
+RACED_SHARED = (
+    SHARED,
+    KEPT_LIVE,
+    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
+    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
+    _row(NS, V4 + HALF_HOUR, "A", deleted=True),
+)
+
+
+async def test_a_search_reads_a_retirement_overtaken_by_the_bound_as_a_read_by_key_does(
+    served_by: Any,
+) -> None:
+    """At V3+30min+1 the kept name's newest version is its delete, which counts at the
+    bound, and the retirement stamped below it, which counts after the bound, never stands:
+    the shared delete at V4+30min ends the key, so a read by key says the shared version
+    was deleted since and the search's set leaves the key out. Fails when the set's
+    replay, which gathers only the rows that count after the bound, does not compare the
+    retirement with the kept name's version at the bound and places it as that name's
+    version from V4 on: the shared delete then ends its own line alone and the set holds
+    the key."""
+    at = V3 + HALF_HOUR
+    assert _served(await _get(_store(RACED_SHARED), HOLDER, served_by, at)) == (
+        V1,
+        "deleted",
+        version_time(V4 + HALF_HOUR),
+    )
+    ch = served_by(_store(RACED_SHARED), HOLDER)
+    as_of = past_time_search.as_of_set(
+        past_time_search.SearchSet(
+            query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
+        ),
+        at + 1,
+        scope=WHOLE_NAMESPACE,
+        label=HOLDER,
+        since_s=0,
+        margin_s=0,
+    )
+    assert await ch.query_all(as_of.sql, as_of.params) == []
+
+
+# The holder's kept version over a shared duplicate, a judged retirement of it that counts
+# from V4, and a second retirement, built by hand, stamped above the first in a set the
+# holder does not read, which counts from V3: from V3 on the kept name's newest version is
+# one the holder may not read, and the shared duplicate stands.
+RETIRED_OVERTAKEN = (
+    _row(NS, V1, "A", status="duplicate"),
+    KEPT_LIVE,
+    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
+    _row(SHADOW, V2 + 2, "B", label=OTHER, status="superseded", invalid_s=V3 // 1_000_000_000),
+)
+
+
+async def test_a_retirement_that_a_newer_retirement_overtook_moves_nothing(
+    served_by: Any,
+) -> None:
+    """The kept version read at V2+30min+1 is superseded at V3, and the change feed from
+    that bound dates the change back to the shared duplicate at V3 too. Fails when the
+    replay does not compare the two retirements and places the older as the kept name's
+    version from V4 on, by the time it counts rather than its stamp: the kept line stands
+    again there, and the change is dated at `since`."""
+    at = V2 + HALF_HOUR
+    assert _served(await _get(_store(RETIRED_OVERTAKEN), HOLDER, served_by, at)) == (
+        V2,
+        "changed",
+        version_time(V3),
+    )
+    ch = served_by(_store(RETIRED_OVERTAKEN), HOLDER)
+    assert await _changed(ch, at, V5) == [("retired", V2, V1, bound_time(V3))]
 
 
 async def test_a_name_whose_full_page_holds_the_newest_versions_leaves_the_other_read(
