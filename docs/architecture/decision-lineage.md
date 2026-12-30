@@ -1680,7 +1680,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   the decision's whole key (`after_key`). Before then a narrowing, as an earlier build's,
   moves a decision whole under its own key and copies a part at a key with a second
   suffix, so a mirror may hold decisions at keys of the whole namespace and such copies
-  (rolling-upgrade rule 1111), but for a move and a split begun once every live server
+  (rolling-upgrade rule 1124), but for a move and a split begun once every live server
   wrote those forms, which go on at the keys they began at if that stops holding. A new
   decision of the whole namespace, from the extractor
   or from `decision.record`, takes the key it derives with no read of a mirror's
@@ -2109,7 +2109,7 @@ what an earlier one left.
   as one whose history holds a version the authority has not published yet does before its
   first version is written. The records go last so that a move stopped partway holds none
   at the target: an older build takes records that state a part's versions at their times
-  for its own copy of that part (rolling-upgrade rule 1111). Each keyed copy is an
+  for its own copy of that part (rolling-upgrade rule 1124). Each keyed copy is an
   `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one that
   writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
@@ -2287,7 +2287,7 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1111). A copy is judged by the records its key holds alone: a copy that holds records,
+  1124). A copy is judged by the records its key holds alone: a copy that holds records,
   at either form, is taken before a row no record states, and such a row at the form the
   mark names before one at the other. A key, in either form, may serve a row whose text
   no record ClickHouse holds there states: a mining and a copy each write a row before

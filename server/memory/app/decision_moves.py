@@ -1129,7 +1129,7 @@ async def _write_target(
     scope links it holds at the source. The records go last so that a move stopped before
     them holds none at the target: an older build takes records stating a part's versions
     at their times for its own copy of that part, and would purge the collection's
-    decision onto it (rolling-upgrade rule 1111). Their checks run first
+    decision onto it (rolling-upgrade rule 1124). Their checks run first
     (`records.check_copy`), as the versions' reads and the authority's delivery check do
     (`_versions_to_copy`), so a target another decision's active record holds is refused,
     and a version the journal has not delivered answers `busy`, before anything is

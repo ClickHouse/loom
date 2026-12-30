@@ -1566,19 +1566,17 @@ def _sequential(
 
 
 async def _retired_purge_candidates(client: _SettingsRecorder) -> None:
-    """The documents a retired-version purge may purge, with hold parameters and
-    without: one statement each at sequential consistency."""
-    for holds in (held_params("org-a", ["a"], owners={}), None):
-        await retired_purge.purgeable_documents(
-            client,  # type: ignore[arg-type]
-            "org-a",
-            "a",
-            ["doc://made-up/one"],
-            deleted_before=datetime(2026, 1, 1),
-            written_before=1,
-            holds=holds,
-        )
-    assert len(client.sent) == 2
+    """The documents a retired-version purge may purge: one statement at sequential
+    consistency."""
+    await retired_purge.purgeable_documents(
+        client,  # type: ignore[arg-type]
+        "org-a",
+        "a",
+        ["doc://made-up/one"],
+        deleted_before=datetime(2026, 1, 1),
+        written_before=1,
+    )
+    assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 

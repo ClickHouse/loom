@@ -17021,8 +17021,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      address by the `source:` tags of the head ClickHouse stores and of the head committed
      in Postgres there, published or not, so a delete, a move, a retirement and a person's
      erasure take such a document as held, and a document purge keeps the originals that
-     the versions stored at its address name. A server of N-1 reads the head ClickHouse
-     stores alone, and its purge slice keeps an original by that head alone, until every
+     the versions stored at its address name, and the retired-version purge keeps the
+     retired versions of a document at such an address. A server of N-1 reads the head
+     ClickHouse stores alone, and its purge slice keeps an original, and its
+     retired-version purge keeps the retired versions, by that head alone, until every
      server runs N. Each step of a person's erasure reads the holds itself and is
      checkpointed: a document N listed as held has its wait row, which a server of N-1
      that resumes the erasure skips as any listed document and whose release erases it,
@@ -17047,7 +17049,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      server runs N. Both builds store rows of one form, so a
      rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
      `tests/unit/test_speaker_saga_steps.py`,
-     `tests/unit/test_purge_keeps_held_originals.py` and
+     `tests/unit/test_purge_keeps_held_originals.py`,
+     `tests/unit/test_legal_hold_purges.py` and
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
      does not check this rule.
 
@@ -28755,28 +28758,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its `memory_ids` or an adopted row, and under the Postgres memory authority, the
       capture's row of one of its keys under its session (a deleted row's restore or
       rollback not published yet, or a ClickHouse restored from a backup before
-      `loom reconcile` publishes the head again). With no row of it live, a failure that
-      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
-      waited for no longer. One that finds no row and names none by id fails its retry on
-      every pass and stays active, on both builds. A delete leaves a row's links in place,
-      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
-      once the failure is done brings it back without the capture's turns as its evidence.
-      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
-      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
-      adopted row, is live only in the authority, and fails its retry, on every pass, of a
-      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
-      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
-      row: N links what it names, the rows of its keys, and the rows its capture adopted
-      stay without that link, as they do on N-1. One that names no key either, from a
-      capture that only adopted, N gives up as `no_rows_named` before any read, since no
-      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
-      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
-      so an adopted row stays without that link when an N-1 replica resolves the failure,
-      and an N failure from a capture that only adopted fails N-1's retry and stays active
-      until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
-      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      `loom reconcile` publishes the head again). With no row of it live, a failure is
+      done: a row deleted since is waited for no longer, whether the failure names it by
+      id, in `memory_ids` or `adopted`, or by key alone. A delete leaves a row's links in
+      place, so a `memory.restore` or `namespace.rollback` that brings the row back under
+      its id once the failure is done brings it back without the capture's turns as its
+      evidence. N-1 waits only for the rows a failure names in `memory_ids`: it resolves a
+      failure once it linked the rows `loom.memory` shows while a row of one of its keys,
+      or an adopted row, is live only in the authority, and fails its retry, on every
+      pass, of a failure that names no `memory_ids` and has no row of its keys live, which
+      N is done with. A failure N-1 recorded names no adopted row: N links what it names,
+      the rows of its keys, and the rows its capture adopted stay without that link, as
+      they do on N-1. One that names no key either, from a capture that only adopted, N
+      gives up as `no_rows_named` before any read, since no pass can tell which rows its
+      capture adopted; N-1 fails its retry on every pass and leaves it active. N-1 reads
+      no `adopted`: it replays N's failure by its keys alone, so an adopted row stays
+      without that link when an N-1 replica resolves the failure, and an N failure from a
+      capture that only adopted fails N-1's retry and stays active until an N replica
+      links it. No pass removes a link an earlier repair wrote. A rollback restores N-1's
+      replay, which ignores `adopted` and leaves a failure N gave up abandoned, and needs
+      no step. `tests/unit/test_belief_source_adopted_retry.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1118. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read, and widens past an identity that holds none** (no
@@ -28985,9 +28987,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1111. **A narrowed decision lands in the mirror under its list origin's key once every
+1124. **A narrowed decision lands in the mirror under its list origin's key once every
       live process writes it there, and a decision of the whole collection takes its key
-      whatever a mirror holds** (migration 533, a comment-only gate; no wire field added
+      whatever a mirror holds** (migration 534, a comment-only gate; no wire field added
       or removed; no stored row changes shape). When a narrowing leaves no version of a
       decision in the collection
       ([narrowing a source](decision-lineage.md#narrowing-a-source)), N moves the part
@@ -28997,7 +28999,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       renamed to that key, and copies each other part under a new memory id at the base
       key with its part's digest; N-1 moves the decision under its own key and copies a
       part after the decision's whole key. N writes its key forms only once every live
-      process runs migration 533 (`decision_gates.narrowing_keys_ready`); before then it
+      process runs migration 534 (`decision_gates.narrowing_keys_ready`); before then it
       writes N-1's (`decision_scope.after_key`), so N-1 reads every narrowing N writes as
       its own: a move N stopped partway is at the decision's own key, where N-1 goes on
       with it, and a part N copied is at N-1's copy key, where N-1 goes on from it. The
@@ -29137,7 +29139,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1124. **A narrowing's switch names no decision that rows of the mirror leave `refused`**
+1125. **A narrowing's switch names no decision that rows of the mirror leave `refused`**
       (no migration, no setting, no wire field; no stored row changes shape;
       `assigned_sources._named_for_a_person`, `decision_narrowing.NAMED_REASONS`). The
       `decisions_left` note of a `knowledge.source.worker_assign` that narrows a source
