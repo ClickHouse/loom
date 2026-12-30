@@ -454,14 +454,14 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     field classes of the page it lists, as recorded so far, before it records a row.
     Fails when such a call, refused for a class hidden in `b` where the page holds a
     document or for a cursor this op did not issue, changes the record or the added
-    rows' part of the hash, or reads a head; when the refusal for the class names
-    neither the op nor the namespace; when a call that adds rows through a
+    rows' part of the hash, or reads a head; when the refusal for the class does not
+    name both the op and the namespace; when a call that adds rows through a
     `carried_cursor` alone is not refused the same way; when a call made while the
     classes of `b` cannot be read answers other than 503 `field_classes_unavailable`,
     changes the record or reads a head; when the same call is not served, with its row
     recorded, once the grant lists the class; when a call is refused for a document of
     `b` its caller is not shown, lists it or does not record its own row; or when the
-    check reads a recorded row past the page the call lists."""
+    check judges a recorded row past the page the call lists."""
     one, two, three = "doc://made-up/one", "doc://made-up/two", "doc://made-up/three"
     monkeypatch.setitem(TEXTS, ("a", one), f"owner: {EMAIL}")
     monkeypatch.setitem(TEXTS, ("b", two), f"owner: {EMAIL}")
@@ -586,7 +586,7 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     assert (NS, three) in added()
     unread.clear()
 
-    # The check reads the page the call lists and no row past it: with the class still
+    # The check judges the page the call lists and no row past it: with the class still
     # hidden, a call whose page ends before the document of `b` is served and records.
     monkeypatch.setattr(ar, "ADDED_LISTED", 1)
     out = await preview(AddedRowsPage(namespace=NS, documents=["drive://eng/hidden"]))
