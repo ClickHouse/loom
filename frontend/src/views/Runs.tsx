@@ -536,8 +536,10 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
 
 /** What a figure of a run's stored lists says when the server answered them unread. */
 export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the memories it used and wrote.";
-/** The tip of a replay's lists while the run's own read has not answered them. */
-export const REPLAY_UNREAD_TIP = "Not read yet: the run's own read shows the memories it used and wrote.";
+/** The tip of a replay's lists while the run's own read has not answered with them, before it
+ *  answers and after it fails alike. */
+export const REPLAY_UNREAD_TIP =
+  "Not read: the run list did not read these memories, and the run's own read has not shown them.";
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
@@ -1116,6 +1118,15 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
     return () => ctl.abort();
   }, [probeKey, identity.org, identity.namespace]);
   const runsExist = !probeKey ? null : anyRun?.key === probeKey ? anyRun.exists : undefined;
+  // The folded empty page's way out. The button leaves with this state: focus goes to the
+  // toolbar's toggle, else (a phone, where it is in the View menu) to the page's heading.
+  const showHidden = {
+    label: "Show hidden runs",
+    onClick: () => {
+      refilter(setHideConn)(false);
+      focusAfterUnfold();
+    },
+  };
   // A viewer's agent writes nothing here: no connect, and the words say who can.
   const writes = canWrite(roleHere);
   // Rows read for another search or filter are not counted as this one's matches.
@@ -1364,29 +1375,30 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
         <ListState
           kind="empty"
           icon="list-numbered"
-          {...(hideConn && runsExist !== false
+          {...(hideConn && runsExist !== false && listsUnread
             ? {
-                title: "No runs with reported memory use or writes",
+                // The server did not read the runs' lists, so its fold hid every closed run:
+                // nothing tells which of them used or wrote a memory.
+                title: "Memory use not read for this page",
                 description:
-                  "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
-                action: {
-                  label: "Show hidden runs",
-                  // The button leaves with this state: focus goes to the toolbar's toggle, else
-                  // (a phone, where it is in the View menu) to the page's heading.
-                  onClick: () => {
-                    refilter(setHideConn)(false);
-                    focusAfterUnfold();
-                  },
-                },
-                ...(writes ? { connect: "secondary" as const } : {}),
+                  "The server did not read which runs used or wrote memories, so closed runs are not shown. Show hidden runs to list every run.",
+                action: showHidden,
               }
-            : {
-                title: "No runs yet",
-                description: writes
-                  ? "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when a connected agent starts one; the coding-agent plugins start one on a session's first prompt."
-                  : "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when someone with writer access connects an agent that starts one.",
-                ...(writes ? { connect: "primary" as const } : {}),
-              })}
+            : hideConn && runsExist !== false
+              ? {
+                  title: "No runs with reported memory use or writes",
+                  description:
+                    "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
+                  action: showHidden,
+                  ...(writes ? { connect: "secondary" as const } : {}),
+                }
+              : {
+                  title: "No runs yet",
+                  description: writes
+                    ? "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when a connected agent starts one; the coding-agent plugins start one on a session's first prompt."
+                    : "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when someone with writer access connects an agent that starts one.",
+                  ...(writes ? { connect: "primary" as const } : {}),
+                })}
         />
       )}
 

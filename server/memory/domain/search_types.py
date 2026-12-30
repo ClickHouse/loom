@@ -744,9 +744,11 @@ class TraceHit(NamedTuple):
 
 
 class KeyRowsPastCeiling(RuntimeError):
-    """A read of the rows stored at a list of keys, which judges each key as a hit that
-    names no row (`reads.hidden_keys`), answered more rows than its keys' ceiling: none of
-    its keys is judged, since a row left out could hide a key or show one."""
+    """A read of the rows stored at a list of keys answered more rows than its keys'
+    ceiling: the judgment of each key as a hit that names no row (`reads.hidden_keys`), or
+    the read of which keys a live row holds in the read scope (`reads.keys_held_in_scope`).
+    None of its keys is judged, since a row left out could hide a key or show one. It lives
+    here, not in `reads`, so a caller outside the memory plane's store can catch it."""
 
 
 def trace_row(hit: Any, namespace: str) -> tuple[str, str]:

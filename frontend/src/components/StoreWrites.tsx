@@ -66,7 +66,8 @@ export function WroteCell({ run, className, unreadTip = "" }: { run: RunRow; cla
 
 /** The run's breakdown by store, for its replay; nothing for a run with no counts.
  *  `written` is the memories written under the run as the replay lists them (run.get
- *  reads them live, so a row written after the close is among them). */
+ *  reads them live, so a row written after the close is among them), or null while they
+ *  are unread: a row of a page that did not read its lists, before run.get answers. */
 export function StoreWritesSection({ run, written }: { run: RunRow; written: number | null }) {
   const counts = storeWrites(run);
   if (!counts) return null;

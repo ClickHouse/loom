@@ -2736,20 +2736,31 @@ sets, as for any hit judged by its name. Since a `memory_key IN` list narrows
 repeat across granules, the first takes up to every row the namespace and its shadow hold,
 as private work. The work on the event loop between its awaits grows with the keys (their
 encoding, the rows they answer, each row's label test), and no deadline cuts it, so a page
-of more than 10,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads nothing
-to: every list the fields serve answers empty and `degraded` names `stored_keys_unread`. A
-request whose filter, order or fields read the lists waits for Postgres once, as private
+of more than 10,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads
+nothing: every list the fields serve answers empty and `degraded` names
+`stored_keys_unread`. A request whose filter, order or fields read the lists waits for Postgres once, as private
 work, within what is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`,
-the budget with the gates' waits it does not price added back), at least 100 ms; its fold's
-check and its page's judgment both read after that one wait, and the judgment runs within
+the budget with the gates' waits it does not price added back), at least 100 ms. The wait
+for ClickHouse stops 100 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`), so a wait past it
+ends on its own and `loom.pg.search_wait_ms` records it, and the deadline is left to cut the
+barrier's read before it. Its fold's check and its page's judgment both read after that one
+wait, and the judgment runs within
 what is left of the budget once the page is read, at least 100 ms too. When the wait fails
 or runs past its time, the judgment runs past its own, or the key read answers more rows
 than its keys' ceiling, every list the fields serve answers empty and `degraded` names
-`stored_keys_unread`: no key is served unjudged, and the page still answers. A failure of
-any other read fails the op, a Postgres pool's or connection's failure of the live-set read
-included. Whether a page's lists answer unread follows the wait, the count of keys its rows
-store, the rows stored at them and the namespace's rows, never which of them are hidden; for
-a caller served stored keys, its relied-on order already reads that count. Its
+`stored_keys_unread`: no key is served unjudged, and the page still answers. Postgres down or
+this process's pool busy at the wait fails it as ClickHouse's lag does, and so answers 200
+with the lists unread. A failure of any other read fails the op, a Postgres pool's or
+connection's failure of the live-set read included, which answers 503: the same failure
+answers unread at the wait and fails the op a few milliseconds later. Whether a page's lists
+answer unread follows the wait, the count of keys its rows store, the rows stored at them
+and the namespace's rows, never which of them are hidden. The bound counts the distinct
+keys of every list the fields serve, those the judgment leaves out for a caller served
+stored keys among them: a key whose rows are no longer stored, and a per-item decision's
+key whose live row is in the mirror. The relied-on orders already read the count of a run's
+`memories_used` keys, but not of the other lists, so by varying `limit` and `fields` near
+10,000 keys such a caller can roughly count a page's keys of those two kinds. A caller whose
+labels may hide a row is handed no key, and the bound gives it no such signal. Its
 memory-activity fold (`memory_activity`), its `total` and its relied-on orders read the
 lists in the statement that pages the runs. Before it, the part of the rule that holds for
 every key of the namespace alike is taken (`key_holders.names_served`): the scope hides no

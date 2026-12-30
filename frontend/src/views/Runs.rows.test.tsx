@@ -289,6 +289,24 @@ describe("Runs rows", () => {
     drawnUnread();
   });
 
+  // Fails when the default, folded page that the server answered with its lists unread, and
+  // so with every closed run folded away, says its hidden runs used no memory: while
+  // ClickHouse lags the server cannot tell which of them did.
+  it("says a folded page whose lists were not read hides closed runs, not that they used none", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "first", "s-1")], total: 1, paged: true },
+    );
+    render(<Runs />);
+    expect(await screen.findByText("Memory use not read for this page")).toBeInTheDocument();
+    expect(screen.queryByText("No runs with reported memory use or writes")).toBeNull();
+    expect(screen.queryByText(/A hidden run saved no memories/)).toBeNull();
+    expect(screen.queryByText("No runs yet")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "first" })).toBeInTheDocument();
+  });
+
   it("put each session under its own heading when grouped", async () => {
     listRunsPage.mockResolvedValue({
       runs: [run("r-1", "first", "s-1"), run("r-2", "second", "s-2"), run("r-3", "third", "s-1")],

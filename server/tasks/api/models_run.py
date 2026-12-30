@@ -997,8 +997,9 @@ class RunRow(ProjectedRow):
     # a run.list row's `memories_written`, empty when your labels may hide a row of the
     # namespace, else each key only while every row stored at it is one you read; on
     # run.list, empty too when the page's judgment of them did not end within the op's
-    # budget, ClickHouse lagged behind Postgres past the request's wait, or the page stored
-    # more than 10,000 keys (`degraded` names `stored_keys_unread`).
+    # budget, ClickHouse lagged behind Postgres past the request's wait or the wait found
+    # Postgres down or busy, or the page stored more than 10,000 keys (`degraded` names
+    # `stored_keys_unread`); Postgres failing after the wait fails run.list with a 503.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version
@@ -1635,10 +1636,11 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
 
 class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # Matching runs in `order_by` order (newest first by default), projected to `fields`
-    # when given; stored key lists not judged in time, while ClickHouse lags, or past
-    # 10,000 keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists
-    # hold only keys whose every row you read, judged in one read for the page within the
-    # op's budget, after one wait for ClickHouse under the Postgres authority.
+    # when given; stored key lists not judged in time, after a failed wait, or past 10,000
+    # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
+    # only keys whose every row you read, judged in one read for the page within the op's
+    # budget, after one wait for ClickHouse under the Postgres authority, which fails with
+    # Postgres down or busy as with ClickHouse behind.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None

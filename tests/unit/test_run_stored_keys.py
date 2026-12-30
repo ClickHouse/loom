@@ -603,6 +603,113 @@ def test_run_list_waits_for_postgres_once_for_its_fold_and_its_lists(
     assert [note.split(" (")[0] for note in notes] == unread
 
 
+@pytest.mark.parametrize("failure", ["pool-busy", "postgres-down", "slow"])
+def test_run_list_answers_its_lists_unread_when_its_wait_for_postgres_fails(
+    ledger, monkeypatch, failure
+) -> None:
+    """Fails when a run.list request whose fold and fields read the stored lists fails,
+    serves a key or folds by the lists when its one wait for Postgres finds this process's
+    pool busy or Postgres down, or runs past what is left of the op's judged budget
+    (`_judged_left`), which cuts it: the page answers with its lists empty and its fold as
+    unserved, and `degraded` names `stored_keys_unread` once."""
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    made = _counted_judgment(monkeypatch, set())
+    cut: list[bool] = []
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        if failure != "slow":
+            raise _failed_read("admit", failure)
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            cut.append(True)
+            raise
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    # The op's budget is spent before the wait starts: it is given the least time.
+    monkeypatch.setattr(h, "judged_budget_ms", lambda *_, **__: 0)
+    monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
+    _page(fake, _listed_rows(False))
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n", memory_activity="with"))
+    assert cut == ([True] if failure == "slow" else [])
+    assert runs_store.MEMORY_ACTIVE_UNSERVED in _page_statement(fake)
+    assert made == []
+    lists = ("memories_used", "used_versions", "misled", "likely_used", "memories_written")
+    assert {name: [] for name in lists} == {
+        name: [k for run in out["runs"] for k in run[name]] for name in lists
+    }
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+
+
+def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.list's wait for Postgres is not capped at what is left of the op's
+    judged budget less `_STORED_KEYS_WAIT_RESERVE_S`: the request's deadline would cut a
+    wait that runs past it, and `loom.pg.search_wait_ms` records only a wait that ends on
+    its own."""
+    from server.core import request_work
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    caps: list[Any] = []
+
+    async def admit(*_: Any, **kwargs: Any) -> bool:
+        caps.append(kwargs.get("cap_s"))
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(h, "judged_budget_ms", lambda op, declared: 1_000)
+    monkeypatch.setattr(request_work, "age_s", lambda: 0.4)
+    _page(fake, _listed_rows(False))
+    asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+    assert caps == [pytest.approx(0.6 - h._STORED_KEYS_WAIT_RESERVE_S)]
+
+
+@pytest.mark.parametrize("sequential", [True, False], ids=["sequential", "plain"])
+def test_run_list_pages_and_counts_sequentially_when_its_wait_says_so(
+    ledger, monkeypatch, sequential
+) -> None:
+    """Fails when the statements that page and count run.list's runs do not carry
+    `select_sequential_consistency` once the request's wait for Postgres asks for it (a
+    delivery owed or an unconfirmed marker), or carry it when it does not: a replica that
+    has not shown a run's latest row could fold, order or count it by stored lists older
+    than the labels the judgment read."""
+    from server.core import ch
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    seen: dict[str, list[Any]] = {}
+    one, every = fake.query_one, fake.query_all
+
+    def carries(statement: str, sql: str) -> None:
+        if "FROM loom.agent_runs" in sql:
+            settings = ch.query_settings()
+            seen.setdefault(statement, []).append(settings.get("select_sequential_consistency"))
+
+    async def query_one(sql: str, params: Any = None) -> Any:
+        carries("count", sql)
+        return await one(sql, params)
+
+    async def query_all(sql: str, params: Any = None) -> Any:
+        carries("page", sql)
+        return await every(sql, params)
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        return sequential
+
+    monkeypatch.setattr(fake, "query_one", query_one)
+    monkeypatch.setattr(fake, "query_all", query_all)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    _page(fake, _listed_rows(False))
+    asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", memory_activity="with")))
+    carried = 1 if sequential else None
+    assert seen == {"page": [carried], "count": [carried]}
+
+
 class _ReadFailed(Exception):
     """A read of the fold's check failed."""
 
