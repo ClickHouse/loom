@@ -52,6 +52,8 @@ def test_orientation_queries_are_the_tour_and_the_start() -> None:
     assert not is_orientation_query("walk me through the parse function")
     assert is_orientation_query("walk me through this codebase")
     assert is_orientation_query("How is the project organized?")
+    assert is_orientation_query("Where is the entry point for this repository?")
+    assert is_orientation_query("Could you give me an overview of the repo?")
     assert not is_orientation_query("where does the timer start?")
     assert not is_orientation_query("where does this project start its timer?")
     assert not is_orientation_query("how does this repo start the web server?")
@@ -267,12 +269,18 @@ def packages(monkeypatch: pytest.MonkeyPatch) -> _Packages:
     return _Packages()
 
 
-async def _tour(repo: Any, *, model: str = "twin", **options: Any) -> list[str]:
+async def _tour(
+    repo: Any,
+    *,
+    model: str = "twin",
+    query: str = "where does this codebase start?",
+    **options: Any,
+) -> list[str]:
     result = await search(
         repo,
         "acme",
         "code-entry",
-        query="where does this codebase start?",
+        query=query,
         embedding_model=model,
         embedder=Embedder(),
         rerank_endpoint="none",
@@ -292,6 +300,16 @@ async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
     assert (await _tour(packages))[0] == "src/second.ts"
     packages.failed = True
     assert (await _tour(packages))[0] == "src/a.py"
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["When does the timer in this project start?", "Which services does this project start?"],
+)
+async def test_a_question_about_a_specific_start_keeps_the_search_order(
+    packages: _Packages, query: str
+) -> None:
+    assert (await _tour(packages, query=query))[0] == "src/a.py"
 
 
 async def test_prefix_and_disabled_fusion_skip_manifests(

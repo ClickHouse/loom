@@ -114,14 +114,23 @@ _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
 _BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
 _LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
-_PROJECT = r"(?:codebase|repository|repo|project)"
+_PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
-    rf"\b(?:(?:(?:tour|overview|orientation)(?: of| to| for)?|walk me through) "
-    rf"(?:(?:this|the|our|a) )?{_PROJECT}"
-    rf"|{_PROJECT}(?:'s)? (?:tour|overview|orientation|starts?|begins?|entry point|"
-    r"organized|structured|layout))\s*[.?!]*\s*$",
+    rf"(?:please )?(?:(?:can|could) you )?(?:"
+    rf"(?:(?:(?:give|show) me |provide )?(?:an? )?(?:tour|overview|orientation)(?: of| to| for)?"
+    rf"|walk me through) {_PROJECT}"
+    rf"|where does {_PROJECT} (?:start|begin)"
+    rf"|how is {_PROJECT} (?:organized|structured)"
+    rf"|(?:(?:what|where) is )?{_PROJECT}(?:'s)? (?:tour|overview|orientation|entry point|layout)"
+    rf"|(?:what|where) is the entry point (?:of|for) {_PROJECT}"
+    r")[.?!]*",
     re.I,
 )
+
+
+def _project_question(query: str) -> bool:
+    # A suffix such as "this project start?" can follow a specific subject.
+    return bool(_ORIENTATION_RE.fullmatch(" ".join(query.split())))
 
 
 # 0.35 with tests/ and ci/ in the corpus: a grid on the C++ conceptual fixture (penalty
@@ -346,7 +355,7 @@ def asks_for_implementation(query: str, intent: frozenset[str] | None = None) ->
 
 def is_orientation_query(query: str) -> bool:
     """A question about the repository as a whole, such as where it starts."""
-    return bool(_ORIENTATION_RE.search(query)) and asks_for_implementation(query)
+    return _project_question(query) and asks_for_implementation(query)
 
 
 def _implementation_factor(
@@ -389,7 +398,7 @@ def _apply_fusion_signals(
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
     implementation = prose and asks_for_implementation(query, intent)
-    orient = implementation and bool(_ORIENTATION_RE.search(query))
+    orient = implementation and _project_question(query)
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
     path_parts: dict[str, frozenset[str]] = {}
     scored: list[tuple[CodeUnit, float]] = []
