@@ -1043,50 +1043,54 @@ A read of memory at keys or ids prunes by the names alone and applies the condit
 the merge, so the rows and bytes it reads grow with a row at its key that the condition
 leaves out: a version of another label set in the shadow, or a person's kept version, which
 holds the shared row's id. `Server-Timing` and the request's ledger row would tell such a
-key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by_keys`,
-the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
-`statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and `live_heads` over named
-namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold
-the request's store figures back (`request_work.withhold_store_parts`) when the condition
-of the scope they read under reads a label column (`LabelScope.reads_labels`), and under
-any other scope in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`). The scope of a derived shadow's own name keeps
-every row there. The plain filter of a target names no shadow, but a table sorts a
-namespace's derived shadow right after it, so once its parts merge, the granule that holds
-the target's last rows holds the shadow's first rows, and a read at a key there reads them
-too, their values' bytes included, whatever key it asks: no condition prunes inside a
-granule. In an org that holds no labelled row the shadow holds no row, and these reads keep
-their figures. Under either memory authority such a `memory.get`, `memory.get_by_id`,
-`memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
-in `Server-Timing`, and its ledger row no statement count, rows or bytes read; an operator
-reads its statements in `system.query_log` by the request id. The scope and the org decide
-before the read, whatever it finds.
+key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, the
+reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
+`statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and `live_heads` over named namespaces,
+which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold the request's
+store figures back by the scope they read under (`request_work.withhold_store_parts_under`):
+always when its condition reads a label column (`LabelScope.reads_labels`), and under any
+other scope in an org that may hold a labelled row (`request_work.withhold_store_parts_in`).
+The scope of a derived shadow's own name keeps every row there. The plain filter of a target
+names no shadow, but a table sorts by namespace name, byte by byte, so once its parts merge,
+a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted beside
+it, its own or another namespace's (`team` sorts between `tea` and `tea~derived`), and a
+read at a key there reads them too, their values' bytes included, whatever key it asks: no
+condition prunes inside a granule. In an org that holds no labelled row no shadow holds a
+row, and these reads keep their figures. Under either memory authority such a `memory.get`,
+`memory.get_by_id`, `memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries
+no `ch` or `pg` part in `Server-Timing`, and its ledger row no statement count, rows or
+bytes read; an operator reads its statements in `system.query_log` by the request id. The
+scope and the org decide before the read, whatever it finds.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
-(`reads.hold_figures_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
-`served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`, the
-heads and holds a served row's guidance is read from (`guidance_heads`, `row_dates`,
-`fetch_holds`), the `high` and evidence guards (`high_memory_ids`, `evidence_marks`), a
-key's history, each version judged on its own row with no `FINAL` (`history.list_history`,
-which `memory.history` reads, `versions_by_hashes` and `key_versions`), a read of memory at
-a past time (each statement `past_time.scope_filled` builds, which `versions_at`,
-`versions_naming`, `version_rows`, `ladder`, `rows_today` and `bounds_and_heads` take, and
-`holders_at`, `key_of_id` and the Postgres heads of `rows_today`), the upstream rule's reads
-(`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which the
-`upstream_changes` of `memory.get` and `memory.get_by_id`, search guidance and the worklist
-reach through `scope_filled`, and the rule's ladder and Postgres heads,
-`upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
-that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
-and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
-`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions) and a render of
-working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
-plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and
-the rows and bytes it reads grow with the active decision records at the key that the
-caller's labels admit in namespaces the caller does not read.
+(`request_work.withhold_store_parts_under`): `reads.kind_heads`, `heads_at_keys`,
+`actors_by_key`, `served_heads_holding`, `key_holds_established_fact`, `whole_rows`,
+`rows_at_keys`, the heads and holds a served row's guidance is read from (`guidance_heads`,
+`row_dates`, `fetch_holds`), the `high` and evidence guards (`high_memory_ids`,
+`evidence_marks`), a key's history, each version judged on its own row with no `FINAL`
+(`history.list_history`, which `memory.history` reads, `versions_by_hashes` and
+`key_versions`), a read of memory at a past time (each statement `past_time.scope_filled`
+builds, which `versions_at`, `versions_naming`, `version_rows`, `ladder`, `rows_today` and
+`bounds_and_heads` take, and `holders_at`, `key_of_id` and the Postgres heads of
+`rows_today`), the upstream rule's reads (`upstream_reads.version_states`,
+`holds_state_rows` and `keys_of_ids`, which the `upstream_changes` of `memory.get` and
+`memory.get_by_id`, search guidance and the worklist reach through `scope_filled`, and the
+rule's ladder and Postgres heads, `upstream_reads._ladder` and `pg_head_versions`), the
+decision rows, records and run records that `decision.pr_block` and a knowledge read's
+decision parts read (`records.key_row_facts` and `decision_rows_in_scope`, through
+`records._in_scope`, `active_decision_records`, and `records._run_records`, which
+`run_decision_keys` and `decision.decisions_for_runs` read, so a block not yet sent reads
+the same with and without hidden decisions) and a render of working-memory blocks
+(`working_memory._render_rows`). A write that passes one of them the plain filter of the
+names it decides on has the figures held back where labels may be, as a read does. The
+namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's labels
+admit in namespaces the caller does not read. By the same sort as above, a read under the
+plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
+of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach, in
+any org, and nothing holds its figures back for them.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

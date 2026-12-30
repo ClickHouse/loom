@@ -6,9 +6,9 @@ shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Tim
 the request's ledger row. So a request whose label scope can leave such a row out holds
 its store figures back (`request_work.withhold_store_parts`), decided by the scope and
 never by what the read found. A read under the plain filter or a shadow's own name holds
-them back in an org that may hold a labelled row: once the parts merge, the granule that
-holds the target's last rows holds the shadow's first rows, which a read at any key there
-reads too. A read of a key's or an id's heads whatever its caller reads
+them back in an org that may hold a labelled row: a table sorts by namespace name, so once
+the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
+shadow sorted beside it, which a read at any key there reads too. A read of a key's or an id's heads whatever its caller reads
 (a write's head read, its own-writer read, the pair read under both names, a Postgres
 record write's head) holds them back in an org that may hold a labelled row, and an id's
 org-wide holder lookup and the reach checks of the holders it finds run apart from the
@@ -218,8 +218,9 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """The plain filter names no shadow, but once the parts merge the granule that holds
-    the target's last rows holds the shadow's first rows: the org decides."""
+    """The plain filter names no shadow, but once the parts merge a granule at the edge of
+    the namespace's rows can hold rows of a derived shadow sorted beside it: the org
+    decides."""
     scope_of(PLAIN)
     asked = org_labels(possible)
     assert await _withheld(READS[name]) is possible
@@ -280,9 +281,17 @@ async def test_the_scope_decides_never_the_row_found(
     assert await _withheld(READS["get_by_key"], ch)
 
 
-@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, True), (PLAIN, True), (PLAIN, False)],
+    ids=["reads a set", "plain, org may hold labels", "plain, org holds none"],
+)
 async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
-    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def none(*_: Any, **__: Any) -> Any:
         return None
@@ -296,8 +305,9 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     monkeypatch.setattr(pg_memory, "heads_for_identity", nothing)
     monkeypatch.setattr(pg_memory, "live_versions_by_ids", nothing)
     scope_of(scope)
+    org_labels(possible)
     for name in ("get_by_key", "get_by_id", "get_many_by_keys", "versions_by_ids"):
-        assert await _withheld(READS[name]) is (scope is READS_A_SET), name
+        assert await _withheld(READS[name]) is (scope is READS_A_SET or possible), name
 
 
 # The reads of a key's or an id's heads whatever the caller reads: a write's head read and
@@ -885,7 +895,7 @@ def _items(*names: str) -> tuple[ItemRef, ...]:
 # the other namespace's each hold one naming GATE that carries two items, the other's
 # naming PLATFORM too, and beside it the other shadow holds one naming CUT. The caller's
 # item check admits the other namespace's items alone, each by a platform grant on their
-# collection: NS's scope reads the plain filter, and in an org with no label state its
+# collection: NS's scope reads the plain filter, and where the org check answers no its
 # answer keeps its figures.
 _LABEL_SETS: dict[str, list[tuple[int, tuple[str, ...], int]]] = {
     SHADOW: [(11, (GATE,), 111)],
@@ -1382,9 +1392,9 @@ async def test_dedup_resolves_pair_read_tells_no_hidden_head(
     its scope reads, and judges each head after: a head of a set the caller does not read
     that holds an id grows what that statement reads. Under a scope that reads a set the
     answer holds the store figures back. Under the plain filter it holds them back in an
-    org that may hold a labelled row, whose merged parts put the shadow's first rows in the
-    namespace's last granule, and keeps them in an org that holds none, where no shadow row
-    is."""
+    org that may hold a labelled row, where a merged granule at the edge of the namespace's
+    rows can hold a shadow's rows, and keeps them in an org that holds none, where no shadow
+    row is."""
     scope_of(scope)
     org_labels(possible)
     worlds = {"alone": [(NS, 0)]}
