@@ -8,17 +8,17 @@ holds the request's store figures back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), and a caller that judges the rows by the
 request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at_keys`):
 one that can leave a row out holds them back whatever this replica knows yet of the org's
-labels (`reads.hold_figures_under`). When every key is of one of that scope's own names,
-the scope decides alone.
+labels (`reads.hold_figures_under`). A scope only adds a hold: a key of a target can share a
+granule with the first rows of its shadow, so the plain filter takes the org's check too.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
 authority; a reader that holds the figures back in an org that holds no labelled row; a
 caller that judges the rows by a scope that reads a label set and keeps its figures where
 the org's check has not seen one; a caller whose keys are all of its scope's own names
-holding them back under the plain filter; and `heads_by_ids` under the plain filter, which
-judges its heads by its own scope, holding them back because the org may hold a labelled
-row.
+keeping them under the plain filter in an org that may hold a labelled row; and
+`heads_by_ids` under the plain filter, which judges its heads by its own scope, holding
+them back because the org may hold a labelled row.
 """
 
 from __future__ import annotations
@@ -209,36 +209,38 @@ async def test_the_scope_a_caller_judges_by_decides_what_the_org_check_has_not_s
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize(
-    ("namespaces", "judged_under", "withheld"),
+    ("possible", "judged_under", "withheld"),
     [
-        ((NS,), PLAIN, False),
-        ((NS,), READS_A_SET, True),
-        ((NS,), None, True),
-        ((NS, SHADOW), PLAIN, True),
+        (True, PLAIN, True),
+        (False, PLAIN, False),
+        (False, READS_A_SET, True),
+        (True, None, True),
     ],
     ids=[
-        "the plain filter",
-        "a scope that reads a set",
-        "no scope",
-        "the plain filter, a key of the shadow too",
+        "the plain filter, an org that may hold a labelled row",
+        "the plain filter, an org that holds none",
+        "a scope that reads a set, an org that holds none",
+        "no scope, an org that may hold a labelled row",
     ],
 )
-async def test_keys_of_the_scopes_own_names_are_decided_by_the_scope_alone(
-    namespaces: tuple[str, ...],
+async def test_keys_of_the_scopes_own_names_take_the_org_check_under_the_plain_filter(
+    possible: bool,
     judged_under: LabelScope | None,
     withheld: bool,
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """In an org that may hold a labelled row, the plain filter of the keys' own names
-    leaves no row there out and keeps the figures, as a read under those names does; a
-    key of another name, or no scope, takes the org's check."""
-    asked = org_labels(True)
-    keys = [(ORG, namespace, *KEY[2:]) for namespace in namespaces]
+    """A key of the scope's own name can share a granule with the first rows of the
+    name's shadow, so the plain filter there holds the figures back in an org that may hold
+    a labelled row and keeps them in one that holds none; a scope that reads a set holds
+    them back wherever the org check stands."""
+    asked = org_labels(possible)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await reads.memory_rows_by_identity_keys(keys, ch=_KeysCH(False), judged_under=judged_under)
+        await reads.memory_rows_by_identity_keys(
+            [(ORG, NS, *KEY[2:])], ch=_KeysCH(False), judged_under=judged_under
+        )
     assert work.store_parts_withheld is withheld
-    assert asked == ([] if judged_under is not None and namespaces == (NS,) else [ORG])
+    assert asked == [ORG]
 
 
 # Other keys of the namespace and its shadow, another agent's, a part each, as a namespace
@@ -421,22 +423,28 @@ JUDGING: dict[str, Callable[[_KeysCH, pytest.MonkeyPatch], Awaitable[Any]]] = {
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("name", sorted(JUDGING))
 @pytest.mark.parametrize(
-    ("scope", "withheld"),
-    [(READS_A_SET, True), (PLAIN, False)],
-    ids=["a scope that reads a set", "the plain filter"],
+    ("scope", "possible", "withheld"),
+    [(READS_A_SET, False, True), (PLAIN, False, False), (PLAIN, True, True)],
+    ids=[
+        "a scope that reads a set, an org that holds none",
+        "the plain filter, an org that holds none",
+        "the plain filter, an org that may hold a labelled row",
+    ],
 )
 async def test_a_caller_that_judges_by_the_scope_decides_the_figures_by_it(
     name: str,
     scope: LabelScope,
+    possible: bool,
     withheld: bool,
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Where this replica's check of the org has seen no labelled row: a scope that reads a
-    label set leaves the hidden head at KEY out, and holds the figures back; the plain
-    filter, which hides nothing there, keeps them."""
-    org_labels(False)
+    """A scope that reads a label set leaves the hidden head at KEY out, and holds the
+    figures back where this replica's check of the org has seen no labelled row. The plain
+    filter keeps them there and holds them back, as the org check does, in an org that
+    may hold one."""
+    org_labels(possible)
     scope_of(scope)
     work = request_work.RequestWork()
     with request_work.bind(work):
@@ -448,19 +456,21 @@ async def test_a_caller_that_judges_by_the_scope_decides_the_figures_by_it(
 @pytest.mark.parametrize(
     ("namespace", "scope", "possible", "withheld"),
     [
-        (NS, PLAIN, True, False),
+        (NS, PLAIN, True, True),
+        (NS, PLAIN, False, False),
         (NS, READS_A_SET, False, True),
         (SHADOW, PLAIN, True, True),
         (SHADOW, READS_A_SET, False, True),
     ],
     ids=[
-        "the scope's own name, the plain filter",
+        "the scope's own name, the plain filter, labels possible",
+        "the scope's own name, the plain filter, no label state",
         "the scope's own name, a scope that reads a set",
         "the shadow, the plain filter",
         "the shadow, a scope that reads a set",
     ],
 )
-async def test_a_digest_check_of_one_of_the_readers_names_is_decided_by_its_scope_alone(
+async def test_a_digest_check_decides_by_the_readers_scope_and_the_org(
     authority: str,
     namespace: str,
     scope: LabelScope,
@@ -470,12 +480,11 @@ async def test_a_digest_check_of_one_of_the_readers_names_is_decided_by_its_scop
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every source key of a digest is of the digest's namespace. Of a name the reader's
-    scope reads, the plain filter leaves no row out, so `memory.search` and a digest
-    listing keep their figures in an org that may hold a labelled row, and a scope that
-    reads a set holds them back where the org check has seen none; of the shadow, the
-    keys decide as the generic reads do. The same under the Postgres authority, whose
-    heads the check reads directly."""
+    """Every source key of a digest is of the digest's namespace. The plain filter holds
+    the figures back in an org that may hold a labelled row, since a key of the name can
+    share a granule with its shadow's first rows, and keeps them in one that holds none; a
+    scope that reads a set holds them back where the org check has seen none. The same
+    under the Postgres authority, whose heads the check reads directly."""
     org_labels(possible)
     scope_of(scope)
     ch: _KeysCH | None = _KeysCH(False)

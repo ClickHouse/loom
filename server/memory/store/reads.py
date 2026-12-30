@@ -162,24 +162,19 @@ async def hold_figures_at_keys(
     keys: Iterable[Sequence[str]], judged_under: LabelScope | None
 ) -> None:
     """Hold the request's store figures back for a read of the rows at `keys`, identity
-    keys or a session's identity led by their org and namespace, whatever any label scope
-    admits, whose caller decides what it serves: the rows and bytes it reads grow with a
-    row at a key that caller is not served. Each key names its own namespace, a derived
-    shadow's too, so in an org that may hold such a row they are held back
-    (`request_work.withhold_store_parts_in`). A caller that judges the rows by the
-    request's scope passes it as `judged_under`, and a scope that can leave a row out holds
-    them back whatever this replica knows yet of the org's labels (`hold_figures_under`).
-    When every key of an org is of one of that scope's own names, the scope decides alone,
-    as it does for a read under those names: the plain filter there leaves no row out.
-    Decided before the read, whatever it finds."""
-    by_org: dict[str, set[str]] = {}
-    for key in keys:
-        by_org.setdefault(str(key[0]), set()).add(str(key[1]))
-    for org, namespaces in sorted(by_org.items()):
+    keys or a session's identity led by their org, whatever any label scope admits, whose
+    caller decides what it serves: the rows and bytes it reads grow with a row at a key
+    that caller is not served. Each key names its own namespace, a derived shadow's too,
+    and a key of a target can share a granule with the first rows of its shadow, so in an
+    org that may hold such a row they are held back whoever reads
+    (`request_work.withhold_store_parts_in`), under the plain filter too. A caller that
+    judges the rows by the request's scope passes it as `judged_under`, which can only add
+    a hold: a scope that can leave a row out holds them back whatever this replica knows
+    yet of the org's labels (`hold_figures_under`). Decided before the read, whatever it
+    finds."""
+    for org in sorted({str(k[0]) for k in keys}):
         if judged_under is not None:
             await hold_figures_under(org, judged_under)
-            if namespaces <= set(judged_under.targets or ()):
-                continue
         await request_work.withhold_store_parts_in(org)
 
 

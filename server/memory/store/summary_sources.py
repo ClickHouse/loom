@@ -77,10 +77,9 @@ async def _source_heads(
     """The current head of each source key of `rows`' complete digests, whatever any label
     scope admits. A reader that judges them by its scope passes it as `judged_under`, which
     decides the request's store figures under either authority, as
-    `memory_rows_by_identity_keys` decides them (`reads.hold_figures_at_keys`): every key is
-    of `namespace`, so where that is one of the scope's own names the scope decides alone,
-    and a digest read under the plain filter keeps its figures. A read on a transaction's
-    connection (`conn`) follows the read before it that decided (`_send_delivered`)."""
+    `memory_rows_by_identity_keys` decides them (`reads.hold_figures_at_keys`). A read on a
+    transaction's connection (`conn`) follows the read before it that decided
+    (`_send_delivered`)."""
     candidates = [r for r in rows if _complete(r)]
     keys = sorted(
         {(org, namespace, *_identity(r), key) for r in candidates for key in r["derived_from"]}

@@ -1160,9 +1160,9 @@ The generic reads at exact identity keys take every row there whatever any scope
 their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which writes,
 refusals, repairs and sweeps read heads through, `live_ids_by_identity_keys`,
 `clickhouse_head_versions`, and `session_writers`, which reads every row of a session. A key
-names its own namespace, a derived shadow's too, so in an org that may hold a labelled row
-each of them holds the figures back (`reads.hold_figures_at_keys`) unless its caller judges
-the rows by a scope and reads only that scope's own names, as below, and so do the Postgres
+names its own namespace, a derived shadow's too, and a key of a target can share a granule
+with the first rows of its shadow, so in an org that may hold a labelled row each of them
+holds the figures back whoever calls (`reads.hold_figures_at_keys`), and so do the Postgres
 reads of heads that go to the authority directly and judge after
 (`bulk_set._keepers_on_the_authority`, `conflicts._peer_heads`, `retrieval.pool._row_values`
 and the source checks of a promotion, a shared copy and an embedding). Inside a request,
@@ -1179,13 +1179,10 @@ back whatever this replica knows yet of the org's labels (`reads.hold_figures_un
 earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
 versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), and a
 read's check of a session digest's sources (`summary_sources.current_summary_sources`),
-under either authority. When every key is of one of the scope's own names, the scope decides
-alone, as for a read under those names: the plain filter leaves no row there out, so the
-check of a digest's sources, all of the digest's namespace, keeps the figures of
-`memory.search` and a digest listing under it. `namespace.rollback` reads and judges the
-shadow's rows in private work (`namespace_rollback._unseen`), which counts nothing.
-`heads_by_ids` reads its heads apart from these and decides by its own scope, as above, so
-under the plain filter it keeps its figures.
+under either authority. A scope only adds a hold: under the plain filter these callers take
+the org check as the others do. `namespace.rollback` reads and judges the shadow's rows in
+private work (`namespace_rollback._unseen`), which counts nothing. `heads_by_ids` reads its
+heads apart from these and decides by its own scope, as above.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
