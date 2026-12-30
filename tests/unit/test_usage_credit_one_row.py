@@ -52,10 +52,12 @@ def test_under_postgres_the_newest_row_of_a_key_is_read_from_the_heads(monkeypat
     """The authority's live-head index answers which row carries the credit; ClickHouse,
     whose `loom.memory` sorts by key last, would scan the namespace for it."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    asked: list[tuple[str, set[tuple[str, str]], ReadFilters]] = []
+    asked: list[tuple[str, set[tuple[str, str]], ReadFilters, Any]] = []
 
-    async def _newest(org: str, pairs: Any, *, scope: ReadFilters) -> list[dict[str, Any]]:
-        asked.append((org, set(pairs), scope))
+    async def _newest(
+        org: str, pairs: Any, *, scope: ReadFilters, label: Any
+    ) -> list[dict[str, Any]]:
+        asked.append((org, set(pairs), scope, label))
         return [{"memory_id": "m1", "namespace": "n", "memory_key": "k"}]
 
     monkeypatch.setattr(pg_memory, "newest_live_ids", _newest)
@@ -64,7 +66,7 @@ def test_under_postgres_the_newest_row_of_a_key_is_read_from_the_heads(monkeypat
     ns_keys = {"n": ["k", "k", ""], "m": ["j"], "": ["x"]}
     rows = asyncio.run(mru.newest_key_ids("o", ns_keys, scope=own, ch=ch))
     assert rows == [{"memory_id": "m1", "namespace": "n", "memory_key": "k"}]
-    assert asked == [("o", {("n", "k"), ("m", "j")}, own)]
+    assert asked == [("o", {("n", "k"), ("m", "j")}, own, None)]
     assert ch.sql == ""  # no ClickHouse statement
 
 
