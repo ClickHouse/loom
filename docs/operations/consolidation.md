@@ -911,7 +911,9 @@ a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds s
 org fails: upload it again once each completes and is a few minutes old. A failed
 erasure that has used up its attempts runs again only when an operator resumes it:
 `loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
-waiting for a replay after a restore runs with `loom reconcile`. When a
+waiting for a replay after a restore runs with `loom reconcile`. If the
+command reports that an erasure remains abandoned, let the import
+finish and retry `--resume`. When a
 destination erasure interrupts a ClickHouse import, it includes rows
 already written in its scope. The worker discards the interrupted plan.
 
