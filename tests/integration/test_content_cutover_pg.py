@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -121,7 +121,7 @@ async def _main_version(
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
     hidden_json = json.dumps([s.to_dict() for s in spans])
     await _document(org, ns, uri, version, text, hidden_json=hidden_json, revision=revision)
-    await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, **who)
+    await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, who=who)
 
 
 async def _main_chunks(
@@ -135,7 +135,7 @@ async def _main_chunks(
     ns: str = NS,
     model: str = "",
     embedded: bool = True,
-    **who: str,
+    who: Mapping[str, str] | None = None,
 ) -> None:
     """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
     served model for ''), written by importer/ana unless `who` names other columns: each
@@ -167,7 +167,7 @@ async def _main_chunks(
                 "hidden": int(bool(marked)),
                 "hidden_reason": "secret" if marked else "",
                 "hidden_passage": passage_sha256(hidden) if marked else "",
-                **who,
+                **(who or {}),
             }
         )
     cell = ch.get_client()
@@ -537,7 +537,7 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
         await _main_head(org, uri, v, text, revision=1, chunks=v)
     refusal = (
         "heads whose chunks under the served model do not hold their text, "
-        r"2 in all: doc://a-refused, \.\.\.$"
+        r"2 in all: 'doc://a-refused', \.\.\.$"
     )
     with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)

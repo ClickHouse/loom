@@ -37,7 +37,7 @@ from uuid import UUID
 
 from server.core import ch, content_directory, content_placement, pg, pg_cursors
 from server.core.content_directory import Entry
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
 from server.erasure.app import content_masking
 from server.knowledge.app import content_recount, content_term_stats, vector_training
@@ -188,15 +188,16 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
         if page:
             left_out = await _copy_page(c, entry, page, sources, groups, expected)
             count += len(left_out)
-            named += left_out[: _NAMED - len(named)]
+            named += [quoted_name(uri) for uri in left_out[: _NAMED - len(named)]]
             after = page[-1].source_uri
         if len(page) < limit:
             break
     if count:
-        more = ", ..." if count > len(named) else ""
+        listed, unlisted = leading_names(named)
+        more = ", ..." if count > len(named) - unlisted else ""
         raise CutoverMismatch(
             f"{quoted_scope(entry.org, entry.namespace)}: heads whose chunks under the served "
-            f"model do not hold their text, {count} in all: {', '.join(named)}{more}"
+            f"model do not hold their text, {count} in all: {listed}{more}"
         )
     expected.documents = await store.head_count(entry.org, entry.namespace)
 
