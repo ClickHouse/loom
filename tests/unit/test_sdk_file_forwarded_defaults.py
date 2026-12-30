@@ -2146,6 +2146,27 @@ def test_a_conditional_replacement_keeps_only_values_that_skipped_the_write(
     _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "second,expected",
+    [
+        ("order.item and (order.other or True)", _PAIR),
+        ("first", ()),
+        ("order.item or (order.other and False)", ()),
+        ("order.item or (order.other and None)", ()),
+    ],
+)
+def test_two_expressions_over_the_same_inputs_can_select_different_receivers(
+    point: str, second: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        "first = order.item or (order.other and False)\n    "
+        f"second = {second}\n    first.active = True\n    "
+        "if second.active: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_repeated_field_lookups_do_not_rehash_the_receiver_history() -> None:
     hashes = 0
 

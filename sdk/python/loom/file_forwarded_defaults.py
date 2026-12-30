@@ -44,6 +44,18 @@ class _Runtime(NamedTuple):
             not self.choices or any(isinstance(item, _OtherValue) for item in self.choices)
         )
 
+    @property
+    def receiver_key(self) -> object:
+        if not isinstance(self.source, _InputPair):
+            return self.source
+        # Two expressions can read the same pair but select objects in different positions.
+        positions = tuple(
+            (index, item)
+            for index, item in enumerate(self.choices)
+            if isinstance(item, _OtherValue)
+        )
+        return self.source, positions
+
 
 class _Field(NamedTuple):
     receiver: object
@@ -67,7 +79,7 @@ def _binding(value: ast.expr, known: _Known) -> str | _Field:
         owner = known.get(value.value.id)
         if isinstance(owner, _Runtime) and owner.may_be_object:
             # A pair can refer to the same parent twice. Keep its history out of field keys.
-            receiver = known.receivers.setdefault(owner.source, object())
+            receiver = known.receivers.setdefault(owner.receiver_key, object())
             return _Field(receiver, value.attr)
     return _name(value)
 
