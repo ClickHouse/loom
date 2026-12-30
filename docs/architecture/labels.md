@@ -2244,6 +2244,18 @@ verified does: a read serves the rows the scope holds, while an erasure's plan r
 a verified answer, may hold rows no check judged. The shadow of a namespace the audience
 cut keeps the count either way: no `include_per_item` serves its rows.
 
+A read that judges a shadow's rows takes the scope of the shadow's target: the loader reads
+no label set of a reserved name and keys no removal by it, so a scope taken over the
+shadow's own name keeps every row the shadow holds, whatever set it carries. Under the
+target's scope a row of the shadow is kept only where the scope reads its set and the
+target's removals leave it in (`label_scope.admits`), and a shadow that is not one of the
+scope's targets always has rows left out (`LabelScope.leaves_out`). So a reader of a
+shadow's heads by address (`documents.label_hidden`, `revision_heads`, `known_uris`,
+`admitted_heads`) takes the target's scope and reads each head's label columns and entries,
+which a capped shadow's head is judged by, and answers a head the scope does not keep as
+missing. No function hands a builder of the request's scope a name it built as a shadow's
+(`tests/unit/test_shadow_scope_target.py`).
+
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
 audience. A set of no items whose every entry the caller holds under no audience (each
 such namespace at its current incarnation, and the person entries its reader holds,
@@ -3909,8 +3921,8 @@ tombstoned one included.
   statements in `system.query_log` under the first word of the query tag (the op), with
   no request id, and its log records logged once it ends. Its memos and its notes of what
   it served stay the request's: `revision_heads` takes the label scope it judges a
-  shadow's heads by before the read, whatever the shadow holds. That holds for
-  `knowledge.get` (`source_claims.served_document`), the heads `served_heads` and
+  shadow's heads by, its target's, before the read, whatever the shadow holds.
+  That holds for `knowledge.get` (`source_claims.served_document`), the heads `served_heads` and
   `served_documents` read, the rows `documents.label_split` judges, the heads of the
   documents a write cites (`document_reads.readable_heads`), those an item link's hits
   are placed by (`item_links_read.head_rows`), the pair every `knowledge.upsert` and
