@@ -584,14 +584,17 @@ async def _delete(work: _Pass) -> int:
     from it in its share of the pass's time. An org stays at this step with no round counted
     when that share runs out or every long Postgres session of this process is in use, and with
     one when the removal fails or the marker or the batch logs cannot be read. A
-    partition drop that did not end holds its own org alone. Returns the number of orgs due past
-    ORGS_PER_DELETE, which wait for the next pass."""
+    partition drop that did not end holds its own org alone. Returns the number of orgs that
+    wait for the next pass: those due past ORGS_PER_DELETE, and those a partition drop or the
+    batch logs held with no round counted."""
     due = work.due(DELETE)
     batch, waiting = due[:ORGS_PER_DELETE], len(due) - min(len(due), ORGS_PER_DELETE)
     if not batch:
         return waiting
     orgs = [r.org for r in batch]
     finished, failed, held = await _delete_tables(work, orgs, _content_ids(batch))
+    if not failed:
+        waiting += sum(not failures for failures in held.values())
     batch = await _counted(batch, held, failed)
     if not batch:
         return waiting

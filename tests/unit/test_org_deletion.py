@@ -1951,7 +1951,7 @@ async def test_the_registry_loses_an_orgs_partition_only_where_it_has_one_for_ea
 
     monkeypatch.setattr(org_scope, "run_mutation", _mutation)
     ch: Any = _Ch()
-    await _DELETE_ORGS("loom.namespaces", engine, ["acme", "beta"], wait_s=5, ch=ch)
+    await _DELETE_ORGS("loom.namespaces", engine, ["acme", "beta"], wait_s=60, ch=ch)
     if drops:
         assert [p for _, p in sent] == [{"org": "acme"}, {"org": "beta"}] and mutated == []
         assert all("DROP PARTITION {org:String}" in sql for sql, _ in sent)
@@ -2025,8 +2025,8 @@ async def _retried() -> None:
 @pytest.mark.parametrize(
     ("fail", "end", "why"),
     [
-        (_hanging, "cut", "did not end in the 1 s"),
-        (_retried, "cut", "did not end in the 1 s"),
+        (_hanging, "cut", "did not end in its time"),
+        (_retried, "cut", "did not end in its time"),
         (_raising(_DROP_CUT), "cut", "exceeded 5 s"),
         (_raising(DatabaseError("Code: 159. DB::Exception: Timeout exceeded")), "cut", "159"),
         (_raising(_DROP_BUSY), "later", "connection of this process is busy"),
@@ -2045,7 +2045,7 @@ async def test_a_partition_drop_that_fails_holds_its_own_org_alone(
     chs.rows["loom.namespaces"] = {"acme": 1, "beta": 1, "gamma": 1}
     ch: Any = _Registry(chs, fail)
     started = time.monotonic()
-    with pytest.raises(org_scope.DropsLeft, match=f"2 of 3 .* org 'beta': .*{why}") as stopped:
+    with pytest.raises(org_scope.DropsLeft, match=f"2 of 3 .*{why}.*: 'beta'") as stopped:
         await _DELETE_ORGS(
             "loom.namespaces", _REPLICATED, ["acme", "beta", "gamma"], wait_s=3, ch=ch
         )
@@ -2056,17 +2056,50 @@ async def test_a_partition_drop_that_fails_holds_its_own_org_alone(
 
 async def test_no_partition_drop_is_sent_once_the_time_is_out() -> None:
     ch: Any = _Registry(_Tables([]), _hanging)
-    with pytest.raises(org_scope.DropsLeft, match="0 of 2 .* org 'acme'") as stopped:
+    with pytest.raises(org_scope.DropsLeft, match="0 of 2 .*: 'acme', 'beta'") as stopped:
         await _DELETE_ORGS("loom.namespaces", _REPLICATED, ["acme", "beta"], wait_s=0, ch=ch)
     assert stopped.value.left == {"acme": "later", "beta": "later"} and ch.sent == []
 
 
+async def test_a_partition_drop_with_less_than_the_least_time_left_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a drop gets what little the ones before it left, and counts as cut."""
+    monkeypatch.setattr(org_scope, "_DROP_S", 0.4)
+    ch: Any = _Registry(_Tables([]), _hanging)
+    with pytest.raises(org_scope.DropsLeft) as stopped:
+        await _DELETE_ORGS("loom.namespaces", _REPLICATED, ["beta", "gamma"], wait_s=0.6, ch=ch)
+    assert stopped.value.left == {"beta": "cut", "gamma": "later"} and ch.sent == ["beta"]
+
+
+async def test_the_partition_drops_error_names_every_org_left() -> None:
+    """Fails when an org is left out of the log line, which has the only word of its error."""
+
+    class _Refusing(_Registry):
+        async def execute(self, _sql: str, params: Any = None) -> None:
+            raise _DROP_BUSY if params["org"] == "o7" else _DROP_REFUSED
+
+    ch: Any = _Refusing(_Tables([]), _hanging)
+    orgs = [f"o{i}" for i in range(8)]
+    with pytest.raises(org_scope.DropsLeft) as stopped:
+        await _DELETE_ORGS("loom.namespaces", _REPLICATED, orgs, wait_s=600, ch=ch)
+    refused = ", ".join(map(repr, orgs[:7]))
+    assert f"Not enough privileges: {refused}; " in str(stopped.value)
+    assert str(stopped.value).endswith("is busy: 'o7'")
+
+
 @pytest.mark.parametrize(
-    ("error", "rounds", "step", "advice"),
+    ("error", "rounds", "step", "gauge", "advice"),
     [
-        (_DROP_CUT, 3, "stuck", "system.replication_queue"),
-        (_DROP_REFUSED, 3, "stuck", "fix the cause that the org_delete line naming"),
-        (_DROP_BUSY, 0, "delete", ""),
+        (_DROP_CUT, 3, "stuck", {"waiting": 0, "stuck": 1}, "system.replication_queue"),
+        (
+            _DROP_REFUSED,
+            3,
+            "stuck",
+            {"waiting": 0, "stuck": 1},
+            "fix the cause that the org_delete",
+        ),
+        (_DROP_BUSY, 0, "delete", {"waiting": 1, "stuck": 0}, ""),
     ],
     ids=["out of time", "refused", "503"],
 )
@@ -2077,11 +2110,12 @@ async def test_a_partition_drop_that_fails_at_every_pass_counts_rounds_for_its_o
     error: Exception,
     rounds: int,
     step: str,
+    gauge: dict[str, int],
     advice: str,
 ) -> None:
     """Fails when an org whose partition is gone waits for the one whose drop fails or reads
-    stuck with it, when that one never reads stuck or does for a passing failure, when the
-    tables after the registry keep their rows, or when the log names no cause or sends the
+    stuck with it, when that one never reads stuck or does for a passing failure, when a
+    passing failure is left out of the waiting gauge, when the tables after the registry keep their rows, or when the log names no cause or sends the
     operator after a mutation."""
     store, chs = job
     registry: Any = _Registry(chs, _raising(error))
@@ -2097,6 +2131,8 @@ async def test_a_partition_drop_that_fails_at_every_pass_counts_rounds_for_its_o
 
     monkeypatch.setattr(org_scope, "org_tables", tables)
     monkeypatch.setattr(org_scope, "delete_orgs", delete)
+    gauges: list[dict[str, int]] = []
+    monkeypatch.setattr(org_delete.metrics, "record_org_delete", lambda **kw: gauges.append(kw))
     orgs = ("acme", "beta", "gamma")
     store.states = dict.fromkeys(orgs, "deleting")
     chs.rows = {"loom.namespaces": dict.fromkeys(orgs, 1), "loom.tasks": dict.fromkeys(orgs, 1)}
@@ -2110,8 +2146,9 @@ async def test_a_partition_drop_that_fails_at_every_pass_counts_rounds_for_its_o
     assert steps() == {"acme": ("count", 0), "beta": ("delete", first), "gamma": ("count", 0)}
     await _passes(store, 4300, 4400)
     assert steps() == {"acme": ("done", 0), "beta": (step, rounds), "gamma": ("done", 0)}
+    assert gauges[-1] == gauge
     lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert len([m for m in lines if "loom.namespaces: " in m and "org 'beta': " in m]) == 3
+    assert len([m for m in lines if "loom.namespaces: " in m and m.endswith(": 'beta'")]) == 3
     stuck = [m for m in lines if "is stuck" in m]
     assert len(stuck) == (step == "stuck")
     assert all(advice in m and "loom org erase" in m and "KILL" not in m for m in stuck)

@@ -4044,8 +4044,9 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   org's rows. A delete there could leave Keeper naming a part the table no longer has, and
   the table's sequentially consistent reads failing with code 289
   (`server/core/schema/quorum_parts.py` says why); a drop takes the name out. Before 26.12
-  ClickHouse does that only after its wait for the replicas, so a wait that fails would
-  leave the name, and the drop is sent with `alter_sync = 0`. The deletion sends one drop
+  ClickHouse does that only after its wait for the replicas (`cleanLastPartNode`, read in its
+  source and not measured), so a wait that fails would leave the name, and the drop is sent
+  with `alter_sync = 0`. The deletion sends one drop
   an org, each in its share of the pass's time, the client's retries included. One that
   does not end holds its own org alone and is sent again at the next pass
   ([the rounds it counts](cells.md#deleting-an-org)). Any other engine or partition key

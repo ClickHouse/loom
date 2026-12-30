@@ -2909,7 +2909,8 @@ another org.
   drop of `loom.namespaces` leaves no mutation to kill, and one that fails holds its own org
   alone. It counts a round when ClickHouse refused it, or when its time ran out in a pass
   that had more than half of its budget for the drops; one ClickHouse could not take at that
-  moment is sent again and counts none. The worker's `org_delete` line naming
+  moment, or not sent for want of time, is sent at the next pass, counts none and keeps its
+  org in the `loom.org_delete.waiting_orgs` gauge. The worker's `org_delete` line naming
   `loom.namespaces` gives the cause of each. For a drop whose time ran out, check Keeper's
   health and the table's rows in `system.replication_queue`. One org's failed erase step
   holds up no other org. The calls a deleting or deleted org's clients

@@ -600,9 +600,9 @@ ORDER BY database, name
 _MARK = "'loom.org_delete' = 'loom.org_delete'"
 # The one table that takes sequential quorum inserts and may be partitioned by org. A delete
 # there can fail its later reads with code 289 (`server.core.schema.quorum_parts` says why), so
-# a replicated one loses the org's partition. `alter_sync = 0`: before 26.12 ClickHouse takes
-# the part's name out of Keeper only after its wait for the replicas, and a wait that fails
-# would leave it there.
+# a replicated one loses the org's partition. `alter_sync = 0`: before 26.12 ClickHouse, as
+# its source reads (`cleanLastPartNode`; not measured), takes the part's name out of Keeper
+# only after its wait for the replicas, and a wait that fails would leave it there.
 NAMESPACES = "loom.namespaces"
 DROP_NAMESPACES_PARTITION = (
     "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
@@ -707,28 +707,28 @@ class DropsLeft(Exception):
 
 async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient) -> None:
     """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`: each drop,
-    the client's retries included, in an even share of the time left, no less than `_DROP_S`,
-    with one share kept for the tables after this one. A drop that fails holds no other org:
-    `DropsLeft` names those left once every drop was sent. Each replica removes the rows once
+    the client's retries included, in an even share of the time left, one of the shares being
+    for the tables after this one. A share is at least `_DROP_S`, which can use up that one,
+    and no drop is sent with less left. A drop that fails holds no other org: `DropsLeft`
+    names those left, by error, at the end. Each replica removes the rows once
     it reads the drop in the replication log."""
     ends = time.monotonic() + wait_s
     left: dict[str, DropEnd] = {}
-    whys: list[str] = []
+    errors: dict[str, list[str]] = {}
     for i, org in enumerate(orgs):
         time_left = ends - time.monotonic()
-        if time_left <= 0:
+        if time_left < _DROP_S:
             left |= dict.fromkeys(orgs[i:], "later")
-            whys.append(f"org {org!r}: no time was left for it and the orgs after it")
+            errors["not sent, too little time left"] = list(orgs[i:])
             break
-        share = min(time_left, max(time_left / (len(orgs) - i + 1), _DROP_S))
         try:
-            async with asyncio.timeout(share):
+            async with asyncio.timeout(max(time_left / (len(orgs) - i + 1), _DROP_S)):
                 await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
         except TimeoutError:
             left[org] = "cut"
-            whys.append(f"org {org!r}: did not end in the {share:.0f} s it had")
+            errors.setdefault("did not end in its time", []).append(org)
         except Exception as e:  # noqa: BLE001 — one org's drop must not hold the others
-            whys.append(f"org {org!r}: {error_line(e)}")
+            errors.setdefault(error_line(e), []).append(org)
             if timed_out(e):
                 left[org] = "cut"
             else:
@@ -736,8 +736,9 @@ async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient)
     if left:
         raise DropsLeft(
             f"{NAMESPACES}: {len(orgs) - len(left)} of {len(orgs)} partition drops ended; "
-            + "; ".join(whys[:5])
-            + (f"; and {len(whys) - 5} more" if len(whys) > 5 else ""),
+            + "; ".join(
+                f"{error}: {', '.join(map(repr, names))}" for error, names in errors.items()
+            ),
             left,
         )
 
