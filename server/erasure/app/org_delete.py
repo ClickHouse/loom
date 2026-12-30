@@ -822,6 +822,7 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
         final_sums=None,
         verified_at=None,
     )
+    # not served: the deletion's own record, which holds no document text
     record = await store.record(row["org"]) if retired else None
     if record is None or record.step == CANCELLED:
         return answer
