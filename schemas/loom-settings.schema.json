@@ -807,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name, and an org deletion reads every replica's cache of a dedicated warehouse it drops there, waiting on a service that does not know the name rather than read one replica. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -3314,6 +3314,13 @@
           "type": "integer",
           "description": "Access groups of a namespace one compaction run records as unreferenced, and deletes with their members once a run a day later finds them unreferenced still (docs/architecture/content-shards.md#access-groups). Read at each run; the default is an estimate."
         },
+        "content_compaction_interval_hours": {
+          "default": 24,
+          "maximum": 720,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours between the starts of the compaction passes on content shards, and within which a pass rewrites a shard's masked rows out of its parts (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to 720 hours. Read at each look."
+        },
         "content_compaction_part_batch": {
           "default": 64,
           "maximum": 10000,
@@ -3327,6 +3334,27 @@
           "minimum": 600,
           "type": "integer",
           "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
+        },
+        "content_compaction_pb_a_day": {
+          "default": 12,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The PB of source whose plaintext parts the compaction pass rewrites in a day: an org past it takes a bound of its PB ÷ this many days, so no org rewrites more each day."
+        },
+        "content_cutover_page_documents": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents the content tier's cutover copies from main's tables to a namespace's shard at once, every retained version of each with its chunks and vectors; read at each namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the copy's memory: each chunk's vector is read cut to the content width. The default is an estimate."
+        },
+        "content_cutover_page_members": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Members of a source's sync state the content tier's cutover copies from Postgres to a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It bounds one Postgres read and one shard insert. The default is an estimate."
         },
         "content_embed_backlog_pause_hours": {
           "default": 6.0,
@@ -3691,6 +3719,13 @@
           "type": "integer",
           "description": "Queue rows a content shard's restore reads at once, with their heads, vectors and parked rows, while it deletes the rows of a namespace the drain has nothing to send for. Read at each namespace; the default is an estimate."
         },
+        "content_retired_purge_pass_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds one pass of the retired-version purge on content shards may run (docs/architecture/content-shards.md#the-retired-version-purge); a shard it does not reach, or leaves midway, is purged again at the worker's next look."
+        },
         "content_retrain_growth": {
           "default": 2.0,
           "exclusiveMinimum": 1,
@@ -3715,11 +3750,31 @@
           "type": "integer",
           "description": "Changes one turn of a Drive source in a content namespace reads from its change list, up to the page that passes it; the next turn reads on from where it stopped."
         },
+        "content_source_pb_bytes": {
+          "default": 150675000000000,
+          "minimum": 1000000000,
+          "type": "integer",
+          "description": "Content shard bytes a PB of source takes, which turn an org's metered stored bytes into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate)."
+        },
         "content_source_reconcile_query_files": {
           "default": 5000,
           "minimum": 100,
           "type": "integer",
           "description": "Files past which one query of a reconciliation turn of a Drive source in a content namespace is cut, at the first page whose files then hold more than one stamp; the next turn lists on from where it stopped (docs/architecture/content-shards.md#change-feeds)."
+        },
+        "content_space_pass_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days between space passes of a content shard, each of which rewrites the `segments` partitions whose masked share passed `content_space_pass_masked_share`: sealed rows whose key is gone are unreadable, so only their space waits for this pass."
+        },
+        "content_space_pass_masked_share": {
+          "default": 0.2,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a `segments` partition's rows a delete masked past which the space pass rewrites it. The default is an estimate."
         },
         "content_stage_floor_share": {
           "default": 0.5,
@@ -3964,9 +4019,17 @@
           "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
         },
         "curator_enabled": {
-          "default": false,
-          "type": "boolean",
-          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "findings",
+              "type": "string"
+            }
+          ],
+          "default": "findings",
+          "description": "Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes."
         },
         "dashboard_redirect_url": {
           "default": "",
@@ -4351,7 +4414,7 @@
           "default": 24,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours from the start of one compaction pass to the start of the next; each pass applies the deleted mask of every table with masked parts."
+          "description": "Hours from the start of one compaction pass to the start of the next; each pass applies the deleted mask of every table with masked parts. Content shards take `content_compaction_interval_hours`."
         },
         "erasure_event_drain_timeout_s": {
           "default": 5.0,
@@ -5968,7 +6031,7 @@
           "default": 1000,
           "minimum": 10,
           "type": "integer",
-          "description": "Changes one read of such a source's permission feed takes before their copies' lists are written and the feed moves past them; a turn reads on while its time lasts."
+          "description": "One read of such a source's permission feed takes changes from each corpus the source reads (Drive: each shared drive item's, and the account's own for its other items), up to 1,000 a request, until more than an even share of this many are in: at most that share and 1,000 more from each corpus. Their copies' lists are then written and the feed moves past them; a turn reads on while its time lasts."
         },
         "knowledge_source_feed_listing_max_age_seconds": {
           "default": 604800,
@@ -9133,7 +9196,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+          "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members' sign-in also carries platform_admin, as `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "ontology_code_refs_enabled": {
           "default": true,
@@ -9715,7 +9778,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
+          "description": "Comma-separated login handles and emails whose sign-in also carries platform_admin, the deployment's operations role, beside the person's own role: it runs the org ops and the platform-admin routes (the cell automation routes take only a cell's key-proof bot), and reaches a namespace of another org only through a platform grant there. A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
         },
         "platform_public_email_domains": {
           "default": "",
@@ -10009,7 +10072,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False refuses every restricted read while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant. False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,
@@ -10358,7 +10421,7 @@
             "open"
           ],
           "type": "string",
-          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup claims the requested namespace as a password account and starts its sign-in session). A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
+          "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup claims the requested namespace as a password account and starts its sign-in session). An org admin's invitation link admits a sign-up in its org either way. A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
         },
         "self_signup_new_org": {
           "default": false,
@@ -10368,7 +10431,7 @@
         "self_signup_org": {
           "default": "dev",
           "type": "string",
-          "description": "Default org for self-signed tokens."
+          "description": "Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in."
         },
         "self_signup_orgs_per_domain": {
           "default": 20,

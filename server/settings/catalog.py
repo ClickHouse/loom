@@ -338,14 +338,13 @@ def _mail_server(raw: str) -> str:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin: a
-    # person listed reads, writes and administers every standard namespace of
-    # every org (not restricted namespaces, nor repository writes) with no grant
-    # there, and passes the platform-admin routes (the cell automation routes take
-    # only a cell's key-proof bot). A handle matches a password account's subject; an
-    # email matches only an IdP-verified (OIDC) email, never the unverified
-    # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
-    # also confers the role.
+    # Comma-separated login handles and emails whose sign-in also carries platform_admin,
+    # the deployment's operations role, beside the person's own role: it runs the org ops
+    # and the platform-admin routes (the cell automation routes take only a cell's key-proof
+    # bot), and reaches a namespace of another org only through a platform grant there. A
+    # handle matches a password account's subject; an email matches only an IdP-verified
+    # (OIDC) email, never the unverified self-signup address. Empty names nobody here;
+    # `oidc_platform_admin_group` also confers the role.
     platform_admins: str = ""
 
     @property
@@ -508,7 +507,7 @@ class AuthSettings(BaseModel):
     # that stopped at its budget with orgs of the round left (1 to 3600).
     identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
     # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the
-    # token has none) whose members sign in as platform_admin, with the reach
+    # token has none) whose members' sign-in also carries platform_admin, as
     # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
     # Empty = none.
     oidc_platform_admin_group: str = ""
@@ -816,11 +815,13 @@ class AuthSettings(BaseModel):
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
     # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
-    # the requested namespace as a password account and starts its sign-in session).
+    # the requested namespace as a password account and starts its sign-in session). An org
+    # admin's invitation link admits a sign-up in its org either way.
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
-    # Default org for self-signed tokens.
+    # Default org for self-signed tokens, and the only org a sign-up without an org admin's
+    # invitation link makes accounts in.
     self_signup_org: str = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
@@ -1081,10 +1082,8 @@ class AuthSettings(BaseModel):
             return {}
         return dict(json_map_items(raw, "jwt_public_keys_json"))
 
-    # Kill switch for restricted namespaces. True requires a token naming the
-    # namespace and a live direct grant, except registered-repository viewer reads
-    # by a token that wields platform_admin (docs/architecture/security.md, who
-    # wields platform_admin). False refuses every restricted read while ingest continues.
+    # Kill switch for restricted namespaces. True requires a token naming the namespace and
+    # a live direct grant. False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
     # Wait for the `namespace.restricted_access` audit row of each admitted restricted read,
     # and the `namespace.platform_access` row of each namespace a platform grant admitted,
@@ -1258,8 +1257,10 @@ class ClickHouseSettings(BaseModel):
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
     # document vector index's graphs before a search reads them. A content search kills a
     # hedge's losing statement on every replica of its content warehouse's cluster of this
-    # name. A server without it answers for itself; '' reads only the connected server. A
-    # ClickHouse of more than one replica sets it to the cluster that holds
+    # name, and an org deletion reads every replica's cache of a dedicated warehouse it
+    # drops there, waiting on a service that does not know the name rather than read one
+    # replica. A server without it answers for itself; '' reads only the connected server.
+    # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
     # every graph cold.
@@ -3158,7 +3159,8 @@ class ErasureSettings(BaseModel):
     # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
-    # applies the deleted mask of every table with masked parts.
+    # applies the deleted mask of every table with masked parts. Content shards take
+    # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
     # mutations_sync=0, polled in system.mutations); past it the saga fails
@@ -4100,6 +4102,31 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
     # an estimate.
     content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
+    # Seconds one pass of the retired-version purge on content shards may run
+    # (docs/architecture/content-shards.md#the-retired-version-purge); a shard it does not
+    # reach, or leaves midway, is purged again at the worker's next look.
+    content_retired_purge_pass_seconds: int = Field(default=3600, ge=600, le=86_400)
+    # Hours between the starts of the compaction passes on content shards, and within which
+    # a pass rewrites a shard's masked rows out of its parts
+    # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
+    # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
+    # 720 hours. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
+    # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
+    content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
+    # Content shard bytes a PB of source takes, which turn an org's metered stored bytes
+    # into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate).
+    content_source_pb_bytes: Annotated[int, LIVE] = Field(
+        default=150_675_000_000_000, ge=1_000_000_000
+    )
+    # Days between space passes of a content shard, each of which rewrites the `segments`
+    # partitions whose masked share passed `content_space_pass_masked_share`: sealed rows
+    # whose key is gone are unreadable, so only their space waits for this pass.
+    content_space_pass_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # The share of a `segments` partition's rows a delete masked past which the space pass
+    # rewrites it. The default is an estimate.
+    content_space_pass_masked_share: Annotated[float, LIVE] = Field(default=0.2, gt=0, le=1)
     # The object store prefix the shards of content warehouses that no ClickHouse Cloud
     # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
     # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
@@ -4159,6 +4186,17 @@ class KnowledgeSettings(BaseModel):
     # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
     # 0.995. The default is an estimate of it.
     content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # Documents the content tier's cutover copies from main's tables to a namespace's shard
+    # at once, every retained version of each with its chunks and vectors; read at each
+    # namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the copy's
+    # memory: each chunk's vector is read cut to the content width. The default is an
+    # estimate.
+    content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Members of a source's sync state the content tier's cutover copies from Postgres to a
+    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
+    # estimate.
+    content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
     # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
@@ -4819,8 +4857,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604_800, ge=3600
     )
-    # Changes one read of such a source's permission feed takes before their copies' lists
-    # are written and the feed moves past them; a turn reads on while its time lasts.
+    # One read of such a source's permission feed takes changes from each corpus the source
+    # reads (Drive: each shared drive item's, and the account's own for its other items), up
+    # to 1,000 a request, until more than an even share of this many are in: at most that
+    # share and 1,000 more from each corpus. Their copies' lists are then written and the
+    # feed moves past them; a turn reads on while its time lasts.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -6314,10 +6355,9 @@ class MemorySettings(BaseModel):
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- curator ----
-    # The deployment's switch for the curator's scheduled pass, which records what
-    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-    # namespace's mode runs a pass.
-    curator_enabled: bool = False
+    # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+    # namespaces in `assist` mode to run and call a model. False stops all passes.
+    curator_enabled: bool | Literal["findings"] = "findings"
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
@@ -8845,10 +8885,17 @@ class ProviderSettings(ModelSettings):
                 "compatible, or clear the URL"
             )
         if not label:
-            return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
+            return self.content_provider_model()
         if why := self.content_model_refusal(label):
             raise ValueError(f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {why}")
         return label
+
+    def content_provider_model(self) -> str:
+        """The served embedder's vectors cut to the content width,
+        `prefix:<dims>:<served label>` at 1,024 dims or at `embedding_dim` when that is
+        narrower: the model the content tier's cutover copies main's vectors under, whatever
+        `content_embedding_model` names."""
+        return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
 
     def content_previous_model(self) -> str:
         """`content_embedding_previous_model`, the endpoint model that only the queries of
@@ -10797,6 +10844,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # their live heads and the cited memory rows.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
+    # The purge rows of one namespace's mirrors: an audit.list page of one action.
+    "audit.mirror_purges": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
     "audit.reads": 2000,

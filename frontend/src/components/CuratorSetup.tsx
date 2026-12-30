@@ -3,7 +3,7 @@ import type { CuratorBudget, CuratorSetup } from "../api/curator";
 /** What a prerequisite is needed for, by the server's code; a code this build has no words
  *  for is shown as it is. */
 const NEEDED_FOR: Record<string, string> = {
-  pass: "a pass",
+  pass: "scheduled reviews",
   opinions: "model opinions",
   drafts: "a draftable question",
   repeated_questions: "a draft from a repeated question",
@@ -36,7 +36,7 @@ export function curatorAllowance(budget: CuratorBudget): string {
 // Setup titles describe success. Reading one as a status can say an inactive worker is on.
 const MISSING = new Map([
   ["deployment_on", "Scheduled reviews are disabled for this deployment"],
-  ["fleet_ready", "All servers must support scheduled reviews"],
+  ["fleet_ready", "Loom cannot confirm that all servers support scheduled reviews"],
   ["mode", "Scheduled reviews are off in this namespace"],
   ["restricted_serve", "Workers need permission to read this namespace"],
   ["provider", "No model provider is configured for this deployment"],
@@ -47,6 +47,12 @@ const MISSING = new Map([
   ["capture_on", "This namespace must allow saving search text"],
   ["shared_documents", "Curator needs a shared document in this namespace"],
   ["under_draft_cap", "Curator needs room in the queue of drafted answers"],
+]);
+
+const OPERATOR_ACTIONS = new Map([
+  ["deployment_on", "Ask a deployment operator to check LOOM_CURATOR_ENABLED."],
+  ["fleet_ready", "Ask a deployment operator to check the rollout."],
+  ["restricted_serve", "Ask a deployment operator to check worker access for scheduled reviews."],
 ]);
 
 function missing(setup: CuratorSetup) {
@@ -60,15 +66,18 @@ export function UnmetSetup({ entries }: { entries: CuratorSetup[] }) {
     <div className="text-sm">
       <p className="m-0">What’s missing</p>
       <ul className="m-0 mt-1 list-disc space-y-0.5 pl-5">
-        {entries.map((s) => (
-          <li key={s.code}>
-            {missing(s)}.{" "}
-            <span className="text-text-muted">
-              Needed for {NEEDED_FOR[s.needed_for] ?? s.needed_for}. {CHANGED_BY[s.changed_by] ?? s.changed_by} can
-              change this.
-            </span>
-          </li>
-        ))}
+        {entries.map((s) => {
+          const action = s.needed_for === "pass" && s.changed_by === "operator" ? OPERATOR_ACTIONS.get(s.code) : null;
+          return (
+            <li key={s.code} className="[overflow-wrap:anywhere]">
+              {missing(s)}.{" "}
+              <span className="text-text-muted">
+                {action ??
+                  `Needed for ${NEEDED_FOR[s.needed_for] ?? s.needed_for}. ${CHANGED_BY[s.changed_by] ?? s.changed_by} can change this.`}
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

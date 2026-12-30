@@ -40,7 +40,7 @@ import pytest_asyncio
 from pydantic import BaseModel
 
 from server.assistant.api.models import NO_OPTIONS
-from server.assistant.app import runtime, tools
+from server.assistant.app import runtime
 from server.assistant.domain import corpus as corpus_answers
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth.jwt import AuthInfo, mint_token
@@ -165,7 +165,6 @@ async def served(
 ) -> AsyncIterator[_Org]:
     """The seeded org on the server in this process, whose app the answer's tools reach."""
     async with _in_process.application(monkeypatch) as app:
-        monkeypatch.setattr(tools, "_app", app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             o = _Org(client, unique_org("composite-ask"))

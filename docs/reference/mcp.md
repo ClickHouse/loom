@@ -1336,8 +1336,8 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
-| `assistant`, `standard` | 39 | 73,621 | 73.6 | 18,405 |
-| `all`, `standard` | 89 | 152,984 | 153.0 | 38,246 |
+| `assistant`, `standard` | 39 | 73,608 | 73.6 | 18,402 |
+| `all`, `standard` | 89 | 153,039 | 153.0 | 38,259 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
 | `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
@@ -1350,17 +1350,17 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
-| `assistant`, `compact` | 39 | 58,759 | 58.8 | 14,689 |
+| `assistant`, `compact` | 39 | 58,746 | 58.7 | 14,686 |
 | `all`, `compact` | 89 | 113,180 | 113.2 | 28,295 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 739,362 | 739.4 | 184,840 |
+| `all`, `full` | 89 | 739,610 | 739.6 | 184,902 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,839 | 175.8 | 43,959 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,894 | 175.9 | 43,973 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,874 | 176.9 | 44,218 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,929 | 176.9 | 44,232 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1600,9 +1600,9 @@ so during a rolling upgrade only the token limits the connection: point a client
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. For a platform admin's own token, "may read" counts
-  what their claims and their grants and shares open, never platform reach, as for any
-  default namespace. A token whose claim names none, or none it may read, keeps the
+  namespace is the one it may write. For an org admin's own token, "may read" counts
+  what their claims and their grants and shares open, never the org admin's reach, as for
+  any default namespace. A token whose claim names none, or none it may read, keeps the
   caller's default workspace. An `audience` does not move it: a call whose audience does
   not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own

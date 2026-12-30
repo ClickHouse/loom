@@ -460,7 +460,7 @@ for (const phone of [false, true]) {
     }
 
     test("a health warning's banner: every focus ring is drawn whole", async ({ page }) => {
-      await installApi(page, { memoryRows: 8 });
+      await installApi(page, { memoryRows: 8, platformAdmin: true });
       await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
       await page.goto("/memories");
       await expect(page.getByTestId("problems-banner")).toBeVisible();

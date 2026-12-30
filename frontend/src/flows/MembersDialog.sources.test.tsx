@@ -361,6 +361,7 @@ const GRANTED = {
   url: "",
   expires_at: "",
   emailed: false,
+  signs_up: false,
 };
 
 /** Opens Add member and submits `subject`. */

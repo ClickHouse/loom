@@ -2904,6 +2904,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:status"
     );
     assert_eq!(
+        encoded["review_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_text"
+    );
+    assert_eq!(
         encoded["memory_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:memory_id"
@@ -11362,6 +11367,11 @@ fn memory_copy_rule_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "memory.copy_rule.list:unattended_runs_enabled"
     );
+    assert_eq!(
+        encoded["project_rule_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.copy_rule.list:project_rule_id"
+    );
 }
 #[test]
 fn memory_copy_rule_delete() {
@@ -13981,6 +13991,26 @@ fn audit_reads() {
     );
 }
 #[test]
+fn audit_mirror_purges() {
+    let value: clickhouse_loom::AuditMirrorPurgesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AuditListOutput = serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:next_cursor"
+    );
+    assert_eq!(
+        encoded["document_sha256s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_sha256s"
+    );
+}
+#[test]
 fn compliance_export() {
     let value: clickhouse_loom::ComplianceExportInput =
         serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\"}")
@@ -16071,6 +16101,11 @@ fn grants_invite() {
         encoded["emailed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.invite:emailed"
+    );
+    assert_eq!(
+        encoded["signs_up"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.invite:signs_up"
     );
 }
 #[test]
@@ -28086,6 +28121,11 @@ fn knowledge_suites_decision_sample() {
         encoded["caller_counted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.decision_sample:caller_counted"
+    );
+    assert_eq!(
+        encoded["caller_unchecked"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:caller_unchecked"
     );
     assert_eq!(
         encoded["public_default_origins"],

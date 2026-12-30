@@ -475,8 +475,8 @@ status, and answers a decision's record as `seed_decision`. From a decision it a
 scopes it restates or revises and its versions ([a decision's history](#a-decisions-history)). A row copied from outside
 Loom names its `source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the
 text of a copied row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A
-question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read
-a decision's chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and
+question's panel and `loom memory chain` read it. Read a decision's chain before changing or reviving it.
+`loom memory chain <key> --impact` prints what rests on it, and
 without the flag why it holds, one sentence per link
 ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
@@ -764,7 +764,8 @@ Every read that serves a decision row says where the decision came from in `orig
 entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
 the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
 serves the stored references, without them). A read that serves rows of every type answers these fields on its
-decision rows only.
+decision rows only. `memory.related` reads them from the decision's head under the caller's label scope, so a decision
+whose head has since moved to a label set the caller does not read is served without them.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -1157,7 +1158,7 @@ confirmed**, and a decision whose owner left **Owner left:** and the owner's nam
 on Owner. Above the list, while the Review queue's count says a person left with open decisions they own, each such
 person is one line from `namespace.worklist`'s
 `decision_owner_inactive` entries (20 at most, then how many more), and **Show decisions whose owner left** sets the
-filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**. The tab counts
+filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left**. The tab counts
 `discussion_decision`, `decision_owner_inactive`, `decision_orphaned` and `decision_owner_unadmitted`, each once. The
 tab offers confirm, correct, mark wrong and withdraw on each row, and names an item whose title the caller cannot read
 by what it is: a meeting, a conversation, an email thread, an issue or a document. A sensitive decision's revision
@@ -1273,13 +1274,25 @@ from, and a pending revision stated in another item shows only its origin, its q
   refusal's `items` names at most `write_label_max_items` of those documents, and `items_total` counts them, only to a
   caller every one of their lists admits.
 
-In the Review queue's **Decisions** tab the entry is the line **N private decisions have an owner who can no longer
-read them.** with **Show decisions**, which sets the filter (`kind=owner_unadmitted`, the chip **Owner can't read it:
-everyone**). Each row shows **Owner can't read this decision:** and the name, with **Edit and confirm…** opening on
-Owner. A decision with no reviewer shows **No reviewer**, and an admin sees a line counting them above the list. A
-page that holds no row while more follow says **None in this part of the list. Load more to read on.** From the
-command line, `loom review list` ends with the entry's count and the command that lists them, and with the admin's
-count:
+Open **Waiting** in the Review queue's **Decisions** tab. Select **Show decisions whose owner lost access** to see the affected
+decisions (`kind=owner_unadmitted`). Remove the **Owner lost access** filter to return to the full queue.
+Each row names the owner who lost access. **Edit and confirm…** opens the Owner field.
+The editor and the interactive `loom review correct` command read the active decision by ID.
+If the decision changed or you lost access to its source, reload it before trying again.
+The editor sends only the fields you change. Previewing a correction leaves the stored decision untouched.
+
+A private decision with no eligible reviewer stays out of the default queue. Readers who open it by key see
+**No eligible reviewer**. On the first **Waiting** page, namespace admins see a count across all dates and sources.
+Changing the date or origin filter does not narrow that count. A list for one kind, decision key or source item omits it.
+The count reveals no content. Check that a namespace writer, admin or verified participant in the discussion can read
+both the source item and the namespace. If the list was incomplete, **Retry checks** reads every loaded page again.
+If only the count or owner lookup failed, the list stays open. **Load more** can find decisions after an empty page.
+When Loom cannot match a person to their account, the personal list may miss decisions. Try **Retry checks**
+or run `loom review list --mine` again. A decision with too many review records stays out of the list even
+after a retry. The dashboard and command report this limit separately.
+
+`loom review list` shows the same counts. With `--key`, `--source-uri` or `--source` it omits unrelated ownership
+tasks. To list private decisions whose owner lost access, run
 
 ```bash
 loom review list --namespace eng --kind owner_unadmitted
@@ -2541,11 +2554,12 @@ to the agent, user and session of the judged call's input, to the user a token i
 a user, and for a call judged in its handler to the ones the call is recorded under, but for a declared conversation: no
 exposure row carries it, so the session is then `-`. For user and session it is bound to the label without the white
 space around it, `-` when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-`
-too. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
-([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
-holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
-one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
-included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+too. A call that reads a per-reader mirror of a connected source is marked in the trace, and its exposure rows name none
+of what it read in a mirror: they hold the other keys it served, and a call that served no other key files none
+([the mirror](../architecture/document-sources.md#the-mirror)). Such a leaf is therefore unknown while the namespace's
+trace holds a marked call in its window, among its `operation` where it names any, under either label of the judged
+call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a
+read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`

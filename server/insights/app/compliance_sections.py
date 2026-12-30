@@ -1,12 +1,11 @@
 """The evidence pack's section readers. Each calls the read its section copies in-process,
 as the current caller, so every row is scoped and masked as that read answers it; a reader
-adds no filter of its own but the window. The one exception is `canaries`, which reads the
-deployment's security canary rows from their store, for a platform admin alone. Each row is
-projected through `ALLOWLIST`: the audit and canary rows' keys are listed by hand, so a
-field `audit.list` or the canary store gains reaches no pack until it is listed here; the
-receipts and erasure receipts keep their models' fields less the dropped hash fields, so a
-field those models gain reaches every pack, and `tests/unit/test_compliance_allowlist.py`
-refuses any name that reads as a hash, secret or content.
+adds no filter of its own but the window. Each row is projected through `ALLOWLIST`: the
+audit rows' keys are listed by hand, so a field `audit.list` gains reaches no pack until it
+is listed here; the receipts and erasure receipts keep their models' fields less the
+dropped hash fields, so a field those models gain reaches every pack, and
+`tests/unit/test_compliance_allowlist.py` refuses any name that reads as a hash, secret or
+content.
 
 The access sections (`grants`, `bots`, `credentials`, `governance`) copy what their
 listings answer the caller at the export, whatever the window: each per-namespace read is
@@ -33,11 +32,10 @@ from pydantic import TypeAdapter
 
 from server.auth import authz, fail_closed, machines
 from server.auth.context import admitted, current_auth, resolve_org_scope
-from server.auth.jwt import AuthInfo
 from server.clients import gdrive, github_issues, linear, notion, recording, slack
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client, query_step_tag
-from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.datetimes import as_aware_utc
 from server.core.embedding_space import configured_provider
 from server.core.errors import BackendUnavailableError
 from server.core.provider_keys import RERANK_KEY_NAMES, rerank_key
@@ -51,7 +49,6 @@ from server.insights.app.audit import org_wide_pages, org_wide_scope
 from server.insights.app.reads import reads_scope, receipt_row, whole_second
 from server.insights.domain.compliance import (
     ROW_BYTES,
-    PackRole,
     Place,
     Window,
     dsn_host,
@@ -60,12 +57,10 @@ from server.insights.domain.compliance import (
 )
 from server.insights.store import compliance as store
 from server.insights.store import receipts
-from server.insights.store import security_canary as canary_store
 from server.insights.store.receipts import ReadsScope
 from server.knowledge.domain.sources import WORKER_KIND
 from server.llm.client import provider_key_missing
 from server.memory.app import rerank
-from server.operations.base import Role
 from server.settings import settings
 from server.settings.catalog import upper_bound
 
@@ -74,7 +69,6 @@ PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasu
 # keyset, so a month of m rows costs about m**2 / (2 * AUDIT_PAGE) rows read.
 AUDIT_PAGE = 5_000
 STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
-PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
 # not a setting: namespaces whose listings a section reads at once, kept in name order.
 NAMESPACE_READS = 4
 # The live source fields a governance row is built from, so the listing reads no
@@ -127,7 +121,6 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "reads": frozenset(ReceiptRow.model_fields) - READS_DROPPED,
     "erasures": erasures.STATUS_FIELDS - ERASURE_DROPPED,
-    "canaries": frozenset({"round_id", "check", "result", "detail", "started_at", "ended_at"}),
     **{
         f"erasures.{name}": fields - ERASURE_DROPPED
         for name, fields in erasures.NESTED_FIELDS.items()
@@ -273,12 +266,6 @@ COUNT_MAPS: Final = frozenset(
         "governance.excluded_items",
     }
 )
-
-
-def role_of(auth: AuthInfo | None) -> PackRole:
-    """The role a pack is written for: a platform admin's, or the auth-off single user's,
-    or an org admin's."""
-    return "platform_admin" if auth is None or auth.has_role(Role.PLATFORM_ADMIN) else "org_admin"
 
 
 def _nested(value: Any) -> bool:
@@ -492,59 +479,6 @@ class _Erasures:
             yield [project("erasures", s) for t in found if (s := t.result()) is not None]
 
 
-class _Canaries:
-    """The deployment's security canary rounds started in the window, those of
-    `security_canary_org` whatever org the pack is of, in the table's key order, each page
-    after the previous page's last key: what a platform admin reads of the canary. An org
-    admin's pack holds one empty page, the same in every org admin's pack.
-
-    The rows are read from this server's store, which holds them only on the cell that
-    takes security_canary_org's work, where the rounds run: a pack exported on another
-    cell holds an empty page."""
-
-    name = "canaries"
-
-    @staticmethod
-    def _org() -> str:
-        """The canary org whose rounds the caller reads, as the pack's role says: the
-        platform admin's; '' for an org admin."""
-        if role_of(current_auth()) != "platform_admin":
-            return ""
-        return settings.security_canary_org
-
-    async def estimate(self, org: str, window: Window) -> int:
-        canary_org = self._org()
-        if not canary_org:
-            return 0
-        n = await canary_store.count_between(canary_org, window.since, window.until)
-        return n * ROW_BYTES["canaries"]
-
-    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
-        canary_org = self._org()
-        if not canary_org:
-            yield []
-            return
-        after: tuple[datetime, str, str] | None = None
-        while True:
-            rows = await canary_store.results_between(
-                canary_org, window.since, window.until, after=after, limit=PAGE_CANARIES
-            )
-            yield [project("canaries", _canary_row(r)) for r in rows]
-            if len(rows) < PAGE_CANARIES:
-                return
-            last = rows[-1]
-            after = (last["started_at"], str(last["round_id"]), str(last["check"]))
-
-
-def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A canary row with its times in the pack's time format, as JSON values."""
-    return {
-        **row,
-        "started_at": iso_utc_ms(row["started_at"]),
-        "ended_at": iso_utc_ms(row["ended_at"]),
-    }
-
-
 class _Scopes:
     """Each org's namespaces in scope, read once: the first caller reads them while the
     others wait, and a read that fails is read again by the next."""
@@ -737,17 +671,17 @@ class _Grants(_Listing):
 
 
 class _Bots(_Listing):
-    """The org's bots as `/v1/admin/bots.list` lists them to the caller, their registry
-    fields alone (`account_admin.registry_bots`): a platform admin's roles the registry's,
-    a role on a restricted namespace among them, an org admin's cut to its view. Then each
-    consent `delegation.list` shows the caller across the org. The estimate counts the
-    bots."""
+    """The org's bots as `/v1/admin/bots.list` lists them to an org admin, their registry
+    fields alone (`account_admin.registry_bots`), each bot's roles cut to the caller's view
+    whatever else its token holds: the pack is an org admin's (`domain.compliance.ROLE`),
+    and a platform admin's registry view is not. Then each consent `delegation.list` shows
+    the caller across the org. The estimate counts the bots."""
 
     name = "bots"
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
         registered = [r for r in await machines.listed() if r["org"] == org]
-        bots = await account_admin.registry_bots(current_auth(), registered)
+        bots = await account_admin.registry_bots(current_auth(), registered, platform=False)
         yield [project("bots", b) for b in bots]
         consents = _paged("delegation.list", org, None, "delegations", scope="org")
         async with aclosing(consents) as pages:
@@ -947,5 +881,4 @@ READERS: Final[dict[str, SectionReader]] = {
     "credentials": _Credentials(),
     "governance": _Governance(),
     "residency": _Residency(),
-    "canaries": _Canaries(),
 }

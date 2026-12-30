@@ -251,6 +251,18 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(within(note()).queryByRole("button", { name: "Save" })).toBeNull();
   });
 
+  it("refreshes deployment availability when the stored mode changes to Assist", async () => {
+    await open({ curator_mode: "findings" });
+    await pick("Curator", ASSIST);
+    expect(note()).toHaveTextContent("LOOM_CURATOR_ENABLED=true");
+    expect(note()).not.toHaveTextContent("Scheduled reviews are disabled");
+    needs = { ...NEEDS, mode: "assist", setup: [need("deployment_on", "pass", "operator", false)] };
+    await userEvent.click(within(note()).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(sent("curator.status")).toHaveLength(2);
+    expect(note()).toHaveTextContent("Scheduled reviews are disabled");
+  });
+
   // Fails when the disclosure lacks the questions or the documents' passages: an admin
   // who saves the mode would consent to less than the pass sends.
   it("names documents and questions among what assist sends", async () => {

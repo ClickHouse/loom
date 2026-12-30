@@ -32,8 +32,8 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 
 CID = "b" * 32
-# The org-wide admin check, which the `world` fixture replaces.
-ORG_WIDE_ADMIN = authz.org_wide_admin
+# The org admin's own reach, which the `world` fixture replaces.
+ORG_REACH = authz.org_reach
 
 
 def _admin(subject: str = "lead@example.com", **over: Any) -> AuthInfo:
@@ -81,7 +81,7 @@ class World:
         }
         self.roles = [("support", "writer"), ("secret", "viewer")]
         self.groups = frozenset({"group:support-team"})
-        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=frozenset())
         self.set: list[dict[str, Any]] = []
         self.revoked: list[tuple[str, str, str]] = []
         self.listed: list[dict[str, Any]] = []
@@ -138,7 +138,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(consent, "set_admin", set_admin)
     monkeypatch.setattr(consent, "revoke_admin", revoke_admin)
     monkeypatch.setattr(consent, "admin_listing", admin_listing)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.admin and auth.org == org)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.admin and auth.org == org)
     return w
 
 
@@ -200,20 +200,19 @@ async def test_an_admin_of_another_org_is_refused(world: World) -> None:
     assert world.set == []
 
 
-async def test_an_operator_from_another_org_manages_group_consents_as_itself(
+async def test_an_operator_manages_no_group_consent(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an operator's group consent in acme is set or revoked in the name of
-    acme's member who shares its handle: as every platform admin is, it is acme's org-wide
-    admin (the real `org_wide_admin`), recorded there as `platform:<subject>`, and in its
-    own org as itself."""
-    monkeypatch.setattr(authz, "org_wide_admin", ORG_WIDE_ADMIN)
+    """Fails when a platform admin sets, revokes or lists a group consent, of another org
+    or of its own: platform_admin is an operations role and no org admin (the real
+    `org_reach`)."""
+    monkeypatch.setattr(authz, "org_reach", ORG_REACH)
     operator = _admin(org="ops", roles=(authz.Role.PLATFORM_ADMIN,), first_party=True)
-    await _set(operator)
-    await _revoke(operator)
-    assert world.set[0]["by"] == world.revoked[0][2] == "platform:lead@example.com"
-    await _set(replace(operator, org="acme"))
-    assert world.set[1]["by"] == "lead@example.com"
+    for auth in (operator, replace(operator, org="acme")):
+        for call in (_set(auth), _revoke(auth), _list(auth)):
+            with pytest.raises(AuthInsufficientError):
+                await call
+    assert world.set == world.revoked == world.listed == []
 
 
 async def test_a_set_with_delegation_off_is_refused(

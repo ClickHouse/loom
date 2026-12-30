@@ -323,10 +323,10 @@ It declares what the customers said as agent_memory.py does, so a token whose ea
 read another namespace is refused here too: mint a new token for each run, or set
 `LOOM_NAMESPACE` to the namespace the refusal names.
 
-Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`, `writer` or `admin` only, so on a local server with auth on, mint a short-lived platform-admin service token for the run:
+Erasing a `user_id` takes an org admin of the org; a platform admin's token reaches no namespace. On a local server with auth on, mint a short-lived token for an account that is the org's admin (the one that redeemed its owner claim, or one `loom org admin add` made):
 
 ```bash
-loom mint-token --platform-admin --subject sa:support-example --org acme --ttl-days 1
+loom mint-token --roles org_admin --subject <your account> --org acme --namespaces '*' --ttl-days 1
 ```
 
 1. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
@@ -339,7 +339,7 @@ loom mint-token --platform-admin --subject sa:support-example --org acme --ttl-d
 
 The script exits 1 when a check fails.
 
-A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` embedder), with a one-day platform-admin service token. The customer ids and the erasure id change from run to run:
+A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` embedder), with a one-day org admin token. The customer ids and the erasure id change from run to run:
 
 ```text
 wrote 4 facts for customer-keep-22e75585 and customer-erase-22e75585

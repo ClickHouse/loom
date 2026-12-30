@@ -168,8 +168,8 @@ _ROUTES = [
     ("What waits for a decision here?", ["namespace.worklist"]),
     ("Which proposals are pending review?", ["namespace.worklist"]),
     # A count of what waits reads the worklist first and keeps the catalog: the
-    # worklist counts conflicts, proposals and stale verifications, and other things
-    # wait too.
+    # worklist counts only what its kinds hold, and a question's words reach past them
+    # (a task or an embedding waits too).
     ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
     ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
     ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),

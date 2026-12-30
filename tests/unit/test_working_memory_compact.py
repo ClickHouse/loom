@@ -25,6 +25,7 @@ from server.memory.app import context_offload, labels, offload_heads, private_ec
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.memory.store import pg_working_memory
+from tests.unit.clock_fake import ManualClock, idle_time
 
 UNLABELLED = LabelSet((), (), "person", "person")
 
@@ -1403,8 +1404,14 @@ async def test_overlapping_compactions_keep_later_expiry(
             # Without serialization the other block commits before the stale miss resumes.
             resume.set()
 
-    async with asyncio.timeout(10):
-        a, b = await asyncio.gather(compact("block-a", first_ttl), second())
+    # The second writer's retry pause, its admission wait and the bound below run on one
+    # clock that moves only while every task waits, so a stalled host spends none of them.
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
+    with idle_time(loop, clock):
+        async with asyncio.timeout(10):
+            a, b = await asyncio.gather(compact("block-a", first_ttl), second())
     assert {row["block_key"] for row in writes} == {"block-a", "block-b"}
     assert a.archived_blob_key == b.archived_blob_key
     assert a.archived_blob_key == context_offload.content_key(prefix, archive_user="u")[1]
