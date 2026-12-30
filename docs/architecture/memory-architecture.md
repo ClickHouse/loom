@@ -3934,16 +3934,19 @@ through `guidance_heads`, which reads Postgres heads there.
   judged by `label_scope.admits`, live or deleted, or the head under the other name when
   the one under the ref's name is the version a move left. A key with no head to judge
   admits nothing, and a head read or label scope load that fails fails the call before
-  it writes. Any other ref is not there for the call: its marker is looked up as one no
-  ref knows and stays unmatched, the commit applies to it counted nowhere, its undo is
-  unmatched, and it names no namespace in `unwritable_namespaces`, where an id whose
-  every ref is hidden is looked up as one no ref knows and a failed head read, after the
-  writes, names no namespace from a ref and notes a partial answer. The statements a sync
-  runs still depend on refs the caller does not read (the head read runs whenever the
-  namespaces it names hold a ref, and a hidden ref's marker is looked up), so every
-  sync's answer leaves its statement count and bytes read out of `Server-Timing`
-  (`request_work.withhold_store_parts`). The head read binds two identity keys per ref, a
-  form field of them per statement (about 780 keys of common length): a repository's
+  it writes. Any other ref is not there for the call: its marker stays unmatched, the
+  commit applies to it counted nowhere, its undo is unmatched, and it names no namespace
+  in `unwritable_namespaces`, where an id whose every ref is hidden is looked up as one
+  no ref knows and a failed head read, after the writes, names no namespace from a ref
+  and notes a partial answer. Such a ref still holds its id: its marker is not looked
+  up, as one whose refs sit in another namespace is not, so no lookup writes a second
+  ref of the id (another version of the key, or a restored namespace's copy) that would
+  leave the marker resolving nowhere for every caller. The statements a sync runs still
+  depend on refs the caller does not read (the head read runs whenever the namespaces it
+  names hold a ref, and a hidden ref's marker is not looked up), so every sync's answer
+  leaves its statement count and bytes read out of `Server-Timing`
+  (`request_work.withhold_store_parts`). The head read binds two identity keys per ref,
+  a form field of them per statement (about 780 keys of common length): a repository's
   5,000 refs take about 13 statements, each a primary-key lookup.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
   sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its

@@ -809,12 +809,12 @@ async def test_a_labelled_memorys_decline_is_undone_through_its_shadow_ref(world
 async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(world: World, case: str) -> None:
     """A ref of the shadow a caller who reads the memory's label set wrote. To a caller
     whose label scope leaves the memory out (it reads no set of the shadow, or another
-    one), or for a key with no row under either name, the ref is not there: its marker is
-    located as a random one is and stays unmatched, and its undo is unmatched. The commit
-    applies to the ref, counted nowhere (`_apply_unread`): a commit with the marker finds
-    it, and one without declines it, since the call moves the watermark past that commit.
-    Fails when a sync resolves, counts or undoes through it, or leaves it present once
-    its line is gone."""
+    one), or for a key with no row under either name, the ref is not there: its marker
+    stays unmatched, and is not located since the ref still holds its id, and its undo is
+    unmatched. The commit applies to the ref, counted nowhere (`_apply_unread`): a commit
+    with the marker finds it, and one without declines it, since the call moves the
+    watermark past that commit. Fails when a sync resolves, counts or undoes through it,
+    or leaves it present once its line is gone."""
     world.read_sets = {} if case == "no-set" else {SHADOW: (22 if case == "another-set" else 21,)}
     if case != "no-row":
         world.memory(1, SHADOW, label=21)
@@ -824,7 +824,7 @@ async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(world: World, cas
     world.watermark("P", T1)
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
     assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
-    assert world.locates == [(["P"], [mid(1)[:13]])]
+    assert world.locates == []
     assert world.row(1, SHADOW) == replace(
         stored, loaded_by=BOTH, commit=C2, committed_at=T2, version=NOW_MS
     )
@@ -906,9 +906,9 @@ async def test_a_namespace_memory_the_label_scope_leaves_out_answers_as_no_ref(
     world: World, why: str
 ) -> None:
     """A ref of P's own memory whose row carries a removal entry the caller does not hold
-    (`LabelScope.unheld`), or whose key has no row under either name: its marker answers as
-    one no ref knows and stays unmatched, the commit applies to it counted nowhere, and
-    its undo is unmatched. Fails when a sync judges only a shadow's refs, or reads a ref
+    (`LabelScope.unheld`), or whose key has no row under either name: its marker stays
+    unmatched and is not located, the commit applies to it counted nowhere, and its undo
+    is unmatched. Fails when a sync judges only a shadow's refs, or reads a ref
     whose memory has no row as one the caller reads."""
     world.memory(1)
     stored = world.ref(1, "P", state="present")
@@ -922,7 +922,7 @@ async def test_a_namespace_memory_the_label_scope_leaves_out_answers_as_no_ref(
     world.watermark("P", T1)
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
     assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
-    assert world.locates == [(["P"], [mid(1)[:13]])]
+    assert world.locates == []
     assert world.row(1, "P") == replace(
         stored, loaded_by=BOTH, commit=C2, committed_at=T2, version=NOW_MS
     )
@@ -1017,8 +1017,9 @@ async def test_a_kept_version_beside_its_shared_row_keeps_its_ref_to_who_reads_i
     its key in P, with the same identity and memory id, both live; a sync by that person
     wrote its ref under the shadow. The shared row is the memory of no ref, and a caller
     who does not read set 21 does not read the kept version: to that caller the ref
-    answers as no ref, its marker is located (the shared row is not tagged for the
-    repository) and stays unmatched, and a commit without it declines it counted nowhere.
+    answers as no ref, its marker stays unmatched and is not located (the ref holds the
+    id, which the shared row has too), and a commit without it declines it counted
+    nowhere.
     Fails when the kept version's ref is judged by the shared row under the other name,
     which no move left."""
     world.read_sets = {SHADOW: (21 if reads else 22,)}
@@ -1028,7 +1029,7 @@ async def test_a_kept_version_beside_its_shared_row_keeps_its_ref_to_who_reads_i
     world.watermark("P", T1)
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
     assert (out.present, out.unmatched) == ((1, 0) if reads else (0, 1))
-    assert world.locates == ([] if reads else [(["P"], [mid(1)[:13]])])
+    assert world.locates == []
     out = await sync(commit=C3, committed_at=T3, markers=[])
     assert out.declined == (1 if reads else 0)
     assert (world.row(1, SHADOW).state, world.row(1, SHADOW).commit) == ("declined", C3)
@@ -1066,7 +1067,7 @@ async def test_a_commit_applies_to_a_hidden_ref_counted_nowhere(world: World, ch
     file, a kept line. The commit applies to it as to a ref the caller reads (present at
     the marker's hash, path and loaded_by; kept stays kept at its hash), counted nowhere:
     the call moves the watermark past the commit, so a reader's sync would not apply it.
-    The marker stays unmatched and is located as one no ref knows, as with no ref at all.
+    The marker stays unmatched and is not located: the ref still holds its id.
     Fails when a hidden ref keeps what the reader's last sync left."""
     world.read_sets = {SHADOW: (22,)}
     world.memory(1, SHADOW, label=21)
@@ -1083,7 +1084,7 @@ async def test_a_commit_applies_to_a_hidden_ref_counted_nowhere(world: World, ch
         0,
         1,
     )
-    assert world.locates == [(["P"], [mid(1)[:13]])]
+    assert world.locates == []
     row = world.row(1, SHADOW)
     assert (row.state, row.content_sha8, row.path, row.loaded_by, row.commit) == (
         "kept" if change == "kept" else "present",
@@ -1094,29 +1095,51 @@ async def test_a_commit_applies_to_a_hidden_ref_counted_nowhere(world: World, ch
     )
 
 
+async def test_a_hidden_ref_holds_its_id_against_a_restored_copy(world: World) -> None:
+    """A restore keeps memory ids: Q holds a copy of memory 1, with no ref, beside the ref
+    of memory 1 in P's shadow (set 21). A caller who reads set 22 does not read that ref,
+    and its sync of P and Q at a commit that holds the marker locates nothing and writes
+    no ref of Q's copy: the hidden ref holds the id, so its marker answers unmatched, as
+    one whose refs sit elsewhere does, and the commit applies to the hidden ref uncounted.
+    A reader of set 21 then still resolves the marker, at a rewritten line, to the one
+    ref. Fails when the hidden ref is left out of the refs that decide whether a marker's
+    id is known: the locate writes a second ref of the id under Q, and from then on the
+    marker resolves nowhere, for every caller."""
+    world.writable = {"P", "Q"}
+    world.read_sets = {SHADOW: (22,)}
+    world.memory(1, SHADOW, label=21)
+    world.memory(1, "Q")
+    world.ref(1, SHADOW, state="present", loaded_by=("codex",))
+    world.watermark("P", T1)
+    world.watermark("Q", T1)
+    out = await sync(namespaces=["P", "Q"], commit=C2, committed_at=T2, markers=[marker(1)])
+    assert (out.present, out.unmatched) == (0, 1)
+    assert (world.locates, (("Q", mid(1)) in world.latest())) == ([], False)
+    assert (world.row(1, SHADOW).commit, world.row(1, SHADOW).loaded_by) == (C2, BOTH)
+    world.read_sets = {SHADOW: (21,)}
+    out = await sync(namespaces=["P", "Q"], commit=C3, committed_at=T3, markers=[marker(1, H2)])
+    assert (out.present, out.unmatched) == (1, 0)
+    assert (world.row(1, SHADOW).commit, world.row(1, SHADOW).content_sha8) == (C3, H2)
+
+
 # Memory ids whose first 12 hex digits are memory 1's, as a restore can leave them.
 TWIN, TWIN2 = mid(1)[:13] + "-4bbb-8ccc-eeeeeeeeeeee", mid(1)[:13] + "-4bbb-8ccc-ffffffffffff"
 
 
-@pytest.mark.parametrize(
-    "beside", ["resolves-elsewhere", "two-hidden-refs", "served-refs-of-the-call"]
-)
+@pytest.mark.parametrize("beside", ["two-hidden-refs", "served-refs-of-the-call"])
 async def test_a_commit_leaves_a_hidden_ref_whose_marker_is_not_its_alone(
     world: World, beside: str
 ) -> None:
     """A hidden ref of memory 1 (P's shadow, set 21, which the caller does not read) whose
-    marker the commit holds, where its 12 hex digits name more than that ref: a memory of
-    P the caller reads, with no ref, that the locate resolves the marker to; a second
-    hidden ref; or two served refs of P, which leave the marker unresolved. The marker
-    is not the hidden ref's alone, so the commit leaves the hidden ref as it is, as
-    `_apply_markers` leaves a ref whose marker did not resolve to it. Fails when the
-    commit finds the hidden ref through a marker another memory or ref shares."""
+    marker the commit holds, where its 12 hex digits name more refs of the call: a second
+    hidden ref, or two served refs of P. The marker resolves to none of them, so the
+    commit leaves the hidden ref as it is, as `_apply_markers` leaves a ref whose marker
+    did not resolve to it. Fails when the commit finds the hidden ref through a marker
+    another ref shares."""
     world.read_sets = {SHADOW: (22,)}
     world.memory(1, SHADOW, label=21)
     hidden = world.ref(1, SHADOW, state="present", loaded_by=("codex",))
-    if beside == "resolves-elsewhere":
-        world.memory(101, memory_id=TWIN)
-    elif beside == "two-hidden-refs":
+    if beside == "two-hidden-refs":
         world.memory(101, SHADOW, label=21, memory_id=TWIN)
         world.ref(101, SHADOW, memory_id=TWIN, state="present", loaded_by=("codex",))
     else:
@@ -1125,10 +1148,8 @@ async def test_a_commit_leaves_a_hidden_ref_whose_marker_is_not_its_alone(
             world.ref(i, "P", memory_id=twin, state="present", loaded_by=("codex",))
     world.watermark("P", T1)
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
-    assert (out.present, out.unmatched) == ((1, 0) if beside == "resolves-elsewhere" else (0, 1))
+    assert (out.present, out.unmatched, world.locates) == (0, 1, [])
     assert world.row(1, SHADOW) == hidden
-    if beside == "resolves-elsewhere":
-        assert world.row(101, "P", memory_id=TWIN).state == "present"
 
 
 async def test_a_ref_outside_the_requests_read_scope_answers_as_no_ref(world: World) -> None:
