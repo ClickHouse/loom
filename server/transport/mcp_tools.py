@@ -1238,21 +1238,20 @@ def graph_listing(toolset: str | None, schema_profile: str | None) -> bool:
     )
 
 
-_GRAPH_DESCRIPTION = (
-    "Explore the bound repository through Loom's code graph. Choose the operation "
-    "that answers the question and put its inputs in arguments.\n"
-    'Orientation, architecture or a code tour: {"op":"code.context_pack","arguments":{}}. '
-    "This single request covers entry points, execution paths, nearby code, source locations "
-    "and tests together. Answer the broad question directly from its context. "
-    "The paths are ranked and static. Distinguish source facts from inferred behavior. "
-    "An example path can answer a general question without tracing every branch. "
-    "Inspect further for a requirement the tour does not cover.\n"
-    "Focused lookups: code.search with query, code.grep with pattern, code.symbol with name, "
-    "code.read with ranges (file:start-end), code.callers for incoming calls, "
-    "code.callees for outgoing calls, code.impact for a change, code.edit_context before edits. "
-    'Discover other operations and their fields with {"op":"help","query":"code"}. '
-    "Use local tools for edits, tests, Git and unindexed paths."
-)
+_GRAPH_DESCRIPTION = """Inspect the bound repository with Loom. Select an operation by scope.
+
+For architecture, onboarding or a runtime tour, submit one request:
+{"op":"code.context_pack","arguments":{}}
+This covers the whole tour, including call paths, neighboring code and test examples.
+Read result.structuredContent in full on the first call. Its context contains the source
+and its next field guides follow-up. When next.action is "answer", answer from that
+result. Do not subdivide the overview into extra symbol or file requests to recheck
+what is already there. A missing user requirement is a reason for a focused lookup.
+
+For focused work use code.search (query), code.grep (pattern), code.symbol (name),
+code.read (ranges of file:start-end), code.callers, code.callees, code.impact or
+code.edit_context. Discover operations and input fields with {"op":"help","query":"code"}.
+Put operation inputs in arguments."""
 
 
 async def _tools_descriptor(

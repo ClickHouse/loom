@@ -755,22 +755,4 @@ def render(
         lines.append("More related tests by import or name")
         lines.extend(f"- {_label(row['path'])}" for row in tests[6:])
     _promote_paths(lines, leads, token_budget)
-    if (
-        leads
-        and tests
-        and (not token_budget or estimate_tokens("\n".join(lines)) + 180 <= token_budget)
-    ):
-        lines.insert(1, _TOUR_SCOPE)
     return lines
-
-
-_TOUR_SCOPE = (
-    "For repository orientation, answer from this result. This is a source-backed tour of "
-    "the indexed revision. It includes entry points, linked calls, source excerpts, "
-    "nearby code and test locations in one response. Choose a main path and tell "
-    "the reader how to follow it. Cite the returned file and line locations directly. "
-    "Separate indexed links from inferred behavior. The ranking is selective. "
-    "An open-ended tour does not require tracing every possible branch or separately "
-    "reading each file. Continue investigating when the user needs something missing "
-    "from this result, or the working copy has changed."
-)

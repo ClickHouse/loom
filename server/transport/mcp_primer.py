@@ -1108,11 +1108,14 @@ def _coding_instructions(
 
     if graph_listing(toolset, schema_profile):
         return (
-            "Use loom_op to inspect the bound revision. "
-            "For an overview, call code.context_pack with empty arguments once. "
-            "Treat its returned paths and numbered source as citations. "
-            "For a specific symbol, edit or evidence missing from the overview, "
-            "use the focused code operations. Check the revision before editing."
+            "Use loom_op for questions about the indexed repository. "
+            "A broad tour is one code.context_pack operation with empty arguments. "
+            "Use the revision, evidence and next fields in structuredContent. "
+            "When next.action is answer, finish the tour from this response. "
+            "Cite the paths, spans and tests already returned without confirming them "
+            "again through other tools. Distinguish inferred behavior from source facts. "
+            "The paths are a selection. Inspect missing details for a more specific question. "
+            "Use local tools for working tree changes, tests, edits and Git."
         )
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
         resolve_schema_profile(schema_profile, settings.mcp_schema_profile) == "compact"

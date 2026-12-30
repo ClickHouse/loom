@@ -2117,3 +2117,27 @@ def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_the
 def test_an_empty_declaration_list_survives_beside_a_file_with_no_listing() -> None:
     payload = {"files": [{"path": "one.py", "declarations": []}, {"path": "two.py"}]}
     assert lean(payload) == payload
+
+
+def test_only_complete_repository_tours_suggest_answering() -> None:
+    from server.transport.code_lean import lean_code
+
+    source = (
+        "Indexed commit " + "a" * 40 + "\n# Repo map\n## Runtime tour\n"
+        "### Main paths\n- `src/start.ts` `start:1-8` calls `4→send (12)`\n"
+        "### Entry points and nearby code\n- `src/start.ts` (module)\n"
+        "## Test examples\n- `tests/start.test.ts` imports `src/start.ts`"
+    )
+    payload = {"source": "orientation", "context": source}
+    out = lean_code("code.context_pack", payload, {})
+    assert out["next"]["action"] == "answer"
+    assert out["context"] == source and "next" not in payload
+    for args in [{"task": "debug queue"}, {"page": "page"}, {"pr_number": 10}]:
+        assert "next" not in lean_code("code.context_pack", payload, args)
+    for other in [
+        dict(payload, partial=True),
+        dict(payload, source="task"),
+        dict(payload, context=source.split("## Test examples")[0]),
+        dict(payload, context=source + "\n… [context truncated to token budget]"),
+    ]:
+        assert "next" not in lean_code("code.context_pack", other, {})
