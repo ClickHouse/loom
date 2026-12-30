@@ -660,8 +660,8 @@ _CHUNKS = [
 # person's kept version under set 9 beside the shared row of `_PARENTS`, whose chunk is
 # served whatever the kept version says. s16's `hid`, under set 9 too, is the parent of a
 # chunk stored with it in the shadow under set 7, which is dropped for it. s17's `open`,
-# under set 7, is the parent of a chunk stored with it under set 7, which is served and
-# dated by it.
+# under set 7, is its key's one row and the parent of a chunk stored with it under set 7,
+# which is served and takes its date.
 _SHADOW_PARENTS = [
     ("s8", "near", 9, "2025-07-01 00:00:00"),
     ("s16", "hid", 9, None),
@@ -671,9 +671,10 @@ _SHADOW_PARENTS = [
 _SHADOW_CHUNKS = [("s16", 0, "hid", 0.992, 7), ("s17", 0, "open", 0.945, 7)]
 
 
-# What the leg serves of them at `_TOP_K`, in both modes: the set chunk and s10's chunk
-# take their keys' newest live dates, s17's chunk its parent's date in the shadow, and
-# the orphans of s9 fill the rest.
+# What the leg serves of them at `_TOP_K`, in both modes. A chunk takes the newest live
+# dates of its parent's key over the rows the reader reads under either name: the set
+# chunk and s10's chunk the newest of their keys' several rows, s17's chunk those of its
+# key's one row, its parent in the shadow. The orphans of s9 fill the rest.
 _SERVED = [
     ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
     ("chunk:memory.set:setkey:0", "2025-03-01 00:00:00", "2025-03-02 00:00:00"),
@@ -820,13 +821,14 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     is judged by its parent in the namespace it is stored in: s8's chunk is served though a
     kept version of its parent the reader does not read sits in the shadow, whose date it
     does not take, s16's chunk in the shadow is dropped for its parent's hidden head there,
-    and s17's chunk in the shadow is served and dated by its parent's head there, which the
-    reader's set 7 admits. Fails when the two modes serve different chunks, when a parent's
-    head under the other name drops a chunk, when a chunk in the shadow is judged in the
-    namespace, or when a head the reader's sets admit reads as hidden."""
+    and s17's chunk in the shadow is served for its parent's head there, which the reader's
+    set 7 admits, and takes the date of its key's one row, that parent. Fails when the two
+    modes serve different chunks, when a parent's head under the other name drops a chunk,
+    when a chunk in the shadow is judged in the namespace, or when a head the reader's sets
+    admit reads as hidden."""
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
-    ch = LocalCH(*_setup())
+    ch = RecordedCH(*_setup())
     q = _q(
         org=_ORG,
         namespace=_NS,
@@ -856,6 +858,7 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     heads = _fixture_heads()
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
+    postgres_run = len(ch.answers)
     on_postgres = await served()
 
     assert on_postgres == on_clickhouse
@@ -863,8 +866,11 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     assert [cls for *_, cls, _ in on_clickhouse] == _SERVED_CLASSES
     assert [held for *_, held in on_clickhouse] == _SERVED_HELD
     # Stage 1's first eighteen held five unserved parents, so it ran again at thirty-six,
-    # which met no new parent; the window row s1:1, whose parent is retired, was judged
-    # in one read after the windows.
+    # which met no new parent and stopped above the window row s1:1; that row's parent,
+    # which is retired, was judged in one read after the windows. Stage 1's statements are
+    # those before stage 2, which binds the candidates (`cand_sess`).
+    _, second = [rows for _sql, sent, rows in ch.answers[postgres_run:] if "cand_sess" not in sent]
+    assert "gone1" not in {r["parent_memory_key"] for r in second}
     assert len(heads.reads) == 2
     assert heads.reads[1] == [(_NS, "bot", "u", "s1", "gone1")]
 

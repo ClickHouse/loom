@@ -251,8 +251,9 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     reader of the shadow's set 7: a chunk is judged by its parent's head in the namespace
     it is stored in, so the kept version of `near` in the shadow leaves its chunk in the
     namespace served, the shadow chunk of `hid` is dropped for its parent's head there,
-    which the reader's labels hide, and the shadow chunk of `open` is served and dated by
-    its parent's head there, under the set 7 the reader reads."""
+    which the reader's labels hide, and the shadow chunk of `open` is served for its
+    parent's head there, under the set 7 the reader reads, and takes the date of its key's
+    one row, that parent."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.chunks import _search_memory_chunks
