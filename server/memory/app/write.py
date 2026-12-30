@@ -968,7 +968,7 @@ async def _kept_beside(
         return heads, pair, None, stored
     asked: Pair[Any] | None = None
     if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
-        if (input.if_match_sha256 or input.pinned) and input._locked_person != handle:
+        if _holds_key_lock(input) and input._locked_person != handle:
             raise _FiledUnderPerson(handle)
         asked = pair
         input._asked_user = input._asked_user or input.user_id
@@ -1197,13 +1197,49 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     """
     input = w.input
     existing = w.existing if w.asked is None else w.asked.served
-    if not input.if_match_sha256:
+    sha = input.if_match_sha256
+    if sha and not (sha == "absent" and _absent(existing)):
+        current_sha = served_sha256(existing)
+        if current_sha != sha:
+            raise stale_hash_refusal(existing, current_sha)
+
+
+def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
+    """For a revision memory.update or memory.update_by_id hands to memory.set
+    (`_revises`), which holds the key's write lock from its read to its insert as a
+    conditional write does: refused, before any guard reads the version it is `served`,
+    when that version is not the one the revision read and drew its unsent fields from,
+    since a write over another would retire a change it never saw, and one over none would
+    store a new memory. A revision decided on that version (`_revises_decided`) answers
+    409 PRECONDITION_FAILED naming the head's hash, as it does in place
+    (`moved_since_read`); any other, and one whose head was deleted since, 503
+    `ContendedBeforeCommitError`, which a resend reads again."""
+    if input._revises is None or _version_of(served) == input._revises:
         return
-    if input.if_match_sha256 == "absent" and _absent(existing):
-        return
-    current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
-        raise stale_hash_refusal(existing, current_sha)
+    if served is not None and input._revises_decided:
+        raise moved_since_read(served)
+    raise ContendedBeforeCommitError(f"{input.memory_key!r} changed while it was revised")
+
+
+def moved_since_read(head: Any) -> PreconditionFailedError:
+    """The 409 of a revision decided on a version of its memory when the head is another
+    one, naming the head's hash; a `high` row's is left out, as a refusal leaves no audit
+    row that would carry it."""
+    return PreconditionFailedError(
+        "the memory changed since it was read",
+        current_sha256="" if head.sensitivity == "high" else served_sha256(head),
+    )
+
+
+def _holds_key_lock(input: MemorySetInput) -> bool:
+    """Whether memory.set holds the key's write lock from its read to its insert: a
+    conditional write, a revision held to the version it revises (`_revises`) and a pin."""
+    return bool(input.if_match_sha256 or input._revises is not None or input.pinned)
+
+
+def _version_of(row: Any) -> tuple[str, int] | None:
+    """The (memory id, version) of `row`, None for no row."""
+    return None if row is None else (str(row.memory_id), int(row.version))
 
 
 async def _set_read_notes(w: _SetWrite) -> write_notes.Noted:
@@ -1360,6 +1396,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_first_version_row(
             memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
         )
+    # A revision memory.update hands over keeps what a revision in place keeps.
+    memory_row.update(input._kept_columns)
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
         memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
@@ -1395,7 +1433,7 @@ async def _handle_memory_set(
         from server.memory.app import proposal_citations
 
         await proposal_citations.attach(input)
-    if not (input.if_match_sha256 or input.pinned):
+    if not _holds_key_lock(input):
         return await _memory_set_phases(input)
 
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -1408,7 +1446,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.if_match_sha256:
+        if input.if_match_sha256 or input._revises is not None:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
@@ -1496,6 +1534,9 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
+    if "source_class" in input._kept_columns:
+        # A revision memory.update hands over keeps its row's class, as one in place does.
+        decided = str(input._kept_columns["source_class"])
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
     served = w.existing
@@ -1635,6 +1676,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
     existing = pair.served
+    _refuse_moved_revision(input, existing if asked is None else asked.served)
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
         # A new live head as the caller sees the key, refused at the org's limit before
@@ -1808,7 +1850,7 @@ async def _set_decided(
     await _set_check_if_match(w)
     if review:
         await _refuse_proposal_over_fact(w, review=review)
-    if input.if_match_sha256:
+    if input.if_match_sha256 or input._revises is not None:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()

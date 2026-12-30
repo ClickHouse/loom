@@ -11,9 +11,8 @@ it could apply its write a second time. Read-only ops, ops declared `replays=Fal
 a call its op's `keeps_answer` answers false for bypass the cache. Storing the answer
 stays best-effort: the write has applied by then, so a failed store lets one resend run
 again, except for the ops that record their key with their write. Under Postgres the
-ops in `COMMITTED_REPLAY_OPS` commit it with their revisions (the update ops once every
-replica reads such a commit, `server.memory.app.update._commits_key`); under ClickHouse
-only the ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
+ops in `COMMITTED_REPLAY_OPS` commit it with their revisions; under ClickHouse only the
+ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
 
 A stored answer belongs to whoever caused it: the row key
 is `scoped_key` over the caller's org, subject, the end user its token is

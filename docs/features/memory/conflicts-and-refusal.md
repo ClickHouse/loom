@@ -596,7 +596,7 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   `memory.update_by_id` of it would be, and stored or refused as that revision is: what
   their run read is joined with the memory's label; a shared memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
-  stored apart under the memory's id, while the memory still holds the text they read
+  stored apart under the memory's id, while the memory is still the version they read
   (409 `MEMORY_MOVED` otherwise). A label the memory cannot carry refuses the accept
   (422), and 503 `derivation_pending` answers while the run's record cannot be read, with
   nothing written and the request still open
