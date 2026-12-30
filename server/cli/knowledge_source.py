@@ -4907,9 +4907,9 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
         lines += _lifecycle_lines([{"name": out.get("name") or body["name"], "card": card}])
         if "lifecycle" in card and not card["lifecycle"]:
             lines.append("archived: no")
-    stored = card.get("item_tags") or {}
-    for key in body.get("item_tags") or {}:
-        lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
+    if (stored := card.get("item_tags")) is not None:  # null on an answer narrowed to an audience
+        for key in body.get("item_tags") or {}:
+            lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
     return lines
 
 

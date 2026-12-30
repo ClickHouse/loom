@@ -123,6 +123,7 @@ def test_same_name_needs_one_indexed_target_in_the_caller() -> None:
         ),
         ("py", 'def route():\n    return f"prepare() {prepare()}"\n'),
         ("go", "func route() { /* prepare() */ value := `line\nprepare()` }"),
+        ("go", "func route() { /*/ prepare() */ }"),
         ("java", 'void route() { String value = """\nprepare()\n"""; }'),
         ("ts", "function route() { const text = `prepare()`; /* prepare() */ }"),
         ("js", "function route() { const text = /prepare()/g; }"),
@@ -139,6 +140,14 @@ def test_comments_and_literals_are_not_calls(ext: str, source: str) -> None:
     sources = {"a." + ext: source, "b." + ext: "fn prepare() {}\n"}
     cat = _catalog(sources, ("route", "prepare"), calls=(1,))
     assert not _links(cat, sources)
+
+
+def test_the_first_call_after_a_go_block_comment_is_visible() -> None:
+    sources = {
+        "a.go": "func route() { /* path /*/ prepare() }\n",
+        "b.go": "func prepare() {}\n",
+    }
+    assert _links(_catalog(sources, ("route", "prepare")), sources)
 
 
 @pytest.mark.parametrize("ext", ["rs", "java", "ts", "go"])

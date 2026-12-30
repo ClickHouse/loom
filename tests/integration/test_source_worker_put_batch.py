@@ -17,7 +17,7 @@ import pytest
 
 from server.core import pg
 from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
-from tests.integration._op_timing import count, statements_by_call
+from tests.integration._op_timing import statements_by_call
 from tests.integration._resources import unique_org
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
@@ -110,7 +110,8 @@ def test_a_batch_sent_again_with_its_key_answers_the_first_answer(
 
     again = _batch(control_plane_url, worker, body, key)
     assert again.status_code == 200, again.text[:300]
-    assert again.content == first.content
+    # The answer is stored as JSON, which does not keep the order of the first reply's keys.
+    assert again.json() == first.json()
     uris = [r["source_uri"] for r in first.json()["results"]]
     versions = _versions(ch_client, org, uris)
     assert [n for _, n in versions] == [1, 1], versions
@@ -258,8 +259,12 @@ def test_a_batch_is_one_chunks_insert_and_one_documents_insert(
     assert [r["status"] for r in results] == ["stored"] * n, answer.text[:300]
     request_id = answer.headers["X-Request-Id"]
     statements = statements_by_call(ch_client, PUT_BATCH, [request_id])[request_id]
-    assert count(statements, "Insert", "loom.chunks") == 1, statements
-    assert count(statements, "Insert", "loom.documents") == 1, statements
+    # By the table written: an insert that reads the chunks names them too.
+    for table in ("loom.chunks", "loom.documents"):
+        into = [
+            s for s in statements if s.query.split("(")[0].split()[:3] == ["INSERT", "INTO", table]
+        ]
+        assert len(into) == 1, (table, statements)
     rows = ch_client.query(
         "SELECT source_uri, title, JSONExtractString(metadata, 'source_document_id') "
         "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "

@@ -189,6 +189,7 @@ def _reads(person: str) -> dict[str, Read]:
         "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
+        "rows owned": (lambda: namespaces.owned_by(ORG, [person]), {owner}),
         "owned memberships": (
             lambda: pg.fetch(
                 namespace_membership._PG_MEMBERSHIP_OWNED_SQL, ORG, [person], person, "tag"
@@ -219,6 +220,10 @@ def _reads(person: str) -> dict[str, Read]:
         "my grants": (lambda: pg.fetch(me_routes._PG_MY_GRANTS, ORG, [person]), {grants}),
         "namespace standing": (lambda: namespace._my_standing(ORG, person), {grants}),
         "ranked grants": (lambda: grants_store.ranked_live_grants(ORG, [person]), {grants}),
+        "grant spellings": (
+            lambda: grants_store.grant_spellings_in_org(ORG, [person]),
+            {grants},
+        ),
         "personal namespace": (
             lambda: pg.fetch(personal_namespace._PG_OWNED, ORG, [person]),
             {grants},

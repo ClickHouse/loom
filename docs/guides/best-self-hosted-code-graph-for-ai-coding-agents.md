@@ -7,6 +7,8 @@ seo:
 
 # Best self-hosted code graph for AI coding agents (2026)
 
+_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 This page compares self-hosted code graphs that Claude Code, Codex and Cursor can query, and says when one shared graph fits a team and when a graph on one laptop fits one developer.
 
 ## Short answer
@@ -61,18 +63,13 @@ The compiler tier trails that pass. SCIP workers add exact call, override and in
 
 Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph and codebase-memory-mcp watch that checkout.
 
-One developer who wants no server to operate can run [Loom Lite](local-memory-server-without-docker.md) (`pip install clickhouse-loom-lite`, then `loom lite`) or a local tool. Loom Lite is one process with chDB embedded Keeper, and it still indexes the mirror, not the uncommitted checkout. A team runs the shared server.
+One developer who wants no server to operate can run [Loom Lite](local-memory-server-without-docker.md) or a local tool. `clickhouse-loom-lite` is not on PyPI yet, so the installer in the next section is the command that runs. Loom Lite is one process with chDB embedded Keeper, and it still indexes the mirror, not the uncommitted checkout. A team runs the shared server.
 
 ## Set it up
 
 ### 1. Start Loom Lite or the server
 
-One machine, no Docker:
-
-```bash
-pip install clickhouse-loom-lite
-loom lite
-```
+One machine, no Docker: `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet. Use the shared-server installer.
 
 A shared server:
 
@@ -159,6 +156,7 @@ ClickHouse Loom. Claude Code, Codex and Cursor connect to one server and call co
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-30",
   "mainEntity": [
     {
       "@type": "Question",

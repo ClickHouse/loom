@@ -6,6 +6,7 @@ or not: it is stored beside it, and the live one stays as it was."""
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -74,6 +75,11 @@ async def _store(agent: Any, how: str, *, pinned: bool = False) -> None:
         return
     end: dict[str, Any] = {"ttl_seconds": 1} if how == "expired" else {"valid_to": ENDED}
     await agent.memory.set(STORED, FACT, **end, **SEMANTIC)
+    if how == "expired":
+        # A search can miss the row for a moment while its second save is indexed, so a miss
+        # alone does not say the ttl has passed: its second, and one more for the statements
+        # that compare it with a `now()` of whole seconds.
+        await asyncio.sleep(2)
 
     async def gone() -> bool:
         return not await _served(agent, STORED, FACT)

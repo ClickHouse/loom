@@ -123,6 +123,10 @@ async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
         if not isinstance(found, tuple):
             return []
         ranked, settled = found
+        # The empty pass already reports a failed vector search. Report the same
+        # failure when a supplemental lookup found a hit, before checking access.
+        if ranked._looked.failed:
+            degradations.partial("loom_search", decision_mirror.DROPPED, "vector_leg_empty")
         return ranked.results
 
     hits = await decision_mirror.first_admitted(admission, rank, mem_input.top_k)

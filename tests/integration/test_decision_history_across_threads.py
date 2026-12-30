@@ -61,8 +61,6 @@ DANA_EMAIL = "dana@example.com"
 DECIDED = "I decided we go with the phased rollout"
 OWNS = "I will own the rollout"
 APRIL = "Roll out the export in phases, the first on April 2"
-# The transcript's heading takes the meeting's first words, so the decision is said after
-# them: a quote is found in the first place that holds it.
 MEETING = (
     (ANA.name, "Next on the agenda is the export rollout."),
     (BEN.name, f"{DECIDED}. {REASON}."),
@@ -530,7 +528,9 @@ async def _the_assistant_lists_the_changes(
     said = [_said(h["said_at"]) for h in history["versions"]]
     assert said == sorted(said), history
     lines = [h["line"] for h in history["versions"]]
-    assert lines[0].startswith("Version 1, superseded: Decision, chat: "), lines
+    # The meeting stated the first version; the thread only said it again.
+    assert lines[0].startswith("Version 1, superseded: Decision, meeting: "), lines
+    assert f'said by "{BEN.name}"' in lines[0], lines
     assert lines[1].startswith("Version 2, current: Decision, issue: "), lines
     assert f'said by "{DANA}"' in lines[1], lines
     return read.wire
@@ -643,6 +643,7 @@ async def test_a_decision_s_history_across_a_meeting_a_thread_an_issue_and_a_pri
     org, team, private = scopes
     async with scripted.served(monkeypatch) as client:
         calls = _Calls(client, org, mint_test_token)
+        await v.readers_also_read(client, mint_test_token, org, private, team, granted={})
         meeting, key = await _a_meeting_states_the_decision(org, team)
         await _a_thread_restates_it(org, team, key)
         issue = await _a_reopened_issue_changes_it(org, team, key)

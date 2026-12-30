@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - integrations/langflow/**
+      - scripts/__init__.py
+      - scripts/gates/__init__.py
       - scripts/gates/langflow_extension_smoke.py
       - tests/unit/test_langflow_publication.py
       - .github/workflows/langflow-publish.yml

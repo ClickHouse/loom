@@ -214,9 +214,11 @@ async def _edges(
     skip: Sequence[str],
 ) -> list[dict[str, Any]]:
     """The edges of one chunk of refs: their items found in the read namespaces the
-    caller reads (`seed_refs`), then one link read of all of them. A derived shadow's
-    item is no seed: a links read admits no shadow row (the reach check refuses its
-    reserved name), so its links are no edges, from either end."""
+    caller reads, or in their derived shadows where the caller's label scope reads the
+    item's label set (`seed_refs`), then one link read of all of them. A labelled item's
+    link is an edge, from either end, only for a caller whose label scope admits the
+    item's row, which the links read judges through the item's target; the gate's scope
+    notes every shadow it reads on the run's record (`loom_gate`)."""
     items = [
         (ns, address)
         for ref in refs

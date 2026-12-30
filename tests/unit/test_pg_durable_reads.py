@@ -105,6 +105,8 @@ _CALLERS = {
     "read decides which job to take, and a run's read under its token decides a save, "
     "which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/content_sync.py": "the age of an org's oldest open extraction job "
+    "decides whether a sync turn of its sources pauses; sends nothing",
     "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
     "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
