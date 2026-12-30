@@ -28138,7 +28138,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version, so from its first boot N serves a namespace's row the count N-1 serves it,
       and a row of the shadow the count of its own memory where N-1 folded that memory
       last. While both builds serve, either may lead the fold, and each build's reads miss
-      what the other folded since N's first boot: a memory whose usage moves while N-1
+      what the other folded since the migration ran: a memory whose usage moves while N-1
       leads ranks on N by the count the copy or N last wrote, and one whose usage moves
       while N leads ranks on N-1 by the count N-1 last wrote. The first pass on N that
       finds every live replica on the migration folds the totals from the start into the
@@ -28156,10 +28156,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a memory row the read serves. Once N serves alone,
       `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
       ones an erasure left, those whose memory has no live row and no row written since
-      the census (rule 14). N's erasure and decision purge delete from both tables, and
-      N's decision move copies the new table's rows to the target and deletes the old
-      one's at the source. To roll back for good, truncate `loom.memory_folds` once every
-      N process has exited: N-1 never reads it. No other operator step is needed.
+      the census (rule 14), and the statement under
+      [rollback](../operations/upgrades.md#rollback) deletes the ones a decision purge
+      left, the extractor's rows whose memory has no row left. N's erasure and decision
+      purge delete from both tables, and N's decision move copies the new table's rows to
+      the target and deletes the old one's at the source. To roll back for good, truncate
+      `loom.memory_folds` once every N process has exited: N-1 never reads it. No other
+      operator step is needed.
       `tests/unit/test_fold_per_memory.py`, `tests/unit/test_usage_fold_worker.py`,
       `tests/unit/test_reinforcement_own_memory.py` and
       `tests/unit/test_search_usage_copies.py` check N's side; the mixed-version gate does

@@ -598,7 +598,7 @@ def _resume_text(after: _Cursor | None, *, mark: tuple[str, ...]) -> str:
 
 
 def _saved_parts(text: str) -> list[str]:
-    """The strings of a saved cursor: its four, and the formula mark when it has one; none
+    """The strings of a saved cursor: its four, and the fold's mark when it has one; none
     for no cursor, or for a text cut short."""
     try:
         saved = json.loads(text or "[]")

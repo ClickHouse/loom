@@ -191,6 +191,57 @@ async def test_the_migration_copies_each_identitys_newest_named_row(tmp_path: Pa
     ]
 
 
+async def test_a_rerun_of_the_migration_leaves_a_later_fold_standing(tmp_path: Path) -> None:
+    """The migration runs again on a table this build has folded into since. Fails when the
+    rerun's copy, at the old row's version, replaces the newer row of the same memory, or
+    adds a second row of it."""
+    kept = KeptCH(tmp_path, ddl("memory_reinforcement"))
+    await kept.insert(
+        "loom.memory_reinforcement",
+        [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "agent": "x",
+                "user_id": "-",
+                "memory_key": "k",
+                "memory_id": A,
+                "reinforcement_count": 3,
+                "last_reinforced_at": datetime(2026, 1, 2),
+                "version": 2,
+            }
+        ],
+    )
+    statements = migration("533_memory_folds.sql")
+    for statement in statements:
+        await kept.execute(statement)
+    await kept.insert(
+        "loom.memory_folds",
+        [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "agent": "x",
+                "user_id": "-",
+                "memory_key": "k",
+                "memory_id": A,
+                "reinforcement_count": 9,
+                "last_reinforced_at": datetime(2026, 1, 5),
+                "version": 5,
+            }
+        ],
+    )
+    for statement in statements:
+        await kept.execute(statement)
+    rows = await kept.query_all(
+        "SELECT toString(memory_id) AS mid, reinforcement_count, version "
+        "FROM loom.memory_folds FINAL"
+    )
+    assert [(r["mid"], int(r["reinforcement_count"]), int(r["version"])) for r in rows] == [
+        (A, 9, 5)
+    ]
+
+
 async def test_the_fold_folds_every_memory_again_once_the_fleet_runs_the_gate(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,14 +311,10 @@ async def test_an_erasure_deletes_the_rows_of_its_scope(tmp_path: Path) -> None:
     assert "memory_folds.delete" in [name for name, _ in saga_steps.NAMESPACE_STEPS]
 
 
-async def test_the_re_verify_deletes_the_rows_an_earlier_builds_erasure_left(
-    tmp_path: Path,
-) -> None:
-    """An erasure run by a build that does not know the table deleted a user's memories and
-    left their folded rows. The re-verify of that saga deletes the rows whose memory has no
-    live row, and keeps the row of a memory written since the census and another user's.
-    Fails while the re-verify does not check the table."""
-    from server.erasure.store import steps_graph
+async def _left_by_an_earlier_erasure(tmp_path: Path) -> KeptCH:
+    """The tables the re-verify reads, after an erasure run by a build that does not know
+    the folded rows: A was written again after the census, C and B went with the erasure,
+    and another namespace holds a row of B too."""
     from server.memory.app.reinforcement import build_reinforcement_row
 
     links = ("entity_triple_rows", "entity_edge_rows", "entity_type_rows", "memory_event_refs")
@@ -278,13 +325,12 @@ async def test_the_re_verify_deletes_the_rows_an_earlier_builds_erasure_left(
         ddl("memory_reinforcement"),
         *migration("533_memory_folds.sql"),
     )
-    # A was written again after the census; C's row went with the erasure.
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_id, value, version, updated_at) VALUES ('{ORG}', '{NS}', 'x', 'u1', '-', "
         f"'k', '{A}', 'v', 2, '{LATER:%Y-%m-%d %H:%M:%S}')"
     )
-    rows = [(NS, "u1", A), (SHADOW, "u1", C), (NS, "u2", B)]
+    rows = [(NS, "u1", A), (SHADOW, "u1", C), (NS, "u2", B), ("other", "u2", B)]
     await kept.insert(
         "loom.memory_folds",
         [
@@ -294,6 +340,27 @@ async def test_the_re_verify_deletes_the_rows_an_earlier_builds_erasure_left(
             for ns, user, mid in rows
         ],
     )
+    return kept
+
+
+async def _folds_left(kept: KeptCH) -> list[tuple[str, str, str]]:
+    found = await kept.query_all(
+        "SELECT namespace, user_id, toString(memory_id) AS mid FROM loom.memory_folds "
+        "ORDER BY namespace, user_id"
+    )
+    return [(r["namespace"], r["user_id"], r["mid"]) for r in found]
+
+
+async def test_the_re_verify_deletes_the_rows_an_earlier_builds_erasure_left(
+    tmp_path: Path,
+) -> None:
+    """A user's erasure run by a build that does not know the table deleted the user's
+    memories and left their folded rows. The re-verify of that saga deletes the rows whose
+    memory has no live row, and keeps the row of a memory written since the census and
+    another user's. Fails while the re-verify does not check the table."""
+    from server.erasure.store import steps_graph
+
+    kept = await _left_by_an_earlier_erasure(tmp_path)
     deleted = await steps_graph.delete_orphan_row_links(
         ORG,
         "user",
@@ -302,11 +369,24 @@ async def test_the_re_verify_deletes_the_rows_an_earlier_builds_erasure_left(
         ch=kept,  # type: ignore[arg-type]
     )
     assert deleted == 1
-    found = await kept.query_all(
-        "SELECT namespace, user_id, toString(memory_id) AS mid FROM loom.memory_folds "
-        "ORDER BY user_id"
+    assert await _folds_left(kept) == [(NS, "u1", A), (NS, "u2", B), ("other", "u2", B)]
+
+
+async def test_the_re_verify_of_a_namespace_deletes_the_rows_under_its_names(
+    tmp_path: Path,
+) -> None:
+    """A namespace's erasure run by such a build, over the namespace and its shadow. Fails
+    when the re-verify leaves a row of either name whose memory has no live row, or deletes
+    the row of a memory written since the census or another namespace's row."""
+    from server.erasure.store import steps_graph
+
+    kept = await _left_by_an_earlier_erasure(tmp_path)
+    deleted = await steps_graph.delete_orphan_row_links(
+        ORG,
+        "namespace",
+        [NS, SHADOW],
+        verified_at=FIRST.replace(tzinfo=None),
+        ch=kept,  # type: ignore[arg-type]
     )
-    assert [(r["namespace"], r["user_id"], r["mid"]) for r in found] == [
-        (NS, "u1", A),
-        (NS, "u2", B),
-    ]
+    assert deleted == 2
+    assert await _folds_left(kept) == [(NS, "u1", A), ("other", "u2", B)]

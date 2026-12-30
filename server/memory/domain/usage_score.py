@@ -14,7 +14,7 @@ from server.settings import settings
 # The migration every live process runs before the fold folds every memory's totals again,
 # into `loom.memory_folds` (schemas/migrations/533_memory_folds.sql): an older build folds
 # into `loom.memory_reinforcement` alone, so until then the new table holds an older score
-# for a memory that build folded after this build's first boot.
+# for a memory that build folded since the migration ran.
 FOLD_MIGRATION: Final = 533
 # What the fold's saved cursor ends with once that pass over every memory started. An older
 # build's own mark is a different string, which this build keeps as it found it.

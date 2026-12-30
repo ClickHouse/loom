@@ -180,20 +180,20 @@ async def _served_count(
     monkeypatch: pytest.MonkeyPatch, hit: tuple[str, str], rows: tuple[str, ...], *folds: Fold
 ) -> int:
     """The `reinforcement_count` served on a hit of the row at `hit`, (key, stored name),
-    over the stored `rows` and the fold's rows `folds`, one per memory, as
-    `fetch_reinforcement` reads them for the identities it is asked."""
+    over the stored `rows` and the fold's rows `folds`, one per memory, as `fetch_folds`
+    reads them for the memories it is asked."""
 
     async def fetch(
-        _ch: object, *, org: str, idents: list[reinforcement.FoldIdentity]
+        _ch: object, *, org: str, keys: list[reinforcement.FoldKey]
     ) -> dict[reinforcement.FoldKey, reinforcement.Folded]:
         assert org == ORG
         return {
             (ns, agent, "-", key, mid): reinforcement.Folded(count, datetime(2026, 9, 1))
             for ns, agent, key, mid, count in folds
-            if (ns, agent, "-", key) in set(idents)
+            if (ns, agent, "-", key, mid) in set(keys)
         }
 
-    monkeypatch.setattr(reinforcement, "fetch_reinforcement", fetch)
+    monkeypatch.setattr(reinforcement, "fetch_folds", fetch)
     ((counters,), _statements) = await usage(monkeypatch, [fact_hit(*hit)], *rows)
     return int(counters["reinforcement_count"])
 
@@ -266,15 +266,15 @@ async def test_the_postgres_heads_take_the_fold_of_a_copy_they_serve(
 async def test_the_postgres_heads_name_the_writer_and_memory_of_each_copy(
     person: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the heads' read names no (agent, user_id, memory id) of the copies it
-    serves: a copy's fold would then be matched to another copy's writer."""
+    """Fails when the heads' read does not hand back each copy it serves as its (agent,
+    user_id, memory id): a copy's fold would then be matched to another copy's writer. The
+    driver answers the aggregated arrays as a list of lists."""
     from server.core import pg
     from server.memory.store import pg_memory
 
-    async def fetch(sql: str, *args: object) -> list[dict[str, object]]:
-        assert "array_agg(c.agent) AS agents, array_agg(c.user_id) AS users" in sql
+    async def fetch(_sql: str, *_args: object) -> list[dict[str, object]]:
         row = {"namespace": NS, "memory_key": "k", "mids": [A_ID, B_ID]}
-        return [{**row, "agents": ["bot", "other"], "users": ["-", "u1"]}]
+        return [{**row, "copies": [["bot", "-", A_ID], ["other", "u1", B_ID]]}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
     (row,) = await pg_memory.usage_rows(ORG, [NS], ["k"])

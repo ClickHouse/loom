@@ -59,6 +59,45 @@ def test_lookup_statement_is_a_keyed_group_by_per_memory() -> None:
     assert "FINAL" not in sql  # argMax by version is the collapse
 
 
+def test_the_read_by_memory_binds_the_whole_key() -> None:
+    """Fails when the read of a caller that knows each memory binds less than the whole
+    key: another copy's rows of the identity would then be read."""
+    sql = R.folds_by_memory_sql()
+    assert f"FROM {R.TABLE}" in sql and "FINAL" not in sql
+    assert "(namespace, agent, user_id, memory_key, memory_id)" in sql
+    assert "IN {keys:Array(Tuple(String, String, String, String, UUID))}" in sql
+    assert "GROUP BY namespace, agent, user_id, memory_key, memory_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_by_memory_sends_each_key_once() -> None:
+    """Fails when a key is sent twice or one with no key or no memory is sent, or when
+    nothing asked still sends a statement."""
+    ch = StubCH()
+    t = datetime(2026, 9, 1, 12, 0, 0)
+    ch.query_all_returns.append(
+        [
+            {
+                "namespace": "n~derived",
+                "agent": "bot",
+                "user_id": "-",
+                "memory_key": "k",
+                "mid": MID,
+                "reinforcement_count": 4,
+                "last_reinforced_at": t,
+            }
+        ]
+    )
+    own = ("n~derived", "bot", "-", "k", MID)
+    asked = [own, own, ("n", "bot", "-", "", MID), ("n", "bot", "-", "k", "")]
+    assert await R.fetch_folds(ch, org="o", keys=asked) == {own: R.Folded(4, t)}
+    _, params = ch.query_all_calls[0]
+    assert params == {"org": "o", "keys": [own]}
+    calls = len(ch.query_all_calls)
+    assert await R.fetch_folds(ch, org="o", keys=[]) == {}
+    assert len(ch.query_all_calls) == calls
+
+
 @pytest.mark.asyncio
 async def test_fetch_dedups_identities_and_maps_by_memory() -> None:
     ch = StubCH()

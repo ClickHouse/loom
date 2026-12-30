@@ -90,36 +90,40 @@ class Folded(NamedTuple):
     last: datetime  # when its newest credit was recorded
 
 
+_FOLD_COLUMNS = """
+        SELECT namespace, agent, user_id, memory_key, toString(memory_id) AS mid,
+               argMax(reinforcement_count, version) AS reinforcement_count,
+               argMax(last_reinforced_at, version) AS last_reinforced_at"""
+_BY_MEMORY = "GROUP BY namespace, agent, user_id, memory_key, memory_id"
+
+
 def reinforcement_lookup_sql() -> str:
     """The keyed post-fetch read: the newest folded values of every memory held under
     the candidates' identities, each under the name it is stored in. A primary-key read
     (the identity is a prefix of the sorting key); argMax by version is the RMT collapse
     without FINAL, so the statement is one GROUP BY over a few dozen rows."""
-    return f"""
-        SELECT namespace, agent, user_id, memory_key, toString(memory_id) AS mid,
-               argMax(reinforcement_count, version) AS reinforcement_count,
-               argMax(last_reinforced_at, version) AS last_reinforced_at
+    return f"""{_FOLD_COLUMNS}
         FROM {TABLE}
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, memory_key)
               IN {{idents:Array(Tuple(String, String, String, String))}}
-        GROUP BY namespace, agent, user_id, memory_key, memory_id
+        {_BY_MEMORY}
     """
 
 
-async def fetch_reinforcement(
-    ch: Any, *, org: str, idents: Iterable[FoldIdentity]
-) -> dict[FoldKey, Folded]:
-    """The newest folded row of each memory held under one of `idents`. A caller takes
-    the row of the memory a row it reads holds, never another of its identity. `ch` is any
-    client with `query_all(sql, params)` (the repo protocols differ only in parameter
-    spelling, so this is structural by hand)."""
-    wanted = sorted({(str(ns), str(a), str(u), str(k)) for ns, a, u, k in idents if k})
-    if not wanted:
-        return {}
-    rows = await query_all_sliced(
-        ch, reinforcement_lookup_sql(), {"org": org, "idents": wanted}, "idents"
-    )
+def folds_by_memory_sql() -> str:
+    """The read of a caller that knows each memory it serves: the newest folded values of
+    those memories alone, by their whole key, so no row of another copy of the key is read."""
+    return f"""{_FOLD_COLUMNS}
+        FROM {TABLE}
+        WHERE org = {{org:String}}
+          AND (namespace, agent, user_id, memory_key, memory_id)
+              IN {{keys:Array(Tuple(String, String, String, String, UUID))}}
+        {_BY_MEMORY}
+    """
+
+
+def _folded_rows(rows: Iterable[Mapping[str, Any]]) -> dict[FoldKey, Folded]:
     out: dict[FoldKey, Folded] = {}
     for r in rows:
         last = r.get("last_reinforced_at")
@@ -134,6 +138,34 @@ async def fetch_reinforcement(
         )
         out[key] = Folded(int(r.get("reinforcement_count") or 1), last)
     return out
+
+
+async def fetch_reinforcement(
+    ch: Any, *, org: str, idents: Iterable[FoldIdentity]
+) -> dict[FoldKey, Folded]:
+    """The newest folded row of each memory held under one of `idents`, for a caller that
+    learns which memory each row holds only beside this read (the fact leg's holds). It
+    takes the row of the memory a row it reads holds, never another of its identity. `ch`
+    is any client with `query_all(sql, params)` (the repo protocols differ only in
+    parameter spelling, so this is structural by hand)."""
+    wanted = sorted({(str(ns), str(a), str(u), str(k)) for ns, a, u, k in idents if k})
+    if not wanted:
+        return {}
+    rows = await query_all_sliced(
+        ch, reinforcement_lookup_sql(), {"org": org, "idents": wanted}, "idents"
+    )
+    return _folded_rows(rows)
+
+
+async def fetch_folds(ch: Any, *, org: str, keys: Iterable[FoldKey]) -> dict[FoldKey, Folded]:
+    """The newest folded row of each memory of `keys`, and of no other memory: the read of
+    `include_usage` and the instructions plan, which know the memory of every row they
+    serve. Sends no statement when nothing is asked."""
+    wanted = sorted({tuple(map(str, key)) for key in keys if key[3] and key[4]})
+    if not wanted:
+        return {}
+    rows = await query_all_sliced(ch, folds_by_memory_sql(), {"org": org, "keys": wanted}, "keys")
+    return _folded_rows(rows)
 
 
 def _raw_reinforcement(
@@ -291,7 +323,9 @@ __all__ = [
     "Folded",
     "apply_folded_reinforcement",
     "build_reinforcement_row",
+    "fetch_folds",
     "fetch_reinforcement",
+    "folds_by_memory_sql",
     "insert_reinforcement_rows",
     "own_fold",
     "reinforcement_lookup_sql",

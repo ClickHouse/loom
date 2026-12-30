@@ -5010,7 +5010,7 @@ async def usage_rows(
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
-       array_agg(c.agent) AS agents, array_agg(c.user_id) AS users,
+       array_agg(ARRAY[c.agent, c.user_id, c.memory_id::text]) AS copies,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
@@ -5018,10 +5018,9 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    # `agents`, `users` and `mids` are aggregated over the same input rows, so their
-    # positions pair.
+    # Each copy arrives as one (agent, user_id, memory_id) array of a two-dimensional one.
     return [
-        {**dict(r), "copies": list(zip(r["agents"], r["users"], r["mids"], strict=True))}
+        {**dict(r), "copies": [tuple(copy) for copy in r["copies"]]}
         for r in await pg.fetch(sql, *args)
     ]
 

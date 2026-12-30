@@ -256,17 +256,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement
+        from server.memory.app.reinforcement import fetch_folds
 
-        # Each served copy takes the folded row of its own memory under its own name.
+        # Each served copy takes the folded row of its own memory under its own name, and
+        # only the served copies' rows are read.
         copies = {
-            (ns, key): [(str(a), str(u), str(m)) for a, u, m in r.get("copies") or ()]
+            (ns, key): [(ns, str(a), str(u), key, str(m)) for a, u, m in r.get("copies") or ()]
             for (ns, key), r in rows_by_key.items()
         }
-        held_idents = [(ns, a, u, key) for (ns, key), held in copies.items() for a, u, _m in held]
-        folded = await fetch_reinforcement(ch, org=input.org, idents=held_idents)
+        folded = await fetch_folds(
+            ch, org=input.org, keys=[own for held in copies.values() for own in held]
+        )
         for (ns, key), held in copies.items():
-            scores = [folded[f].score for a, u, m in held if (f := (ns, a, u, key, m)) in folded]
+            scores = [folded[own].score for own in held if own in folded]
             if scores:
                 folded_by_key[(ns, key)] = max(scores)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure

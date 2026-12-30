@@ -27,7 +27,7 @@ from server.memory.api.models_instructions import InstructionsPlanInput, Instruc
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
 from server.memory.app.event_ref_reads import Marked
-from server.memory.app.reinforcement import Folded, FoldIdentity, FoldKey
+from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
 from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
@@ -320,19 +320,20 @@ class World:
         self.served_reads.append(list(ids))
         return {i: self.served[i] for i in ids if i in self.served}
 
-    async def fetch_reinforcement(
-        self, ch: Any, *, org: str, idents: Iterable[FoldIdentity]
+    async def fetch_folds(
+        self, ch: Any, *, org: str, keys: Iterable[FoldKey]
     ) -> dict[FoldKey, Folded]:
-        """`folded` names, by key, the one memory folded under each identity asked."""
-        asked = list(idents)
+        """`folded` names, by key, the one memory folded under each identity: a memory asked
+        takes its score only when it is that memory."""
+        asked = list(keys)
         if not asked:
             return {}
-        self.folded_reads.append([key for _ns, _agent, _user, key in asked])
+        self.folded_reads.append([key for _ns, _agent, _user, key, _mid in asked])
         clock = datetime(2026, 12, 9)
         return {
-            (ns, agent, user, key, self.folded[key][1]): Folded(self.folded[key][0], clock)
-            for ns, agent, user, key in asked
-            if key in self.folded
+            own: Folded(self.folded[own[3]][0], clock)
+            for own in asked
+            if own[3] in self.folded and self.folded[own[3]][1] == own[4]
         }
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
@@ -376,7 +377,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
-    monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
+    monkeypatch.setattr(plan_module, "fetch_folds", w.fetch_folds)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
     monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)

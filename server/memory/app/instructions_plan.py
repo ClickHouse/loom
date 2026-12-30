@@ -71,7 +71,7 @@ from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import normalise_repo, resolve_namespaces
 from server.memory.app.labels import SUPERSEDED_TRACE
-from server.memory.app.reinforcement import fetch_reinforcement
+from server.memory.app.reinforcement import fetch_folds
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
@@ -714,12 +714,14 @@ class _Planner:
         of its key, in another session, under the other name or under other labels. A
         pinned memory ranks by its write's count."""
         helped = {m.key: m.reinforcement for m in memories}
-        ranked = [m for m in memories if not m.pinned]
-        idents = [(m.namespace, m.agent, m.user_id, m.memory_key) for m in ranked]
-        folded = await fetch_reinforcement(get_client(), org=self.org, idents=idents)
-        for m in ranked:
-            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id))
-            if hit is not None:
+        ranked = {
+            (m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id): m
+            for m in memories
+            if not m.pinned
+        }
+        folded = await fetch_folds(get_client(), org=self.org, keys=ranked)
+        for own, hit in folded.items():
+            if (m := ranked.get(own)) is not None:
                 helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
