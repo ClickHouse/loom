@@ -416,8 +416,10 @@ the host can show the matching check in `__getattr__` and the imported
 helper its branch calls. Both files can be outside the preview. The
 catalog must link the getter to that helper. A nested getter also
 needs a factory that returns it and a package assignment that calls
-the factory. These lines suggest where to read. An earlier branch
-can still return a value first.
+the factory. The host checks direct assignments and writes such as
+`setattr` with a literal name. These lines suggest where to read.
+An earlier branch, a decorator or a dynamic write can still change
+the result at runtime.
 
 For two separate questions about the same observation, the host can
 compare a preview hit with another file in the catalog. Each must lead

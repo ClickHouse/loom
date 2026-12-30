@@ -205,7 +205,15 @@ async def test_a_second_target_needs_a_more_specific_link() -> None:
 
 
 @pytest.mark.parametrize("where", ["origin", "target", "getter", "origin_class", "target_class"])
-@pytest.mark.parametrize("change", ["Badge.normalize = str", "del Badge.normalize"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "Badge.normalize = str",
+        "del Badge.normalize",
+        'setattr(Badge, "normalize", str)',
+        'delattr(Badge, "normalize")',
+    ],
+)
 async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, change: str) -> None:
     files = _FACTORY.copy()
     if where == "getter":
@@ -218,6 +226,21 @@ async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, cha
             change = f"class Override:\n    {change}"
         files[path] += change + "\n"
     assert not await _inspect(edits=files, links=_NESTED)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        'globals()["tracking"] = "done"',
+        'globals()["normalize"] = str',
+        'del vars()["__getattr__"]',
+        'scope = globals()\nscope["tracking"] = "done"',
+        "globals().update(normalize=str)",
+        "globals()[other] = str",
+    ],
+)
+async def test_package_dictionary_writes_can_bypass_the_branch(suffix: str) -> None:
+    assert not await _inspect(edits={_MODULE: _FILES[_MODULE] + suffix + "\n"})
 
 
 async def test_a_match_in_the_preview_still_needs_its_own_opening() -> None:

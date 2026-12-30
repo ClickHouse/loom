@@ -11,6 +11,7 @@ from loom.file_candidate_lines import _verified, verified_pair
 from loom.file_declaration_evidence import can_verify
 from loom.file_linked_preview import Assessment
 from loom.file_links import Link
+from loom.file_local_calls import _mutations
 from loom.file_lookups import _body, _params
 from loom.file_passages import _SEARCH_SCOPE, _limited
 from loom.file_selection import (
@@ -39,16 +40,15 @@ def _child(init: str, name: str, files: set[str]) -> bool:
     return child + ".py" in files or any(p.startswith(child + "/") for p in files)
 
 
-def _member_write(tree: ast.Module, owner: str, method: str) -> bool:
-    # Class bodies execute on import, outside the module's binding scope.
-    return any(
-        isinstance(n, ast.Attribute)
-        and not isinstance(n.ctx, ast.Load)
-        and n.attr == method
-        and isinstance(n.value, ast.Name)
-        and n.value.id == owner
-        for n in ast.walk(tree)
-    )
+def _replaced(tree: ast.Module, watched: set[str]) -> bool:
+    # Class bodies execute on import. Also check writes through the namespace
+    # dictionary and setattr, which do not bind a local name.
+    for receiver, name in _mutations(tree, namespace_aliases=True):
+        if name in watched or name in ("__dict__", "__class__"):
+            return True
+        if name == "*" and (receiver is None or isinstance(receiver, ast.Name)):
+            return True
+    return False
 
 
 def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | None:
@@ -116,8 +116,6 @@ def _target(
                 or method in hidden
                 or method in _bindings(tree)
                 or method in _bindings(origin)
-                or _member_write(tree, owner, method)
-                or _member_write(origin, owner, method)
             ):
                 return None
             container = classes[0]
@@ -171,6 +169,9 @@ def _compare(edge: Link, key: str, checked: dict[str, str], files: set[str]) -> 
     guard, call = site
     helper = _target(edge, call, target, origin, hidden | _bindings(fn).keys(), files)
     if not helper or guard.test.end_lineno != guard.lineno or call.end_lineno != call.lineno:
+        return ()
+    watched = {key, *edge.caller.qualified.split("::")[1:], *edge.target.qualified.split("::")[1:]}
+    if _replaced(origin, watched) or _replaced(target, watched):
         return ()
     left = _lines(a, guard.lineno, call.lineno)
     right = _lines(b, helper.lineno)
