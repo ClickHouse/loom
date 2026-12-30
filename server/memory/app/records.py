@@ -862,7 +862,6 @@ async def write_record(
     input: MemoryRecordWriteInput,
     *,
     retire_unless_live: bool = False,
-    shadow_keeps: bool = True,
     raise_pending: bool = True,
     removals: Sequence[str] | None = None,
     label_removals: Sequence[str] = (),
@@ -892,10 +891,7 @@ async def write_record(
     label writes no conflict row in either mode.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
-    kind record ops set it, since they write the record after their row. With
-    `shadow_keeps` False only a live row under the namespace keeps the record, as a build
-    that predates the shadow's rows keeping one judges it: those ops pass it while such a
-    build may serve (`kind_records.require_shadow_records`). A send that fails
+    kind record ops set it, since they write the record after their row. A send that fails
     after the commit raises PublicationPending, unless `raise_pending` is False: then the
     write answers its record and the publish loop sends the job. On ClickHouse a write
     that sends `if_record_version` holds the key's record lock from its read of the active
@@ -922,7 +918,6 @@ async def write_record(
             memory_key=memory_key,
             key_source=key_source,
             retire_unless_live=retire_unless_live,
-            shadow_keeps=shadow_keeps,
             raise_pending=raise_pending,
             removals=removals or (),
             label_removals=label_removals,
@@ -1188,7 +1183,6 @@ async def _write_in_postgres(
     raise_pending: bool,
     removals: Sequence[str],
     label_removals: Sequence[str] = (),
-    shadow_keeps: bool = True,
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
@@ -1275,7 +1269,6 @@ async def _write_in_postgres(
                 close_at=input.valid_at or now,
                 now=now,
                 retire_unless_live=retire_unless_live,
-                shadow_keeps=shadow_keeps,
             )
         else:
             written = build(None, next_version(), label_scope.head_defaults())

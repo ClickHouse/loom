@@ -204,13 +204,13 @@ async def owners_inactive(
     held more than one read takes, or when the read of the per-item decisions stopped at
     its bound and counted one the caller reviews, which makes each count a floor too; a
     caller it counted none for is not told that more are open. The decisions are read under
-    the request's label condition, the rows of the namespace's derived shadow it lets in
-    counted with the namespace's, so the kind's read is each caller's own. A writer of the
-    namespace counts its own decisions; every caller counts the per-item decisions of the
-    collection's live mirror they review (`decision_review_rights.inactive_owned`), so a
-    person who took part in a private item's decision is listed its owner with read access,
-    the caller's spellings read only when there is such a mirror. A directory read that
-    fails fails the kind."""
+    the request's label condition, so the kind's read is each caller's own, and no row of
+    the namespace's derived shadow counts, since decision.review corrects no decision
+    stored there (`store.open_owned_sql`). A writer of the namespace counts its own
+    decisions; every caller counts the per-item decisions of the collection's live mirror
+    they review (`decision_review_rights.inactive_owned`), so a person who took part in a
+    private item's decision is listed its owner with read access, the caller's spellings
+    read only when there is such a mirror. A directory read that fails fails the kind."""
     from server.memory.app import decision_review_rights  # it imports this module
     from server.memory.app.decision_trust import caller_ids
     from server.memory.app.provenance import deciding_actor
@@ -313,19 +313,17 @@ async def gauge_orgs(refused: Collection[str]) -> list[str]:
 
 async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
     """The open decisions of `org` whose owner's account left longer than
-    `memory_decision_owner_inactive_alert_days` before `now`, by namespace, a derived
-    shadow's counted in its namespace's, labelled or not (`store.open_by_target`), and
-    whether the count is a floor: past the people one directory read takes, the read
-    leaves out those who left longest ago. The reads `inactive_keys` makes when its answer
-    is not kept (the directory, and a key statement for each RESOLVE_CHUNK people whose
-    keys are not), and, with someone who left that long ago, one statement over their tags
-    alone."""
+    `memory_decision_owner_inactive_alert_days` before `now`, by namespace, and whether the
+    count is a floor: past the people one directory read takes, the read leaves out those
+    who left longest ago. The reads `inactive_keys` makes when its answer is not kept (the
+    directory, and a key statement for each RESOLVE_CHUNK people whose keys are not), and,
+    with someone who left that long ago, one statement over their tags alone."""
     inactive = await inactive_keys(org)
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
     aged = owner_tags([p for p in inactive.people if p.since <= cutoff])
     if not aged:
         return {}, inactive.capped
     found: Counter[str] = Counter()
-    for namespace, _person, count in await store.open_by_target(org, aged):
-        found[namespace] += count
+    for c in await store.count_by_owner(org, None, aged):
+        found[c.namespace] += c.open
     return dict(found), inactive.capped

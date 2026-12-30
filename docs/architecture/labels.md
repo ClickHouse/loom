@@ -272,13 +272,9 @@ write and the requirement, hypothesis and experiment ops pass those of the row t
 records](#typed-records)). A removal the row takes after its record was written leaves
 the stored record as it was, so while the record is its key's active record,
 `memory.record.query`, at present and at a past time, and `memory.record.history` judge it
-by that row too: they serve no version of a record whose writer's row under the record's
-namespace, its newest version at the key, deleted or not, the request's label scope leaves
-out (`record_query.hidden_records`). The Postgres reads judge a head by its writer's
-newest shared version at the key under the namespace or its derived shadow, live first,
-deleted or not (`pg_records._WRITER_HEAD_OF`), so a decision whose row a labelled write
-moved into the shadow is judged there by the shadow's row, and on ClickHouse by the
-version the move deleted in the namespace. The check reads the writer and key of
+by that row too, as the Postgres reads judge a head: they serve no version of a record
+whose writer's row, its newest version at the key, deleted or not, the request's label
+scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
 each active record asked, then those rows' label columns, two reads for the whole page,
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
@@ -774,52 +770,27 @@ queue lists, and a status or attestation it writes never lands on a kept version
 served reads take the label scope of the namespace the decision is stored for
 (`naming.target_of`), whichever name holds the row, as its grants, its edges, its
 proposals and its decision record do; its review records and status writes go where the
-row is stored. A correction or an accepted revision reads the writer's live record in the
-namespace and writes the version there, beside it (`decision.rewrite_decision`), over the
-head the caller read: memory.set, which computes no label for it, lands the version beside
-a shadow's head with that head's label (`labels.stored_label`), and the record stays in
-the namespace. A decision's record is kept in the namespace whichever name holds its row,
-and stays live while its writer's shared row is live under either name: the reads of a
-record's live writer, the check a decision write makes once its record is written and the
-retirements that follow a delete or a supersede read both names, and a person's kept
-version keeps no record live (`records._LIVE_KIND_ROWS`, `pg_records._WRITER_LIVE`). On
-ClickHouse a record written beside the shadow's row carries that row's removals; one a
-labelled move left behind keeps those of the version the move deleted in the namespace,
-which the record reads judge it by ([every rewrite carries
-them](#every-rewrite-carries-them)). A Postgres head is read by the writer's newest shared
-version at the key under either name, live first, deleted or not, read as a row of the
-namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). Under Postgres a
-decision write (`decision.record`, `decision.outcome`, a correction or an accepted
-revision, a mined decision's version), `requirement.record`, `hypothesis.record` and
-`experiment.record` wait for every live server to read a head so when the shared version
-the caller is served at the key is stored in the shadow
-(`kind_records.require_shadow_records`, `rollout_incomplete`, [rolling
-upgrades](rolling-upgrades.md)): memory.set lands the row beside that version. A shadow
-version the caller is not served sends the row to the namespace, and the call goes ahead
-as one over no version does. Until every server reads a head so, the record such a write
-makes is kept by its writer's row under the namespace alone, as an older build keeps it
-(`pg_records._NAMESPACE_WRITER_ROW`): a record whose row a labelled write moved into the
-shadow meanwhile is retired, and a decision write answers 409. `decision.review` refuses a correction, its dry run
-included, or an accept of such a decision before it writes a version, a record, a pin of a
-source edge or a review record. The review queue and
-the trust fields read the caller's grants on the namespace, and offer, refuse and name on
-a decision stored in a shadow what they do on one stored in the namespace,
-`owner_inactive` included, which a correction settles. The trust fields read a decision's
-edges, active record, re-derivations and proposals under the namespace's key,
-whichever name holds its row, as `decision.review` and the queue do. A caller not served
-the shadow's row is answered as for an id no namespace holds, before any read of the
-decision's record. `memory.get`, which serves a person their kept version of a decision
-when it is newer than the shared one, offers and refuses no review action on it, and names
-no kind or pending revision on it. It serves the kept version the people fields of the
-key's active record, which the caller's label scope reads under the namespace's key as it
-does for the shared version, and the `use_guidance` reason `people_unconfirmed` they give
-(`DiscussionFacts.people_unconfirmed`), so the kept row shows nothing of the record the
-shared one does not. A caller that acts on the namespace's own rows reads them alone with
-`own_heads_by_ids`, under the scope's targets (`without_shadows`), so no shadow row is
-read or noted: the conflict mark, which flags no shadow row, a decision report, which
-reads none of the shadow's heads, the link suggestions and the kinds an accept writes on
-the namespace's own rows, and the team memory `memory.move_to_team` retires a note behind
-as one that holds its text. A change
+row is stored. A correction or an accepted revision rewrites the decision with no label
+beside its record, which the namespace alone keeps, so `decision.review` answers either of
+a decision stored in a shadow as for a decision with no live record, with nothing written.
+The review queue and the trust fields offer neither on such a decision, open or refused
+(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
+`owner_inactive` for it, since `decision.review` corrects no decision stored there: the
+queue lists that kind, and the worklist's owner count counts it, from the namespace's own
+rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's edges,
+active record, re-derivations and proposals under the namespace's key, whichever name
+holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
+their kept version of a decision when it is newer than the shared one, offers and refuses
+no review action on it, and names no kind or pending revision on it. It serves the kept
+version the people fields of the key's active record, which the caller's label scope reads
+under the namespace's key as it does for the shared version, and the `use_guidance` reason
+`people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept row
+shows nothing of the record the shared one does not. A caller that acts on the namespace's
+own rows reads them alone with `own_heads_by_ids`, under the scope's targets
+(`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
+shadow row, a decision report, which reads none of the shadow's heads, the link
+suggestions and the kinds an accept writes on the namespace's own rows, and the team
+memory `memory.move_to_team` retires a note behind as one that holds its text. A change
 request reads a memory's shared heads under both names with no label check
 (`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
 head, and stays open while each name holds one, and it is filed, shown and decided on the
@@ -1150,8 +1121,7 @@ The other labelled tables follow the same placement:
   (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
   the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
-  its record is (its newest shared version under the namespace or its derived shadow,
-  live first, deleted or not), never by the label it stores, which its close publishes
+  its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
   `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
@@ -1978,13 +1948,9 @@ person. Who reads such a decision is the current list of the item it governs fro
   candidates off every decision that lacks them.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
-  nothing is mined and the run reports why: a decision's record is kept in the namespace
-  itself with no label entry, so every reader of the namespace would read the decision's
-  text in it, whichever name held its row. A candidate whose key holds a live decision,
-  the extractor's own or a person's, its row stored in the derived shadow by a labelled
-  write and its record live in the namespace, leaves that decision and its edge whole
-  (`deferred`): the run reads no row there, and its write over the key would land beside
-  that row.
+  nothing is mined and the run reports why: a decision's record is kept only beside its
+  writer's row in the namespace itself, so a decision stored in the derived shadow would
+  lose its record.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record
@@ -3704,10 +3670,9 @@ reads attribute, 422 `derived_from_mirror`, and write nothing
 (`labels.refuse_drawn_from_items`). A decision, its outcome and its corrected fields are
 served to every reader of its namespace, `memory.for_file` and `decision.precedents` among
 them, and `decision.pr_block` renders them into pull requests; a review record's note and
-reason are served to the namespace's writers. A decision's record is kept in the
-namespace itself whichever name holds its row ([mined decisions](#mined-decisions)), with
-no label entry, and no item's list is checked there, so it can be neither kept nor
-labelled. The reads that attribute the text are
+reason are served to the namespace's writers. A decision's record is kept only beside its
+row in the namespace itself ([mined decisions](#mined-decisions)), where no item's list is
+checked, so it can be neither kept nor labelled. The reads that attribute the text are
 those that settle a line: the item entries of its run and of its token run
 (`labels._write_evidence`). While they are not all recorded the call is held 503
 `derivation_pending`, as a memory write is. As a line, it answers 503 `rollout_incomplete`
@@ -3925,13 +3890,7 @@ tombstoned one included.
 - **Supersede.** Once the new row is stored, each live version under the other name is
   tombstoned with its vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
   `superseded:label`), drawn over the version read. What follows the key (a procedure's
-  run ledger, the summaries that cite it, its kind records) stays with the new row: under
-  the Postgres authority the tombstone of the namespace's version owes no record
-  retirement (`pg_memory.deleted_kind_record`), and that of a shadow's version owes one
-  that keeps the record while its writer's row under the namespace is live. The record
-  stays with a new row of the same type: a labelled `memory.set` of another type at a
-  kind's key, or a restore of a version of another type, leaves the record's head in
-  Postgres with no live row of its kind. The
+  run ledger, the summaries that cite it, its kind records) stays with the new row. The
   tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
   which would name a version the caller may not be served: the write's own row records
   the key. Under the Postgres authority each tombstone is a commit of its own after the

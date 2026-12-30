@@ -2588,11 +2588,7 @@ class OverloadedError(LoomServerError):
     serves field classes, a `grants.create` to `public` (its dry run too) while a live
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
-    `due` or `evidence`, a kind's record write under the Postgres memory authority over
-    a version its caller is served in the derived shadow (`decision.record`,
-    `decision.outcome`, a `decision.review` correction or accept, a mined decision's,
-    `requirement.record`, `hypothesis.record`, `experiment.record`), a
-    person erasure (`erasure.request`, scope `speaker`) whose
+    `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
     (`delegation.revoke`), a `knowledge.source.worker.put` of an issue or an email thread's

@@ -4,8 +4,8 @@ with its changes and source, a mined decision no person confirmed, or an owner n
 confirmed, and to a writer alone an owner who left; a recorded decision is listed under no
 item; a row whose reads no longer find a kind it was listed for is dropped; a `kind` asks
 the page for that kind alone; `owner_inactive` is refused below writer; and a decision
-stored in the namespace's derived shadow is offered and refused what one stored in the
-namespace is."""
+stored in the namespace's derived shadow is offered no correct or accept and never waits
+for a new owner, since decision.review corrects no decision stored there."""
 
 from __future__ import annotations
 
@@ -251,15 +251,18 @@ async def test_a_row_names_every_kind_whatever_kind_listed_it(
 
 
 @pytest.mark.parametrize("stored", [NS, SHADOW], ids=["namespace", "shadow"])
-async def test_a_decision_stored_in_the_shadow_is_offered_what_one_in_the_namespace_is(
+async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
     queue: _Queue, monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
     """A decision listed for its people, with a pending proposed revision kept under the
     namespace and an owner whose account left, served to an admin, then to a reader below
     writer. Stored in the namespace's derived shadow by a labelled write, it fails when
-    its row offers or refuses other actions, or names other kinds, than the same decision
-    stored in the namespace: decision.review corrects it and accepts its revision beside
-    its record in the namespace, and a correction settles its owner who left."""
+    its row offers correct or accept, or names either among the reader's refusals: a
+    reviewer's version is written with no label beside the decision's records, which the
+    namespace alone keeps, so decision.review refuses both as for a decision with no live
+    record. It fails too when the row names owner_inactive, since decision.review corrects
+    no decision stored there. Confirm, reject and decline stay offered, and withdraw once
+    the admin's own confirmation stands, as on the decision stored in the namespace."""
 
     async def inactive_keys(org: str) -> Any:
         return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
@@ -279,17 +282,21 @@ async def test_a_decision_stored_in_the_shadow_is_offered_what_one_in_the_namesp
         update={"namespace": stored, "label_set_id": READ_SET if stored == SHADOW else 0}
     )
     queue.writer = queue.admin = True  # Cy's confirmation stands: a mark needs an admin
+    rewrites = stored == NS
     (served,) = (await _list(kind="people_lead")).rows
-    assert served.kinds == ["proposed_revision", "people_lead", "owner_inactive"]
-    assert served.review_actions == ["confirm", "correct", "reject", "accept", "decline"]
+    kinds = ["proposed_revision", "people_lead"]
+    assert served.kinds == ([*kinds, "owner_inactive"] if rewrites else kinds)
+    offered = ["confirm", "correct", "reject", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["confirm", "reject", "decline"])
     assert served.review_refusals == {} and served.review_refusal_text == {}
     sha = served_content_sha256(row.value)
     queue.records.append(_record(str(row.memory_id), "confirm", f"human:{ANA}", 2, sha))
     (served,) = (await _list(kind="people_lead")).rows
-    assert served.review_actions == ["correct", "reject", "withdraw", "accept", "decline"]
+    offered = ["correct", "reject", "withdraw", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["reject", "withdraw", "decline"])
     queue.writer = queue.admin = False  # a reader: each action but her withdraw is refused
     (served,) = (await _list(kind="people_lead")).rows
-    refused = ["correct", "reject", "accept", "decline"]
+    refused = ["correct", "reject", "accept", "decline"] if rewrites else ["reject", "decline"]
     assert served.review_actions == ["withdraw"]
     assert served.review_refusals == dict.fromkeys(refused, "writer_required")
     assert list(served.review_refusal_text) == refused

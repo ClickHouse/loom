@@ -684,7 +684,7 @@ class _WriteConn:
         self.log.append(("fetchrow", sql, args))
         if "INSERT INTO loom.jobs" in sql:
             return {"id": UUID(int=1), "created_at": HELD_AT}
-        if sql in (pg_records._WRITER_ROW, pg_records._NAMESPACE_WRITER_ROW):
+        if sql == pg_records._WRITER_ROW:
             return {"live": self.live} | (self.own or dict.fromkeys(label_scope.HEAD_COLUMNS))
         return self.head
 
@@ -937,80 +937,6 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
         (NEW, "tombstoned"),
     ]
     assert records[2]["version"] > records[1]["version"] and retired
-
-
-@pytest.mark.parametrize("shadow_keeps", [True, False])
-async def test_a_record_is_kept_by_the_namespaces_row_alone_while_an_older_build_may_serve(
-    monkeypatch: pytest.MonkeyPatch, written: list[Any], shadow_keeps: bool
-) -> None:
-    """While some live server judges a record by its writer's row under the namespace
-    alone, a kind's record write passes `shadow_keeps` False. Fails when that write checks
-    the writer's row under the derived shadow too, so a record whose row a labelled write
-    moved there meanwhile stays live where an older build serves it by the namespace's
-    deleted version; or when a write with it True checks the namespace's row alone. The
-    statements run against Postgres in tests/integration/test_pg_records.py."""
-    conn = _WriteConn(written, live=True)
-    _transaction(monkeypatch, conn)
-    await pg_records.write(
-        _build([]),
-        org="acme",
-        namespace="team",
-        schema_name="decision",
-        memory_key="decision:acme",
-        writer=WRITER,
-        close_at=NOW,
-        now=NOW,
-        retire_unless_live=True,
-        shadow_keeps=shadow_keeps,
-    )
-    rules = {pg_records._WRITER_ROW, pg_records._NAMESPACE_WRITER_ROW}
-    (read,) = [s for s in _statements(written) if s[1] in rules]
-    assert read[1] == (pg_records._WRITER_ROW if shadow_keeps else pg_records._NAMESPACE_WRITER_ROW)
-    assert read[2] == ("acme", "team", "decision:acme", "agent-1", "u1", "-", "decision")
-    live_term = read[1].split(" AS live")[0]
-    assert ("r.namespace || '~derived'" in live_term) == shadow_keeps
-
-
-async def test_a_head_is_judged_by_the_removals_of_the_row_its_writers_head_read_returns(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A decision whose row a labelled write moved into the derived shadow, deleted since:
-    its writer's head read (`_WRITER_LABEL`) returns that row's removals with no label set
-    or entries, which only a shadow's rows take. Fails when the read of the heads serves
-    the record to a reader the removal leaves out, or reads it with a label it did not
-    return; a reader who holds the removal is served it. The statements that pick the row
-    run against Postgres in tests/integration/test_pg_records.py."""
-    removal = "ops#1:everyone"
-    head = {
-        "namespace": "team",
-        "schema_name": "decision",
-        "memory_key": "decision:acme",
-        "rid": PRIOR,
-        "identity_agent": "agent-1",
-        "user_id": "u1",
-        "session_id": "-",
-        "record_json": "{}",
-        "source_class": "asserted",
-        "input_namespaces": None,
-        "label_set_id": None,
-        "reach_removed": [removal],
-        "derived_from_run": None,
-    }
-    sent: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        sent.append((sql, args))
-        return [head]
-
-    monkeypatch.setattr(pg, "fetch", fetch)
-    keys = [("team", "decision", "decision:acme")]
-    left_out = LabelScope(targets=("team",), unheld={"team": (removal,)})
-
-    assert await pg_records.scoped_heads("acme", keys, left_out) == []
-    (served,) = await pg_records.scoped_heads("acme", keys, label_scope.every_row("team"))
-    assert (served["rid"], served["reach_removed"]) == (PRIOR, (removal,))
-    assert (served["input_namespaces"], served["label_set_id"]) == ((), 0)
-    assert all(pg_records._WRITER_LABEL in sql for sql, _ in sent) and len(sent) == 2
 
 
 async def test_a_first_write_of_a_key_has_nothing_to_supersede(

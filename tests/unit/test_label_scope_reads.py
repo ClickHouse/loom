@@ -1021,10 +1021,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
-    "server.memory.store.decision_owners:open_by_target": (
-        "the decision cascade's gauge of open decisions whose owner left, by namespace, a "
-        "shadow's in its namespace's: an operator's count, which serves no row or content"
-    ),
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
     # every row is read, each write carries its title's removals, and the request path
     # (`thread_heads`) applies `admits` to what it serves.

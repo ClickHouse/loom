@@ -28,7 +28,11 @@ action refused (`rederiving`) until that ends.
 A decision is listed, counted and served by its shared version, the one `decision.review`
 acts on: a person's kept version, which keeps the decision's id beside it in the
 namespace's derived shadow and is its person's own, is never one
-(`store.sql.SHARED_ROW_SQL`, `heads_by_ids` with `shared`).
+(`store.sql.SHARED_ROW_SQL`, `heads_by_ids` with `shared`). A decision a labelled write
+stored in the derived shadow is offered neither correct nor accept, which decision.review
+refuses for want of a live record, and never waits under `owner_inactive`, since
+decision.review corrects no decision stored there (`RowFacts.stored_apart`,
+`decision_owners.open_owned_sql`).
 
 A collection's per-item decisions, which live in its mirror, are listed with its own: a leg
 of at most `decision_mirror.leg_size(limit)` rows of the mirror is read by the same key

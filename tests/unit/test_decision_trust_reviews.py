@@ -19,7 +19,7 @@ from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import ReviewEntry
 from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
-from server.memory.domain.review_state import BASE_ACTIONS, ReviewRecord
+from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from server.operations.base import Role
@@ -986,8 +986,11 @@ async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypa
 
 SHADOW = naming.shadow_of("team")
 # The actions a decision with a pending revision shows a writer, or refuses a reader below
-# writer, wherever its row is stored.
-SHOWN = ["confirm", "correct", "reject", "accept", "decline"]
+# writer, by where its row is stored: in the shadow, no correction and no accept.
+SHOWN = {
+    "team": ["confirm", "correct", "reject", "accept", "decline"],
+    SHADOW: ["confirm", "reject", "decline"],
+}
 
 
 def _shadow_reads(monkeypatch: pytest.MonkeyPatch, *, writes: bool) -> None:
@@ -1008,29 +1011,30 @@ def _shadow_reads(monkeypatch: pytest.MonkeyPatch, *, writes: bool) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("writes", [True, False], ids=["writer", "reader"])
 @pytest.mark.parametrize("stored", ["team", SHADOW], ids=["namespace", "shadow"])
-async def test_a_decision_stored_in_the_shadow_offers_what_one_in_the_namespace_does(
+async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
     reads, ana, monkeypatch, stored, writes
 ):
     """A decision with a pending revision kept under the namespace and an owner whose
     account left, read by a writer of the namespace or a reader below writer. Stored in
-    the namespace's derived shadow by a labelled write, it fails when the read offers a
-    writer, or refuses a reader, other actions than the same decision stored in the
-    namespace: decision.review corrects it and accepts its revision beside its record in
-    the namespace. It fails too when a writer is not told its owner left, which a
-    correction settles, or when the caller's grants are read on the shadow, which opens to
-    no token, so the namespace's writer is refused every action."""
+    the namespace's derived shadow by a labelled write, it fails when the read offers
+    correct or accept, which decision.review refuses for want of a live record, or names
+    either among a reader's refusals; when it names owner_inactive, since decision.review
+    corrects no decision stored there; or when the caller's grants are read on the shadow,
+    which opens to no token, so the namespace's writer is refused every action."""
     _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
     t = await _one({**row, "namespace": stored}, with_actions=True)
+    shown = SHOWN[stored]
     if writes:
-        assert (t.review_actions, t.review_refusals) == (SHOWN, {})
+        assert (t.review_actions, t.review_refusals) == (shown, {})
     else:
         assert t.review_actions == []
-        assert t.review_refusals == dict.fromkeys(SHOWN, "writer_required")
+        assert t.review_refusals == dict.fromkeys(shown, "writer_required")
     assert list(t.review_refusal_text or {}) == list(t.review_refusals or {})
-    assert t.review_kinds == ["proposed_revision", *(["owner_inactive"] if writes else [])]
+    owner_left = writes and stored == "team"
+    assert t.review_kinds == ["proposed_revision", *(["owner_inactive"] if owner_left else [])]
 
 
 @pytest.mark.asyncio
@@ -1039,24 +1043,23 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
 ):
     """memory.get serves Ana her kept version of a decision when it is newer than the
     shared one: stored in the shadow, its label holding her kept entry, while the shared
-    version holds a pending revision, its active record a people lead (an owner named by a
-    field) and its owner tag a person who left. Fails when the read offers or refuses her
-    any review action on the kept row, serves the revision on it, or names a kind it waits
-    for, the people lead and the owner who left among them: decision.review acts on the
-    shared version alone, so an offer judged from the kept row's own facts and the records
-    under its own name could offer what decision.review refuses, such as a confirm to a
-    person whose confirmation of the shared version stands, and a correction of the shared
-    version replaces the owner. Fails too when the kept row is not served the people fields
+    version holds a pending revision and its active record a people lead (an owner named
+    by a field). Fails when the read offers or refuses her any review action on the kept
+    row, serves the revision on it, or names a kind it waits for, the people lead among
+    them: decision.review acts on the shared version alone, so an offer judged from the
+    kept row's own facts and the records under its own name could offer what
+    decision.review refuses, such as a confirm to a person whose confirmation of the
+    shared version stands. Fails too when the kept row is not served the people fields
     of the key's active record and the `people_unconfirmed` reason they give, which the
     shared row is served."""
     _shadow_reads(monkeypatch, writes=True)
-    row = _decision(tags=["decision:owner:k1"])
+    row = _decision()
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body)]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
     shared = await _one(row, with_actions=True)
-    assert shared.review_actions == SHOWN
-    assert shared.review_kinds == ["proposed_revision", "people_lead", "owner_inactive"]
+    assert shared.review_actions == SHOWN["team"]
+    assert shared.review_kinds == ["proposed_revision", "people_lead"]
     assert shared.proposed_revision is not None
     kept = {**row, "namespace": SHADOW, "input_namespaces": [label_scope.kept_entry("ana")]}
     t = await _one(kept, with_actions=True)
@@ -1082,8 +1085,7 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     extractor writes them and decision.review reads them. The meeting that stated its text
     flags a number in it, a later meeting restates it, and a third source was folded past
     the lineage cap. Fails when the read looks for them under the shadow's key: it would
-    offer confirm, correct and reject, which decision.review refuses as `rederiving`, as it
-    does for a decision stored in the namespace, serve no owner
+    offer confirm and reject, which decision.review refuses as `rederiving`, serve no owner
     though the review queue lists the decision for it, and speak by no source; or, with
     the speaking edge found, when the text's check flags or the folded count are looked
     for there, which would serve no flag and no folded source."""
@@ -1108,7 +1110,7 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     reads.rederiving[_key(row)] = {"r-beta-date"}
     t = await _one({**row, "namespace": SHADOW}, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
-    assert t.review_refusals == dict.fromkeys(BASE_ACTIONS, "rederiving")
+    assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"
     assert t.review_kinds == ["unconfirmed", "people_lead"]
     assert [(f.field, f.text) for f in t.check_flags] == [("outcome", "18")]

@@ -42,12 +42,7 @@ from server.memory.app import review_queue as rq
 from server.memory.app.decision_trust import CallerIds
 from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import Version
-from server.memory.domain.review_state import (
-    BASE_ACTIONS,
-    DEFAULT_KINDS,
-    MINED_ORIGINS,
-    ReviewRecord,
-)
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
 from server.memory.store import reads as memory_reads
@@ -467,8 +462,11 @@ def test_every_read_of_decision_rows_takes_the_shared_version_alone() -> None:
     queue would list it, show its person's text and judge its records."""
     kinds = ("unconfirmed", "returned", "owner_inactive", "owner_unadmitted")
     sql = store.queue_keys_sql(_filters(kinds=kinds), _NAMES, _KEY_NAMES, after=False)
-    # m, the returned, owner_inactive and owner_unadmitted arms, and xm
-    assert sql.count("FROM loom.memory FINAL") == sql.count(SHARED_ROW_SQL) == 5
+    # m, the returned, owner_inactive and owner_unadmitted arms, and xm; the owner_inactive
+    # arm reads no row of the derived shadow, where every kept version is stored.
+    assert sql.count("FROM loom.memory FINAL") == 5
+    assert sql.count(SHARED_ROW_SQL) == 4
+    assert sql.count(f"NOT {naming.shadow_name_sql('namespace')}") == 1
     marked = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=False, after=False)
     assert marked.count("FROM loom.memory FINAL") == marked.count(SHARED_ROW_SQL) == 1
 
@@ -1257,8 +1255,8 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
     """A decision whose row a labelled write stored in the derived shadow, while a privacy
     removal has its remaining sources stating its version again: the re-derivation is kept
     under the namespace's key. Fails when the `memory_key` view reads it under the shadow's
-    key, so the row offers confirm, correct and reject, which decision.review refuses as
-    `rederiving`, as it does for a decision stored in the namespace."""
+    key, so the row offers confirm and reject that decision.review refuses as
+    `rederiving`."""
     mid = _shadow_decision(queue, monkeypatch, READ_SET)
     row = queue.heads[mid]
     stored = (NS, row.agent, row.user_id, row.session_id, row.memory_key)
@@ -1270,7 +1268,7 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
     queue.writer = True
     (served,) = (await _list(memory_key=row.memory_key)).rows
     assert served.review_actions == []
-    assert served.review_refusals == dict.fromkeys(BASE_ACTIONS, "rederiving")
+    assert served.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])

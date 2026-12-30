@@ -29,7 +29,7 @@ from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, curre
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_records
-from server.memory.store.sql import _SEQUENTIAL, SHARED_ROW_SQL
+from server.memory.store.sql import _SEQUENTIAL
 
 # The active records of a schema.
 _ACTIVE = """org = {org:String}
@@ -50,22 +50,16 @@ _ACTIVE_SERVED = """org = {org:String}
 
 
 # The FROM and WHERE every writer set below shares: each key's live rows of the kind whose
-# records are read, whose type is the schema's name; for a write, its writer's shared rows
-# under the namespace and its derived shadow, or in a read that serves records under the
-# request's label condition.
+# records are read, whose type is the schema's name; in the write's own namespace, or in a
+# read that serves records under the request's label condition.
 _KIND_ROWS = """
     FROM loom.memory FINAL
     WHERE org = {org:String}
       AND memory_key IN {keys:Array(String)}
       AND memory_type = {schema:String}
       AND tombstoned_at IS NULL"""
-# A record is kept under the namespace whichever name holds its writer's row, which a
-# labelled write stores in the derived shadow (`{shadow}`), so it stays live while the
-# writer's shared row is live under either name; a person's kept version, the person's
-# own beside it, keeps none live (`SHARED_ROW_SQL`). Both names lead the sort key.
 _LIVE_KIND_ROWS = f"""{_KIND_ROWS}
-      AND namespace IN ({{ns:String}}, {{shadow:String}})
-      AND {SHARED_ROW_SQL}"""
+      AND namespace = {{ns:String}}"""
 _SERVED_KIND_ROWS = f"""{_KIND_ROWS}
       AND /*label*/"""
 
@@ -631,9 +625,8 @@ async def tombstone_kind_records(
     status: Literal["tombstoned", "superseded"] = "tombstoned",
 ) -> None:
     """Close each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
-    unless its writer still has a live shared row of that kind there, under `namespace` or
-    its derived shadow (`_LIVE_KIND_ROWS`), in one statement, stamping the closed
-    `valid_to` with the current time. Every record under the schema's name is
+    unless its writer still has a live row of that kind there, in one statement, stamping
+    the closed `valid_to` with the current time. Every record under the schema's name is
     the kind's, whoever registered the schema and whoever deleted the row. `tombstoned` (a
     delete) stamps `tombstoned_at` too; `superseded` (decision.record `supersedes`) closes
     it as a newer record does, and counts a writer's row as live only while it stands, so
@@ -649,7 +642,6 @@ async def tombstone_kind_records(
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
-        "shadow": naming.shadow_of(namespace),
         "schema": schema,
         "keys": keys,
         "status": status,
@@ -1321,19 +1313,12 @@ async def live_writer_record(
     ch: _CHClient | None = None,
 ) -> WriterRecord | None:
     """The newest active decision record under `memory_key` whose writer still has a live
-    shared decision row there, under `namespace` or its derived shadow (`_LIVE_KIND_ROWS`),
-    read with that writer and the class it stores, or None; under Postgres the key's head
-    while its writer's row is live (`pg_records.live_writer_head`)."""
+    decision row there, read with that writer and the class it stores, or None; under
+    Postgres the key's head while its writer's row is live."""
     if pg.enabled():
         row = await pg_records.live_writer_head(org, namespace, SCHEMA_NAME, memory_key)
     else:
-        params = {
-            "org": org,
-            "ns": namespace,
-            "shadow": naming.shadow_of(namespace),
-            "schema": SCHEMA_NAME,
-            "keys": [memory_key],
-        }
+        params = {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "keys": [memory_key]}
         row = await (ch or _default_client()).query_one(_LIVE_WRITER_RECORD, params=params)
     if row is None:
         return None

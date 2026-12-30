@@ -35,7 +35,6 @@ from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_ME
 from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
-from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_types import hit_row_key
 from server.memory.store import pg_memory
@@ -7984,28 +7983,6 @@ def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
     assert not pg_memory.deleted_kind_record({**deleted, "tombstoned_at": None})
     assert not pg_memory.deleted_kind_record({**deleted, "memory_type": "semantic"})
     assert pg_memory.DECISION_RECORD & pg_memory.SEARCHED == 0
-
-
-@pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
-def test_a_labelled_moves_tombstone_in_the_namespace_owes_no_record_retirement(kind: str) -> None:
-    """A write that stores a kind's row in the namespace's derived shadow tombstones the
-    key's version under the namespace (`SUPERSEDED_TRACE`); the key lives on in the
-    shadow's row, under the same identity, and its record with it. Fails when that
-    tombstone's commit owes the record's retirement (`DECISION_RECORD`): an older replica
-    that delivers it judges the writer by the namespace's row alone and retires the record
-    of a decision whose row stands in the shadow. A delete's tombstone owes it, and so
-    does the one a write back into the namespace leaves on the shadow's version."""
-    moved = {
-        "memory_type": kind,
-        "namespace": "team",
-        "tombstoned_at": "2026-01-01T00:00:00",
-        "source_trace": SUPERSEDED_TRACE,
-    }
-    back = {**moved, "namespace": "team~derived"}
-    deleted = {**moved, "source_trace": ""}
-    owed = pg_memory._version_delivery_targets([moved, back, deleted], pg_memory.MEMORY_ROW)
-    retire = pg_memory.MEMORY_ROW | pg_memory.DECISION_RECORD
-    assert owed == [pg_memory.MEMORY_ROW, retire, retire]
 
 
 async def test_a_deleted_kind_rows_record_retires_where_it_is_published(

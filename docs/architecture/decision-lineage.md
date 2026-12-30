@@ -388,12 +388,10 @@ active and inside its time (not deleted, superseded, rejected, conflicted, expir
 its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
 date and whether a person confirmed it: `open_owned_sql()` in
 `server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
-holds. A decision a labelled write stored in the namespace's derived shadow counts in the
-namespace for a reader of its label set, as the queue lists it: `decision.review`
-corrects it beside its record, which the namespace keeps whichever name holds the row; a
-person's kept version never counts. Every review kind reads active decisions alone, so
-the review queue's `owner_inactive` rows are the decisions counted here; a conflicted one
-counts once settling its conflict leaves it active.
+holds. A decision a labelled write stored in the namespace's derived shadow is left out,
+since `decision.review` corrects no decision stored there. Every review kind reads active
+decisions alone, so the review queue's `owner_inactive` rows are the decisions counted
+here; a conflicted one counts once settling its conflict leaves it active.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -427,10 +425,8 @@ counts once settling its conflict leaves it active.
   mined or recorded through `decision.record`. Only the tags of the people who left that
   long ago are bound. It carries no namespace or org label, by the metrics' cardinality
   rule: the pass logs each org and namespace that holds such decisions with its count,
-  the 20 with the most first, and the worklist names them too. It counts the rows of a
-  namespace's derived shadow in the namespace's, labelled ones included, as the worklist
-  and the review queue count them: an operator reads it, and it carries no content
-  (`decision_owners.open_by_target`). No org's count
+  the 20 with the most first, and the worklist names them too. Like every org-wide read,
+  it reads no derived shadow, so it counts each namespace's own rows. No org's count
   starts past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share
   still counts them, and each pass starts at the org after the last one the pass before
   read (the cursor's `owners_after`), so every org is read in turn. A pass past 95% of

@@ -51,7 +51,7 @@ from fastapi import HTTPException
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import ch, governance_journal, leases, org_registry, pg, request_work
+from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
 from server.core.diagnostics import private_work
@@ -65,7 +65,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.label_scope import ItemRef
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name, is_shadow, target_of
+from server.core.naming import is_mirror_name, target_of
 from server.core.pg_lease import PublicationPending
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
@@ -869,11 +869,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     if collection:  # every answer, an accept's, a decline's and a dry run's included
         out.namespace, out.review_rule = collection, rule
     if out.changed and input.action in ("correct", "accept"):
-        # A version written, sent once the lease is released: the set is sent under it, for
-        # the namespace the decision's lineage is kept under, whichever name holds its row.
+        # A version written, sent once the lease is released: the set is sent under it.
         identity = (row.agent, row.user_id, row.session_id)
-        target = target_of(row.namespace)
-        await decision_lineage_links.after_rewrite(row.org, target, row.memory_key, identity)
+        await decision_lineage_links.after_rewrite(row.org, row.namespace, row.memory_key, identity)
     return out
 
 
@@ -1488,9 +1486,7 @@ async def _correction(input: DecisionReviewInput, head: MemoryRow) -> _Correctio
     """What a correction of `head` changes, decided before anything is written: its
     writer's live record (`_live_writer`) and the fields it changes there
     (`corrected_fields`), refused 503 `rollout_incomplete` for a people field until every
-    live server keeps them, and under Postgres for a decision stored in the derived shadow
-    until every live server judges its record by its writer's row under either name
-    (`_refuse_shadow_rewrite`), so a dry run answers as the save does."""
+    live server keeps them."""
     writer = await _live_writer(head)
     current = svc.parse_record_json(writer.record_json)
     changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
@@ -1499,23 +1495,7 @@ async def _correction(input: DecisionReviewInput, head: MemoryRow) -> _Correctio
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-    await _refuse_shadow_rewrite(head)
     return _Correction(writer, current, changed, people_ready)
-
-
-async def _refuse_shadow_rewrite(head: MemoryRow) -> None:
-    """Under Postgres, refuse with 503 `rollout_incomplete` a correction or an accept of a
-    decision a labelled write stored in the derived shadow until every live server judges
-    its record by its writer's row under either name
-    (`decision_gates.shadow_records_ready`), before the action writes its version, its
-    record, the pins of its source edges or its review record: the version's own write
-    would refuse there (`kind_records.require_shadow_records`)."""
-    if (
-        pg.enabled()
-        and is_shadow(head.namespace)
-        and not await decision_gates.shadow_records_ready()
-    ):
-        raise machines.rollout_refusal()
 
 
 async def _dry_correct(
@@ -1528,9 +1508,8 @@ async def _dry_correct(
 ) -> DecisionReviewOutput:
     """A correction's dry run, past the checks the review made: whether its text may be
     stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
-    (`_correction`: no_change, key_change, the people-field and shadow rollout gates),
-    then the decision as it stands, from the head read and the `confirmation` its records
-    derive.
+    (`_correction`: no_change, key_change, the people-field rollout gate), then the
+    decision as it stands, from the head read and the `confirmation` its records derive.
     The checks of the version itself (the blacklist, sensitivity and attribute screening,
     a per-item owner) run on the save alone. Nothing is stored, and no row is noted as
     served: the answer holds no text."""
@@ -1546,11 +1525,11 @@ async def _dry_correct(
 async def _live_writer(head: MemoryRow) -> WriterRecord:
     """The live record of the decision `head`'s own writer, which a reviewer's version
     rewrites; refused as `_correction_refused` says when none is live or another writer's
-    is. It is read under the namespace the decision is stored for (`target_of`), where its
-    records are kept whichever name holds `head`, and is live while its writer's shared row
-    is live under either name (`records.live_writer_record`): the version is written there
-    beside it, and lands where `head` is stored (`rewrite_decision`)."""
-    writer = await live_writer_record(head.org, target_of(head.namespace), head.memory_key)
+    is. It is read under the name `head` is stored under: a version is rewritten there
+    with no label (`rewrite_decision`), and a decision's records are kept only beside a row
+    of the namespace itself, so a decision stored in the derived shadow has none, and a
+    correction or an accepted revision of it refuses."""
+    writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
         head.agent,
         head.user_id,
@@ -1820,16 +1799,13 @@ async def _accept(
     The version is the proposal's record as stored, the words of its source, so it is
     written with the class its statement declared (`_stated_class`) when a write may
     declare it, as the version that statement writes directly is; the row's class and
-    the record's join it (`decision.kept_class`). Under Postgres an accept of a decision
-    stored in the derived shadow waits for every server before the pins
-    (`_refuse_shadow_rewrite`)."""
+    the record's join it (`decision.kept_class`)."""
     await _refuse_drawn_text(input, head)
     p = revision.proposal
     stated = _stated_class(p)
     writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)
-    await _refuse_shadow_rewrite(head)
     proposed = svc.parse_record_json(p.record_json)
     payload = proposed | to_record(
         reviewed_people(read_people(proposed, writer_agent=writer.agent), {}, {})

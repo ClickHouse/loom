@@ -65,13 +65,6 @@ DECISION_REVISION_MIGRATION: Final = 449
 # decision keeps them on the row and writes its record without them
 # (tests/unit/test_decision_gates.py).
 DECISION_REMOVALS_MIGRATION: Final = 464
-# The migration after which every live replica's Postgres reads judge a kind's record (a
-# decision's, requirement's, hypothesis's or experiment's) by its writer's newest shared
-# row under the namespace or its derived shadow: under Postgres such a record is written
-# beside a row a labelled write stored in the shadow only once every live replica runs it,
-# since an older build judges the record by the namespace's row alone and serves it to a
-# reader the shadow row's removals leave out (tests/unit/test_decision_gates.py).
-DECISION_SHADOW_MIGRATION: Final = 534
 # The tag on a decision read back from a merged pull request's description.
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.

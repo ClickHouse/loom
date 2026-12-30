@@ -119,8 +119,9 @@ ROWS = [
     _row("restated", [_owner(ANN[0])], said="2026-01-02 00:00:00"),
     _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
     _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
-    # A row of the namespace's derived shadow, which a request reading its label set counts
-    # in the namespace, and its own row for the same writer and key there.
+    # Rows of the namespace's derived shadow under a label set the request reads, one of
+    # them for the writer and key of a row of the namespace: decision.review corrects no
+    # decision stored there, so neither counts.
     _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("other-org", [_owner(ANN[0])], org="p"),
@@ -138,9 +139,9 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     owned by a tag its newest version dropped), when a person holding two keys counts one
     decision twice, when a same-key row of another writer clears the row it restates,
     when the oldest decision is not named by its key, id, whole writer and the class its
-    row stores, when another namespace counts in the namespace's read, or when the rows of
-    its derived shadow the request reads are not counted in the person's one entry for
-    the namespace."""
+    row stores, when another namespace counts in the namespace's read, when a row of its
+    derived shadow counts, though the request reads it, or when the org's read does not
+    count each namespace apart or counts an internal namespace or another org."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
@@ -152,7 +153,7 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
         (
             "n",
             1,
-            5,
+            3,
             "2026-01-01 00:00:00",
             "open-2",
             _id("open-2"),
@@ -161,27 +162,12 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
         ),
         ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT, "imported"),
     ]
-
-
-@needs_clickhouse
-async def test_the_gauge_counts_each_namespaces_open_decisions_with_its_shadows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The gauge's count across the org (`open_by_target`). Fails when it does not count
-    each namespace apart, counts a decision that is not open, an internal namespace or
-    another org, or leaves out the rows of a namespace's derived shadow, labelled ones
-    included, which the worklist and the review queue count under the namespace: the
-    gauge an operator reads carries no content, so no label condition narrows it."""
-
-    async def scope(org: str, targets: Any) -> LabelScope:
-        raise AssertionError("the gauge reads no request's label scope")
-
-    monkeypatch.setattr(label_scope, "scope", scope)
-    mirror = "acl-" + "0" * 24
-    rows = [*ROWS, _row("mirrored", [_owner(ANN[0])], namespace=mirror)]
-    ch = LocalCH(ddl("memory"), _insert(rows))
-    whole = await store.open_by_target("o", OWNERS, ch=ch)  # type: ignore[arg-type]
-    assert whole == [("m", 1, 1), ("n", 1, 5), ("n", 2, 1)]
+    whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
+    assert [(c.namespace, c.person, c.open) for c in whole] == [
+        ("n", 1, 3),
+        ("m", 1, 1),
+        ("n", 2, 1),
+    ]
 
 
 @needs_clickhouse
@@ -709,15 +695,18 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
         ("bo@example.com", NOW - timedelta(days=days - 1)),
     ]
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
-    asked: list[dict[str, int]] = []
+    asked: list[tuple[str | None, dict[str, int]]] = []
 
-    async def counted(org: str, owners: Any) -> list[tuple[str, int, int]]:
-        asked.append(dict(owners))
-        return [("n", 1, 3), ("m", 1, 2)]
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        asked.append((namespace, dict(owners)))
+        return [
+            store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT, "asserted"),
+            store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT, "asserted"),
+        ]
 
-    monkeypatch.setattr(app.store, "open_by_target", counted)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
     assert await app.aged_open("o", NOW) == ({"n": 3, "m": 2}, False)
-    assert asked == [{_owner(k): 1 for k in ANN}]
+    assert asked == [(None, {_owner(k): 1 for k in ANN})]
     published: list[int] = []
     _directory_orgs(monkeypatch, "o", "p")
     monkeypatch.setattr(decision_cascade, "utc_now", lambda: NOW)
@@ -735,10 +724,10 @@ async def test_nobody_who_left_long_enough_reads_no_decision(
     directory.users = [("ann@example.com", NOW)]
     directory.keys = {"ann@example.com": ANN}
 
-    async def counted(*_: Any) -> list[tuple[str, int, int]]:
+    async def counted(*_: Any) -> list[store.OwnerCount]:
         raise AssertionError("no decision read when nobody left long enough")
 
-    monkeypatch.setattr(app.store, "open_by_target", counted)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
     assert await app.aged_open("o", NOW) == ({}, False)
 
 
@@ -773,11 +762,11 @@ async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failur
     ]
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
 
-    async def counted(org: str, owners: Any) -> list[tuple[str, int, int]]:
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         assert owners == {_owner(k): 1 for k in ANN}
-        return [("n", 1, 2)]
+        return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT, "asserted")]
 
-    monkeypatch.setattr(app.store, "open_by_target", counted)
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
     assert await app.aged_open("o", NOW) == ({"n": 2}, True)
     published: list[int] = []
     _directory_orgs(monkeypatch, "o")

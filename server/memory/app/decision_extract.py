@@ -127,13 +127,12 @@ from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
-from server.core import label_scope
 from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LoomServerError, PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name, shadow_of
+from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
@@ -3376,8 +3375,6 @@ async def _reconcile_stored(
         strong=True,
     )
     if row is None:
-        if await _stored_in_shadow(org, t.rows_namespace, writer, key):
-            return _stored_apart(rec)
         # The live row behind the writer record was deleted between the two reads: a
         # race the next run settles.
         rec.race = "deleted"
@@ -3990,29 +3987,6 @@ def _add_note(rec: RecordReport, note: str) -> None:
     """Add `note`, when there is one, to the report line's note, after the one it holds."""
     if note:
         rec.note = f"{rec.note}; {note}" if rec.note else note
-
-
-async def _stored_in_shadow(org: str, namespace: str, writer: Any, key: str) -> bool:
-    """Whether `writer`'s shared row of `key` stands in `namespace`'s derived shadow, where
-    a labelled write stores it and the run reads no row: its record, kept in the
-    namespace, is live while it stands (`live_writer_record`). A person's kept version
-    there is not it."""
-    ident = (org, shadow_of(namespace), writer.agent, writer.user_id, writer.session_id, key)
-    row = (await memory_rows_by_identity_keys([ident], sequential=True)).get(ident)
-    return row is not None and not label_scope.holds_kept(row.input_namespaces)
-
-
-def _stored_apart(rec: RecordReport) -> RecordReport:
-    """A live decision under the candidate's key, the extractor's own or a person's, whose
-    row a labelled write stored in the derived shadow: the run reads no row there, so it
-    is left whole, its edge included (`deferred`), and its text reaches no reader its
-    label leaves out."""
-    rec.action = "deferred"
-    rec.note = (
-        "a labelled write stored it apart from the namespace's rows, which the run reads "
-        "alone, so it and its edge stand as they are"
-    )
-    return rec
 
 
 def _short_of_label(rec: RecordReport) -> RecordReport:

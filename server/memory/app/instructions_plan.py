@@ -70,6 +70,7 @@ from server.memory.app.embedder_calibration import resolve_calibration
 from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import normalise_repo, resolve_namespaces
+from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.reinforcement import fetch_reinforcement
 from server.memory.domain import served_label
 from server.memory.domain.event_refs import EventFlag, phrase
@@ -94,7 +95,6 @@ from server.memory.domain.instruction_lines import (
     startup_paths,
     unified_diff,
 )
-from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.memory_stage import person_attested, said_by_of, stage_of
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity

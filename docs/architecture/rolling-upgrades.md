@@ -28182,11 +28182,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1100. **The review queue and change requests serve a decision or a pin stored in the
-      namespace's derived shadow, and a kind's record stays live while its writer's shared
-      row is live under either name** (`534_decision_shadow_records_gate.sql`, no statement;
-      `DECISION_SHADOW_MIGRATION` in `server/memory/domain/decision_schema.py`; no wire
-      change, no stored form).
-      A labelled write can store a decision's or a pin's row in the shadow. N's
+      namespace's derived shadow** (no migration, no wire change, no stored form). A
+      labelled write can store a decision's or a pin's row in the shadow. N's
       `decision.review_queue` lists such a decision to a caller whose label scope reads
       its row. It reads the decision's review records under the name its row is stored in,
       as `decision.review`, the trust fields and the cascade read them. It names the
@@ -28195,61 +28192,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `decision.review` of such a decision reads its grants on the namespace, and its
       edges, re-derivations, proposals and active record under the namespace's key, where
       both builds store them; it confirms, marks and declines it, and writes its review
-      records and status where the row is stored. Its correction or accepted revision
-      reads the writer's live record in the namespace and writes the version there:
-      memory.set lands it beside the shadow's row with that row's label, and the record
-      stays in the namespace. Both builds keep a kind's record (a decision's, a
-      requirement's, a hypothesis's or an experiment's) in the namespace whichever name
-      holds its row. N keeps it live while its writer's shared row is live under either
-      name, in the read of a record's live writer, in a record write's check once its record
-      is written (under Postgres `pg_records._WRITER_LIVE`, for every kind) and in the
-      retirement that follows a delete or a supersede. N's Postgres reads judge a record by
-      its writer's newest shared version at the key under either name, live first, deleted
-      or not; N-1's judge it by the writer's row under the namespace alone, which after a
-      labelled move is a deleted version that may lack the shadow row's removals. So under
-      Postgres, until `machines.fleet_at` says every live process runs migration 534
-      (`decision_gates.shadow_records_ready`), N reads the key's versions before a record
-      write (`decision.record`, `decision.outcome`, a mined decision's version,
-      `requirement.record`, `hypothesis.record`, `experiment.record`;
-      `kind_records.require_shadow_records`) and refuses with 503 `rollout_incomplete`,
-      with nothing written, one whose shared version the caller is served is stored in the
-      shadow, which memory.set lands the row beside. A shadow version the caller's label
-      scope leaves out is not served, and the row lands in the namespace, so such a write
-      goes ahead as one over no version does. Until then N's record write keeps the record
-      by the writer's row under the namespace alone, as N-1's does
-      (`pg_records._NAMESPACE_WRITER_ROW`): a record whose row a labelled write moved into
-      the shadow between the read and the record write is retired, and `decision.record`
-      answers 409 as N-1's does. N's `decision.review`
-      refuses a correction, its dry run included, or an accept of a decision stored in the
-      shadow the same way, before it writes a version, a record, a pin of a source edge or a
-      review record; the upgrade record a review stores first stays, as on every review
-      refusal. On ClickHouse N writes them, and the record carries the shadow row's
-      removals, which N-1 reads it by. N commits the tombstone a labelled move leaves on the
-      namespace's version owing no record retirement (`pg_memory.deleted_kind_record`), so
-      no replica retires a record over it, as on ClickHouse, where the move retires none.
-      N-1 reads the namespace's rows alone where N reads either name. Its `decision.review`
-      refuses a correction of a decision stored in the shadow for want of the writer's role
-      on the shadow's name (below), and answers 404, as for a decision with no live record,
-      only to a person who took part in a mined decision's source, whom it asks no writer's
-      role of; its `decision.outcome` of such a decision answers 404; neither writes
-      anything. Its `decision.record` of such a decision retires the record it wrote: on
-      ClickHouse in its closing check, under Postgres in the record's transaction, which
-      answers 409 `PRECONDITION_FAILED`; its `requirement.record`, `hypothesis.record` and
-      `experiment.record` over a head stored in the shadow retire theirs the same way. On
-      ClickHouse N-1's closing check and its retirement after a delete close the record of
-      every writer at the key with no live row there under the namespace, so any N-1 record
-      write or delete of the kind at the key retires a record N kept live for a row stored
-      in the shadow. Under Postgres N-1's record write checks its own writer alone, so only
-      that writer's own write retires it; and an N-1 replica that delivers any deleted row
-      of the kind at the key (`pg_publish.retire_kind_records`, `pg_records.retire`) retires
-      it, the tombstone of a labelled move N-1 committed included, which owes a retirement
-      there as every deleted kind row does on N-1, while an N replica that delivers such a
-      row keeps the record. A record an N-1 replica retired is gone on N too until its kind
-      is recorded again. N's decision extractor leaves a live decision stored in the shadow
-      whole, the extractor's own or a person's (`deferred`); N-1's finds it no live record
-      and records the candidate over its key, a `decision.record` as above. N's
-      queue and N's trust fields offer, refuse and name on a decision stored in the shadow
-      what they do on one stored in the namespace, `owner_inactive` included; N's trust
+      records and status where the row is stored. A correction or an accepted revision
+      rewrites the decision beside its record, which is kept in the namespace itself, so
+      for a decision stored in the shadow N answers 404 as for a decision with no live
+      record, with nothing written. N's queue and N's trust fields offer neither a
+      correction nor an accept of it, open or refused, and name no `owner_inactive` kind
+      for it, since N's `decision.review` corrects no decision stored there; N's trust
       fields read the caller's grants on the namespace, and the decision's edges, active
       record and re-derivations under the namespace's key, as N's `decision.review` does.
       N-1 lists no such decision. Its trust fields name no pending revision of it; they
@@ -28266,50 +28214,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it refuses a review that needs the writer's role, and reads the proposals, edges,
       re-derivations and active record under the shadow's key, where none is stored: it
       answers 409 `no_pending_revision` for a revision that N's queue offers, with nothing
-      written, so a reviewer whose review reaches an N-1 replica sends it again; and on a
-      mined decision stored in the shadow whose sources are being restated, which N
-      refuses 409 `rederiving` until the re-derivation ends, it confirms for a person who
-      took part in its source and lets a person withdraw their own confirmation,
-      correction or mark. N's marked view counts and lists a mark
+      written, so a reviewer whose review reaches an N-1 replica sends it again; and it
+      confirms, for a person who took part in its source, and lets a person withdraw
+      their own confirmation, correction or mark of, a mined decision stored in the
+      shadow whose sources are being restated, which N refuses 409 `rederiving`
+      until the re-derivation ends. N's marked view counts and lists a mark
       only while the caller reads the rejected row it names, under the record's name and
       identity; N-1 counts every reject record of the namespace. N's queue and the
-      worklist's owner count take a decision's shared version under either name; N-1's
-      owner count also counts a reader's own kept version, which neither build's queue
-      lists under `owner_inactive`. N's `decision.review` acts on the shared version, and
-      reads, notes and writes no kept version; N-1's acts on the head a read by id serves
-      the caller, which is the caller's own kept version when that is newer, so the same
-      review lands on another row by the build that serves it. N's trust fields offer and
-      refuse no review action on a person's kept version of a decision, and name no kind
-      or pending revision on it. N files `memory.suggest_change` on a pin stored in the
-      shadow the caller reads. It settles a change by its memory's one shared head under
-      the names of the namespace's key, whoever may read it, leaves the change open while
-      each name holds one, and files, shows and decides it on the newest shared head its
-      caller reads, never on a person's kept version. N-1 answers 404 for such a pin, and
-      reads the namespace alone, so any list of the changes on an N-1 replica
+      worklist's owner count take a decision's shared version stored in the namespace
+      alone; N-1's owner count also counts the decisions stored in the shadow its reader
+      reads, a reader's own kept version included, which neither build's queue lists under
+      `owner_inactive`. N's `decision.review` acts on the shared version, and reads, notes
+      and writes no kept version; N-1's acts on the head a read by id serves the caller,
+      which is the caller's own kept version when that is newer, so the same review lands
+      on another row by the build that serves it. N's trust fields offer and refuse no
+      review action on a person's kept version of a decision, and name no kind or pending
+      revision on it. N files `memory.suggest_change` on a pin stored in the shadow the
+      caller reads. It settles a change by its memory's one shared head under the names of
+      the namespace's key, whoever may read it, leaves the change open while each name
+      holds one, and files, shows and decides it on the newest shared head its caller
+      reads, never on a person's kept version. N-1 answers 404 for such a pin, and reads
+      the namespace alone, so any list of the changes on an N-1 replica
       (`memory.change_requests`, `namespace.worklist`, the count a new request is held to)
       writes `closed` for a change N filed on a pin stored in the shadow, taking its
       memory for gone. That change stays closed after the upgrade, and a later
       `memory.suggest_change` of it files it again. N's `instructions` plan names a memory
       given by its full id that only the shadow holds, which N-1 refuses as `not_found`,
-      and N's upstream notes name a successor stored there, where N-1 names none.
-      **Rollback**: below the migration the records N kept live for a row stored in the
-      shadow stay, of every kind. On ClickHouse each carries the removals of the row it was
-      written beside, and N-1's next record write or delete of the kind at its key retires
-      it. Under Postgres N-1 judges each by its writer's deleted version under the
-      namespace, and so serves one written beside the shadow's row to a reader that row's
-      removals leave out, until its writer's own next record write of the key, or an N-1
-      replica's delivery of a deleted row of the kind at the key, retires it. N
-      stores nothing else N-1 reads. `tests/unit/test_decision_gates.py` checks the gate
-      and ties the constant to the file;
+      and N's upstream notes name a successor stored there, where N-1 names none. A
+      rollback needs no step: N stores nothing N-1 reads otherwise.
       `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue.py`,
       `tests/unit/test_review_queue_kinds.py`, `tests/unit/test_decision_owners.py`,
       `tests/unit/test_decision_trust_reviews.py`, `tests/unit/test_change_requests.py`,
       `tests/unit/test_decision_review_revisions.py`,
       `tests/unit/test_decision_review_op.py`, `tests/unit/test_decision_review_marks.py`,
-      `tests/unit/test_decision_retirement.py`, `tests/unit/test_decision_ops.py`,
-      `tests/unit/test_kind_records.py`, `tests/unit/test_decision_extract.py`,
-      `tests/unit/test_pg_records.py`,
-      `tests/integration/test_pg_records.py`,
       `tests/unit/test_heads_by_ids.py`, `tests/unit/test_instructions_plan.py` and
       `tests/unit/test_upstream_notes.py` check N's side; the mixed-version gate does not
       check this rule.

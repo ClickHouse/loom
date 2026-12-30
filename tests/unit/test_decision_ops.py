@@ -123,8 +123,6 @@ class _CH:
         self.deleted: set[str] = set()
         # keys whose writer's live row was deleted before the record write, which retires it
         self.retired: set[str] = set()
-        # keys whose writer's row a labelled write moved into the shadow before the record
-        self.moved: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
         # the class each key's record stores; absent = none
@@ -211,12 +209,9 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(
-        inp, *, retire_unless_live=False, shadow_keeps=True, raise_pending=True, removals=()
-    ):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
-        calls.setdefault("shadow_keeps", []).append(shadow_keeps)
         calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         # As the record write stores it: the declared downgrade, else `asserted`.
@@ -228,10 +223,8 @@ def env(monkeypatch):
         ch.records[inp.memory_key] = {
             k: (v.value if hasattr(v, "value") else v.get("value")) for k, v in inp.fields.items()
         }
-        # Under Postgres the write retires the record when the writer's row is gone, or, as
-        # an older build judges it (`shadow_keeps` False), when it stands in the shadow.
-        moved = inp.memory_key in ch.moved and not shadow_keeps
-        return SimpleNamespace(record_id="rec-1", _retired=inp.memory_key in ch.retired or moved)
+        # Under Postgres the write retires the record when the writer's row is gone.
+        return SimpleNamespace(record_id="rec-1", _retired=inp.memory_key in ch.retired)
 
     async def fake_set(inp):
         calls["set"].append(inp)
@@ -295,15 +288,12 @@ def env(monkeypatch):
             sets = [
                 c
                 for c in calls["set"]
-                if c.memory_key == key
-                and c.namespace == ns
-                and (c.agent, c.user_id, c.session_id) == ident[2:5]
+                if c.memory_key == key and (c.agent, c.user_id, c.session_id) == ident[2:5]
             ]
             if sets and key not in ch.deleted:
                 out[ident] = SimpleNamespace(
                     memory_id=f"id-{key}",
                     version=len(sets),
-                    input_namespaces=(),
                     memory_type="decision",
                     namespace=ns,
                     agent=agent,
@@ -469,228 +459,6 @@ def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
     assert len(calls["set"]) == 1
 
 
-def test_a_decision_is_written_under_the_namespace_it_is_stored_for(env) -> None:
-    """Fails when a decision write names the namespace's derived shadow: its record would
-    land there, where no read of a decision's records looks, and memory.set would store
-    the row under the shadow's own shadow."""
-    _ch, calls, h = env
-    with pytest.raises(ValueError, match="namespace it is stored for"):
-        asyncio.run(h.handle_decision_record(record_input(namespace="n~derived")))
-    assert calls["set"] == []
-
-
-def test_a_decision_writes_head_is_read_under_the_name_it_lands(monkeypatch) -> None:
-    """Under Postgres a 'high' row's publication may be pending, and the decision write
-    reads the row as the authority holds it before it writes the record; while an older
-    build may serve, it reads the head it writes over first. Fails when that read names
-    the namespace alone: a rewrite of a decision a labelled write stored in the derived
-    shadow lands there, so the write would take its row for deleted, retire the record and
-    answer 409, or write a record an older build serves. A person's kept version beside it
-    is never the row."""
-    from server.core import label_scope
-    from server.memory.app import kind_records as h
-    from server.memory.store import MemoryRow
-
-    def head(namespace: str, version: int, entries: list[str]) -> MemoryRow:
-        return MemoryRow.model_validate(
-            {
-                "memory_id": "00000000-0000-0000-0000-0000000000c1",
-                "org": "o",
-                "namespace": namespace,
-                "agent": "claude",
-                "user_id": "-",
-                "session_id": "-",
-                "memory_key": "decision:k",
-                "memory_type": "decision",
-                "value": "v",
-                "confidence": 1.0,
-                "version": version,
-                "pinned": False,
-                "created_at": datetime(2026, 1, 1),
-                "expires_at": None,
-                "input_namespaces": entries,
-            }
-        )
-
-    held: dict[tuple[str, ...], MemoryRow] = {}
-    asked: list[list[tuple[str, ...]]] = []
-
-    async def by_keys(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], MemoryRow]:
-        asked.append(list(keys))
-        return {k: held[k] for k in keys if k in held}
-
-    monkeypatch.setattr(h, "memory_rows_by_identity_keys", by_keys)
-    writer = ("claude", "", "")
-    target = ("o", "n", "claude", "-", "-", "decision:k")
-    shadow = ("o", "n~derived", "claude", "-", "-", "decision:k")
-    held[shadow] = head("n~derived", 5, ["r1#0"])
-    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
-    assert asked == [[target, shadow]]
-    assert row is not None and (row.namespace, row.version) == ("n~derived", 5)
-    # Both names hold a shared head: the newest is the one the write stored.
-    held[target] = head("n", 4, [])
-    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
-    assert row is not None and row.namespace == "n~derived"
-    held[shadow] = head("n~derived", 6, [label_scope.kept_entry("ana")])
-    row = asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k"))
-    assert row is not None and row.namespace == "n"
-    del held[target]
-    assert asyncio.run(h.shared_writer_head("o", "n", writer, "decision:k")) is None
-
-
-SHADOW_SHOWN, SHADOW_HIDDEN = 7, 21  # the shadow's label sets the caller reads, and not
-
-
-def _key_versions(monkeypatch, stored: dict[str, int]) -> list[Any]:
-    """The key's live versions: one under each name of `stored`, in the shadow under its
-    label set, of which the caller's label scope reads SHADOW_SHOWN and has SHADOW_HIDDEN
-    loaded but not readable; as `labels.key_pair` reads them, and as a read of the
-    writer's heads under both names reads them, whatever the caller may see. Returns each
-    read's target, or both names, and key."""
-    import server.memory.store as memory_repo
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-
-    asked: list[Any] = []
-    others = kind_records.memory_rows_by_identity_keys
-
-    def version(ns: str, label: int, memory_key: str) -> SimpleNamespace:
-        return SimpleNamespace(
-            org="o",
-            namespace=ns,
-            memory_key=memory_key,
-            version=1,
-            label_set_id=label,
-            input_namespaces=("r1#0",) if label else (),
-            reach_removed=(),
-            model_dump=lambda: {"namespace": ns},
-        )
-
-    async def live_heads_of_key(identity, memory_key, **_k):
-        asked.append((identity.namespace, memory_key))
-        return [version(ns, label, memory_key) for ns, label in stored.items()]
-
-    async def rows_by_identity(idents, **_k):
-        if [i[1] for i in idents] != ["n", "n~derived"]:
-            return await others(idents)  # the writers' rows the record reads read
-        asked.append(("n|n~derived", idents[0][5]))
-        return {i: version(i[1], stored[i[1]], i[5]) for i in idents if i[1] in stored}
-
-    async def load(org, targets):
-        return LabelScope(
-            targets=targets,
-            shadows={"n~derived": (SHADOW_SHOWN,)},
-            loaded={"n~derived": frozenset({SHADOW_SHOWN, SHADOW_HIDDEN})},
-        )
-
-    monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
-    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(label_scope, "_loader", load)
-    return asked
-
-
-@pytest.mark.parametrize("ready", [False, True])
-def test_under_postgres_a_decision_over_a_shadow_version_waits_for_every_server(
-    env, monkeypatch, ready
-) -> None:
-    """Under Postgres an older build judges a decision's record by its writer's row under
-    the namespace alone. Fails when, before every live server judges it by its row under
-    either name (`decision_gates.shadow_records_ready`), a decision write over a version
-    the caller is served in the derived shadow, which memory.set lands its row beside,
-    writes its row or record, or answers anything but 503 `rollout_incomplete`: an older
-    build would serve that record to a reader the shadow row's removals leave out. A write
-    over the namespace's version goes ahead, its record kept by the namespace's row alone
-    (`shadow_keeps`), and once every server is ready the key's versions are not read
-    first."""
-    from server.core.errors import OverloadedError
-
-    ch, calls, h = env
-    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
-    stored = {"n~derived": SHADOW_SHOWN}
-    asked = _key_versions(monkeypatch, stored)
-
-    async def gate() -> bool:
-        return ready
-
-    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(kind_records, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(h.decision_gates, "shadow_records_ready", gate)
-    if not ready:
-        with pytest.raises(OverloadedError) as held:
-            asyncio.run(h.handle_decision_record(record_input()))
-        assert (held.value.status_code, held.value.to_detail()["reason"]) == (
-            503,
-            "rollout_incomplete",
-        )
-        assert calls["set"] == [] and calls["record"] == [] and calls["schema"] == []
-        assert asked == [("n", key)]
-        stored.clear()
-        stored["n"] = 0
-    asked.clear()
-    out = asyncio.run(h.handle_decision_record(record_input()))
-    assert out.memory_key == key and [r.memory_key for r in calls["record"]] == [key]
-    assert asked == ([] if ready else [("n", key)])
-    assert calls["shadow_keeps"] == [ready]
-
-
-def test_under_postgres_a_decision_over_a_hidden_shadow_version_answers_as_over_none(
-    env, monkeypatch
-) -> None:
-    """While some live server judges a decision's record by the namespace's row alone, a
-    decision write waits on the version the caller is served at the key: a shadow version
-    under a label set the caller does not read is not served, and memory.set lands the
-    row in the namespace. Fails when such a version refuses the write, or changes its
-    answer, its writes or the statements it sends from a write over no version: a 503
-    would tell the caller of a row it may not read."""
-    ch, calls, h = env
-    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(kind_records, "pg", SimpleNamespace(enabled=lambda: True))
-    # The schema and the key's record first, so both calls write over the same state.
-    _key_versions(monkeypatch, {})
-    asyncio.run(h.handle_decision_record(record_input()))
-    seen = []
-    for stored in ({"n~derived": SHADOW_HIDDEN}, {}):
-        asked = _key_versions(monkeypatch, stored)
-        sent = len(ch.queries)
-        before = {k: len(v) for k, v in calls.items()}
-        out = asyncio.run(h.handle_decision_record(record_input()))
-        made = {k: len(v) - before.get(k, 0) for k, v in calls.items()}
-        seen.append((out.model_dump(), asked, ch.queries[sent:], made, calls["shadow_keeps"][-1]))
-    assert seen[0] == seen[1]
-    assert seen[0][4] is False and len(seen[0][1]) == 1
-
-
-@pytest.mark.parametrize("ready", [False, True])
-def test_under_postgres_a_row_moved_into_the_shadow_meanwhile(env, monkeypatch, ready) -> None:
-    """A labelled write moves a decision's row into the derived shadow between the check of
-    the version the caller is served, in the namespace, and the record write. Fails when,
-    while some live server judges a record by the namespace's row alone, the record write
-    keeps the record by the shadow's row, which an older build would serve to a reader
-    that row's removals leave out, rather than retire it and answer 409 as an older build
-    does; once every server judges by either name, the shadow's row keeps it."""
-    from fastapi import HTTPException
-
-    ch, calls, h = env
-    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
-    _key_versions(monkeypatch, {"n": 0})
-
-    async def gate() -> bool:
-        return ready
-
-    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(kind_records, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(h.decision_gates, "shadow_records_ready", gate)
-    ch.moved.add(key)
-    if ready:
-        out = asyncio.run(h.handle_decision_record(record_input()))
-        assert out.memory_key == key and calls["shadow_keeps"] == [True]
-        return
-    with pytest.raises(HTTPException) as refused:
-        asyncio.run(h.handle_decision_record(record_input()))
-    assert refused.value.status_code == 409
-    assert calls["shadow_keeps"] == [False] and calls["link"] == []
-
-
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -700,27 +468,16 @@ def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, post
 
     ch, calls, h = env
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: postgres))
-    _fleet_judges_shadow_records(monkeypatch, h)
     asyncio.run(h.handle_decision_record(record_input()))
     assert calls["flags"] == [(True, False)]
     assert len(calls.get("tombstone", [])) == (0 if postgres else 1)
 
 
-def _fleet_judges_shadow_records(monkeypatch, h) -> None:
-    """Every live server judges a Postgres record by its writer's row under either name
-    (`decision_gates.shadow_records_ready`): a decision write reads no head first."""
-
-    async def ready() -> bool:
-        return True
-
-    monkeypatch.setattr(h.decision_gates, "shadow_records_ready", ready)
-
-
 def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
     """Under Postgres: memory.set stores the row, then answers its publication pending, as
     for a 'high' row the lanes have not published by its lease's end, and the head of a
-    writer's key reads `heads` (by key, its row as dumped, under the namespace). Returns
-    the keys the head read asked."""
+    writer's key reads `heads` (by key, its row as dumped). Returns the keys the head read
+    asked."""
     from server.core import pg_lease
     from server.memory.app import write as write_mod
 
@@ -731,24 +488,18 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
         raise pg_lease.PublicationPending()
 
     asked: list[Any] = []
-    others = kind_records.memory_rows_by_identity_keys
 
     async def rows_by_identity(idents):
-        if [i[1] for i in idents] != ["n", "n~derived"]:
-            return await others(idents)  # the writers' rows the record reads read
         asked.extend(idents)
         return {
-            ident: SimpleNamespace(
-                model_dump=lambda key=ident[5]: dict(heads[key]), input_namespaces=(), version=1
-            )
+            ident: SimpleNamespace(model_dump=lambda key=ident[5]: dict(heads[key]))
             for ident in idents
-            if ident[5] in heads and ident[1] == "n"
+            if ident[5] in heads
         }
 
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
-    _fleet_judges_shadow_records(monkeypatch, h)
     monkeypatch.setattr(write_mod, "handle_memory_set", pending_set)
-    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
     return asked
 
 
@@ -780,7 +531,7 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert [r.memory_key for r in calls["record"]] == [key]
     assert calls["flags"] == [(True, False)] and "tombstone" not in calls
     assert [ln.relation for ln in calls["link"]] == ["caused", "influenced"]
-    assert asked == [("o", ns, "claude", "-", "-", key) for ns in ("n", "n~derived")]
+    assert asked == [("o", "n", "claude", "-", "-", key)]
     assert behind == [([old], key, held)]
     assert calls["resting"] == []  # read only for an answer
 
@@ -840,7 +591,6 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
         asked = _publication_pending(monkeypatch, h, {key: again})
     else:
         monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
-        _fleet_judges_shadow_records(monkeypatch, h)
     ch.retired.add(key)
     superseded: list[Any] = []
 
@@ -859,8 +609,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    read = [("o", ns, "claude", "-", "-", key) for ns in ("n", "n~derived")]
-    assert asked == (read if pending else [])
+    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(

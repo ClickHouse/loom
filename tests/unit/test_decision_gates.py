@@ -2,10 +2,9 @@
 mark is the decision lineage migration, the people mark needs it and the person erasure's
 decision migration, the revision and removals marks are each their own migration, whose
 file the constant names, the maker backfill mark is the decision categories migration,
-the versions mark needs the people marks and the versions migration, the links mark
+the versions mark needs the people marks and the versions migration, and the links mark
 needs the versions mark and the lineage links migration, the files of both named by their
-constants, and the shadow records mark is its own migration too. Every other unit test
-reads them unset (`conftest`)."""
+constants. Every other unit test reads them unset (`conftest`)."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ from server.memory.domain.decision_schema import (
     DECISION_LINEAGE_MIGRATION,
     DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
-    DECISION_SHADOW_MIGRATION,
 )
 from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
 
@@ -34,7 +32,6 @@ Gate = Callable[[], Awaitable[bool]]
 OWN_MARKS = {
     "revision_ready": (2, DECISION_REVISION_MIGRATION, "decision_revision_gate"),
     "removals_ready": (6, DECISION_REMOVALS_MIGRATION, "decision_removals_gate"),
-    "shadow_records_ready": (7, DECISION_SHADOW_MIGRATION, "decision_shadow_records_gate"),
 }
 
 
@@ -81,11 +78,10 @@ def test_each_mark_reads_its_migrations(
 def test_a_mark_of_its_own_reads_its_own_migration(
     _decision_marks_unset: tuple[Gate, ...], monkeypatch: pytest.MonkeyPatch, mark: str, ran: str
 ) -> None:
-    """Fails when the revision, removals or shadow records mark holds on a fleet that runs
-    the lineage migration but not its own: a build there writes records that leave the
-    key's revision where it was, so a stamp beside it repeats or skips a revision, or that
-    drop the removals their row carries, or judges a Postgres record by its writer's row
-    under the namespace alone, so a reader the removals leave out reads the record."""
+    """Fails when the revision or removals mark holds on a fleet that runs the lineage
+    migration but not its own: a build there writes records that leave the key's revision
+    where it was, so a stamp beside it repeats or skips a revision, or that drop the
+    removals their row carries, so a reader the removals leave out reads the record."""
     place, migration, _ = OWN_MARKS[mark]
     running = (
         {migration} if ran == "own" else {DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION}

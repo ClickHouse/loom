@@ -34,7 +34,6 @@ from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
-from server.core.naming import SHADOW_SUFFIX
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, current_record_sql
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -525,89 +524,42 @@ _FIELDS_OF = (
     "WHERE org = $1 AND namespace = $2 AND record_id = $3::uuid ORDER BY field_name"
 )
 _DELETE_HEAD = "DELETE FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = $3::uuid"
-# Whether the writer of head `r` has a live row of the kind at its key, under the head's
-# namespace: the one `kind_heads` reads a tag of.
+# Whether the writer of head `r` has a live row of the kind at its key: what keeps its
+# record.
 _HEAD_WRITER_LIVE = (
     "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
     "AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id AND m.session_id = r.session_id "
     "AND m.row->>'memory_type' = {kind} AND m.row->>'tombstoned_at' IS NULL{also})"
 )
-# A memory head `m` of a person's kept version: its label holds a kept entry
-# (`label_scope.holds_kept`).
-_KEPT_ROW = (
-    "EXISTS (SELECT 1 FROM jsonb_array_elements_text(m.row->'input_namespaces') AS e(entry) "
-    f"WHERE starts_with(e.entry, '{label_scope.PERSON_ENTRY_PREFIX}') "
-    f"AND right(e.entry, {len(label_scope.KEPT_SUFFIX)}) = '{label_scope.KEPT_SUFFIX}')"
-)
-# Whether the writer of head `r` has a live shared row of the kind at its key: what keeps
-# its record. The record is kept under the namespace whichever name holds the row, which a
-# labelled write stores in the derived shadow, so a row under either name keeps it, and a
-# person's kept version, the person's own beside the shared one, keeps none
-# (`records._LIVE_KIND_ROWS` reads ClickHouse alike).
-_WRITER_LIVE = (
-    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
-    f"AND m.namespace IN (r.namespace, r.namespace || '{SHADOW_SUFFIX}') "
-    "AND m.memory_key = r.memory_key "
-    "AND m.agent = r.identity_agent AND m.user_id = r.user_id AND m.session_id = r.session_id "
-    "AND m.row->>'memory_type' = {kind} AND m.row->>'tombstoned_at' IS NULL{also} "
-    f"AND NOT {_KEPT_ROW})"
-)
-# The memory head of head `r`'s writer at its key that its record is read by, as
-# `_WRITER_HEAD_COLUMNS` FROM loom.memory_current m `_WRITER_HEAD_OF`: the writer's newest
-# shared version under either name, live first, deleted or not. A labelled write stores
-# the row in the derived shadow and deletes the namespace's version, so the shadow's
-# version, live or deleted after it, is the newer, and its removals hide the record; a
-# person's kept version, its person's own, is never read. It is read as a row of the
-# namespace the record is kept in, with its removals and without its label set and
-# entries, which only a shadow's rows take: on ClickHouse a decision's record carries its
-# row's removals alone (`decision._write_decision`). Each statement names the table
-# itself, so the census of label reads (`tests/unit/label_reads.py`) sees the read in a
-# module that imports it.
-_WRITER_HEAD_COLUMNS = (
-    "SELECT r.namespace AS namespace, m.memory_id, m.content_sha256, "
-    "CASE WHEN m.namespace = r.namespace THEN m.row "
-    "ELSE m.row - 'input_namespaces' - 'label_set_id' END AS row"
-)
-_WRITER_HEAD_OF = (
-    "WHERE m.org = r.org "
-    f"AND m.namespace IN (r.namespace, r.namespace || '{SHADOW_SUFFIX}') "
-    "AND m.memory_key = r.memory_key AND m.agent = r.identity_agent "
-    "AND m.user_id = r.user_id AND m.session_id = r.session_id "
-    f"AND (m.namespace = r.namespace OR NOT {_KEPT_ROW}) "
-    "ORDER BY (m.row->>'tombstoned_at' IS NULL) DESC, m.version DESC LIMIT 1"
-)
-# The label fields of that head, as a record write reads the head it replaces and a
-# retirement the heads it deletes: its record is read by that row (`_served`), and the
-# closed version of a head a build before `_PUBLISHED` wrote carries that row's label.
+# The label fields of the memory head of head `r`'s writer at its key, as a record write
+# reads the head it replaces and a retirement the heads it deletes: its record is read by
+# that row (`_served`), and the closed version of a head a build before `_PUBLISHED`
+# wrote carries that row's label.
 _WRITER_LABEL = (
     "LEFT JOIN LATERAL (SELECT m.row->'input_namespaces' AS input_namespaces, "
     "m.row->'reach_removed' AS reach_removed, "
     "(m.row->>'label_set_id')::numeric AS label_set_id, "
-    f"m.row->>'derived_from_run' AS derived_from_run FROM ({_WRITER_HEAD_COLUMNS} "
-    f"FROM loom.memory_current m {_WRITER_HEAD_OF}) m) w ON true"
+    "m.row->>'derived_from_run' AS derived_from_run FROM loom.memory_current m "
+    "WHERE m.org = r.org AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
+    "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id) w ON true"
 )
 # The same for a write's writer ($4, $5, $6) at the key $3 and kind $7, before it has a
-# head (`live`, under either name: `_WRITER_LIVE`), with the label of its memory head at the
-# key (`_WRITER_LABEL`), which the record it writes carries: `r` is a row of the bound
-# values.
-_WRITER_OF = (
-    "FROM (SELECT $1::text AS org, $2::text AS namespace, $3::text AS memory_key, "
+# head (`live`), with the label of its memory head at the key, which the record it writes
+# carries: `r` is a row of the bound values.
+_WRITER_ROW = (
+    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* FROM (SELECT "
+    "$1::text AS org, $2::text AS namespace, $3::text AS memory_key, "
     "$4::text AS identity_agent, $5::text AS user_id, $6::text AS session_id) r "
     f"{_WRITER_LABEL}"
 )
-_WRITER_ROW = f"SELECT {_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* {_WRITER_OF}"
-# `_WRITER_ROW` with `live` judged by the writer's row under the namespace alone
-# (`_HEAD_WRITER_LIVE`), as a build that predates the shadow's rows keeping a record judges
-# it: a record write while one may serve (`write`'s `shadow_keeps`).
-_NAMESPACE_WRITER_ROW = (
-    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* {_WRITER_OF}"
-)
-# Whether the memory head of head `r`'s writer at its key that its record is read by
-# (`_WRITER_HEAD_OF`) is one the condition `{admits}` leaves out.
+# Whether the memory head of head `r`'s writer at its key is one the condition `{admits}`
+# leaves out.
 _WRITER_HIDDEN = (
-    f"EXISTS (SELECT 1 FROM ({_WRITER_HEAD_COLUMNS} FROM loom.memory_current m "
-    f"{_WRITER_HEAD_OF}) m WHERE NOT {{admits}})"
+    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
+    "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id AND m.memory_key = r.memory_key AND NOT {admits})"
 )
 
 
@@ -615,10 +567,8 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     """The term that holds for a head (`r`) of `namespace` the request may not read, its
     values appended to `args`. Its record is a typed copy of its writer's memory row at the
     key, so it is hidden when that row's head carries a removal the request's label scope
-    leaves out (`label_scope.pg_namespaces`), whatever label it was published with: the
-    writer's newest shared version at the key under the namespace or its derived shadow,
-    live first, deleted or not (`_WRITER_HEAD_OF`). '' when the scope leaves out no row of
-    the namespace."""
+    leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
+    when the scope leaves out no row of the namespace."""
     scope = await label_scope.scope(org, [namespace])
     if not scope.narrows:
         return ""
@@ -1052,7 +1002,6 @@ async def write(
     close_at: datetime,
     now: datetime,
     retire_unless_live: bool = False,
-    shadow_keeps: bool = True,
 ) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
@@ -1062,13 +1011,10 @@ async def write(
     gave the record. The rows owed to ClickHouse go in a `record.publish` job the writer
     holds and sends: the head's superseded version with the label it was published with
     (`_close_label`), and the new record and its field rows with the label `build` gave
-    them. With `retire_unless_live`, a writer with no live shared row of the kind at the
-    key, under the namespace or its derived shadow (`_WRITER_LIVE`), gets no head and the
-    job carries the record retired too; with `shadow_keeps` False, one with no live row of
-    the kind under the namespace (`_NAMESPACE_WRITER_ROW`), as a build that predates the
-    shadow's rows keeping a record judges it. Returns the job, what `build` made and whether the
-    record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a retryable
-    503."""
+    them. With `retire_unless_live`, a writer with no live row of the kind at the key gets
+    no head and the job carries the record retired too. Returns the job, what `build` made
+    and whether the record was retired; a lock wait past `pg_commit_lock_timeout_ms`
+    answers a retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -1093,14 +1039,7 @@ async def write(
                     _writer_label(head),
                     _close_label(head),
                 )
-            own = await conn.fetchrow(
-                _WRITER_ROW if shadow_keeps else _NAMESPACE_WRITER_ROW,
-                org,
-                namespace,
-                memory_key,
-                *writer,
-                schema_name,
-            )
+            own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
             written = build(prior, version, _writer_label(own))
             records = []
             labels = {str(written.record["record_id"]): written.label}
@@ -1250,12 +1189,12 @@ async def head_writers(
 async def live_writer_head(
     org: str, namespace: str, schema_name: str, memory_key: str
 ) -> dict[str, Any] | None:
-    """The key's head while its writer has a live shared row of the schema's kind there,
-    under `namespace` or its derived shadow (`_WRITER_LIVE`): its writer, JSON, write time
-    and the class it stores (`source_class`, '' for a head that stores none), or None."""
+    """The key's head while its writer has a live row of the schema's kind there: its
+    writer, JSON, write time and the class it stores (`source_class`, '' for a head that
+    stores none), or None."""
     if not _storable(org, namespace, schema_name, memory_key):
         return None
-    live = _WRITER_LIVE.format(kind="$3", also="")
+    live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
     row = await pg.fetchrow(
         "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at, "
         "r.source_class "
@@ -1455,12 +1394,11 @@ def _uuids(values: Iterable[str]) -> list[UUID]:
 
 
 def _delete_orphan_heads_sql(standing: bool) -> str:
-    """The delete of each head of the keys $4 whose writer has no live shared row of kind
-    $5 there, under the namespace or its derived shadow (`_WRITER_LIVE`; with `standing`,
-    no such row that still stands: $6 its statuses), returning the head with the label it
-    was published with and its writer's (`_close_label`)."""
+    """The delete of each head of the keys $4 whose writer has no live row of kind $5 there
+    (with `standing`, no row that still stands: $6 its statuses), returning the head with
+    the label it was published with and its writer's (`_close_label`)."""
     also = " AND coalesce(m.row->>'status', 'active') = ANY($6::text[])" if standing else ""
-    live = _WRITER_LIVE.format(kind="$5", also=also)
+    live = _HEAD_WRITER_LIVE.format(kind="$5", also=also)
     returned = ", ".join(
         f"r.{c}::text AS {c}" if c in _IDS else f"r.{c}" for c in (*_HEAD, _PUBLISHED)
     )
