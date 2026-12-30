@@ -164,12 +164,16 @@ def test_definition_and_path_requests_keep_the_repository_search(
         "Where is the Reader class defined?",
         "Which file contains the definition of Reader?",
         "Which path contains the invoice service?",
+        "Where is the path to the invoice service?",
+        "Where is the file that handles invoices?",
+        "Where can I find the file that handles invoices?",
+        "What is the repository path for the invoice service?",
     )
     status, out, err = _run(
         capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions
     )
     assert status == 4 and not err
-    assert [r["files"] for r in json.loads(out)["results"]] == [[], [], []]
+    assert [r["files"] for r in json.loads(out)["results"]] == [[] for _ in questions]
     searches = [body for op, body in catalog.calls if op == "code.search"]
     assert [body["query"] for body in searches] == list(questions)
     assert all("path_globs" not in body for body in searches)

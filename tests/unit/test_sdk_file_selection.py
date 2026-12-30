@@ -160,7 +160,15 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("defer", [False, True])
-@pytest.mark.parametrize("query", [_QUERY, "How does checkout find the file path?"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        "How does checkout find the file path?",
+        "How does the parser normalize a filename?",
+        "When does checkout reject an empty path?",
+    ],
+)
 async def test_only_a_blocked_preview_retries_and_keeps_both_traces(
     defer: bool, query: str
 ) -> None:
@@ -285,7 +293,17 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("Where is Reader defined?", {}),
         ("Where is the Reader class defined?", {}),
         ("Which file contains the definition of Reader?", {}),
+        ("Show me the declaration for the Reader class.", {}),
+        ("Where is the invoice service implemented?", {}),
         ("Which path contains the invoice service?", {}),
+        ("Where is the path to the invoice service?", {}),
+        ("Where is the file that handles invoices?", {}),
+        ("Where can I find the file that handles invoices?", {}),
+        ("What is the repository path for the invoice service?", {}),
+        ("How do I find the invoice service filename?", {}),
+        ("Give the exact source location for the invoice service.", {}),
+        ("Which directory holds the invoice service?", {}),
+        ("How does checkout find the file path, and where is that file?", {}),
         ("Which two files hold the invoice service?", {}),
         ("Show the source paths for the invoice service.", {}),
         ("Where is Reader?", {}),

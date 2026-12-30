@@ -122,12 +122,15 @@ def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
     return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
 
 
-# Match commands at a request boundary so "How does checkout find the file?" stays eligible.
-_PATH_REQUEST = re.compile(
-    r"(?:\b(?:which|what)|(?:^|[.?!,;]\s*|\b(?:and|then|please|you)\s+)"
-    r"(?:show|list|name|identify|locate|find|give|tell|provide))"
-    r"(?:\s+(?:me|is|are|an?|the|all|full|relative|absolute|exact|source|file))*"
-    r"\s+(?:paths?|files?)\b",
+_LOCATION_WORD = re.compile(
+    r"\b(?:files?|(?:file)?paths?|(?:file|path)names?|locations?|folders?|director(?:y|ies))\b",
+    re.I,
+)
+# A location can be the object of an operation in a single behavior question.
+_PATH_HANDLING = re.compile(
+    r"(?:how|why|when) (?:do|does|did) (?:the )?"
+    r"(?!(?:i|we|you|one|anyone|someone|an?|the)\b)\w+ \w+ "
+    rf"(?:(?:an?|the|its|their) )?(?:\w+ )?{_LOCATION_WORD.pattern}\??",
     re.I,
 )
 
@@ -149,7 +152,7 @@ def _retry_paths(
         and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
         and not re.fullmatch(r"(?:where is|find|locate|show) \w+[.?]?", query, re.I)
         and not _DEFINITION.search(query)
-        and not _PATH_REQUEST.search(query)
+        and (not _LOCATION_WORD.search(query) or _PATH_HANDLING.fullmatch(query))
         and not _requested_count(query)
     ):
         return ()
