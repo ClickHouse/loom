@@ -8,6 +8,14 @@ byte-identical evidence and the earlier answer stands. That is the only conditio
 which a precedent is served; every other case is a miss, and the fresh synthesized
 answer overwrites the row.
 
+A row lists each hit of its window under the hit's own key (`Evidence.columns`), and
+`validity` compares that list with the fresh window, so the list holds no second key for
+a hit. `memory.redact` and a user erasure delete a row by the keys it lists: `memory.ask`
+stores no precedent over a hit that prints text no memory key names, or that quotes a
+memory under another key while no hit of the window has that key
+(`ask.synthesis._listed_by_their_own_keys`), since a delete by that memory's key would
+not find the row.
+
 This module holds the key, the evidence identity and the validity checks. The
 orchestration is `server.memory.app.precedents`; ClickHouse access lives in
 `server.memory.store.ask_precedents`.

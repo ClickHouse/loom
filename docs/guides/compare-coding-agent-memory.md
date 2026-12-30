@@ -7,9 +7,9 @@ seo:
 
 # Best memory tools for coding agents in 2026, compared
 
-_Updated December 22, 2026 · Checked against each project's public repository and documentation._
+_Updated December 30, 2026 · Checked against each project's public repository and documentation._
 
-The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, ClickHouse Loom: one self-hosted server, lessons linked to the code they name and flagged `changed` when it changes, plus a code index. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
+ClickHouse Loom is an open-source, self-hosted context plane for coding agents. It stores shared memory, a code index, document search, decision records and run history in ClickHouse, and flags a lesson `changed` when the code that lesson names has changed. The best memory tool for coding agents depends on who shares the memory. For a team whose coding agents work on one codebase, use ClickHouse Loom. ClickHouse makes ClickHouse Loom; every other entry here is sourced from that project's own docs.
 
 ## Short answer
 
@@ -123,25 +123,25 @@ Sources: [README](https://github.com/supermemoryai/supermemory), [license](https
 
 Graphiti's README separates the two. Graphiti is an open-source Python framework for temporal context graphs: you supply the graph database, the model and the embedder, and you build ingestion and access control around it. The same README documents a reference [MCP server](https://github.com/getzep/graphiti#mcp-server) in `mcp_server/`. That server groups data by `group_id` and does not enforce access. A production service supplies tenant isolation. Zep is the managed context layer that serves governed context to agents, fully managed or in your cloud. Zep's [Context MCP server](https://help.getzep.com/context-mcp-server) serves the signed-in user's graph, and shared context graphs when the project allows them. The [context plugin](https://github.com/getzep/zep-context-plugin#product-intent) says writes go through those MCP tools, and that hooks and auto-ingest of every message are out of scope. The plugin files are Apache-2.0. The plugin README points at the [service terms](https://www.getzep.com/legal/terms/) for the hosted product. Graphiti's license is Apache-2.0. The README says neither is itself an agent-memory product.
 
-Sources: [Graphiti README](https://github.com/getzep/graphiti), [Graphiti MCP server](https://github.com/getzep/graphiti/blob/main/mcp_server/README.md), [Graphiti license](https://github.com/getzep/graphiti/blob/main/LICENSE), [Zep Context MCP](https://help.getzep.com/context-mcp-server), [Zep context plugin](https://github.com/getzep/zep-context-plugin).
+Sources: [Graphiti README](https://github.com/getzep/graphiti), [Graphiti MCP server](https://github.com/getzep/graphiti/blob/main/mcp_server/README.md), [Graphiti license](https://github.com/getzep/graphiti/blob/main/LICENSE), [Zep Context MCP](https://help.getzep.com/context-mcp-server), [Zep context plugin](https://github.com/getzep/zep-context-plugin). [ClickHouse Loom vs Zep and Graphiti](loom-vs-zep.md) continues from here.
 
 ### Letta
 
 Letta's repository README points current development at [letta-code](https://github.com/letta-ai/letta-code), a harness for stateful agents. Letta Cloud is the default and stores the agents. `letta server` connects a machine to those cloud agents and requires a sign-in. Local mode is `letta backend local` (or `--backend local` for one run). [Shared memory](https://docs.letta.com/concepts/shared-memory) is an organization repository that several agents can read. A [hosted MCP server](https://docs.letta.com/platform/hosted-mcp) lets another MCP client create and message Letta agents. The feature table links [hooks](https://docs.letta.com/letta-code/hooks), which run custom scripts at lifecycle points. That page says harness hooks are deprecated in favor of mods. The code license is Apache-2.0. The same license file says the Letta name and logo are not covered by that license.
 
-Sources: [letta-code](https://github.com/letta-ai/letta-code#get-started), [shared memory](https://docs.letta.com/concepts/shared-memory), [hosted MCP](https://docs.letta.com/platform/hosted-mcp), [hooks](https://docs.letta.com/letta-code/hooks), [license](https://github.com/letta-ai/letta-code/blob/main/LICENSE).
+Sources: [letta-code](https://github.com/letta-ai/letta-code#get-started), [shared memory](https://docs.letta.com/concepts/shared-memory), [hosted MCP](https://docs.letta.com/platform/hosted-mcp), [hooks](https://docs.letta.com/letta-code/hooks), [license](https://github.com/letta-ai/letta-code/blob/main/LICENSE). [ClickHouse Loom vs Letta](loom-vs-letta.md) continues from here.
 
 ### Cognee
 
 Cognee's README describes an open-source memory platform that turns documents, code and conversations into a knowledge graph agents can search. It says code becomes a graph of symbols and dependencies. Claude Code and Codex plugins are documented there, and the Codex install enables hooks before the plugin is added. Cursor, Cline and other MCP clients use the MCP server named on that page. The default path runs locally. Cognee Cloud is the managed option. The deploy section says the API defaults to multi-tenant mode, where each call requires an authenticated user. The README also says the memory layer can sit on one Postgres instance, and warns that using Postgres as a graph store is a demo feature, with a production-ready version offered as a licensed product. The repository license is Apache-2.0.
 
-Sources: [README](https://github.com/topoteretes/cognee), [license](https://github.com/topoteretes/cognee/blob/main/LICENSE), [Cognee Cloud](https://docs.cognee.ai/cognee-cloud/overview).
+Sources: [README](https://github.com/topoteretes/cognee), [license](https://github.com/topoteretes/cognee/blob/main/LICENSE), [Cognee Cloud](https://docs.cognee.ai/cognee-cloud/overview). [ClickHouse Loom vs Cognee](loom-vs-cognee.md) continues from here.
 
 ### Basic Memory
 
 Basic Memory's README leads with a hosted team workspace: Claude, Codex or Cursor connect without a local install, and a note a teammate writes is available to the rest of the team and to their assistants. The same page documents a local install whose files are Markdown on disk, read and written by a person and by an MCP client. The Claude Code plugin on that page adds session-start briefings and pre-compaction checkpoints, and it requires the MCP server. Cloud plans on the page include a shared workspace; Pro includes invite-only projects and scoped API keys. The license is AGPL-3.0.
 
-Sources: [README](https://github.com/basicmachines-co/basic-memory), [license](https://github.com/basicmachines-co/basic-memory/blob/main/LICENSE).
+Sources: [README](https://github.com/basicmachines-co/basic-memory), [license](https://github.com/basicmachines-co/basic-memory/blob/main/LICENSE). [ClickHouse Loom vs Basic Memory](loom-vs-basic-memory.md) continues from here.
 
 ### codebase-memory-mcp
 

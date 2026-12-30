@@ -20,18 +20,9 @@ installation listens on localhost and works without an API key.
 [Loom Lite](../architecture/loom-lite.md) is one process on embedded chDB and its embedded
 Keeper. It needs no Docker and no separate database. Data stays in `~/.loom/lite`. The
 machine needs at least 4 GiB of memory. `clickhouse-loom-lite` is not on PyPI yet, and
-`@clickhouse/loom-lite` is not on npm ([Loom Lite](../use-cases/loom-lite.md)). Until
-both are published, install with Docker ([Prerequisites](#prerequisites)). Once
-they are, the commands are:
-
-```bash
-# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
-npx @clickhouse/loom-lite
-
-# Or run with uv / pipx (Python 3.12 or 3.13)
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
+`@clickhouse/loom-lite` is not on npm ([Loom Lite](../use-cases/loom-lite.md)). A final
+release publishes both once the Pillow release Lite pins is on PyPI. Use the
+[Docker install](#prerequisites).
 
 The dashboard is at <http://127.0.0.1:7777/>. Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
 to disable [adoption telemetry](../features/observability/telemetry.md#can-i-disable-telemetry).
@@ -59,6 +50,8 @@ Run the installer from a directory only you can write to.
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
+
+**Let your coding agent install it.** Ask it: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md". It checks for a running Loom, installs, connects itself and saves a test memory.
 
 The command saves and runs `loom-install.sh` in your current directory. In a shared
 directory, another user could replace the file before it runs. If the installer fails,

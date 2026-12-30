@@ -17,6 +17,15 @@ from tests.integration.test_source_mining_switch import _row
 TAGGED = ["", "meeting_transcript"]  # a gdrive source's document item types
 
 
+# What a gdrive source's options read with none stored.
+UNSET = {"include_comments": False, "rolling_days": 28, "rolling_rederive": True}
+
+
+def _answered(answer: dict[str, Any]) -> dict[str, Any]:
+    """The options `answer` gives a value: a null one is another kind's, or unset."""
+    return {k: v for k, v in answer["kind_options"].items() if v is not None}
+
+
 def _shown(url: str, named: dict[str, str]) -> list[tuple[Any, Any]]:
     """(`kind_options`, `author_tag_types`) as list and as inspect answer them."""
     listed = _post(url, "knowledge.source.list", {k: named[k] for k in ("org", "namespace")})
@@ -25,7 +34,7 @@ def _shown(url: str, named: dict[str, str]) -> list[tuple[Any, Any]]:
     inspected = _post(url, "knowledge.source.inspect", named)
     assert inspected.status_code == 200, inspected.text
     answers = (entry, inspected.json())
-    return [(a["kind_options"], a["author_tag_types"]) for a in answers]
+    return [(_answered(a), a["author_tag_types"]) for a in answers]
 
 
 def test_the_options_are_written_to_the_row_and_read_back(
@@ -34,19 +43,18 @@ def test_the_options_are_written_to_the_row_and_read_back(
     org, ns = unique_org("kopts"), "team-kopts"
     seed_source(ch_client, org, ns)
     named = {"org": org, "namespace": ns, "name": NAME}
-    unset = ({"author_tags": None, "include_comments": False}, [])
-    assert _shown(control_plane_url, named) == [unset, unset]
+    assert _shown(control_plane_url, named) == [(UNSET, [])] * 2
 
     on = {**named, "kind_options": {"author_tags": True}}
     answer = _post(control_plane_url, "knowledge.source.update", on)
     assert answer.status_code == 200, answer.text
-    assert (answer.json()["kind_options"], answer.json()["author_tag_types"]) == (
-        {"author_tags": True, "include_comments": False},
+    assert (_answered(answer.json()), answer.json()["author_tag_types"]) == (
+        {**UNSET, "author_tags": True},
         TAGGED,
     )
     stored = _row(ch_client, org, ns)
     assert json.loads(stored["options_json"]) == {"kind_options": {"author_tags": True}}
-    shown = ({"author_tags": True, "include_comments": False}, TAGGED)
+    shown = ({**UNSET, "author_tags": True}, TAGGED)
     assert _shown(control_plane_url, named) == [shown] * 2
 
     # Sent again, and sent as null: nothing is written.
@@ -67,7 +75,7 @@ def test_the_options_are_written_to_the_row_and_read_back(
     assert answer.status_code == 200, answer.text
     options = json.loads(_row(ch_client, org, ns)["options_json"])
     assert options["kind_options"] == {"author_tags": True, "include_comments": True}
-    shown = ({"author_tags": True, "include_comments": True}, TAGGED)
+    shown = ({**UNSET, "author_tags": True, "include_comments": True}, TAGGED)
     assert _shown(control_plane_url, named) == [shown] * 2
 
 
@@ -96,10 +104,7 @@ def test_an_option_this_build_does_not_know_survives_an_update(
     )
     assert _row(ch_client, org, ns)["version"] > row["version"]
     # The answer names only the options this build declares.
-    assert _shown(control_plane_url, named)[0] == (
-        {"author_tags": None, "include_comments": False},
-        [],
-    )
+    assert _shown(control_plane_url, named)[0] == (UNSET, [])
 
     on = {**named, "kind_options": {"author_tags": False}}
     answer = _post(control_plane_url, "knowledge.source.update", on)

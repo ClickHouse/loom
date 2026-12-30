@@ -15,6 +15,7 @@ from typing import Any, get_args
 
 import pytest
 
+from server.erasure.app import hold_waits
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import hold_release, removal_audit, speaker_documents
 from server.knowledge.app.source_exclusions import exclude_audit_subject
@@ -25,18 +26,22 @@ FIXTURES = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "document_verdicts.json").read_text()
 )
 ADDRESS = "https://api.zoom.us/v2/meetings/kJ8xQ2==/recordings"
+# The keys a row of an earlier server names an address by: its sha256, which no writer of
+# this build emits; the checks still read such rows.
+EARLIER_KEYS = frozenset({"address_sha256", "address_sha256s", "released_sha256s"})
 
 
 def _rows() -> Iterator[dict[str, Any]]:
     for case in FIXTURES["cases"]:
         yield from case["rows"]
     yield from FIXTURES["day"]["rows"]
+    yield from FIXTURES["day_earlier"]["rows"]
 
 
 def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:
     """The key sets of every fixture row of `event_type` whose subject holds `matching`, a
     key matched to None being absent (a preview row aside: no writer of these types emits
-    one yet)."""
+    one yet; nor a row of an earlier server, `EARLIER_KEYS`)."""
     return {
         frozenset(r["subject"])
         for r in _rows()
@@ -44,7 +49,13 @@ def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:
         and all(r["subject"].get(k) == v for k, v in matching.items())
         and r["subject"].get("dry_run") is not True
         and r["subject"].get("action") != "preview"
+        and not EARLIER_KEYS & r["subject"].keys()
     }
+
+
+def test_the_fixture_holds_rows_of_an_earlier_server() -> None:
+    """The checks read the rows an earlier server wrote, so the fixture keeps some."""
+    assert any(EARLIER_KEYS & r["subject"].keys() for r in _rows())
 
 
 @pytest.fixture
@@ -61,6 +72,7 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]
     monkeypatch.setattr(removal_audit.audit, "emit_many", emit_many)
     monkeypatch.setattr(hold_release.audit, "emit", emit)
     monkeypatch.setattr(speaker_documents.audit, "emit_many", emit_many)
+    monkeypatch.setattr(hold_waits.audit, "emit_many", emit_many)
     return out
 
 
@@ -187,3 +199,13 @@ async def test_rewritten_rows_carry_the_fixture_keys(
     ((event_type, subject),) = emitted
     assert event_type == speaker_documents.REWRITTEN_EVENT
     assert _key_sets(event_type, cause=cause) == {frozenset(subject)}
+
+
+async def test_hold_wait_rows_carry_the_fixture_keys(
+    emitted: list[tuple[str, dict[str, Any]]],
+) -> None:
+    finished = {"erasure_id": "e_1", "source_uri": ADDRESS, "scope_type": "speaker"}
+    await hold_waits._audit_finished("acme", "legal", [finished])
+    ((event_type, subject),) = emitted
+    assert event_type == "erasure.hold_wait.finished"
+    assert _key_sets(event_type) == {frozenset(subject)}

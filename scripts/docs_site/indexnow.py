@@ -34,7 +34,7 @@ from scripts.i18n.site import page_path  # noqa: E402
 DOCS = ROOT / "docs"
 PUBLIC_PAGES_PATH = "docs/scripts/public-pages.json"
 HOME_LOCALES_PATH = "docs/scripts/home-locales.json"
-LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es")
+LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es", "ru")
 PUBLIC_PAGE_URLS = {
     f"docs/pages/{destination.removeprefix('/docs/')}.astro": ORIGIN + route
     for route, destination in json.loads((ROOT / PUBLIC_PAGES_PATH).read_text()).items()

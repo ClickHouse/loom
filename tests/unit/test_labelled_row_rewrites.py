@@ -1225,7 +1225,7 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
     heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
     assert (heads, hid) == (
         {_key_id(seen): (seen["memory_id"], seen["version"])},
-        {_key_id(hidden)},
+        {(hidden["namespace"], _key_id(hidden))},
     )
     assert pg_heads.labels[0] == every
 
