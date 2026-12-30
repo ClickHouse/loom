@@ -527,7 +527,9 @@ instead of replacing:
   rows, email suppressions and completed speaker receipts. The pass checks
   preview metadata for completed email-only receipts and translates the
   identifiers. It archives the original preview and any copy under distinct
-  item kinds so neither can authorize a new deletion. A completed request's
+  item kinds so neither can authorize a new deletion. The copy record marks
+  archived previews so a retry replaces any unmarked copy even if the
+  source parts stayed the same. A completed request's
   document work list retains its original kinds for hold releases. Work
   on runs outside the scope stops the rename. An unmatched
   identifier stops the pass before it claims the name. Staging checks each

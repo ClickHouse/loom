@@ -1957,6 +1957,9 @@ def test_a_rename_copies_progress_even_when_only_a_rewritten_field_changed(
     unit = cc._Unit(a, None, dst, table, table, None)
     parts = {"all": move_ch.Partition("all", "first", 1, 1, False, 1)}
     done: dict[str, cc.Done] = {}
+    if table_name == "speaker_erasure_items":
+        # A live pass can have staged the same parts with confirmable previews.
+        done[move_ch.WHOLE] = cc.Done(cc.unit_parts(a.org_set, parts), 1, 7)
 
     def record(dst: Any, run: Any, table: str, pid: str, sets: str, tally: Any) -> None:
         done[pid] = cc.Done(sets, *tally)

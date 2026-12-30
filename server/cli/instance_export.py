@@ -139,6 +139,7 @@ async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
         WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
+        settings=decision_settings(),
     )
     return rows
 
