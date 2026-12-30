@@ -1,7 +1,12 @@
 """memory.for_file counts the rows its head filter dropped (`stale_dropped`): rows the
 read selected in ClickHouse that the memory authority no longer serves at the revision
 read. The listing for other readers and the code lessons read take the kept rows and
-report no count."""
+report no count.
+
+Each head filter reads the heads with the versions an open publication request lets in
+exactly when the read it checks let them in (`current_file_rows(requested=)`):
+memory.for_file serves them to their holder, and a listing or a lesson read beside a code
+answer serves none."""
 
 from __future__ import annotations
 
@@ -10,17 +15,34 @@ from typing import Any
 import pytest
 
 from server.memory.app import for_file as mff
-from tests.unit.test_file_rules_shared import _ME, _allow, _fan_out, _OwnCH, _request, _row
+from tests.unit.test_file_rules_shared import (
+    _ME,
+    _allow,
+    _fan_out,
+    _OwnCH,
+    _request,
+    _row,
+    _take_up,
+    _TakenCH,
+    _team_rule,
+)
 from tests.unit.test_file_rules_shared import fixed_now as fixed_now  # the fixture
 
 _IDENT = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1, "content_sha256": "h"}
 
+# One head read: the namespaces of the keys it asked for, and whether it let in the versions
+# an open publication request names.
+Asked = tuple[frozenset[str], bool]
 
-def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str]) -> None:
+
+def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str]) -> list[Asked]:
     """The Postgres authority on, serving every asked key at version 1 but those in
-    `later` (their head is one version on) and those in `gone` (they have no head)."""
+    `later` (their head is one version on) and those in `gone` (they have no head);
+    returns the head reads made."""
+    asked: list[Asked] = []
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, *, requested: bool) -> dict[Any, dict[str, Any]]:
+        asked.append((frozenset(k[1] for k in keys), requested))
         return {
             k: {
                 "version": 2 if k[-1] in later else 1,
@@ -34,6 +56,7 @@ def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str])
 
     monkeypatch.setattr(mff.pg, "enabled", lambda: True)
     monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    return asked
 
 
 @pytest.mark.asyncio
@@ -44,10 +67,12 @@ async def test_rows_behind_their_head_are_counted(
     two dropped rows are counted. A drop that is not counted leaves 0 here."""
     rows = [_row(key, f"text of {key}", **_IDENT) for key in ("kept", "rewritten", "deleted")]
     monkeypatch.setattr(mff, "get_client", lambda: _OwnCH({"session": rows}))
-    _authority(monkeypatch, later={"rewritten"}, gone={"deleted"})
+    asked = _authority(monkeypatch, later={"rewritten"}, gone={"deleted"})
     out = await mff.handle_memory_for_file(_request())
     assert [h.memory_key for h in out.hits] == ["kept"]
     assert out.total == 1 and out.stale_dropped == 2
+    # the request's own read lets in a requested version, and its head filter alike
+    assert asked == [(frozenset({"session"}), True)]
     assert "text of rewritten" not in out.rendered and "text of deleted" not in out.rendered
     assert [p.memory_key for p in out.printed] == ["kept"]
 
@@ -70,7 +95,7 @@ async def test_the_count_is_zero_without_the_postgres_authority(
 ) -> None:
     """With ClickHouse as the only authority no head is read and nothing is dropped."""
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         raise AssertionError("no head is read with ClickHouse as the only authority")
 
     rows = [_row(key, "v", **_IDENT) for key in ("a", "b")]
@@ -79,9 +104,9 @@ async def test_the_count_is_zero_without_the_postgres_authority(
     monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
     out = await mff.handle_memory_for_file(_request())
     assert sorted(h.memory_key for h in out.hits) == ["a", "b"] and out.stale_dropped == 0
-    assert await mff.current_file_rows("o", rows) == (rows, 0)
+    assert await mff.current_file_rows("o", rows, requested=True) == (rows, 0)
     monkeypatch.setattr(mff.pg, "enabled", lambda: True)
-    assert await mff.current_file_rows("o", []) == ([], 0)  # nothing selected
+    assert await mff.current_file_rows("o", [], requested=True) == ([], 0)  # nothing selected
 
 
 @pytest.mark.asyncio
@@ -103,13 +128,15 @@ async def test_own_namespace_drops_are_added_to_the_merged_reads(
     )
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
-    _authority(monkeypatch, later={"mine-behind", "lesson-behind"}, gone={"lesson-gone"})
+    asked = _authority(monkeypatch, later={"mine-behind", "lesson-behind"}, gone={"lesson-gone"})
     out = await mff.handle_memory_for_file(_request())
     assert [(h.namespace, h.memory_key) for h in out.hits] == [
         ("session", "mine"),
         ("records", "lesson"),
     ]
     assert out.stale_dropped == 3
+    # the request's own read and the read of the caller's rows elsewhere (`_read_own`)
+    assert set(asked) == {(frozenset({"session"}), True), (frozenset({"records"}), True)}
     # `top_k` 1 selects the request's first row alone and leaves the other namespace's
     # rows no place: its two drops are still counted
     cut = await mff.handle_memory_for_file(_request(top_k=1))
@@ -135,13 +162,39 @@ async def test_drops_of_an_extra_namespace_are_counted(
     )
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     monkeypatch.setattr(authz, "row_in_scope", _allow({"team"}))
-    _authority(monkeypatch, later={"mine-behind"}, gone={"rule-gone"})
+    asked = _authority(monkeypatch, later={"mine-behind"}, gone={"rule-gone"})
     out = await mff.handle_memory_for_file(_request(tags=[], extra_namespaces=["team"]))
     assert sorted((h.namespace, h.memory_key) for h in out.hits) == [
         ("session", "mine"),
         ("team", "rule"),
     ]
     assert out.stale_dropped == 2
+    assert asked == [(frozenset({"session", "team"}), True)]
+
+
+@pytest.mark.asyncio
+async def test_drops_of_a_taken_up_namespace_are_counted(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """The read of the namespaces the caller took up (`_read_taken_up`) lets in a
+    requested version, as the request's own read does, and its head filter reads the heads
+    alike: a rule behind its head is dropped and counted."""
+    ch = _TakenCH(
+        {
+            "session": [_row("mine", "v", **_IDENT)],
+            "team-pay": [_team_rule(**_IDENT), _team_rule("rules/behind", **_IDENT)],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    asked = _authority(monkeypatch, later={"rules/behind"}, gone=set())
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [
+        ("session", "mine"),
+        ("team-pay", "rules/no-card-data"),
+    ]
+    assert out.stale_dropped == 1
+    assert set(asked) == {(frozenset({"session"}), True), (frozenset({"team-pay"}), True)}
 
 
 @pytest.mark.asyncio
@@ -157,7 +210,7 @@ async def test_a_failed_read_of_the_other_namespaces_adds_no_drop(
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         if any(k[1] == "records" for k in keys):
             raise RuntimeError("postgres is down")
         return {k: {"version": 2, "content_sha256": "h", "status": "active"} for k in keys}
@@ -176,12 +229,14 @@ async def test_the_listing_for_other_readers_keeps_its_two_values(
     third value would break each of them."""
     rows = [_row(key, "v", **_IDENT) for key in ("kept", "rewritten")]
     monkeypatch.setattr(mff, "get_client", lambda: _OwnCH({"session": rows}))
-    _authority(monkeypatch, later={"rewritten"}, gone=set())
+    asked = _authority(monkeypatch, later={"rewritten"}, gone=set())
     listed = await mff.listing_rows(_request())
     assert len(listed) == 2
     hits, skipped = listed
     assert [h["memory_key"] for h in hits] == ["kept"] and skipped is False
     assert "stale_dropped" not in hits[0]
+    # the listing is read beside a code answer: no requested version, read or checked
+    assert asked == [(frozenset({"session"}), False)]
 
 
 @pytest.mark.asyncio
@@ -191,8 +246,10 @@ async def test_the_lessons_read_serves_the_kept_rows(monkeypatch: pytest.MonkeyP
 
     ident = {"agent": "a", "session_id": "-", "version": 1}
     excerpts = [_excerpt("m1", "kept") | ident, _excerpt("m2", "rewritten") | ident]
+    asked: list[bool] = []
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, *, requested: bool) -> dict[Any, dict[str, Any]]:
+        asked.append(requested)
         return {
             k: {
                 "version": 2 if k[-1] == "rewritten" else 1,
@@ -213,3 +270,5 @@ async def test_the_lessons_read_serves_the_kept_rows(monkeypatch: pytest.MonkeyP
     )
     assert [lesson["memory_key"] for lesson in out] == ["kept"]
     assert all("stale_dropped" not in lesson for lesson in out)
+    # a lesson is read beside the code (`served_excerpts`): no requested version
+    assert asked == [False]

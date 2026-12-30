@@ -4077,7 +4077,7 @@ through `guidance_heads`, which reads Postgres heads there.
   ([rule 203](rolling-upgrades.md#the-rules)). N-1 records no `present` ref of a labelled
   memory, reads a shadow's refs apart from its namespace's, judges no ref of the
   namespace's own name, and reads and hides by the name a ref is stored under, so its refs
-  do not follow a moved key ([rule 1095](rolling-upgrades.md#the-rules)).
+  do not follow a moved key ([rule 1096](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

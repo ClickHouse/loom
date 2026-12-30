@@ -44,11 +44,14 @@ class _Mirror:
         return [dict(r) for r in (self.pinned if "pinned = 1" in sql else self.recent)]
 
 
-def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str]) -> None:
+def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str]) -> list[bool]:
     """The Postgres authority on, serving every asked key at version 1 but those in
-    `later` (their head is one version on) and those in `gone` (they have no head)."""
+    `later` (their head is one version on) and those in `gone` (they have no head);
+    returns whether each head read let in the versions an open publication request names."""
+    asked: list[bool] = []
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, *, requested: bool) -> dict[Any, dict[str, Any]]:
+        asked.append(requested)
         return {
             k: {
                 "version": 2 if k[-1] in later else 1,
@@ -68,6 +71,7 @@ def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str])
     monkeypatch.setattr(for_file.pg, "enabled", lambda: True)
     monkeypatch.setattr(for_file.memory_reads, "guidance_heads", heads)
     monkeypatch.setattr(stack, "recall_guidance_with_events", guidance)
+    return asked
 
 
 async def _filled(mirror: _Mirror) -> stack._StackFill:
@@ -86,9 +90,12 @@ async def test_pinned_and_recent_drops_are_summed(monkeypatch: pytest.MonkeyPatc
         pinned=[_row("pin"), _row("pin-behind")],
         recent=[_row("recent"), _row("recent-behind"), _row("recent-gone")],
     )
-    _authority(monkeypatch, later={"pin-behind", "recent-behind"}, gone={"recent-gone"})
+    asked = _authority(monkeypatch, later={"pin-behind", "recent-behind"}, gone={"recent-gone"})
     fill = await _filled(mirror)
     assert fill.stale_dropped == 3
+    # both sections serve their holder a requested version, and their head filters read
+    # the heads alike
+    assert asked == [True, True]
     out = stack._render(fill, [])
     assert [(e.section, e.memory_key) for e in out.entries] == [
         ("pinned", "pin"),
@@ -115,7 +122,7 @@ async def test_a_stack_with_nothing_dropped_reports_zero(monkeypatch: pytest.Mon
     assert [e.memory_key for e in out.entries] == ["pin", "recent"] and out.stale_dropped == 0
     assert stack._render(await _filled(_Mirror([], [])), []).stale_dropped == 0
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         raise AssertionError("no head is read with ClickHouse as the only authority")
 
     monkeypatch.setattr(for_file.pg, "enabled", lambda: False)
