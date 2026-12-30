@@ -35,16 +35,22 @@ _ORG_WIDE = LabelScope(targets=None)
 
 
 class _PG:
-    """Records each statement and answers it with `rows`."""
+    """Records each statement and answers it with `rows`; with `projects`, each row holds
+    only the columns the statement selects (`c.<name>` or `AS <name>`)."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.status = "INSERT 0 0"
+        self.projects = False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
-        return self.rows
+        if not self.projects:
+            return self.rows
+        selected = sql.split("FROM", 1)[0]
+        names = set(re.findall(r"\bc\.(\w+)", selected)) | set(re.findall(r"\bAS (\w+)", selected))
+        return [{k: v for k, v in row.items() if k in names} for row in self.rows]
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.calls.append((sql, args))
@@ -1269,6 +1275,7 @@ async def test_a_postgres_head_a_move_left_judges_a_ref_by_the_other_name(
     to one who reads set 22. Fails when the authority's head carries no `source_trace`,
     which judges the ref by the version the move left, served to every reader of `n`."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.projects = True
     identity = {"org": "o", "agent": "a", "user_id": "u", "session_id": "-", "memory_key": "k"}
     labels = {"input_namespaces": [], "reach_removed": [], "actor": "", "expired": False}
     fake.rows = [

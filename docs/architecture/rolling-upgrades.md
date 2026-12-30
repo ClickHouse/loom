@@ -28028,16 +28028,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ref's own name, or the other name when the version under the ref's name is the one a
       move left. It reads each entry's `instruction_refs` the same way, and a list whose
       answer notes what the per-item scope leaves out or asks for skips the probe; N-1
-      reads the namespace's own name, by id alone, so N-1 lists a labelled memory under
-      neither state and serves it no refs on the list. N's `memory.get` and
-      `memory.get_by_id` read a row's refs by the same rule; N-1's by the name the row is
-      stored under and its id. While both serve, a sync's counts and a list's matches
-      depend on the replica that served the call. After a rollback the shadow's `present`
-      refs N wrote stay: N-1's hide reads them by the shadow's identity, so such a memory
-      stays out of sessions in the repository while its ref is at its hash, and N-1
-      declines none of them, until N serves again and applies a later commit. No operator
-      step is needed, and none deletes them. `tests/unit/test_instructions_sync.py`,
-      `tests/unit/test_instruction_hide.py` and
+      reads the namespace's own name, by id alone, so N-1 lists a labelled memory, and
+      serves it refs on the list, only through a ref of its id under the namespace's own
+      name: a key moved into the shadow after its ref was synced, or a person's kept
+      version beside a shared row that has a ref, which N-1 lists with the shared row's
+      ref. N's `memory.get` and `memory.get_by_id` read a row's refs by the same rule;
+      N-1's by the name the row is stored under and its id. While both serve, a sync's
+      counts and a list's matches depend on the replica that served the call. After a
+      rollback the shadow's `present` refs N wrote stay: N-1's hide reads them by the
+      shadow's identity, so such a memory stays out of sessions in the repository while
+      its ref is at its hash, and N-1 declines none of them, until N serves again and
+      applies a later commit. No operator step is needed, and none deletes them.
+      `tests/unit/test_instructions_sync.py`, `tests/unit/test_instruction_hide.py` and
       `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
       mixed-version gate does not check this rule.
 

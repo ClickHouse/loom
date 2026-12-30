@@ -4014,35 +4014,34 @@ through `guidance_heads`, which reads Postgres heads there.
   request's client loads (`loaded_by`). The hide matches a ref by the namespace's target,
   agent, user, session, key and hash prefix, so a ref holds its key under either name of
   the namespace. A request with no `X-Loom-Client` leaves out only what both clients
-  load, and one with no `X-Loom-Repo` leaves out nothing. The check
-  runs on the search pool before the window is cut, after a duplicate is exchanged for
-  its canonical, so a seated canonical is judged too, on the `anchor_first` and
-  `recent_first` tier rows, on taken-up hits before their cut, on `context.pack`'s
-  startup recall before the cut to `top_k`, on another namespace's pins, and on
-  `memory.for_file`'s rows (`server/memory/app/instruction_hide.py`); a search inside
-  `context.pack` or `loom_search` goes through the search pool. A search whose hits are
-  not served to the agent runs as a request that names no repository
-  (`without_request_repo`): `memory.apply`'s search target, which a write acts on, the
-  `memory.ask` and `code.ask` pools, which Loom's model reads, and the decision
-  extractor's check for a frozen restatement. A hidden memory gives
-  its place to the next row, except in `memory.for_file`, which reads `top_k` rows and
-  is not refilled. The count is `retrieval_work.in_instruction_file_dropped` on a
-  search, the memories section's `in_instruction_file_dropped` on a startup pack, and
-  `in_instruction_file_dropped` on `memory.for_file`, each absent at 0, and the
-  `loom.memory.drops` counter at stage `instruction_file`. It is a serving decision, not
-  a belief change: no memory is written, and a revised memory, whose hash no longer
-  matches the line, is served again. The repository's present refs are read once a
-  minute per replica, by key prefix under `FINAL`, and an org with no refs reads only
-  the per-org probe; a sync drops its replica's cache at once, and another replica serves
-  the old answer for at most a minute. A failed read serves every memory and notes a
-  partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
-  every memory. `memory.for_file`'s documents (`include_documents`) read the same
-  `X-Loom-Client`: no section of a repository file the client loads by itself is offered,
-  by the table of those files in `server/memory/domain/instruction_lines.py`
-  (`HOST_LOADED`), which the plugins copy in `lib/doc-context.mjs` with the same cases
-  checked on both sides. A request with no `X-Loom-Client` offers none that either client
-  loads, so a plugin asks for documents only as a client the table names (Claude Code,
-  Codex).
+  load, and one with no `X-Loom-Repo` leaves out nothing. The check runs on the search
+  pool before the window is cut, after a duplicate is exchanged for its canonical, so a
+  seated canonical is judged too, on the `anchor_first` and `recent_first` tier rows, on
+  taken-up hits before their cut, on `context.pack`'s startup recall before the cut to
+  `top_k`, on another namespace's pins, and on `memory.for_file`'s rows
+  (`server/memory/app/instruction_hide.py`); a search inside `context.pack` or
+  `loom_search` goes through the search pool. A search whose hits are not served to the
+  agent runs as a request that names no repository (`without_request_repo`):
+  `memory.apply`'s search target, which a write acts on, the `memory.ask` and `code.ask`
+  pools, which Loom's model reads, and the decision extractor's check for a frozen
+  restatement. A hidden memory gives its place to the next row, except in
+  `memory.for_file`, which reads `top_k` rows and is not refilled. The count is
+  `retrieval_work.in_instruction_file_dropped` on a search, the memories section's
+  `in_instruction_file_dropped` on a startup pack, and `in_instruction_file_dropped` on
+  `memory.for_file`, each absent at 0, and the `loom.memory.drops` counter at stage
+  `instruction_file`. It is a serving decision, not a belief change: no memory is
+  written, and a revised memory, whose hash no longer matches the line, is served again.
+  The repository's present refs are read once a minute per replica, by key prefix under
+  `FINAL`, and an org with no refs reads only the per-org probe; a sync drops its
+  replica's cache at once, and another replica serves the old answer for at most a
+  minute. A failed read serves every memory and notes a partial answer. The dashboard,
+  the SDKs and a plain MCP client send no header and see every memory.
+  `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
+  section of a repository file the client loads by itself is offered, by the table of
+  those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
+  plugins copy in `lib/doc-context.mjs` with the same cases checked on both sides. A
+  request with no `X-Loom-Client` offers none that either client loads, so a plugin asks
+  for documents only as a client the table names (Claude Code, Codex).
 - **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
   [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
   writes nothing: it returns line edits of the instruction file the client sent, which the
