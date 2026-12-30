@@ -29390,23 +29390,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1133. **Reads of an org's accounts, aliases and links count in no request's work** (no
-      migration, no setting, no wire field; no stored row changes shape). Inside an HTTP
-      request, N runs as private work (`ch.uncounted_in_request`) every read of the
-      account registry's accounts and aliases (`server.auth.aliases`,
-      `server.auth.alias_rows`), the person each spelling granted on a namespace, or asked
-      about, folds onto for `grants.list`, `grants.resolve` and a namespace's member count
-      (`grants._bound_folds`), a reader's contact rows (`reader_identity.resolve_reader`
-      and `resolve_readers`) and the mail guard's person stores (`mail_guard.facts_for`).
-      Under ClickHouse-only those reads take in every account, alias or link of the org.
-      Their statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
-      ledger row's statement figures, and carry the op alone in `log_comment`
-      (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. Under
-      ClickHouse-only N reads the fold in a statement of its own and binds it into the
-      statement it folds, which reads the namespace's grants alone and stays counted; N-1
-      reads it inside that statement. N-1 counts every one of those reads in the request.
-      While both serve, a request's figures and its compute CPU include them or not by the
-      build that served it; the answers are the same on both. A rollback needs no step.
+1133. **A grant fold, a reader's contact rows and the alias reads count in no request's
+      work** (no migration, no setting, no wire field; no stored row changes shape).
+      Inside an HTTP request, N runs as private work (`ch.uncounted_in_request`) the
+      subject reads of `server.auth.aliases` and every read in `server.auth.alias_rows`,
+      the statement that folds each spelling granted on a namespace, or asked about, onto
+      its person for `grants.list`, `grants.resolve` and a namespace's member count
+      (`grants._PERSON_OF`; under the Postgres authority the read of the spellings'
+      accounts, `grants._person_of`), a reader's contact rows
+      (`reader_identity.resolve_reader` and `resolve_readers`) and the mail guard's person
+      stores (`mail_guard.facts_for`). Under ClickHouse-only those reads take in every
+      account, alias or link of the org, and a grant fold's statement the namespace's
+      grants too. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
+      none of the ledger row's statement figures, and carry the op alone in `log_comment`
+      (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
+      one of those reads in the request. While both serve, a request's figures and its
+      compute CPU include them or not by the build that served it; the answers and the
+      statements are the same on both. A rollback needs no step.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
 

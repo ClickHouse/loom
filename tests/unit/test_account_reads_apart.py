@@ -4,8 +4,8 @@ request. Under ClickHouse-only `loom.namespaces` is sorted by `(org, namespace)`
 namespace)`, so a read of the accounts that hold an address, of the aliases at an
 address, or of an org's links takes in every such row of the org, and a read of one
 person's aliases the rest of their granules. Those reads are the grant folds of
-`grants.list`, `grants.resolve` and a namespace's member count (the person each granted
-spelling folds onto), a reader's contact rows (`reader_identity.resolve_reader(s)`), the
+`grants.list`, `grants.resolve` and a namespace's member count (the statement that folds each
+granted spelling onto its person), a reader's contact rows (`reader_identity.resolve_reader(s)`), the
 mail guard's person stores (`mail_guard.facts_for`) and the alias claim check's reads
 (`server.auth.alias_rows`). The request counts the same statements, rows and bytes, the
 same `ch` and `pg` parts of `Server-Timing` and the same figures on its ledger row whether
@@ -16,8 +16,8 @@ that note what a store's client notes."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.auth import alias_rows, aliases, pg_alias_rows, pg_sso_links, reader_identity, scim
-from server.core import ch, grant_cache, pg, request_work
+from server.core import ch, grant_cache, leases, pg, request_work
 from server.erasure.app import speaker_entries
 from server.identity.api.models_grants import GrantsListInput, GrantsResolveInput
 from server.identity.app import grants, namespace_inventory
@@ -35,8 +35,6 @@ from server.knowledge.store import person_addresses
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
-
-pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG = "o"
 # The query tag of the request, and the op its first word names.
@@ -80,7 +78,10 @@ _OTHERS = (
 
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Two orgs' stores that differ only in other principals' accounts, links and aliases."""
+    """Two orgs' stores that differ only in other principals' accounts, links and aliases.
+    The cases on them run real SQL, so they skip without the `clickhouse` binary."""
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
     made = {"alone": (_GRANTS, *_PEOPLE), "registered": (_GRANTS, *_PEOPLE, *_OTHERS)}
     out = {}
     for name, rows in made.items():
@@ -221,15 +222,14 @@ async def test_a_grant_fold_counts_no_account_of_the_org_on_the_request(
     read: Callable[[], Awaitable[Any]],
     answer: Any,
 ) -> None:
-    """Fails when the person each granted spelling folds onto is read in the counted
-    statement: under ClickHouse-only that read takes in every account of the org, so a
-    namespace viewer's `grants.list` would tell through its rows and bytes how many
-    accounts the org holds. The namespace's own grants stay counted."""
+    """Fails when the statement that folds each granted spelling onto its person counts on
+    the request: under ClickHouse-only it takes in every account of the org, so a namespace
+    viewer's `grants.list` would tell through its rows and bytes how many accounts the org
+    holds. The statement is one, as is its read of the namespace's grants, so the request
+    counts neither."""
     alone, crowded = await _apart(monkeypatch, worlds, read)
     assert crowded.answer == answer
-    # The fold is read, apart, and the page or the count is the request's own statement.
-    assert crowded.comments.count(TAG) == 1
-    assert set(crowded.comments) == {OP, TAG}
+    assert crowded.comments and set(crowded.comments) == {OP}
 
 
 # -- a reader's contact rows -------------------------------------------------------------------
@@ -322,6 +322,27 @@ async def _erasure_addresses() -> Any:
     return await alias_rows.stored_addresses(ORG, ["eve"], ["box@example.com"], ch.get_client())
 
 
+async def _retirement_page() -> Any:
+    return await alias_rows.directory_aliases(ORG, after=("", ""), limit=10)
+
+
+@asynccontextmanager
+async def _lease(name: str, **_: Any) -> AsyncIterator[bool]:
+    """The org's alias lease, held at once."""
+    yield True
+
+
+async def _retirement_reread() -> Any:
+    """A retirement's re-read of an alias it picked, which changed since the pick, so it
+    writes nothing."""
+    picked = alias_rows.AliasRow(
+        ORG, "eve", "eve@mail.example.com", alias_rows.DIRECTORY, "verified", "", None, 0
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(leases, "cluster_lease", _lease)
+        return await alias_rows.remove_unchanged(ORG, [picked])
+
+
 @pytest.mark.parametrize(
     ("read", "answer"),
     [
@@ -334,6 +355,8 @@ async def _erasure_addresses() -> Any:
         (_directory_persons, {"pat@example.com": "pat"}),
         (_erasure_holders, {"pat@example.com": {"pat"}}),
         (_erasure_addresses, {"eve@mail.example.com"}),
+        (_retirement_page, []),
+        (_retirement_reread, 0),
     ],
     ids=[
         "held by accounts",
@@ -345,6 +368,8 @@ async def _erasure_addresses() -> Any:
         "directory persons",
         "erasure holders",
         "erasure addresses",
+        "retirement page",
+        "retirement re-read",
     ],
 )
 async def test_an_alias_row_read_counts_no_work_on_the_request(
@@ -432,18 +457,30 @@ async def _pg_fold() -> Any:
     return await grants_repo._person_of(ORG, ["pat@example.com"], {})
 
 
+@asynccontextmanager
+async def _transaction() -> AsyncIterator[None]:
+    """A Postgres transaction that sends nothing of its own."""
+    yield None
+
+
+_HELD, _ACCOUNTS = (pg_alias_rows, "held"), (pg_alias_rows, "accounts")
+
+
 @pytest.mark.parametrize(
     ("patched", "read"),
     [
-        ((pg, "fetch_rows"), _pg_fold),
-        ((pg_sso_links, "reader_rows"), _one_reader),
-        ((pg_sso_links, "reader_rows_many"), _readers),
-        ((pg_alias_rows, "accounts"), _held_by_accounts),
-        ((pg_alias_rows, "released"), _released_by_accounts),
-        ((pg_alias_rows, "held"), _addresses_named),
-        ((pg_alias_rows, "own"), _own_aliases),
-        ((pg_alias_rows, "accounts"), _removal_handles),
-        ((pg_alias_rows, "accounts"), _directory_persons),
+        ([(pg, "fetch_rows")], _pg_fold),
+        ([(pg_sso_links, "reader_rows")], _one_reader),
+        ([(pg_sso_links, "reader_rows_many")], _readers),
+        ([_ACCOUNTS], _held_by_accounts),
+        ([(pg_alias_rows, "released")], _released_by_accounts),
+        ([_HELD], _addresses_named),
+        ([_HELD, _ACCOUNTS], _claim_check),
+        ([(pg_alias_rows, "own")], _own_aliases),
+        ([_ACCOUNTS], _removal_handles),
+        ([_ACCOUNTS], _directory_persons),
+        ([(pg_alias_rows, "directory_page")], _retirement_page),
+        ([_HELD], _retirement_reread),
     ],
     ids=[
         "grant fold",
@@ -452,14 +489,17 @@ async def _pg_fold() -> Any:
         "held by accounts",
         "released by accounts",
         "addresses named",
+        "claim check",
         "own aliases",
         "removal handles",
         "directory persons",
+        "retirement page",
+        "retirement re-read",
     ],
 )
 async def test_a_postgres_registry_read_counts_no_work_on_the_request(
     monkeypatch: pytest.MonkeyPatch,
-    patched: tuple[Any, str],
+    patched: list[tuple[Any, str]],
     read: Callable[[], Awaitable[Any]],
 ) -> None:
     """Under the Postgres authority the same reads are private work too: the request's
@@ -469,8 +509,10 @@ async def test_a_postgres_registry_read_counts_no_work_on_the_request(
         return subject
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
-    monkeypatch.setattr(*patched, _noted_pg)
+    for module, attr in patched:
+        monkeypatch.setattr(module, attr, _noted_pg)
     bag = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
         await read()

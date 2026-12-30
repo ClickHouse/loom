@@ -65,9 +65,6 @@ _needs_ch = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not
 
 ORG, NS = "o", "ns"
 _T0 = datetime(2026, 1, 1)
-# The head of the read, apart from the statement it folds, of the person each granted or
-# asked spelling folds onto.
-_FOLD = "SELECT spelling, person, stranded, shared"
 RESOLVE = OPERATIONS_BY_NAME["grants.resolve"]
 
 
@@ -97,7 +94,7 @@ def test_the_op_is_a_namespace_admins_audited_read_that_keeps_no_answer() -> Non
     assert not RESOLVE.deployment_scoped
 
 
-async def test_every_spelling_is_answered_in_order_from_three_statements(
+async def test_every_spelling_is_answered_in_order_from_two_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     covered = {**_answer("bob@example.com", "writer"), "asks": ["Bob", "bob"]}
@@ -113,7 +110,6 @@ async def test_every_spelling_is_answered_in_order_from_three_statements(
     ch = (
         RecordingCH()
         .on("FROM loom.person_aliases FINAL", recorded([]))
-        .on(_FOLD, recorded([]))
         .on("FROM loom.namespace_grants FINAL", recorded([covered]))
         .install(monkeypatch)
     )
@@ -135,31 +131,23 @@ async def test_every_spelling_is_answered_in_order_from_three_statements(
         "granted_by": None,
     }
     # The aliases at the emails sent and at the addresses granted on the namespace, which
-    # the statement reads itself (no account is asked for), then the person each spelling
-    # folds onto, read apart, and the grants once for every spelling; no alias found, so no
-    # admission read between them.
-    directory, fold, statement = ch.statements()
+    # the statement reads itself (no account is asked for), then the grants once for every
+    # spelling; no alias found, so no admission read between them.
+    directory, statement = ch.statements()
     assert "SELECT DISTINCT tie_key" not in directory.sql
     assert "position(subject, '@')" in directory.sql
     assert (directory.params["org"], directory.params["granted_on"]) == (ORG, [NS])
     assert ["nobody@example.com"] in directory.params.values()
     # Each spelling is read once, however often it is sent.
-    for read in (fold, statement):
-        assert read.params["asked0"] == [("Bob",), ("nobody@example.com",), ("bob",)]
-        assert (read.params["org"], read.params["ns"]) == (ORG, NS)
-    assert statement.params["folds0"] == []
+    assert statement.params["asked0"] == [("Bob",), ("nobody@example.com",), ("bob",)]
+    assert (statement.params["org"], statement.params["ns"]) == (ORG, NS)
     # Read past a grant or an alias another replica just wrote: the caller's next write
     # follows the answer.
-    assert sequential == [True, True, True]
+    assert sequential == [True, True]
 
 
 @pytest.mark.parametrize(
-    "failing",
-    [
-        "FROM loom.person_aliases FINAL",
-        _FOLD,
-        "FROM loom.namespace_grants FINAL",
-    ],
+    "failing", ["FROM loom.person_aliases FINAL", "FROM loom.namespace_grants FINAL"]
 )
 async def test_a_failed_read_refuses_the_call_and_answers_no_one_as_ungranted(
     monkeypatch: pytest.MonkeyPatch, failing: str
@@ -174,7 +162,6 @@ async def test_a_failed_read_refuses_the_call_and_answers_no_one_as_ungranted(
         RecordingCH()
         .on(failing, fails)
         .on("FROM loom.person_aliases FINAL", [])
-        .on(_FOLD, [])
         .install(monkeypatch)
     )
 
@@ -343,7 +330,7 @@ async def test_thousands_of_alias_addresses_on_a_namespace_bind_a_field_at_a_tim
         bound = [v for k, v in admission.params.items() if k.startswith("addresses")]
         assert len(bound) > 1 and sorted(a for part in bound for a in part) == addresses
     # Every alias admitted reaches each fold, bound a field at a time too.
-    folds = ch.statements(_FOLD)
+    folds = ch.statements("FROM loom.namespace_grants FINAL")
     assert len(folds) == 3
     for fold in folds:
         held = [r for k, v in fold.params.items() if k.startswith("held") for r in v]
@@ -368,8 +355,7 @@ async def test_a_list_and_its_count_read_without_waiting_for_other_replicas(
     await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))
     await namespace_inventory._member_count(ORG, [NS])
 
-    # Each the aliases, the fold and the grants.
-    assert sequential == [False] * 6
+    assert sequential == [False] * 4
 
 
 class _AuditStore:
@@ -881,12 +867,11 @@ async def test_each_spelling_folds_onto_the_persons_live_grant(
     }
     assert answered == _FOLDS
     # The aliases at the emails sent and at the addresses granted on the namespace, the
-    # admission of those found, the person each spelling folds onto, the grants folded.
-    tie, admission, fold, grants = ch.statements
+    # admission of those found, the grants folded.
+    tie, admission, grants = ch.statements
     assert "loom.person_aliases" in tie and "position(subject, '@')" in tie
     assert "SELECT DISTINCT tie_key" not in tie
     assert "SELECT DISTINCT owner_email, contact_email" in admission
-    assert fold.startswith(_FOLD)
     assert "FROM loom.namespace_grants FINAL" in grants
 
 
@@ -994,15 +979,15 @@ async def test_order_and_repeats_hold_over_the_real_statement(
 
 
 @_needs_ch
-async def test_five_hundred_spellings_are_four_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_five_hundred_spellings_are_three_statements(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _world()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     asked = [f"p{i:03d}-{'x' * 300}@example.com" for i in range(RESOLVE_MAX_SUBJECTS - 1)]
 
     out = await handle_grants_resolve(_resolve(*asked, "alice@example.com"))
 
-    # The aliases, their admission, the fold and the grants, once each.
-    assert len(out.rows) == 500 and len(ch.statements) == 4
+    # The aliases, their admission and the grants, once each.
+    assert len(out.rows) == 500 and len(ch.statements) == 3
     assert [r.subject for r in out.rows].count(None) == 499
     assert out.rows[-1].subject == "alice"
 

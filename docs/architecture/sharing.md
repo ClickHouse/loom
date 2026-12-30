@@ -1266,18 +1266,19 @@ path, and of whose an address is, do too:
   holds no known grant there: a delegated token's creator, a flat token on a namespace
   it holds no grant on, a service account that inherits. It takes in every principal's
   grants there, and under ClickHouse-only the rest of their granules;
-- every read of the account registry's accounts and aliases (`server.auth.aliases`,
-  `server.auth.alias_rows`), whatever reads it: the spellings the gate ties to a subject,
-  the login handle an address folds onto, the spellings a join, an inheriting service
-  account's creator or a revocation reaches, the alias holders a grant listing folds, and
-  the alias claim check, among others. Under ClickHouse-only a read of the accounts or
-  aliases at an address reads every account of the org, or every alias, and a read of one
-  person's aliases the rest of their granules;
-- the person each spelling granted on a namespace, or asked about, folds onto, for
-  `grants.list`, `grants.resolve` and a namespace's member count
-  (`server.identity.store.grants._bound_folds`). Under ClickHouse-only it reads every
-  account of the org. It is read apart from the statement it folds and bound into it, so
-  that statement reads the namespace's grants alone and stays counted;
+- the subject reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows` and
+  `aliases.account_handles`) and every read in `server.auth.alias_rows`, whatever reads
+  them: the spellings the gate ties to a subject, the login handle an address folds onto,
+  the spellings a join, an inheriting service account's creator or a revocation reaches,
+  the alias holders a grant listing folds, and the alias claim check, among others. Under
+  ClickHouse-only a read of the accounts or aliases at an address reads every account of
+  the org, or every alias, and a read of one person's aliases the rest of their granules;
+- the statement that folds each spelling granted on a namespace, or asked about, onto its
+  person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
+  namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
+  reads every account of the org beside the namespace's grants, so the request counts
+  none of it, the grant rows included; under the Postgres authority the read of the
+  spellings' accounts (`grants._person_of`) is private and the grant rows stay counted;
 - a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
   connected account, a consent, a source registration, an access explanation, an item
   check and a mirrored read, among others. Under ClickHouse-only they read every account

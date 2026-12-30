@@ -367,8 +367,7 @@ async def list_active(
 # Fold live spellings before the keyset and limit. Active rows set access;
 # pending rows contribute requests without raising the active role. A row the gate reads
 # (`gate`, `_PERSON_OF`) names the person and sets the role, status and field classes; a
-# person none of whose rows the gate reads is listed by those rows (`counts`). Each
-# spelling folds by `{folds}`, the table `_bound_folds` reads apart and binds.
+# person none of whose rows the gate reads is listed by those rows (`counts`).
 _PEOPLE_PAGE = """
 SELECT head.1 AS subject,
        if(active_rows > 0, active.1, head.7) AS role,
@@ -414,7 +413,7 @@ FROM (
                 FROM loom.namespace_grants FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND {unended}
             ) AS g
-            LEFT JOIN ({folds}) AS t ON t.spelling = lowerUTF8(g.subject)
+            LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.subject)
         )
     )
     GROUP BY person
@@ -435,8 +434,10 @@ ORDER BY granted_at DESC, subject DESC
 # spelling (`gate`). `shared` is 1 when two accounts hold the spelling. A verified alias has
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
-# `grants.list`, its member count and `grants.resolve` fold by this one map, read apart
-# from the statement it folds (`_bound_folds`).
+# `grants.list`, its member count and `grants.resolve` fold by this one map. It reads every
+# account of the org, `loom.namespaces` being sorted by `(org, namespace)`, so a statement
+# that folds by it is private work inside a request (`ch.uncounted_in_request`), as the
+# account registry's other reads for one subject are (`server.auth.aliases._rows`).
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
@@ -462,15 +463,9 @@ _GRANTED_HERE = """spelling IN (
                 SELECT lowerUTF8(subject) FROM loom.namespace_grants
                 WHERE org = {org:String} AND namespace = {ns:String}
             )"""
-# The map read apart: each spelling's person, whether the gate reads no row under it, and
-# whether two accounts hold it, for the spellings `{spellings}` admits.
-_FOLDS = f"SELECT spelling, person, stranded, shared FROM ({_PERSON_OF})"
-_FOLD_COLUMNS = ("spelling", "person", "stranded", "shared")
-_FOLD_TYPES = ("String", "String", "UInt8", "UInt8")
-# Those of the spellings ever granted on the namespace, for `people_page`.
-_PAGE_FOLDS = _FOLDS.replace("{spellings}", _GRANTED_HERE)
 _PEOPLE_PAGE = (
-    _PEOPLE_PAGE.replace("{live}", LIVE_GRANT)
+    _PEOPLE_PAGE.replace("{person_of}", _PERSON_OF.replace("{spellings}", _GRANTED_HERE))
+    .replace("{live}", LIVE_GRANT)
     .replace("{unended}", UNENDED_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{rank_asked}", grant_rank_sql("asked"))
@@ -479,11 +474,10 @@ _PEOPLE_PAGE = (
 
 # `grants.resolve`'s read: the spellings asked (`{asked}`, a table of one column `asked`
 # that `ch_params.bound_rows` binds) beside the namespace's live grant rows, each folded
-# onto its person by `_PERSON_OF` (`{folds}`, `_COVERING_FOLDS` read apart) as
-# `_PEOPLE_PAGE` folds a row; for each person both name, the spellings asked and the
-# person's row as the gate reads it: only a stored row the gate reads (`counts`) covers a
-# spelling and sets the answer. A spelling two accounts hold names neither, so it covers
-# nothing.
+# onto its person by `_PERSON_OF` as `_PEOPLE_PAGE` folds a row; for each person both name,
+# the spellings asked and the person's row as the gate reads it: only a stored row the gate
+# reads (`counts`) covers a spelling and sets the answer. A spelling two accounts hold names
+# neither, so it covers nothing.
 _COVERING = """
 SELECT asks, head.1 AS subject,
        if(active_rows > 0, active_role, head.5) AS role,
@@ -510,19 +504,22 @@ FROM (
             UNION ALL
             SELECT asked, true, '', '', NULL, NULL, toDateTime(0), '' FROM ({asked})
         ) AS g
-        LEFT JOIN ({folds}) AS t ON t.spelling = lowerUTF8(g.spelling)
+        LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.spelling)
         WHERE NOT (g.asking AND {has_aliases} AND t.shared = 1)
     )
     GROUP BY person
     HAVING countIf(asking) > 0 AND countIf(counts) > 0
 )
 """
-# The spellings ever granted on the namespace and those asked.
-_COVERING_FOLDS = _FOLDS.replace(
-    "{spellings}", f"({_GRANTED_HERE} OR spelling IN (SELECT lowerUTF8(asked) FROM ({{asked}})))"
-)
 _COVERING = (
-    _COVERING.replace("{live}", LIVE_GRANT)
+    _COVERING.replace(
+        "{person_of}",
+        _PERSON_OF.replace(
+            "{spellings}",
+            f"({_GRANTED_HERE} OR spelling IN (SELECT lowerUTF8(asked) FROM ({{asked}})))",
+        ),
+    )
+    .replace("{live}", LIVE_GRANT)
     .replace("{unended}", UNENDED_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{has_aliases}", has_aliases_sql("g.spelling"))
@@ -564,31 +561,6 @@ def held_table(params: dict[str, Any], held: Mapping[str, str]) -> str:
     )
 
 
-async def _bound_folds(
-    client: _CHClient,
-    folds: str,
-    read: dict[str, Any],
-    held: Mapping[str, str],
-    *,
-    into: dict[str, Any],
-) -> str:
-    """The person each spelling `folds` (a `_FOLDS` statement, under its parameters `read`)
-    admits folds onto, with `held` its alias holders, read and bound in `into` as the
-    table the statement it folds joins (`{folds}`). The read is private work inside a
-    request (`ch.uncounted_in_request`), as the account registry's other reads for one
-    subject are (`server.auth.aliases._rows`): under ClickHouse-only it takes in every
-    account of the org, `loom.namespaces` being sorted by `(org, namespace)`. So the
-    request counts the statement it folds, which reads the namespace's grants alone, and
-    none of the accounts. A failure still raises."""
-    sql = folds.replace("{held}", held_table(read, held))
-    with uncounted_in_request():
-        rows = await client.query_all(sql, params=read)
-    found = [
-        (str(r["spelling"]), str(r["person"]), int(r["stranded"]), int(r["shared"])) for r in rows
-    ]
-    return ch_params.bound_rows(into, "folds", _FOLD_COLUMNS, _FOLD_TYPES, found)
-
-
 async def people_page(
     org: str,
     namespace: str,
@@ -605,6 +577,10 @@ async def people_page(
     the gate reads name the person and set the role and status; a row stored under an
     address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
     is listed in `also`, and a person with no other row is listed by it.
+
+    Under ClickHouse-only the page is one statement that folds by every account of the org
+    (`_PERSON_OF`), so inside a request it is private work and the request counts none of
+    it; a failure still raises.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
@@ -633,10 +609,9 @@ async def people_page(
         "sub": sub,
         "lim": int(limit),
     }
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        read = {"org": org, "ns": namespace}
-        bound = await _bound_folds(ch, _PAGE_FOLDS, read, held, into=params)
-        rows = await ch.query_all(_PEOPLE_PAGE.replace("{folds}", bound), params=params)
+    sql = _PEOPLE_PAGE.replace("{held}", held_table(params, held))
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
+        rows = await ch.query_all(sql, params=params)
     return [GrantPerson.from_row(r) for r in rows]
 
 
@@ -654,25 +629,26 @@ async def covering(
     email it is, or the person holding it as an address of `held`, else itself in any case.
     A row stored under an address beyond ASCII that only a verified alias ties covers no
     one, as the gate's grant map holds no such address; a spelling two accounts hold, and
-    one no such row covers, are left out. Under ClickHouse-only one decision statement,
-    and the fold it joins read apart (`_bound_folds`), each read past a grant another
-    replica just wrote, as the caller's next grant write follows the answer; raises when
-    the grants or the directory cannot be read."""
+    one no such row covers, are left out. One decision statement under ClickHouse-only,
+    read past a grant another replica just wrote, as the caller's next grant write follows
+    the answer, and private work inside a request, as it folds by every account of the org
+    (`_PERSON_OF`); raises when the grants or the directory cannot be read."""
     if not spellings:
         return {}
     if pg.enabled():
         return await _pg_covering(org, namespace, spellings, held)
-    client = ch or _default_client()
-    rows_asked = [(s,) for s in spellings]
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    asked = ch_params.bound_rows(params, "asked", ("asked",), ("String",), rows_asked)
-    read: dict[str, Any] = {"org": org, "ns": namespace}
-    asking = ch_params.bound_rows(read, "asked", ("asked",), ("String",), rows_asked)
-    with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads(), ch_sequential_reads():
-        fold = _COVERING_FOLDS.replace("{asked}", asking)
-        bound = await _bound_folds(client, fold, read, held, into=params)
-        sql = _COVERING.replace("{asked}", asked).replace("{folds}", bound)
-        rows = await client.query_all(sql, params=params)
+    asked = ch_params.bound_rows(
+        params, "asked", ("asked",), ("String",), [(s,) for s in spellings]
+    )
+    sql = _COVERING.replace("{asked}", asked).replace("{held}", held_table(params, held))
+    with (
+        pg_mirrors.reading(pg_mirrors.orgs([org])),
+        decision_reads(),
+        ch_sequential_reads(),
+        uncounted_in_request(),
+    ):
+        rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(s): GrantCover.from_row(r) for r in rows for s in r["asks"]}
 
 
@@ -763,7 +739,7 @@ async def _person_of(
     holders: dict[str, set[str]] = {}
     if lowered:
         # Private work inside a request, as the fold is under ClickHouse-only
-        # (`_bound_folds`).
+        # (`_PERSON_OF`): the rows it finds follow whether the spellings' accounts exist.
         with uncounted_in_request():
             found = await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered))
         # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
@@ -896,13 +872,9 @@ _PG_NOT_A_PERSON = (
 )
 
 
-# `_PEOPLE_PAGE` over a collection's lineage (it and its ancestors), and its fold: a
-# parent's grant reaches every child, so one person's grants anywhere on it fold into one
-# row.
+# `_PEOPLE_PAGE` over a collection's lineage (it and its ancestors): a parent's grant
+# reaches every child, so one person's grants anywhere on it fold into one row.
 _LINEAGE_PEOPLE = _PEOPLE_PAGE.replace(
-    "namespace = {ns:String}", "namespace IN {lineage:Array(String)}"
-)
-_LINEAGE_FOLDS = _PAGE_FOLDS.replace(
     "namespace = {ns:String}", "namespace IN {lineage:Array(String)}"
 )
 
@@ -914,7 +886,8 @@ async def member_count(
     namespace of `lineage` (a namespace and, for a collection, its ancestors), folded as
     `people_page` folds them with `held`, less service accounts and operators; `shared` is
     the active grants to everyone, a group or an agent, whose members are not listed. A
-    pending request alone is not counted."""
+    pending request alone is not counted. Under ClickHouse-only one statement, private work
+    inside a request as `people_page`'s is; a failure still raises."""
     ch = ch or _default_client()
     if pg.enabled():
         subjects, folds = await _persons(org, lineage, held)
@@ -937,10 +910,8 @@ async def member_count(
         "sub": "",
         "lim": 2**32 - 1,
     }
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        read = {"org": org, "lineage": lineage}
-        bound = await _bound_folds(ch, _LINEAGE_FOLDS, read, held, into=params)
-        folded = _LINEAGE_PEOPLE.replace("{folds}", bound)
+    folded = _LINEAGE_PEOPLE.replace("{held}", held_table(params, held))
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), uncounted_in_request():
         row = await ch.query_one(
             f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
             f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "
