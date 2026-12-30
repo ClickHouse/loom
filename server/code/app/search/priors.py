@@ -13,7 +13,6 @@ import re
 from collections import deque
 from collections.abc import Iterable
 from functools import lru_cache
-from itertools import pairwise
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
@@ -133,6 +132,8 @@ _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
 _BENCH_INTENT = frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"})
 _LOCK_INTENT = frozenset({"lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+# Read from the text: `code_tokens` drops "a" and repeated words, so "lock a file" would match.
+_LOCK_FILE_PHRASE_RE = re.compile(r"\block[\s_-]+files?\b", re.IGNORECASE)
 _PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
     rf"(?:please )?(?:(?:can|could) you )?(?:"
@@ -366,12 +367,11 @@ def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
     """True for a lockfile. "lock" alone is a mutex, and "file lock" is a lock on a file."""
     if intent & _LOCK_INTENT:
         return True
-    if "lock" not in intent:
+    phrase = _LOCK_FILE_PHRASE_RE.search(query)
+    if phrase is None:
         return False
-    tokens = code_tokens(query)
-    if _is_long(tokens):
-        tokens = tokens[:_INTENT_HEAD_LEXEMES]
-    return any(a == "lock" and b in {"file", "files"} for a, b in pairwise(tokens))
+    words_before = len(query[: phrase.start()].split())
+    return words_before < _INTENT_HEAD_LEXEMES or not _is_long(query.split())
 
 
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
@@ -596,6 +596,7 @@ def query_names_file(query: str) -> bool:
         or lang_for_path(name)
         or detect_by_extension(name)
         or name.lower().endswith((".lock", ".lockb", ".sum"))
+        or _LOCKFILE_RE.search(name)
         for name in _FILE_MENTION_RE.findall(query)
     )
 

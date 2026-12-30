@@ -485,6 +485,27 @@ def test_lockfiles_of_other_package_managers_are_demoted_unless_asked_for(path: 
         assert _apply_fusion_signals([lock, source], asked.format(words))[0].path == path
 
 
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "how does the server lock a file before writing",
+        "where does the code lock the file",
+        "how does the lock on a lock table reach the file",
+    ],
+)
+def test_a_question_about_locking_a_file_does_not_ask_for_the_lockfile(asked: str) -> None:
+    source = _u("src/storage.py", 0.030)
+    out = _apply_fusion_signals([_u("uv.lock", 0.031), source], asked)
+    assert out[0].path == source.path
+
+
+@pytest.mark.parametrize("name", ["Package.resolved", "gradle.lockfile", "npm-shrinkwrap.json"])
+def test_a_lockfile_named_in_the_question_keeps_its_rank(name: str) -> None:
+    source = _u("src/resolver.py", 0.030)
+    out = _apply_fusion_signals([_u(name, 0.031), source], f"which version does {name} pin")
+    assert out[0].path == name
+
+
 def test_a_long_report_that_opens_with_lock_file_keeps_the_lockfile() -> None:
     report = "the lock file is stale after an upgrade " + "and the resolver prints a line " * 40
     lock = _u("uv.lock", 0.031)
