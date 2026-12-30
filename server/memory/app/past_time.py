@@ -1425,6 +1425,7 @@ async def _named_after(page: _PageRead, after: KeyId | None, reach: int) -> list
             limit=reach,
             since_s=page.started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
+            world=page.instants.world,
         )
 
 

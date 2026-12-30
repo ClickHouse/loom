@@ -274,7 +274,6 @@ async def list_at(
         session_id=input.session_id,
         prefix=input.prefix or None,
         head=head,
-        world=instants.world,
     )
     # A scope that serves fewer per-item rows than the caller's check admits, of a
     # namespace that holds such rows, reads them all and leaves its own out here, by the

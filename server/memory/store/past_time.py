@@ -607,8 +607,6 @@ class ScopeQuery:
     # with a version the request may read that may decide then (`scope_reduction`), is a
     # candidate, and the rule judges each over its versions.
     head: HeadFilters | None = None
-    # The world time a list is about; None about the record alone.
-    world: datetime | None = None
 
 
 # The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
@@ -715,9 +713,9 @@ _ADMITTED_LIVE = (
 # record alone: every row of the head version starts by the world time, to the second.
 # The start tested is the one `domain.past_time.world_start` takes, or a later stand-in
 # where that one falls back past it. A bounded correction does not change this:
-# `memory.amend` writes the copy above it with a stated start no earlier than the span's
-# end, where `decide` would lift it to, and writes both in one microsecond, so no record
-# time holds the correction as the head.
+# `memory.amend` writes the copy above it with a start no earlier than the span's end,
+# where `decide` would lift it to, and writes both in one microsecond, so no record time
+# holds the correction as the head.
 _HEAD_DECIDES = (
     "tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
     f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
@@ -765,6 +763,7 @@ def scope_reduction(
     limit: int,
     since_s: int,
     margin_s: int,
+    world: datetime | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces a namespace's versions to the keys held at
     `record_ns`, in key order after `after`, with each key's head version then, and its
@@ -787,7 +786,7 @@ def scope_reduction(
     bound (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`), so a key whose deciding
     version is hidden takes no place among the keys a page names and checks in the
     common shapes. About the record alone the version that decides is the head then.
-    About a world time it is too, unless a row of the head version starts after the world
+    About the world time `world` it is too, unless a row of the head version starts after the world
     time, and then any live version not below the last delete may decide. Before 1970 no
     stored start is at or before the world time, so every key takes the live-version
     test; past the end of a DateTime column every stored start is, so every key takes the
@@ -844,15 +843,16 @@ def scope_reduction(
             having.append(tag_where(head.tag_filter, params, "head_tags"))
     if not label.reads_labels:
         admitted = ""
-    elif query.world is None:
-        admitted = _ADMITTED_HEAD
-    elif math.floor(as_aware_utc(query.world).timestamp()) < 0:
-        admitted = _ADMITTED_LIVE
-    elif not fits_datetime_column(query.world):
+    elif world is None:
         admitted = _ADMITTED_HEAD
     else:
-        params["w_s"] = math.floor(as_aware_utc(query.world).timestamp())
-        admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+        world_s = math.floor(as_aware_utc(world).timestamp())
+        if fits_datetime_column(world):
+            params["w_s"] = world_s
+            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+        else:
+            # Before 1970 the live test, past the end of a DateTime column the head test.
+            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
     selected = f",\n               {admitted} AS admitted" if admitted else ""
     kept = " AND admitted" if admitted else ""
     state = _state(tested.values())
@@ -896,9 +896,11 @@ async def keys_at(
     limit: int,
     since_s: int,
     margin_s: int,
+    world: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[ReducedKey]:
-    """The first `limit` keys `scope_reduction` returns after `after`."""
+    """The first `limit` keys `scope_reduction` returns after `after`, about the world
+    time `world` when one is given."""
     ch = ch or _default_client()
     sql, params = scope_reduction(
         query,
@@ -909,6 +911,7 @@ async def keys_at(
         limit=limit,
         since_s=since_s,
         margin_s=margin_s,
+        world=world,
     )
     return [
         ReducedKey(_key_id(r), int(r["head_version"]), bool(r["head_differs"]))
