@@ -1182,7 +1182,8 @@ test("a relative link to a missing file under a linked folder lands from the fol
     return t.skip("the system refuses a file symlink");
   }
   const root = plant({ "CLAUDE.md": "Mine.\n\n@.claude/AGENTS.md\n" });
-  fs.symlinkSync(cfg, path.join(root, ".claude"), "junction");
+  // Windows resolves a relative link behind a junction from the junction itself.
+  fs.symlinkSync(cfg, path.join(root, ".claude"), "dir");
   const agents = path.join(root, ".claude", "AGENTS.md");
   const landed = path.join(base, "x", "AGENTS.md");
   assert.equal(

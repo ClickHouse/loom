@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { removeDir } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { MANIFEST } from "./vocabulary-manifest.mjs";
 import { parseEndpoint } from "../lib/mcp-endpoint.mjs";
@@ -80,7 +81,7 @@ import {
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { readRunFlags } from "../lib/run-flags.mjs";
-import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
+import { askedStatePath, checkoutDir, realPath, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -1019,8 +1020,8 @@ const ONLY_FOR = String.raw`\n\n# Loom: to keep a memory for this session or bra
  *  repository is `offer`, off by default: a session start then starts no
  *  background plan, whose `git ls-remote` would reach github.com. */
 function checkout(t, slug = "x/y", offer = { off: true }) {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
+  const home = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     const origin = `git@github.com:${slug}.git`;
     execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -1028,10 +1029,7 @@ function checkout(t, slug = "x/y", offer = { off: true }) {
     const offers = { instructions_offer: { [repoIdentity(origin).id]: offer } };
     writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify(offers));
   }
-  t.after(() => {
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  t.after(() => Promise.all([home, dir].map(removeDir)));
   return { home, dir };
 }
 

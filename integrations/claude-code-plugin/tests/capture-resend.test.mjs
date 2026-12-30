@@ -26,7 +26,7 @@ import {
   holdWrite,
 } from "../lib/held-writes.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
-import { flagSession } from "../lib/session-protection.mjs";
+import { flagSession, protectionHoldPath, protectionKept } from "../lib/session-protection.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -286,18 +286,23 @@ test("a held write of a session now off the record, or held a week ago, is dropp
   assert.deepEqual([counts, posts, heldFiles(env)], [{ sent: 0, held: 0, dropped: 1 }, 0, []]);
 });
 
-test("a held write of a session the session rule flagged is dropped, by the rule of the client that held it", () => {
+test("a held write of a session the session rule flagged is dropped, by the rule of the client that held it", (t) => {
   const { env } = home();
   const now = Date.now();
-  assert.ok(flagSession("codex", "s-cx", { env: {} }));
-  assert.ok(flagSession("claude-code", "s-cc", { env: {} }));
+  const codexSession = `cx-${path.basename(env.HOME)}`;
+  const claudeSession = `cc-${path.basename(env.HOME)}`;
+  // On Windows the hold names only the session, so it applies to both clients.
+  const kept = protectionKept();
+  t.after(() => [codexSession, claudeSession].forEach((s) => removeFile(protectionHoldPath(s))));
+  assert.equal(Boolean(flagSession("codex", codexSession, { env: {} })), kept);
+  assert.equal(Boolean(flagSession("claude-code", claudeSession, { env: {} })), kept);
   const held = (session, client) => ({ session, client, held_ms: now });
-  assert.equal(heldMayGo(held("s-cx", "codex"), { now, env }), false);
-  assert.equal(heldMayGo(held("s-cx", "claude-code"), { now, env }), true);
-  assert.equal(heldMayGo(held("s-cc", "claude-code"), { now, env }), false);
-  assert.equal(heldMayGo(held("s-cc", "codex"), { now, env }), true);
+  assert.equal(heldMayGo(held(codexSession, "codex"), { now, env }), false);
+  assert.equal(heldMayGo(held(codexSession, "claude-code"), { now, env }), kept);
+  assert.equal(heldMayGo(held(claudeSession, "claude-code"), { now, env }), false);
+  assert.equal(heldMayGo(held(claudeSession, "codex"), { now, env }), kept);
   // The client that held a write is kept with it: a flusher of the other client judges it so.
-  const derivation = cites("s-cx");
+  const derivation = cites(codexSession);
   holdWrite("observe.record", OBSERVATION, { derivation, client: "codex", serverUrl: SERVER, token: TOKEN, env });
   assert.equal(entries(env)[0].client, "codex");
 });
