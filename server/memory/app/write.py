@@ -10,18 +10,19 @@ import time
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, label_scope, org_quota, pg
+from server.core import audit_label, label_scope, naming, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
+    DerivedFromMirrorError,
     LoomServerError,
     PreconditionFailedError,
     ValidationError,
@@ -113,7 +114,7 @@ from server.memory.store.rows import (
     served_now,
     version_over,
 )
-from server.observability import degradations
+from server.observability import degradations, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -667,6 +668,19 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
             _key_holder(input, input.tags, ch),
         )
     heads, holder = found
+    head, pair, stored, asked = await _settled_at_key(input, identity, heads)
+    if head is not None and is_sweep_tombstone(head):
+        blacklist_guard.read_again()
+    return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
+
+
+async def _settled_at_key(
+    input: MemorySetInput, identity: Identity, heads: list[Any]
+) -> tuple[Any, Pair[Any], LabelSet | None, Pair[Any] | None]:
+    """`_set_fetch_existing`'s settling of the write's label over the key's `heads`, read
+    under both names: the head under the name the row lands in, the key's versions split
+    by the request's label scope, the label the row stores and the key as the request
+    read it under the user it named (`_KeyReads`), refused as the write is refused."""
     pair = _compared(input, await labels.split_key(identity, _live(heads)))
     # A write the server makes (no label) keeps the served version's items as they are.
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
@@ -675,9 +689,30 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
-    if head is not None and is_sweep_tombstone(head):
-        blacklist_guard.read_again()
-    return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
+    return head, pair, stored, asked
+
+
+async def refuse_as_stored(input: MemorySetInput) -> None:
+    """Raise what memory.set of `input`, its label computed (`_label`), would raise as it
+    settles that label at its key, and store nothing: for the dry run of a write made
+    through memory.set (memory.move's preview), which runs no memory.set. The key's heads
+    are read under both names in one statement, whatever the request's label scope admits,
+    as the write reads them, and split by it, so only the version the request is served
+    is compared and a hidden one is answered as none (`_settled_at_key`). A kept row filed
+    under its person's user is settled under that user, as the write runs again holding
+    that key's lock too (`_FiledUnderPerson`)."""
+    import server.memory.store as _mr
+
+    input = input.model_copy()
+    identity = _writer(input)
+    heads = await _mr.live_heads_of_key(
+        identity, input.memory_key, scope=request_scope(), strong=True, include_tombstoned=True
+    )
+    try:
+        await _settled_at_key(input, identity, heads)
+    except _FiledUnderPerson as moved:
+        input._locked_person = moved.user_id
+        await _settled_at_key(input, identity, heads)
 
 
 def _live(heads: Sequence[Any]) -> list[Any]:
@@ -715,23 +750,125 @@ async def _label_over(
     return stored
 
 
+async def _rewriter_label(ctx: labels.WriteContext) -> LabelSet:
+    """The label of what a writer puts in place of a stored row's text, tags or entities
+    (a move's override, a revision): its own, as memory.set computes a write's from what
+    its runs read (`labels.label_for_write`). These ops take no declaration, so the write
+    stands on an implicit `labels: []` when no run of the request recorded a read
+    (`Declared.implicit_empty`): what it writes then takes the row's label alone."""
+    return await labels.label_for_write(ctx, labels.Declared.implicit_empty())
+
+
 async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
-    """The label of `input`, new text written in place of `row`, a stored row its request
-    is served, under another key (memory.move with a `value`): the write's own label as
-    memory.set computes it from what its runs read (`labels.label_for_write`), a person's
-    entry filing the row under that person (`labels.file_under_person`), with `row`'s
-    joined and settled again over both labels' items, as memory.set stores a revision of a
-    version of its key it is served (`_label_over`): refused as memory.set refuses that
-    label, 422 `label_too_wide` where the join widens past the limit and past `row`'s
-    label among them. The op takes no declaration, so it stands on an implicit
-    `labels: []` when no run of the request recorded a read (`Declared.implicit_empty`):
-    its text then takes `row`'s label alone. The write then stores it over the version of
-    its own key it is served, as any labelled memory.set does."""
+    """The label of `input`, what its writer wrote in place of `row`'s text, tags or
+    entities, a stored row its request is served, under another key (memory.move with an
+    override): the writer's own label (`_rewriter_label`), a person's entry filing the row
+    under that person (`labels.file_under_person`), with `row`'s joined and settled again
+    over both labels' items, as memory.set stores a revision of a version of its key it is
+    served (`_label_over`): refused as memory.set refuses that label, 422
+    `label_too_wide` where the join widens past the limit and past `row`'s label among
+    them. The write then stores it over the version of its own key it is served, as any
+    labelled memory.set does."""
     ctx = _write_context(input, MEMORY_SET)
-    label = await labels.label_for_write(ctx, labels.Declared.implicit_empty())
-    label = await labels.file_under_person(ctx, label, input)
-    stored = await _label_over(input, _write_context(input, MEMORY_SET), label, row)
+    label = await labels.file_under_person(ctx, await _rewriter_label(ctx), input)
+    stored = await _label_over(input, ctx, label, row)
     assert stored is not None  # a computed label is joined, never dropped
+    return stored
+
+
+# A revision is written where its row is, under its row's name and user
+# (`revised_label`): what the row there cannot carry is refused.
+REVISION_LABEL_TEXT: Final = (
+    "A revision is stored where its memory is, served to every reader of its namespace, "
+    "and this revision's label names namespaces or a person that not every reader there "
+    "reads: {names}. Nothing was written. Save the content with memory.set, which serves "
+    "it only to the readers its label admits, or revise the memory from a run that read "
+    "none of them."
+)
+REVISION_FROM_ITEMS_TEXT: Final = (
+    "This revision draws on restricted documents this writer read, each served through "
+    "its own access list, and its memory is served to every reader of its namespace; "
+    "nothing was written. Save it with memory.set, which serves it only to readers those "
+    "documents admit, or send it from a run that read none once this writer's reads of "
+    "them have left labels_token_run_window_s."
+)
+REVISION_KEPT_TEXT: Final = (
+    "This revision would change who its memory is kept for: a memory kept for one person "
+    "stays theirs, and one its readers share stays shared, but what this revision draws "
+    "on would settle it otherwise. Nothing was written; save it with memory.set under "
+    "another key."
+)
+REVISION_PERSON_TEXT: Final = (
+    "This revision draws on reads made for one person, so its text is that person's, and "
+    "its memory is stored under another user. Nothing was written; save it with "
+    "memory.set under that person's user_id."
+)
+
+
+def _revision_context(org: str, row: Any) -> labels.WriteContext:
+    """The label context of what a revision writes over `row` in place: a write into its
+    target under its user that asks for the outcome the row holds, kept when its label
+    holds a kept entry and labelled otherwise, so the per-item reads that attribute it
+    settle it as the row is settled, or `revised_label` refuses it."""
+    kept = label_scope.holds_kept(label_rules.row_label(row)[0])
+    return labels.WriteContext.current(
+        org,
+        naming.target_of(str(row.namespace)),
+        MEMORY_SET,
+        user_id=str(row.user_id),
+        requested="kept" if kept else "labelled",
+    )
+
+
+async def revision_label(org: str, row: Any) -> LabelSet:
+    """The label the writer's reads give what a revision of `row` in place sends
+    (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
+    memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,
+    503 `derivation_pending` when a run record or the label state cannot be read, 422
+    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`. A label of
+    a person's entry files a memory.set row under that person; a revision keeps its row's
+    user, so over another user's row it is refused 422 `person_entry_user`."""
+    ctx = _revision_context(org, row)
+    label = await _rewriter_label(ctx)
+    user = str(row.user_id)
+    if label.person and (await labels.person_user(ctx, label, user)).lower() != user.lower():
+        raise ValidationError(REVISION_PERSON_TEXT, reason="person_entry_user")
+    return label
+
+
+def _kept_entries(entries: Sequence[str]) -> frozenset[str]:
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
+
+
+async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
+    """The label a revision of `row`, the head it is written over, stores in place, given
+    the writer's `label` (`revision_label`): None when `label` adds no entry, removal or
+    item to the row's, which keeps its own; else the row's label with `label`'s joined
+    and settled again over both labels' items for the outcome the row holds, as memory.set
+    stores a revision of a version it is served (`label_rules.union`,
+    `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
+    the limit and past the row's label. A revision is written under its row's name and
+    user, so a label the row cannot carry there is refused with nothing written: one that
+    names a namespace or a person over a row of the target itself (422 `label_too_wide`,
+    cause `revision`, limit 0), one that carries items there (422 `derived_from_mirror`,
+    counted as a refused write drawn from a mirror), and one that would change who the row
+    is kept for (422 `kept_beside_shared`). Nothing is stored here: the revision stores the
+    label's set and removal entries right before its row (`labels.record_write`)."""
+    replaced = label_rules.row_label(row)
+    if not label.items and label_rules.joined(replaced, (label.entries, label.reach_removed)) == (
+        replaced
+    ):
+        return None
+    ctx = _revision_context(org, row)
+    stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
+    labels.held_to_width(stored, replaced)
+    if stored.stored_apart and not naming.is_shadow(str(row.namespace)):
+        if stored.items:
+            metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
+            raise DerivedFromMirrorError(REVISION_FROM_ITEMS_TEXT, namespaces=())
+        raise labels.not_carried(REVISION_LABEL_TEXT, stored.names, cause="revision")
+    if _kept_entries(stored.entries) != _kept_entries(replaced[0]):
+        raise ValidationError(REVISION_KEPT_TEXT, reason="kept_beside_shared")
     return stored
 
 

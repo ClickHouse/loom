@@ -2168,6 +2168,10 @@ class MemoryUpdateByIdInput(DisclosureFields):
     # entity (`write_notes.for_writes`), which the revision stores; None when it sent none
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
+    # Not on the wire: the label the writer's reads give a revision that sends content
+    # (`write.revision_label`), joined with the row's under the key's lock; None for one
+    # that sends none and for an in-process caller's.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryUpdateByIdOutput(PerItemRow, DisclosureAnswer):
@@ -2338,6 +2342,8 @@ class MemoryUpdateInput(BaseModel):
     entity_types: EntityTypes | None = entity_types_field()
     # Not on the wire: as MemoryUpdateByIdInput's.
     _types: dict[str, str] | None = PrivateAttr(default=None)
+    # Not on the wire: as MemoryUpdateByIdInput's.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryUpdateCandidate(BaseModel):
@@ -2421,6 +2427,9 @@ class MemoryAmendInput(BaseModel):
     # Content hash the current text must still carry, else 409 PRECONDITION_FAILED;
     # unset skips the check.
     if_match_sha256: str | None = None
+    # Not on the wire: the label the writer's reads give the correction
+    # (`write.revision_label`), which its receipt names.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod

@@ -15,9 +15,11 @@ the span.
 
 The checks are a revision's (ownership, lock, expiry, hash precondition, size, refused
 value, and the insert's own review and refusal checks), so the call writes nothing
-memory.set would refuse for the caller and the key. The head's text does not change, so
-there is no embedding call, conflict read, supersession, graph projection or webhook
-event.
+memory.set would refuse for the caller and the key. The correction is the caller's text,
+so it carries the label the caller's reads give it joined with the head's, as a revision
+does (`write.revision_label`, `write.revised_label`), and the copy keeps the head's. The
+head's text does not change, so there is no embedding call, conflict read, supersession,
+graph projection or webhook event.
 """
 
 from __future__ import annotations
@@ -40,8 +42,10 @@ from server.core.datetimes import (
 )
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
+from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
 from server.memory.app.set_entities import revision_entities, stored_entities
 from server.memory.app.update import (
@@ -53,8 +57,10 @@ from server.memory.app.update import (
     refuse_hidden_text,
     update_sensitivity,
 )
+from server.memory.app.write import revised_label, revision_label
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import amend_trace
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
@@ -118,10 +124,13 @@ async def _correction_row(
     version: int,
     start: datetime,
     end: datetime,
+    label: LabelSet | None,
 ) -> dict[str, Any]:
     """The correction: a revision of `head` holding the corrected text for the span. It
     is the caller's row (`actor` from the token, `source_class` from the caller's
-    trace), labelled no lower than the head."""
+    trace), labelled no lower than the head, and carrying `label`, the head's joined with
+    the one the caller's reads give it, in place of the head's label columns when it is
+    another (`write.revised_label`)."""
     import server.memory.store as memory_repo
 
     sensitivity, tags = await update_sensitivity(head, serialized, list(head.tags or []))
@@ -148,6 +157,7 @@ async def _correction_row(
             "sensitivity": sensitivity,
             "tags": tags,
             **({} if entities is None else {"entities": stored_entities(entities, declared=False)}),
+            **({} if label is None else labels.label_columns(label)),
         },
     )
 
@@ -212,6 +222,9 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     if head is None:
         return _not_found(input)
     assert_own_row(head, op=_OP)
+    # The correction is the caller's text: labelled from its reads first, as memory.set
+    # labels a write before its checks.
+    input._label = computed = await revision_label(input.org, head)
     _lock.assert_unlocked(head, "value", op=_OP)
     _refuse_expired(head)
     check_update_precondition(input, head)
@@ -220,18 +233,31 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     sha = sha256_value(input.value)
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
+    label = await revised_label(input.org, computed, head)
 
     correction_version, head_version = amend_versions(head)
     correction = await _correction_row(
-        input, head, serialized, sha, version=correction_version, start=start, end=end
+        input,
+        head,
+        serialized,
+        sha,
+        version=correction_version,
+        start=start,
+        end=end,
+        label=label,
     )
     copy, moved = _head_copy(head, version=head_version, end=end)
     await refuse_hidden_text(head, correction, copy, ch=ch)
+    if label is not None:
+        # Its set and removal entries before the row that carries them.
+        actor = writer_actor() or ""
+        await labels.record_write(input.org, target_of(head.namespace), label, actor=actor)
     # One insert of both rows over the head read above: a head that moved since answers
     # 503 with nothing written, so no correction lands without the copy above it.
     await memory_repo.insert_versions_over_heads(
         [correction, copy], [head, head], exact=True, policy=policy, ch=ch
     )
+    labels.count_stored(_OP, computed)
     if moved:
         await _mirror_start(head, version=head_version, end=end, ch=ch)
     return MemoryAmendOutput(
@@ -247,9 +273,11 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
 
 def amend_audit_subject(input: MemoryAmendInput, response: dict[str, Any]) -> dict[str, Any]:
     """What an amend's audit row records, never the corrected text nor its hash: the key,
-    the span, the caller's reason and the two versions written. No reader needs the hash,
-    and the answer does not say whether the text is `high`."""
+    the span, the caller's reason, the two versions written and the fields of the label
+    the caller's reads gave the correction (`labels.audit_fields`). No reader needs the
+    hash, and the answer does not say whether the text is `high`."""
     return {
+        **labels.audit_fields(input._label),
         "org": input.org,
         "namespace": input.namespace,
         "memory_key": str(response["memory_key"]),

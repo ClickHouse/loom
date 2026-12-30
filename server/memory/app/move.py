@@ -231,21 +231,51 @@ async def _carried_label(source: MemoryRow) -> LabelSet | None:
     return await labels.with_revised_items(source.org, label, source, ctx=None)
 
 
+def _overrides_content(input: MemoryMoveInput) -> bool:
+    """Whether the move writes content of the mover's in place of its source's: a `value`,
+    `tags` or `entities`, any of which can hold what the mover's runs read, as memory.set
+    labels a write's text, tags and entities alike. Its type, start and resource id hold
+    no content."""
+    return any(f is not None for f in (input.value, input.tags, input.entities))
+
+
 async def _destination_label(
     input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
 ) -> tuple[LabelSet | None, bool]:
     """The label the destination's write starts from, and whether it is the source's
-    carried as it is. A rename keeps who reads the row: without a `value` the text is the
-    source's, written with its label, never without it, and with its outcome over a
-    version at the new key that carries items (`_carried_label`). A `value` is the mover's
-    text, which can hold what the mover's runs read: its label is the mover's, computed as
-    memory.set computes a write's, with the source's joined as a revision of the source
-    joins it (`write.rewritten_label`), so the text reaches no reader of the source's
-    label that what the mover read excludes. Refused as memory.set refuses that label."""
-    if input.value is None:
+    carried as it is. A rename keeps who reads the row: without an override of its content
+    (`_overrides_content`) the row is the source's, written with its label, never without
+    it, and with its outcome over a version at the new key that carries items
+    (`_carried_label`). A `value`, `tags` or `entities` override is the mover's, which can
+    hold what the mover's runs read: its label is the mover's, computed as memory.set
+    computes a write's, with the source's joined as a revision of the source joins it
+    (`write.rewritten_label`), so the row reaches no reader of the source's label that
+    what the mover read excludes. Refused as memory.set refuses that label."""
+    if not _overrides_content(input):
         label = await _carried_label(source)
         return label, label is not None
     return await write_mod.rewritten_label(set_input, source), False
+
+
+async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
+    """The destination's write labelled (`_destination_label`), and held to its row's width
+    as a rename (`MemorySetInput._renamed_label`)."""
+    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
+    set_input._renamed_label = label_rules.row_label(source)
+
+
+async def _refuse_as_moved(
+    input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
+) -> None:
+    """A dry run's refusals of the destination's label, the ones the move would meet, with
+    nothing stored or counted: the label computed as the move computes it (`_labelled`,
+    for a dry run, which counts no refusal and stores no item set) and settled at the new
+    key as its memory.set would settle it (`write.refuse_as_stored`), which reads the
+    key's versions under both names in one statement and compares only the one the
+    request is served, so a version it is not served answers as none."""
+    set_input.dry_run = True
+    await _labelled(input, set_input, source)
+    await write_mod.refuse_as_stored(set_input)
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +661,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
     if input.dry_run:
+        await _refuse_as_moved(input, set_input, source)
         return MemoryMoveOutput(
             from_key=input.from_key,
             to_key=input.to_key,
@@ -661,8 +692,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
-    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
-    set_input._renamed_label = label_rules.row_label(source)
+    await _labelled(input, set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)
