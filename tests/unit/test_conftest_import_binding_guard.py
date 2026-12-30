@@ -177,16 +177,21 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
 # the fixture's own request for the import puts the import first, and the wiring it calls
 # fails the run when the registry is not held yet.
 #
-# That check shows the request only where pytest lists the wiring before the import, and it
-# runs only where the fixture reads `wire` from `server.wiring` at its call. The inner test
-# asserts both: the place of the two in its request's fixture names, and the mark the
-# wrapper leaves when it runs.
+# That check shows the request only where no import of the inner conftest loads the registry
+# and pytest lists the wiring before the import, and it runs only where the fixture reads
+# `wire` from `server.wiring` at its call. The inner conftest asserts the first after its
+# imports. The inner test asserts the rest: the place of the wiring and the import in its
+# request's fixture names, and the mark the wrapper leaves when it runs.
 _REGISTRY_CONFTEST = """
 import sys
 
 import server.wiring
 from tests.conftest import _op_registry_imported  # noqa: F401
 from tests.conftest import _platform_seams_wired as _a_seams_wired  # noqa: F401
+
+# An import above that loads the registry makes the wrapper's check below pass without the
+# wiring fixture's request for the import.
+assert "server.operations.registry" not in sys.modules, "an import above loads the op registry"
 
 _wire = server.wiring.wire
 
