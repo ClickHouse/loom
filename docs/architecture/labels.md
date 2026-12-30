@@ -2317,39 +2317,43 @@ batch's refusal leaves the earlier batches' second retirements done. Links name 
 an id, not an identity, and every head of the id under the key reads them. A link this
 build wrote stands only while none of those heads, a deleted one included, reads it wider
 than the label its turn was read under: the capture's recheck retires it otherwise, and
-each writer retires it before storing a head that would. So a restore judges a row by the
-head of its id at the row's identity, a deleted one too, as a write over that head is
-judged, and a row with none there by every head of its id under its key at the other
-identities, and retires the links when the row reads them wider than that head, or than
-every such head: a row written at another identity (a rebound agent, or a kept row filed
-under its person) reads the links of the heads at the others. It reads the heads of every
-id it writes there once, in one read per namespace (`snapshot_rows.ShadowHeads`), keeps
-them as each batch lands, its rows replacing the heads at their identities, and reads them
-again before a batch for its rows with no head at their identity: a capture may have
-revised a head at another identity since and linked a turn, which its recheck judged
-before the row was there. A link an older build wrote was not rechecked against every head
-([rolling upgrades](rolling-upgrades.md), rule 1120). It retires the links of an id the
+each writer retires it before storing a head that would. So a writer judges a row by the
+head of its id at the row's identity, and a row with none there by every head of its id
+under its key at the other identities, and keeps the links only beside a live head it reads
+them no wider than (`labels.links_wider_than_heads`): a row written at another identity (a
+rebound agent, or a kept row filed under its person) reads the links of the heads at the
+others. A deleted head serves no reader, and one an older build stored may read the links
+wider than their turns' label ([rolling upgrades](rolling-upgrades.md), rule 1120), so a
+row over a deleted head, or beside deleted heads alone, retires them: a restore or a
+rollback that puts a deleted version back takes the turns it linked out of its evidence. A
+restore reads the heads of every id it writes there once, in one read per namespace
+(`snapshot_rows.ShadowHeads`), and keeps them as each batch lands, its rows replacing the
+heads at their identities. It judges each batch on the heads it holds, and reads them again
+for a row with no head at its identity that they keep, but in the batch right after the
+first read: a capture may have revised a head at another identity since and linked a turn,
+which its recheck judged before the row was there. Retiring on stale heads takes evidence,
+not readers, so a row they retire reads nothing again. It retires the links of an id the
 shadow holds no version of under the key: the memory retention window removes a key's
-versions and leaves its links and turns, which no window reaches, and a write that gave
-the key another id left them too, so those links have no label to be judged by. In a
-shadow that holds none of the ids, as one the restore creates, the retirements read no
-link and write nothing. Retirements, and the reads and judgements of heads behind them,
-depend on versions the request may not be served, so they run as private work under the
-op's name. A copy rule's copy holds its head on both authorities, and a rollback under
-Postgres too. A rollback on ClickHouse holds no key to the head it reads: a capture's
-labelled revision whose version was drawn before the rollback's row, and which lands
-between that head read and the write, is overwritten with the older label, judged against
-the head read before it, and its capture's recheck retires its link only when it reads the
-rollback's row. A restore draws its versions before it reads anything
-(`namespace_snapshot`), so a version stored at a row's identity after that outranks the
-row, and only a capture's version drawn before the restore began is overwritten so. No
-writer holds a key to the heads at other identities it judges a row by: a restore's row
-with no head at its identity, and memory.set's and a copy's that carry an id onto no head
-there. A capture that revises one of those heads after the writer read it (for a restore,
-after the read before the row's batch) and rechecks its link before the row lands keeps a
-link the row may read wider. `memory.copy_to` and `memory.cross_promote` store a fresh id, which no
-link names. `memory.move` writes its destination through `memory.set`, and its source's
-version with the source's label.
+versions and leaves its links and turns, which no window reaches, and a write that gave the
+key another id left them too, so those links have no label to be judged by. In a shadow
+that holds none of the ids, as one the restore creates, the retirements read no link and
+write nothing. Retirements, and the reads and judgements of heads behind them, depend on
+versions the request may not be served, so they run as private work under the op's name. A
+copy rule's copy holds its head on both authorities, and a rollback under Postgres too. A
+rollback on ClickHouse holds no key to the head it reads: a capture's labelled revision
+whose version is below the rollback's row's, and which lands between that head read and
+the write, is overwritten with the older label, judged against the head read before it,
+and its capture's recheck retires its link only when it reads the rollback's row. A
+restore draws its versions before it reads anything (`namespace_snapshot`), so only a
+capture's version below the restore's is overwritten so, as one drawn before the restore
+began, or later on a replica whose clock runs behind. No writer holds a key to the heads at
+other identities it judges a row by: a restore's row with no head at its identity, and a
+rollback's, memory.set's and a copy's that carry an id onto no head there. A capture that
+revises one of those heads after the writer read it (for a restore, after the read before
+the row's batch) and rechecks its link before the row lands keeps a link the row may read
+wider, and a head deleted after the read still keeps the links. `memory.copy_to` and
+`memory.cross_promote` store a fresh id, which no link names. `memory.move` writes its
+destination through `memory.set`, and its source's version with the source's label.
 
 ## Storing a labelled write
 
@@ -3467,12 +3471,11 @@ the head's links wider (`labels.links_wider`, items included, the write's own ta
 its label), or lands on a head of another id, retires them too. A link names a key and an
 id, not an identity, and a restore that rebinds its agent or files a row under its person
 writes the id at another identity, so memory.set's row that lands on no head at its
-identity is judged by every head of the id under its key at the other identities, deleted
-ones too, and retires the links when it reads them wider than every one of those heads, or
-there is none (`labels.landings_wider`). A link this build wrote stands only while no head
-of its id under its key reads it wider than its turn's label, so a row no wider than one
-head reads it no wider, as for the restore below; no key is held on those heads. A
-revision by id lands over the version it was built from, its head. It retires them right
+identity is judged by the heads of the id under its key at the other identities, and keeps
+the links only beside a live one it reads them no wider than (`labels.landings_wider`), as
+a restore's row is judged; a row over a deleted head at its identity keeps none either. No
+key is held on those heads. A revision by id lands over the version it was built from, its
+head. It retires them right
 before the row (memory.set's `_store_label_state`, a revision by id's `_land_revision`),
 where a retirement that fails, or a read of the heads or their items that fails, refuses
 the write with nothing stored, and again once the row's insert or commit is sent, whether
@@ -3628,10 +3631,11 @@ and the recheck finds a version the writer's retirements came too early to see. 
 rechecks read with sequential consistency whatever `LOOM_CH_READ_YOUR_WRITES` says. A
 recheck that fails leaves no link known to stand, so the call retires its own links of
 those rows up to the first retirement that fails, then records them for the repair as a
-failed link is (`extract.evidence._retire_own`). Which of a memory's links name a turn
-stored in the shadow is read by the turns' ids alone, since a link carries neither the
-user nor the session its turn is stored under, through the `evidence_id_bloom` skip index
-of `loom.memory_evidence`.
+failed link is (`extract.evidence._retire_own`), as private work, since whether the
+recheck failed can turn on heads the capture may not be served. Which of a memory's links
+name a turn stored in the shadow is read by the turns' ids alone, since a link carries
+neither the user nor the session its turn is stored under, through the `evidence_id_bloom`
+skip index of `loom.memory_evidence`.
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
 It stores them apart only once every live process runs migration 507

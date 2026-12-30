@@ -762,6 +762,7 @@ _HEAD_COLUMNS = (
     "input_namespaces",
     "reach_removed",
     "label_set_id",
+    "tombstoned_at",
 )
 
 
@@ -769,9 +770,9 @@ _HEAD_COLUMNS = (
 class ShadowHeads:
     """The heads of the ids a restore writes in derived shadows, at every identity and key,
     deleted ones too, by (org, namespace, id) and identity key: read once, before its
-    first batch (`read`), read again before a batch for the ids of its rows that find no
-    head of their id held at their own identity, and kept as each batch lands (`landed`),
-    so a batch is judged by what the batches before it wrote. Only the columns a judgement
+    first batch (`read`), read again for a batch's rows a judgement on them keeps that
+    hold no head at their own identity, and kept as each batch lands (`landed`), so a
+    batch is judged by what the batches before it wrote. Only the columns a judgement
     reads are kept. The reads and judgements depend on versions the request may not be
     served, so they run as private work (`labels.privately`)."""
 
@@ -779,6 +780,8 @@ class ShadowHeads:
     # The id each identity key's head holds, so a row that gives a key another id takes
     # that head from the id it held.
     owner: dict[IdentityKey, tuple[str, str, str]]
+    # The ids read since the last batch was judged, whose heads are not read again for it.
+    fresh: set[tuple[str, str, str]] = field(default_factory=set)
 
     @classmethod
     async def read(cls, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> ShadowHeads:
@@ -787,34 +790,49 @@ class ShadowHeads:
         consistency and the decision settings; none for a restore that stores no row in
         a shadow."""
         heads = cls({}, {})
-        await heads._read([r for r in rows if naming.is_shadow(str(r["namespace"]))], ch=ch)
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        await heads._read(shadowed, ch=ch)
+        heads.fresh = {_id_of(r) for r in shadowed}
         return heads
 
     async def widened(
         self, rows: Sequence[Mapping[str, Any]], *, ch: Any = None
     ) -> list[Mapping[str, Any]]:
         """Of a restore batch's `rows`, those stored in a derived shadow whose links to
-        turns stored there may reach readers the turns were not read for, judged as
-        `labels.landings_wider` judges a write that carries an id. A row over a head of
-        its id held at its own identity, a deleted one too, is judged by that head: a link
-        stands only while no head reads it wider than its turn's label
-        (`labels.links_wider_than_heads`), and a version another writer stores at that
-        identity after the heads were read outranks the restore's, drawn before its first
-        read (`namespace_snapshot`). A row with none is judged by every head of its id
-        under its key there, at the other identities, read again before its batch, since
-        a capture may have linked one of them since the restore read them, before the row
-        was there for its recheck to judge: links name a key and an id, not an identity,
-        so every such head reads them. It reads them wider when it reads them wider than
-        every such head, or there is none: the memory retention window removes a key's
-        versions and leaves its links and turns, which no window reaches, and a write
-        since that gave the key another id left them too. Nothing else is read but the
-        items of label sets the entries and removals leave open."""
+        turns stored there may reach readers the turns were not read for
+        (`labels.links_wider_than_heads`, where only a live head keeps them). A row over a
+        head of its id held at its own identity, a deleted one too, is judged by that head
+        alone: a version another writer stores at that identity after the heads were read is
+        drawn above the restore's, drawn before its first read (`namespace_snapshot`), and
+        outranks it. A row with none there is judged by every head of its id under its key
+        there, at the other identities: links name a key and an id, not an identity, so
+        every such head reads them. Where `labels.landings_wider` takes a head of another id
+        at a row's identity as reading them wider, this judges the row by its own id's
+        heads, since a restore holds every head of its ids. The rows are judged on the heads
+        held first; a row with no head at its identity that this keeps is judged again on
+        its id's heads read now, since a capture may have linked one of them since they were
+        read, before the row was there for its recheck to judge. One that this retires, on
+        heads however stale, needs no read: retiring takes evidence, not readers. A batch
+        judged right after `read` reads nothing again. Nothing else is read but the items of
+        label sets the entries and removals leave open."""
         shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
-        await self._read([r for r in shadowed if self._own(r) is None], ch=ch)
-        landings = [(r, self._judging(r)) for r in shadowed]
+        wider = await self._judged(shadowed)
+        kept = [
+            i
+            for i, (r, w) in enumerate(zip(shadowed, wider, strict=True))
+            if not w and self._own(r) is None and _id_of(r) not in self.fresh
+        ]
+        self.fresh = set()
+        if kept:
+            again = [shadowed[i] for i in kept]
+            await self._read(again, ch=ch)
+            for i, w in zip(kept, await self._judged(again), strict=True):
+                wider[i] = w
+        return [row for row, w in zip(shadowed, wider, strict=True) if w]
+
+    async def _judged(self, rows: Sequence[Mapping[str, Any]]) -> list[bool]:
         with labels.privately(True):
-            wider = await labels.links_wider_than_heads(landings)
-        return [row for (row, _), w in zip(landings, wider, strict=True) if w]
+            return await labels.links_wider_than_heads([(r, self._judging(r)) for r in rows])
 
     def landed(self, rows: Sequence[Mapping[str, Any]]) -> None:
         """Hold `rows`, a batch the restore wrote, as the heads of their keys."""
@@ -946,15 +964,15 @@ async def insert_version_rows(
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
     set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
-    put an id back in a derived shadow wider than its head at their identity there, or,
-    with none there, wider than every head of the id under their key, or where it has none
-    (`ShadowHeads.widened`: the heads read once before the first batch, read again for
-    rows with no head at their identity, and kept as each lands), have their links to
-    turns stored there retired around the batch's insert or commit
-    (`labels.links_retired`), each pass of it: a retirement that fails before it refuses
-    the restore with the batches before it in, and one after it runs once the batch was
-    sent, whatever a later batch does, recording a failure for repair when it fails or
-    the batch is not confirmed in."""
+    put an id back in a derived shadow over a deleted head at their identity there, or
+    wider than the live one, or, with none there, wider than every live head of the id
+    under their key, or where it has none (`ShadowHeads.widened`: the heads read once
+    before the first batch, kept as each lands, and read again for rows with no head at
+    their identity that the heads held keep), have their links to turns stored there
+    retired around the batch's insert or commit (`labels.links_retired`), each pass of
+    it: a retirement that fails before it refuses the restore with the batches before it
+    in, and one after it runs once the batch was sent, whatever a later batch does,
+    recording a failure for repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 

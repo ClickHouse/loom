@@ -1538,12 +1538,12 @@ async def _after_stored(w: _SetWrite) -> None:
     row's fields come from (over a hidden one it is a new row): a retry finds the row as
     the head. Last, whatever those did, and whether or not the row was answered as in, the
     links the row reads in the derived shadow are retired again when the judgement before
-    the insert retired them (`_SetWrite.retiring`): the row drops a kept entry of a
-    version it is written over, or reads them for more readers than the head at its
-    identity there, or, with none there, than every head of its id under its key at the
-    others, or finds none. That catches a capture's link written since the retirement
-    before the insert; a failure, or a write not confirmed in, is recorded for repair,
-    never answered (`labels.retire_narrowed_links_landed`)."""
+    the insert retired them (`_SetWrite.retiring`): the row drops a kept entry of a version
+    it is written over, lands on a deleted head at its identity there or reads them for more
+    readers than the live one, or, with none there, than every live head of its id under its
+    key at the others, or finds none. That catches a capture's link written since the
+    retirement before the insert; a failure, or a write not confirmed in, is recorded for
+    repair, never answered (`labels.retire_narrowed_links_landed`)."""
     try:
         if w.inserted:
             await _supersede_other_name(w)

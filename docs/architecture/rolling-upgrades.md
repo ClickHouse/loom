@@ -28801,53 +28801,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1119. **A write that stores a memory under a label admitting more readers retires its
-      links to the turns stored beside it in the shadow** (no migration, setting or wire
-      field). N's `governance.declassify`, its disclosure of a labelled row, N's
-      memory.set or share by id whose row, stored in the shadow, drops the kept entry of a
-      version it is written over there under its id (the version it is served or the head
-      it lands on, a deleted one too, so a kept row's copy into the shadow), N's
-      memory.set served the target's version whose row lands in the shadow on a head of
-      another version it reads wider, N's `namespace.rollback` and copy rule run whose
-      row, put back in the shadow, leaves out an entry, a removal or an item of the head
-      it replaces or lands over a head of another id, N's memory.set and copy rule run
-      whose row carries an id onto no head at its identity in the shadow and leaves out an
-      entry, a removal or an item of every head of that id under its key at the other
-      identities, or finds none, and N's `namespace.restore` (per batch, in
-      `snapshot_rows.insert_version_rows`) whose row leaves out an entry, a removal or an
-      item of the head of its id at its identity in the shadow, a deleted one too, or,
-      with none there, of every head of its id under its key there, read again before the
-      batch, or carries an id the shadow holds no version of under its key, write a
-      tombstone version of each of the row's links in the shadow that names a turn stored
-      there (`apart_turns.retire_links_of`), before the row's insert and again once its
-      insert or commit is sent, whatever that and the steps after it answered. A
-      declassify confirm that supersedes a row left live in the shadow behind a newer
-      version in the target retires that row's links first. A retirement over a version
-      the request may not be served, and the reads and judgements of heads it depends on,
-      run as private work under the op's name. A link this build wrote stands only while
-      no head of its id under its key, a deleted one included, reads it wider than its
-      turn's label, which N's capture recheck (rule 1120) and these retirements keep, so a
-      row judged by the heads at the other identities retires none when it is no wider
-      than one of them; a link N-1 wrote had no such recheck, as rule 1120 says. So `memory.evidence`, `memory.ask`'s deep pass and search's source
+1119. **A write that stores a memory under a label admitting more readers retires its links
+      to the turns stored beside it in the shadow** (no migration, setting or wire field).
+      N's `governance.declassify`, its disclosure of a labelled row, N's memory.set or share
+      by id whose row, stored in the shadow, drops the kept entry of a version it is written
+      over there under its id (the version it is served or the head it lands on, a deleted
+      one too, so a kept row's copy into the shadow), N's memory.set served the target's
+      version whose row lands in the shadow on a deleted head of another version or a live
+      one it reads wider, N's `namespace.rollback` and copy rule run whose row, put back in
+      the shadow, lands over a deleted head or a head of another id or leaves out an entry,
+      a removal or an item of the live head it replaces, N's memory.set, rollback and copy
+      rule run whose row carries an id onto no head at its identity in the shadow and leaves
+      out an entry, a removal or an item of every live head of that id under its key at the
+      other identities, or finds none live, and N's `namespace.restore` (per batch, in
+      `snapshot_rows.insert_version_rows`) whose row lands over a deleted head of its id at
+      its identity in the shadow or leaves out an entry, a removal or an item of the live
+      one, or, with none there, of every live head of its id under its key there, read again
+      before the batch for a row the heads held keep, or carries an id the shadow holds no
+      version of under its key, write a tombstone version of each of the row's links in the
+      shadow that names a turn stored there (`apart_turns.retire_links_of`), before the
+      row's insert and again once its insert or commit is sent, whatever that and the steps
+      after it answered. A declassify confirm that supersedes a row left live in the shadow
+      behind a newer version in the target retires that row's links first. A retirement over
+      a version the request may not be served, and the reads and judgements of heads it
+      depends on, run as private work under the op's name. A link this build wrote stands
+      only while no head of its id under its key, a deleted one included, reads it wider
+      than its turn's label, which N's capture recheck (rule 1120) and these retirements
+      keep, so a row no wider than a live head retires none. A deleted head serves no
+      reader, and one N-1 stored may read the links wider, so it keeps none: a row stored
+      over a deleted head, or beside deleted heads alone, retires the links, so a restore or
+      rollback that puts a deleted version back takes the turns its capture linked out of
+      its evidence. So `memory.evidence`, `memory.ask`'s deep pass and search's source
       passages no longer open those turns through the row's new version or a later version
       of its id stored in the shadow again. A kept row's copy into the target retires
       nothing. A failure of the second retirement, or a write whose row was sent and not
-      confirmed in, is recorded as a `memory_belief_sources_retire` projection failure
-      with its writer's clock as its bound (`through`), one per identity of the write's
-      rows; a refusal before the insert was sent, or by a Postgres commit that wrote
-      nothing, records none. Its repair on N waits until its clock is past `through` plus
-      `projection_failures.LINKS_RETIRE_MARGIN_S`, retires the row's links written by
-      then, and gives up one with no bound with nothing retired; N-1 leaves it active as
-      `unsupported_projection` (rule 17). N-1 writes no tombstone, so a row it
-      declassifies, discloses, revises, rolls back, restores or copies so keeps those
-      links live, and every reader of its new label is served those turns, as before. Both
-      builds read a tombstoned link as gone and a person erasure reads every version of a
-      link, so a link N retired stays retired on N-1 and its turns are still erased. N
-      reads a link's liveness from its latest version, so a link written again after its
-      tombstone is live for N's every reader and retirement; N-1's `memory.evidence`,
-      source passages and link counts read it as gone, while its deep pass serves it, as
-      before. A rollback needs no step and no operator step is needed.
-      `tests/unit/test_declassified_evidence_links.py`,
+      confirmed in, is recorded as a `memory_belief_sources_retire` projection failure with
+      its writer's clock as its bound (`through`), one per identity of the write's rows; a
+      refusal before the insert was sent, or by a Postgres commit that wrote nothing,
+      records none. Its repair on N waits until its clock is past `through` plus
+      `projection_failures.LINKS_RETIRE_MARGIN_S`, retires the row's links written by then,
+      and gives up one with no bound with nothing retired; N-1 leaves it active as
+      `unsupported_projection` (rule 17). N-1 writes no tombstone, so a row it declassifies,
+      discloses, revises, rolls back, restores or copies so keeps those links live, and
+      every reader of its new label is served those turns, as before. Both builds read a
+      tombstoned link as gone and a person erasure reads every version of a link, so a link
+      N retired stays retired on N-1 and its turns are still erased. N reads a link's
+      liveness from its latest version, so a link written again after its tombstone is live
+      for N's every reader and retirement; N-1's `memory.evidence`, source passages and link
+      counts read it as gone, while its deep pass serves it, as before. A rollback needs no
+      step and no operator step is needed. `tests/unit/test_declassified_evidence_links.py`,
       `tests/unit/test_label_storage_rows.py` and `tests/unit/test_copy_rule_run.py` check
       N's side; the mixed-version gate does not check this rule.
 
@@ -28864,8 +28866,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       failure's keys, leave the failure open. An entry that names a version without its
       label columns is linked at that version alone. Once N's capture or retry has written
       its links, it reads every head of each row's id under its key again the same way, at
-      every identity, deleted ones too, and retires its own links of a row with no live
-      head there that stands for that version, whose key holds a newer live version in the
+      every identity, deleted ones too, and retires its own links of a row with no live head
+      there that stands for that version, whose key holds a newer live version in the
       target, or beside whose head another of those heads reads the links wider
       (`evidence.unlink_moved`); a capture whose recheck fails retires its own links of
       those rows, up to the first retirement that fails, before it records them. A failure
@@ -28875,24 +28877,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ignores `versions`, links by the ids alone and reads no row again, so a link N-1
       writes, from a capture or a failure N recorded, can name the turns under the row's
       later version, a declassified one included, until every replica runs N, unless the
-      second retirement of a write N makes runs after it lands. N's writers judge a row
-      with no head at its identity by every head of its id (rule 1119), so they keep such
-      a link when the row is no wider than a head that already serves it. A rollback needs
-      no step and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
+      second retirement of a write N makes runs after it lands. N keeps a link only beside a
+      live head a row is no wider than (rule 1119), so the link N-1 wrote that N keeps is
+      one beside a live head that reads it wider than its turn's label: that head serves it
+      already, and a row N writes no wider than that head serves it on after the head is
+      gone. A rollback needs no step and no operator step is needed.
+      `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1121. **A link's retirement finds the turns its links name through a skip index both
-      builds keep** (`533_memory_evidence_id_bloom.sql`): the migration adds a bloom
-      filter skip index on `loom.memory_evidence.evidence_id`, a metadata change N-1
-      neither reads nor writes around. Inserts and merges on either build write it into
-      every new part; in a part written before it, the read of which links name a turn
-      stored in a derived shadow (`apart_turns.retire_links`) and the other reads of turns
-      by id take every granule of the namespace, the sort key's `(org, namespace)` prefix,
-      until a merge rewrites it. No statement changes and nothing waits for the fleet. A
-      rollback leaves the index, which N-1 reads through.
-      `tests/unit/test_declassified_evidence_links.py` checks that the read skips the
-      granules holding none of the ids; the mixed-version gate does not check this rule.
+1121. **A link's retirement finds the turns its links name through a skip index both builds
+      keep** (`533_memory_evidence_id_bloom.sql`): the migration adds a bloom filter skip
+      index on `loom.memory_evidence.evidence_id`, a metadata change N-1 neither reads nor
+      writes around. Inserts and merges on either build write it into every new part; in a
+      part written before it, the read of which links name a turn stored in a derived shadow
+      (`apart_turns.retire_links`) and the other reads of turns by id take every granule of
+      the namespace, the sort key's `(org, namespace)` prefix, until a merge rewrites it. No
+      statement changes and nothing waits for the fleet. A rollback leaves the index, which
+      N-1 reads through. `tests/unit/test_declassified_evidence_links.py` checks that the
+      read skips the granules holding none of the ids; the mixed-version gate does not check
+      this rule.
 
 ## What checks them
 

@@ -309,13 +309,14 @@ async def apply_rollback(
     removed again but is reinstated, unless the deletion refuses the text, and one protected
     since stays (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
     answered for a check of this plan beside the others of one rollback, so a refusal comes
-    before any of them writes. A version put back in the derived shadow under a label that
-    leaves out an entry, a removal or an item of the head it replaces, or over a head of
-    another id (`labels.links_wider`), has its id's links to the turns stored there
-    retired before its batch is written, where a retirement that fails stops the rollback
-    with the batch unwritten, and again once the batch's write was sent
-    (`labels.links_retired`): a capture stored those turns beside a later version, under
-    the label that version carried."""
+    before any of them writes. A version put back in the derived shadow over a deleted
+    head, a head of another id, or a live head under a label that leaves out an entry, a
+    removal or an item of the head's, or onto no head and wider than every live head of
+    its id under its key at the other identities (`labels.landings_wider`, as private
+    work), has its id's links to the turns stored there retired before its batch is
+    written, where a retirement that fails stops the rollback with the batch unwritten,
+    and again once the batch's write was sent (`labels.links_retired`): a capture stored
+    those turns beside a later version, under the label that version carried."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -417,10 +418,12 @@ async def apply_rollback(
         await _refuse_swept(batch, checked)
         # A version put back in the shadow under a label that leaves out an entry, a removal
         # or an item of the head it replaces would serve the turns the head's links name to
-        # readers they were not read for (`labels.links_retired`).
+        # readers they were not read for (`labels.links_retired`). The judgement reads the
+        # items of label sets the caller's labels may leave out, so it is private work.
         wider: list[dict[str, Any]] = []
         if shadow:
-            judged = await labels.links_wider([(p.head, p.row) for p in batch])
+            with labels.privately(True):
+                judged = await labels.landings_wider([(p.head, p.row) for p in batch], ch=ch)
             wider = [p.row for p, w in zip(batch, judged, strict=True) if w]
         async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
             await _write(

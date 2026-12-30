@@ -1822,13 +1822,14 @@ async def _retiring(
     `row`'s id in the shadow, holds a kept entry `row` drops (`rules.drops_kept`), a
     deleted head too, whose label columns its tombstone carries; or `row`, carrying the id
     of the version it is served, lands where that version is not (`landings_wider`): on a
-    head there at its identity whose label it reads wider, or that holds another id, or on
-    no head there, and then wider than every head of its id under its key at the other
-    identities there, or none. A keyed write stores the union of the served label, so only
-    a writer under the other name leaves such a head: a put-back writer that tombstoned
-    the shadow version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into
-    the target), whose links stayed; and a restore that wrote the id at another agent, or
-    filed it under its person, leaves its heads at another identity. The turns those links
+    deleted head there at its identity, a live one whose label it reads wider, or one that
+    holds another id, or on no head there, and then wider than every live head of its id
+    under its key at the other identities there, or none. A keyed write stores the union of
+    the served label, so only a writer under the other name leaves such a head: a put-back
+    writer that tombstoned the shadow version (`namespace.rollback`, `namespace.restore`, a
+    copy rule's copy into the target), whose links stayed; and a restore that wrote the id
+    at another agent, or filed it under its person, leaves its heads at another identity.
+    The turns those links
     name were read under such a head's label, and a read judges them by the label of the
     version whose link it follows. A row stored in the target reads no link of the shadow,
     so a version it leaves keeps its links. The heads and items it reads, which depend on
@@ -1918,11 +1919,12 @@ async def landings_wider(
     """For each (head, row) of `pairs`, `row` a version a writer stores in a derived shadow
     under an id it carries and `head` the version at its identity there, a deleted one
     too, or None for none: whether its links may reach readers the turns they name were
-    not read for. Over a head, as `links_wider` judges; over none, by the heads of its id
-    under its key there at the other identities (`heads_under_keys`, one read for every
-    such row), as `links_wider_than_heads` judges them. No key is held on those heads: a
-    capture that revises one of them after this read rechecks its link against the row
-    once it lands (`evidence.unlink_moved`)."""
+    not read for. Over a head, by that head; over none, by the heads of its id under its
+    key there at the other identities (`heads_under_keys`, one read for every such row);
+    each as `links_wider_than_heads` judges them. No key is held on the heads read: a
+    capture that revises one of them under a label admitting fewer readers after this
+    read and links a turn keeps that link when its recheck (`evidence.unlink_moved`) runs
+    before the row lands, and a head deleted after this read still counts as live."""
     found = iter(await heads_under_keys([row for head, row in pairs if head is None], ch=ch))
     landings = [(row, [head] if head is not None else next(found)) for head, row in pairs]
     return await links_wider_than_heads(landings, items=items)
@@ -1934,22 +1936,23 @@ async def links_wider_than_heads(
     items: Mapping[int, Collection[ItemRef]] | None = None,
 ) -> list[bool]:
     """For each (row, heads) of `landings`, `row` a version a writer stores in a derived
-    shadow and `heads` every head of its id under its key there, at every identity,
-    deleted ones too: whether its links may reach readers the turns they name were not
-    read for. A link names a key and an id, not an identity, so each of those heads reads
-    them. A link stands only while no such head reads it wider than the label its turn
-    was read under: the capture's recheck retires it otherwise (`evidence.unlink_moved`),
-    deleted heads included, and every writer since retired it before storing a head that
-    reads it wider. So the row reads them wider only when it reads them wider than every
-    head (`links_wider`, one read of items for them all): a row no wider than one head
-    reads them no wider than their turns' label. With no head to judge them by, it reads
-    them wider: the memory retention window removes a key's versions and leaves its links
-    and turns, which no window reaches, and a write that gave the key another id left
-    them too. A link an older build wrote was not rechecked against every head (rolling
-    upgrade rule 1120)."""
-    pairs = [(head, row) for row, heads in landings for head in heads]
+    shadow and `heads` the heads of its id there it is judged by, deleted ones too:
+    whether its links may reach readers the turns they name were not read for. A link
+    names a key and an id, not an identity, so each head of its id under its key reads
+    them. A link this build writes stands only while no such head, a deleted one too,
+    reads it wider than the label its turn was read under: the capture's recheck retires
+    it otherwise (`evidence.unlink_moved`), and every writer retires it before storing a
+    head that reads it wider. So the row keeps them only beside a live head it reads them
+    no wider than (`links_wider`, one read of items for them all), whose readers it adds
+    none to. A deleted head serves no reader, and one an older build stored may read them
+    wider than their turns' label (rolling upgrade rule 1120), so it keeps nothing. With
+    no live head, as where the memory retention window removed a key's versions and left
+    its links and turns, which no window reaches, or a write gave the key another id, the
+    row reads them wider. A head of another id reads them wider too (`links_wider`)."""
+    live = [[h for h in heads if rules.column(h, "tombstoned_at") is None] for _, heads in landings]
+    pairs = [(head, row) for (row, _), heads in zip(landings, live, strict=True) for head in heads]
     judged = iter(await links_wider(pairs, items=items))
-    return [all([next(judged) for _ in heads]) for _, heads in landings]
+    return [all([next(judged) for _ in heads]) for heads in live]
 
 
 async def heads_of_ids(
