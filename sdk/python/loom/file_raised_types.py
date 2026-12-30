@@ -279,16 +279,22 @@ def sites(
     ):
         return ()
     paths = set(sources)
-    # Initializers and async functions can compete even when they cannot
-    # establish a direct raise in a sibling module.
-    packaged = {d.path for d in docs if not d.type_only and _package(d.path) in paths}
-    eligible = {p for p in packaged if p != _package(p) and _module_path(p, paths)}
+    # Namespace packages can resolve relative imports without an initializer.
+    # Require a verified package for a suggestion, never for competing raises.
+    eligible = {
+        d.path
+        for d in docs
+        if not d.type_only
+        and d.path != _package(d.path)
+        and _package(d.path) in paths
+        and _module_path(d.path, paths)
+    }
     found = []
     modules: dict[str, _Module] = {}
     candidates: list[tuple[str, _Function, str, str | None, bool]] = []
     try:
         for path, source in sources.items():
-            if path not in packaged or "raise" not in source or "from" not in source:
+            if not path.endswith(".py") or "raise" not in source or "from" not in source:
                 continue
             for fn, name, target, direct in _raises(source_tree(path, sources, trees), path):
                 if len(candidates) >= _MAX_RAISES or len(name) > 128:

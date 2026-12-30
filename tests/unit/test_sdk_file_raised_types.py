@@ -346,6 +346,18 @@ def test_an_import_needs_an_unambiguous_package() -> None:
     _check(files, _QUERY, (), links=())
 
 
+@pytest.mark.parametrize("folder", ["lib/nested/", "app/reports/", ""])
+def test_a_missing_initializer_cannot_hide_a_competing_relative_import(folder: str) -> None:
+    files = _FILES | {
+        folder + "denials.py": "class DeniedKeyError(KeyError): pass\n",
+        folder + "deletes.py": (
+            "from .denials import DeniedKeyError\ndef forbid(): raise DeniedKeyError\n"
+        ),
+    }
+    _check(files, _QUERY, (), links=())
+    _check(files | {_ACTION: ""}, _QUERY, (), links=())
+
+
 @pytest.mark.parametrize(
     "classes",
     [
