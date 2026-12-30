@@ -8,7 +8,7 @@ holds the request's store figures back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), and a caller that judges the rows by the
 request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at`):
 one that can leave a row out holds them back whatever this replica knows yet of the org's
-labels (`reads._hold_figures_under`).
+labels (`reads.hold_figures_under`).
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
@@ -272,7 +272,7 @@ async def test_heads_by_ids_under_the_plain_filter_keeps_its_figures_where_label
     org_labels: Callable[[bool], list[str]], scope_of: Callable[[LabelScope], None]
 ) -> None:
     """`heads_by_ids` reads the heads of the ids it locates in the namespace it names and
-    judges them by that namespace's scope (`reads._hold_figures_under`), which under the
+    judges them by that namespace's scope (`reads.hold_figures_under`), which under the
     plain filter leaves no row of the target out, so its key read decides nothing more."""
     org_labels(True)
     scope_of(PLAIN)

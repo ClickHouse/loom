@@ -1170,7 +1170,7 @@ does not judge (`question.ask`, `decision.precedents`, `memory.clean_up`,
 `knowledge.inspect`, an erasure preview), and a repair that
 `ops.projection_failures.retry` runs. A caller that judges the rows by the request's scope
 passes that scope (`judged_under`), and a scope that can leave a row out holds the figures
-back whatever this replica knows yet of the org's labels (`reads._hold_figures_under`):
+back whatever this replica knows yet of the org's labels (`reads.hold_figures_under`):
 the earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
 versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), the
 judgement of a shadow's moves in `namespace.rollback` (`namespace_rollback.readable`,

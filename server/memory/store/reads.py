@@ -166,10 +166,10 @@ async def hold_figures_at(orgs: Iterable[str], judged_under: LabelScope | None) 
     are held back whoever reads (`request_work.withhold_store_parts_in`). A caller that
     judges the rows by the request's scope passes it as `judged_under`, and a scope that
     can leave a row out holds them back whatever this replica knows of the org's labels
-    (`_hold_figures_under`). Decided before the read, whatever it finds."""
+    (`hold_figures_under`). Decided before the read, whatever it finds."""
     for org in sorted(set(orgs)):
         if judged_under is not None:
-            await _hold_figures_under(org, judged_under)
+            await hold_figures_under(org, judged_under)
         await request_work.withhold_store_parts_in(org)
 
 

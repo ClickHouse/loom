@@ -29272,7 +29272,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1127. **The generic reads at exact identity keys hold the request's store figures back
+1130. **The generic reads at exact identity keys hold the request's store figures back
       where a row at a key may be one its caller is not served** (no migration, no
       setting, no stored form, no wire field; `reads.hold_figures_at`). N holds back the
       statement count, rows and bytes read of a request that reads
