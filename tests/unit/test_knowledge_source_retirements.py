@@ -1188,6 +1188,46 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
 
 
+@pytest.mark.parametrize("unasked", [0, 2], ids=["no other count", "documents left unasked"])
+def test_the_pass_logs_no_count_rows_of_the_mirror_decide(
+    work: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, unasked: int
+) -> None:
+    """Fails when the pass's log line carries the decisions a narrowing's split left for a
+    person (`refused` among them) or `unrecorded`, which rows of the mirror decide and the
+    status row alone keeps, or when a pass logs a line only because one of them is above
+    zero."""
+    item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
+    _put_assigned(work, item, "source-doc:a")
+    work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
+        item.source(), active=True, access=MIRRORED_ACCESS
+    )
+    _sync_states(monkeypatch, {})
+    left = {"decision:a": "refused", "decision:b": decision_narrowing.UNRECORDED}
+
+    async def split(*_: Any) -> decision_narrowing.Narrowed:
+        return decision_narrowing.Narrowed(left=dict(left), unasked=unasked)
+
+    monkeypatch.setattr(cleanup.source_narrowing, "split_decisions", split)
+    with (
+        caplog.at_level(logging.INFO, logger=cleanup.log.name),
+        cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx,
+    ):
+        _pass_in(ctx)
+    counted = {k: ctx.public_counts[k] for k in ("narrowed_for_a_person", "narrowed_unrecorded")}
+    assert counted == {"narrowed_for_a_person": 1, "narrowed_unrecorded": 1}
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == cleanup.log.name and r.getMessage().startswith(f"{cleanup.WORKER}:")
+    ]
+    if not unasked:
+        assert lines == []
+        return
+    assert lines == [
+        f"{cleanup.WORKER}: expired_silent=0 expired_waiting=0 silent_over_day=0 narrowed_unasked=2"
+    ]
+
+
 def test_a_split_is_marked_owed_once_for_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when marking a narrowing's split owed keeps an earlier switch's mark, drops
     the rest of the source's sync state, or takes the namespace's sources lease or writes
@@ -1901,7 +1941,7 @@ def test_the_pass_reports_what_it_expired_and_why(
     """Fails when the pass does not count the sources it expired by whether their worker
     stopped or a person must act, counts a source inside the bound as expired, misses a
     healthy source nobody verified for a day, queues a pending entry again, or names a
-    source in its report."""
+    source in its report, or a count rows of the mirror decide."""
     cases = {
         "aa": ("ok", MAX_AGE + 60, False),
         "bbb": ("failed", MAX_AGE + 60, False),
@@ -1928,7 +1968,7 @@ def test_the_pass_reports_what_it_expired_and_why(
         _pass()
         line = (
             "knowledge_source_retire: expired_silent=2 expired_waiting=3 silent_over_day=2"
-            " narrowed_for_a_person=0 narrowed_unasked=0 narrowed_unrecorded=0"
+            " narrowed_unasked=0"
         )
         assert reported() == [line]
         assert not any(name in line for name in (*cases, ops.HOME, ops.ORG))

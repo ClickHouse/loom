@@ -2508,13 +2508,18 @@ reader still reads, so it is split by version rather than moved whole.
   or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
   the retirement pass's budget), and a split once started runs to its end. A decision
   whose mutations are behind, whose split changed under the lease, whose copy's key was
-  refused, whose copy's key serves a row no record there states (`unrecorded`), whose
-  purge was not confirmed, whose writer's own edit the split would lose (`edited`), that
-  a person stands behind and whose versions read none, the extractor holding no active
-  record of it (`unread`), that a person stood behind since the run's read (`kept`) or
-  that the run had no time to start (`later`) is named in
-  `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
-  retirement of the copies the switch left in the collection (`source_retirements`)
+  refused, whose copy, lacking a version's record, finds its key serving a row no record
+  there states that may be another writer's (`unrecorded`, `decision_narrowing._waits`:
+  the row states no text of the version the copy writes next, or the key holds no record
+  and the collection's decision cites the mirror, or, under Postgres, a record the
+  authority holds at the key and ClickHouse lacks states the row), whose purge was not
+  confirmed, whose writer's own edit the split would lose (`edited`), that a person
+  stands behind and whose versions read none, the extractor holding no active record of
+  it (`unread`), that a person stood behind since the run's read (`kept`) or that the
+  run had no time to start (`later`) keeps the source's edges, and the answer's
+  `degraded` notes `decisions_left`, with a detail that names only the decisions left
+  for a person (below).
+  The retirement of the copies the switch left in the collection (`source_retirements`)
   splits the source's decisions again first and holds the retirement while a decision a
   rerun may split is left, so their edges still name the source's documents. While it
   holds, the source's next full turn, which waits for the retirement, sends no document
@@ -2549,17 +2554,23 @@ reader still reads, so it is split by version rather than moved whole.
   wait turns on rows of the mirror that admin may not be admitted to (a row no record
   states at a part's key), one bit per decision that every run reads again, and an
   answer must not depend on a row its caller cannot read ([access follows the
-  source](document-sources.md#access-follows-the-source)). Such a decision stays owed,
-  and each run of the split tries it again. The retirement worker's runs are private
-  work, whose log lines are dropped, so each pass counts what they leave, with no key or
+  source](document-sources.md#access-follows-the-source)). What such a decision still
+  shows the collection's admins it shares with one left `busy` or `later`: the code
+  `decisions_left`, the retirement's hold of the copies for up to `SPLIT_WAIT_SECONDS`,
+  and `SOURCE_RETIRING` for another switch meanwhile. Such a decision stays owed, and
+  each run of the split tries it again. The retirement worker's runs are private work,
+  whose log lines are dropped, so each pass counts what they leave, with no key or
   address, in its status row (the `counts` of the `knowledge_source_retire` entry of
   `GET /v1/admin/workers.status`, a platform admin's view of the whole deployment):
   `narrowed_for_a_person`, the decisions left for a person, `narrowed_unasked`, the
   documents left unasked to be mined again, and `narrowed_unrecorded`, the decisions
   left `unrecorded` (above), each summed over every org, of which a count above zero
-  pass after pass may be a wait no run ends. Each run queues under the same change id
-  (the switch's source id and when its retirement entry was queued), so a version queued
-  once is not queued twice.
+  pass after pass may be a wait no run ends. The pass's log line, written outside its
+  private work, leaves out `narrowed_for_a_person` and `narrowed_unrecorded`, which rows
+  of the mirror decide (a decision is left `refused` for what the mirror holds at its
+  copy's key), and is not written while only they are above zero. Each run queues under
+  the same change id (the switch's source id and when its retirement entry was queued),
+  so a version queued once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration
   519, rule 1059): until then a run reads only whether a decision holds a live or kept
   edge from the source's documents (one key at most). When one does, it answers

@@ -2656,7 +2656,10 @@ duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
-ran. The pass also writes them to one log line when any is above zero.
+ran. Once it leaves its private scope, the pass also writes them to one log line, all
+but `narrowed_for_a_person` and `narrowed_unrecorded`: rows of the mirror decide those
+two (a decision left `refused` is counted for a person), and a log carries codes only of
+what a mirror holds. The line is written when any count it carries is above zero.
 
 The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
 access list is past the source's bound (one read of the namespace's mirror and one count,

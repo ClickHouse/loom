@@ -143,6 +143,13 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
+# The counts of a pass that its log line leaves out, since rows of the mirror decide them:
+# the decisions a narrowing's split left for a person, among them those `refused` because
+# the mirror holds another decision at their copy's key, and those left `unrecorded`,
+# which wait on a row of the mirror no record states. What a log carries of a mirror is
+# codes only; the pass's status row keeps both, which only a platform admin reads
+# (`GET /v1/admin/workers.status`).
+_UNLOGGED = frozenset({"narrowed_for_a_person", "narrowed_unrecorded"})
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -264,8 +271,11 @@ async def run_once() -> None:
         metrics.record_collection_wide_ack_due(
             due_soon=found.ack_due_soon, withheld=found.ack_withheld
         )
-        if any(counts.values()):
-            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
+        # A line only for what the log may carry: none while only the counts the mirror
+        # decides are above zero.
+        logged = {k: n for k, n in counts.items() if k not in _UNLOGGED}
+        if any(logged.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in logged.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:
