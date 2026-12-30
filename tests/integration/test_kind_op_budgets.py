@@ -4,15 +4,14 @@ memory.delete shapes that set a hypothesis's status, against a live server.
 Each case times 200 sequential calls after 20 warm-ups (`_op_timing`) and asserts their
 p99 within the op's budget. On ClickHouse it also counts the statements each call ran
 from `system.query_log`, leaving out the flushes of queued inserts, the reads that
-refresh a process's registries and the step a memory write leaves after its answer: a case with a base asserts the median count over the
-base's median, a case without one the median itself, and no call may run more than the
-median and the namespace's cached reads (more is a retry or a path the case did not
-mean). A repeated call is not the priced path, since a status already set writes
-nothing, so every call changes its rationale, a hypothesis call alternates its stated
-status, and a set-aside call sets aside a hypothesis of its own, since only a row not set
-aside yet reads the notes it settles. Under the Postgres authority
-only p99 is asserted: the Postgres commit is not in `query_log`. Needs LOOM_BASE_URL
-(skips otherwise).
+refresh a process's registries and the step a memory write leaves after its answer: a case with a
+base asserts the median count over the base's median, a case without one the median itself, and no
+call may run more than the median and the namespace's cached reads (more is a retry or a path the
+case did not mean). A repeated call is not the priced path, since a status already set writes
+nothing, so every call changes its rationale, a hypothesis call alternates its stated status, and a
+set-aside call sets aside a hypothesis of its own, since only a row not set aside yet reads the
+notes it settles. Under the Postgres authority only p99 is asserted: the Postgres commit is not in
+`query_log`. Needs LOOM_BASE_URL (skips otherwise).
 """
 
 from __future__ import annotations

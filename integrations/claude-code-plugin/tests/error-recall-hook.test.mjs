@@ -234,11 +234,11 @@ test("a note of the first prompt comes back once", async (t) => {
   assert.deepEqual(await fail("make bench"), SILENT);
 });
 
-test("a server that does not answer holds the failed command no longer than the launcher waits, and is not asked again", async (t) => {
+test("a server that does not answer does not hold the failed command until it does, and is not asked again", async (t) => {
   const { asked, fail, state } = await fixture(t, () => sleep(60_000, undefined, { ref: false }), HURRIED);
   const started = performance.now();
   const { code, out } = await fail();
-  // The launcher's wait of 2 s and the start of Node, far under the server's minute on a busy machine too.
+  // The launcher waits 2 s; a busy machine adds the start of Node. The server takes a minute.
   assert.ok(performance.now() - started < 20_000, `${performance.now() - started} ms`);
   assert.deepEqual([code, out], [0, ""]);
   await fail();

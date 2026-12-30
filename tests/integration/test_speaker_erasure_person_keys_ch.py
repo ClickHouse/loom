@@ -2,11 +2,11 @@
 erased on the real schema, in this process: a Slack thread whose member stores no email,
 and a tracker issue whose author stores none, each participant given the person keys of
 the person's email by its source's identity stream, are listed by a preview for that
-email, the member id and the user id matched by step `email`. A request built from the answer that names the email alone is
-confirmed with both ids' hashes taken from the preview record; the keep-out entry holds
-them, the rewrite removes each one's turns and participant with its keys, the residue
-counts nothing, and the thread and the issue synced again store none of their turns. S10
-reads the row's keys through their index.
+email, the member id and the user id matched by step `email`. A request built from the answer that
+names the email alone is confirmed with both ids' hashes taken from the preview record; the keep-out
+entry holds them, the rewrite removes each one's turns and participant with its keys, the residue
+counts nothing, and the thread and the issue synced again store none of their turns. S10 reads the
+row's keys through their index.
 
 A defect these fail on: S10 bound by anything but the email's person keys, matching
 another participant of the map or reading chat member ids alone, a found id left out of

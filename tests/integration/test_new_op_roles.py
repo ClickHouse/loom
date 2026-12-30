@@ -11,9 +11,10 @@ org-wide id is asked, whatever its scope, by a token of the org on namespace B a
 row's own role, which the gate admits: it answers that caller for a real row of namespace
 A as it answers a random id, below 500 and with the same status, code and answer, but for
 the ids the caller sent, echoed in a field or named in a message (`answer_but_ids`); the
-row's own admin, or the person `_HOLDERS` names, is then answered by it, so the row the caller was asked about is there.
-An op only a person's own sign-in session calls (`_SESSION_ONLY`) is asked by sessions, and
-one that answers a person only for their own row by the person who holds it (`_HOLDERS`).
+row's own admin, or the person `_HOLDERS` names, is then answered by it, so the row the caller was
+asked about is there. An op only a person's own sign-in session calls (`_SESSION_ONLY`) is asked by
+sessions, and one that answers a person only for their own row by the person who holds it
+(`_HOLDERS`).
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), with the
 fields `_PAYLOADS` gives and those `_NAMESPACED` builds from the namespace; a body the

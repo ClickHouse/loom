@@ -4,7 +4,8 @@ SDK's `knowledge.get_pages(chars=(0, None), reply_chars=N)` and the MCP fetch to
 following the answers' `cut.next` to the end. Given the same `reply_chars` the CLI and the
 SDK serve the same ranges and an MCP page, planned without the empty values MCP leaves
 out, holds at least as much; each joins to the stored text byte for byte, and each last
-page says the read is complete; with no `reply_chars` an MCP read pages under the transport's ceiling."""
+page says the read is complete; with no `reply_chars` an MCP read pages under the transport's
+ceiling."""
 
 from __future__ import annotations
 

@@ -420,7 +420,8 @@ HAND_WRITTEN_LRU: dict[str, str] = {
 
 
 def _trees() -> Iterator[tuple[str, str, ast.Module]]:
-    """The modules of ROOTS with their text, parsed one at a time: their trees together take gigabytes, in
+    """The modules of ROOTS with their text, parsed one at a time: their trees together take
+    gigabytes, in
     each worker of a test run."""
     for root in ROOTS:
         for path in sorted((ROOT / root).rglob("*.py")):

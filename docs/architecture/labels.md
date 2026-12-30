@@ -2693,7 +2693,8 @@ the reads a coding agent makes on its own: a `memory.for_file` with no hit or do
 section, a `memory.backlinks` that lists nothing, and an empty page of
 `session.brief_list`, `memory.proposals`, `conflicts.list` or `memory.suggestions`, whose
 counts and keys serve no row. So does a `memory.set` whose answer names no other row: no
-peer, no earlier note, and no row it merged into or duplicates. A `memory.get` miss that names the user who holds the key
+peer, no earlier note, and no row it merged into or duplicates. A `memory.get` miss that
+names the user who holds the key
 records that row as served, since its hint is read from it, and a `memory.related` whose
 source holds no entities records that source row, since its reason says the row exists. An
 evidence export notes each chunk it serves with the label columns of its row, and a digest

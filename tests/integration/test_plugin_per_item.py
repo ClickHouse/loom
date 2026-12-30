@@ -63,8 +63,8 @@ serves its words. The person gives two corrections (the fake model's "no, ..." t
 two sessions: one from sign-ins that read nothing, whose captures make an offer, which the
 correction offers name at every value, as it is its author's own correction, served to them
 alone; and one from the sign-in that read the copy, whose captures record no correction and
-say so, since a correction carries no item: no read serves its words. Capture review counts what waits
-only in the token's own namespace, which `notes` is not, so it sends no `memory.proposals`
+say so, since a correction carries no item: no read serves its words. Capture review counts what
+waits only in the token's own namespace, which `notes` is not, so it sends no `memory.proposals`
 there.
 
 In a namespace of the person's own (`personal-<slug>`, its owner the person), which the
@@ -575,8 +575,9 @@ def test_a_sessions_own_reads_follow_the_setting_and_a_mirrored_search_leaves_on
     `include_per_item` than the setting or no `X-Loom-Read` mark, when the server refuses
     one, when the session primer's and the prompt recall's packs serve the person's kept
     row at `false` or neither serves it at `own`, when one serves the labelled row, when the
-    first prompt says that Loom keeps nothing, when a request after the search's PostToolUse is anything but the run's mark, or when the next prompt does not
-    say that Loom keeps nothing from the session."""
+    first prompt says that Loom keeps nothing, when a request after the search's PostToolUse is
+    anything but the run's mark, or when the next prompt does not say that Loom keeps nothing from
+    the session."""
     search = world["searches"][ARCHIVE]
     assert search["structuredContent"]["mirrored"] is True, search
     session = _session(world, plugin, ARCHIVE, tmp_path, peritem)
@@ -973,9 +974,9 @@ def _corrected(session_id: str, said: str) -> list[dict[str, str]]:
 def _captured(world: dict[str, Any], word: str, *tokens: str) -> list[dict[str, Any]]:
     """The answers of a session's capture into `notes` by each of `tokens` of the correction
     `no, <word> runs the step`, as a coding plugin's capture that counts user corrections:
-    an offer to the person where the captures record it. The fake model names a contradicted memory by a shared word of
-    five or more letters; `word` is the correction's only one, so neither capture names
-    one and both count toward the same offer."""
+    an offer to the person where the captures record it. The fake model names a contradicted memory
+    by a shared word of five or more letters; `word` is the correction's only one, so neither
+    capture names one and both count toward the same offer."""
     said = f"no, {word} runs the step"
     answers = []
     for token in tokens:
