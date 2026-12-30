@@ -2258,8 +2258,9 @@ async def _recover_missing_tombstone(
     written here refuses the removed text or not as the check's choice says (`refuses`: a
     check without one refuses). `owes_job`: it commits the check's job
     (`rerun_delete_check`). A head the caller is not served answers as no head
-    (`_strong_head` with `as_caller`), and the answer's `Server-Timing` names no statement
-    count or bytes read, which would tell such a head from no head."""
+    (`_strong_head` with `as_caller`), and the answer's `Server-Timing` and ledger row
+    name no statement count or bytes read (`request_work.withhold_store_parts`), which
+    would tell such a head from no head."""
     for _ in range(4):
         same_delete, others = await _after_checked(
             removed,
@@ -2318,11 +2319,12 @@ async def _key_moved_on(
     A write still in flight lands above it (`write_fence`, whose module docstring says
     how under each authority). A newest version the caller is not served
     (`_caller_served`) answers `found=False`, as another remover's tombstone does, and is
-    written back all the same, its label noted for no audit row of the call. Every answer
-    here withholds its `Server-Timing` statement counts and bytes read: the two cases
-    behind `found=False` send different statements (a tombstone's copy is checked against
-    this delete's own first), and withholding them only for a hidden version would itself
-    tell it apart."""
+    written back all the same; neither the copy nor its comparison with this delete's
+    tombstone notes its label for the call's audit rows. Every answer here holds its store
+    figures back (`request_work.withhold_store_parts`), so its `Server-Timing` and its
+    ledger row carry no statement count or bytes read: the two cases behind `found=False`
+    send different statements (a tombstone's copy is checked against this delete's own
+    first), and holding them back only for a hidden version would itself tell it apart."""
     same_delete, others = await _after_checked(
         existing, checked=checked, tombstone=tombstone, withdrawn=withdrawn
     )
@@ -2336,13 +2338,15 @@ async def _key_moved_on(
     # A copy of the other choice's tombstone under this delete's marker would read as a
     # tombstone this delete wrote, with the refusal or without it as this choice says.
     rival = gone and row.source_trace == delete_version_trace(checked, withdrawn=not withdrawn)
-    if not rival and (
-        row.version == top
-        or (row.version < top and not (gone and await _head_carries(existing, top, row)))
-    ):
-        # A sweep's marker stays on the sweep's tombstone, which keeps the writes it caught.
-        trace = delete_version_trace(checked, withdrawn=withdrawn) if gone else None
-        with audit_label.unnoted() if hidden else nullcontext():
+    # Of a version the caller is not served, the comparison (`_head_carries` builds both
+    # rows) and the copy note no label.
+    with audit_label.unnoted() if hidden else nullcontext():
+        if not rival and (
+            row.version == top
+            or (row.version < top and not (gone and await _head_carries(existing, top, row)))
+        ):
+            # A sweep's marker stays on the sweep's tombstone, which keeps the writes it caught.
+            trace = delete_version_trace(checked, withdrawn=withdrawn) if gone else None
             await _write_above(row, tombstone=top, source_trace=trace)
     if gone or hidden:
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)

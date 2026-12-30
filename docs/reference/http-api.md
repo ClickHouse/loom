@@ -575,8 +575,9 @@ each gate and the handler do.
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
 narrowed or marked request. The row of a held request, which finds a live mirror, clears
-a row's namespace on a miss or calls `audit.list` with those filters, leaves out the
-statement figures too ([held rows](../guides/debugging.md#1-capture-the-requests-ids));
+a row's namespace on a miss, calls `audit.list` with those filters or calls
+`memory.delete_version` on a key that moved on or whose recovery reads its head, leaves out
+the statement figures too ([held rows](../guides/debugging.md#1-capture-the-requests-ids));
 an operator finds its statements in `system.query_log` by request id.
 
 A browser client on another origin sees only the response headers the CORS

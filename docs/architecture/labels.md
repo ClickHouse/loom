@@ -4029,18 +4029,18 @@ tombstoned one included.
   judges each row it read whatever the caller reads by the request's label scope of the
   target (`handlers._caller_served`), which also leaves out a version of the namespace
   itself that carries a removal the caller does not hold, and no audit row of the call
-  takes the label of a row the scope leaves out. A head the scope leaves out answers as
-  no head: `found=false`, with the statements of a key with no head. A newest version
-  the scope leaves out answers `found=false` too, as another remover's tombstone does,
-  and is still written back above the tombstone as a served one is, so the other
-  writer's write stays. Those two send different statements, so every answer of a key
-  that moved on, and every recovery that reads the head, leaves its statement counts and
-  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`). Three
-  channels can still tell them apart: the response time; the call's ledger row in
-  `loom.agent_events`, which keeps its statement counts, rows and bytes read and elapsed
-  times (`event_args.private_work_columns`) for the namespace's readers and for
-  `erasure.export`; and `cost.summary`, whose `compute_cpu_s` joins the ClickHouse CPU
-  of each request. A later `memory.history` of the key answers as it did before the
+  takes the label of a row the scope leaves out, not even from the comparison of another
+  remover's tombstone with the delete's own. A head the scope leaves out answers as no
+  head: `found=false`, with the statements of a key with no head. A newest version the
+  scope leaves out answers `found=false` too, as another remover's tombstone does, and
+  is still written back above the tombstone as a served one is, so the other writer's
+  write stays. Those two send different statements, so every answer of a key that moved
+  on, and every recovery that reads the head, holds its store figures back
+  (`request_work.withhold_store_parts`): neither its `Server-Timing` nor its ledger row
+  in `loom.agent_events` carries a statement count, rows or bytes read. Two channels can
+  still tell them apart: the response time, with the ledger row's timings (`latency_ms`
+  and the stage timings), and `cost.summary`, whose `compute_cpu_s` joins the ClickHouse
+  CPU of each request. A later `memory.history` of the key answers as it did before the
   call, since the check writes back the row that was already the key's head: a head the
   caller is not served hides the key's history, as the head check of every read of the
   past has it. A scope that cannot be loaded fails the check, which stays owed. The

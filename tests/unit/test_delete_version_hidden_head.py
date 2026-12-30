@@ -7,7 +7,8 @@ also leaves out a version of the namespace itself that carries a removal entry t
 caller does not hold. A head that scope leaves out answers as no head, with the same
 statements; a newest version it leaves out answers `found=false`, as another remover's
 tombstone does. Such an answer, hidden row or not, leaves its statement counts and bytes
-read out of `Server-Timing`, and no audit row of the call takes a hidden label. A scope
+read out of `Server-Timing` and its ledger row, and no audit row of the call takes a
+hidden label or removal entry. A scope
 that cannot be loaded leaves the check owed. The worker that finishes an owed check has no
 caller and judges every row. The rows live in loom.memory on clickhouse-local; the
 Postgres authority's head read is answered by a fake."""
@@ -39,6 +40,7 @@ from server.memory.store import key_write_lock, pg_delete_checks, pg_memory
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
+from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.memory_rows import CONTENT_KEY, sealed
@@ -318,12 +320,16 @@ async def _deleted_while_written(
     label: int,
     caller: AuthInfo | None,
     removed: tuple[str, ...] = (),
+    tombstoned: bool = False,
+    late: bool = False,
 ) -> tuple[Any, _LoggedCH, request_work.RequestWork]:
     """memory.delete_version of the version the caller read, while another writer's plain
     write of a newer version of label set `label` (0: a version under the namespace
     itself, where the version read then is too), carrying the removal entries `removed`,
-    commits after the delete's read, below the tombstone the delete draws. The answer, the
-    client, and the request's work bag."""
+    commits after the delete's read, below the tombstone the delete draws; with
+    `tombstoned`, another remover's tombstone of that version. It commits before the
+    delete's tombstone is sent, which refuses it, or with `late` right after the
+    tombstone is written. The answer, the client, and the request's work bag."""
     ch = _world(monkeypatch, path)
     # Read on the clock's past, so the tombstone the delete draws now is above the write.
     read = time.time_ns() - 10_000_000_000
@@ -331,20 +337,25 @@ async def _deleted_while_written(
     write_row = hm._write_tombstone_row
     landed: list[int] = []
 
-    async def written_first(existing: Any, **kw: Any) -> None:
-        if not landed:
-            landed.append(int(kw["version"]) - 1_000)
-            newer = _row(landed[0], label, "Thursdays", removed=removed)
-            await KeptCH.insert(ch, "loom.memory", [newer])
+    async def written_around(existing: Any, **kw: Any) -> None:
+        if landed:
+            return await write_row(existing, **kw)
+        landed.append(int(kw["version"]) - 1_000)
+        newer = [_row(landed[0], label, "Thursdays", removed=removed, tombstoned=tombstoned)]
+        if not late:
+            await KeptCH.insert(ch, "loom.memory", newer)
         await write_row(existing, **kw)
+        if late:
+            await KeptCH.insert(ch, "loom.memory", newer)
 
-    monkeypatch.setattr(hm, "_write_tombstone_row", written_first)
+    monkeypatch.setattr(hm, "_write_tombstone_row", written_around)
     work = request_work.RequestWork()
     with request_work.bind(work):
         out = await _as(caller, _delete(read))
     got = await _head(ch, SHADOW if label else NS)
     # The other writer's version stays the head, written back above the tombstone.
-    assert got is not None and got.tombstoned_at is None and got.value == "Thursdays"
+    assert got is not None and got.value == "Thursdays"
+    assert (got.tombstoned_at is not None) is tombstoned
     assert got.label_set_id == label and got.version > landed[0]
     assert tuple(got.reach_removed) == removed
     return out, ch, work
@@ -401,6 +412,46 @@ async def test_a_key_moved_on_to_a_version_a_removal_hides_answers_as_missing(
     )
     assert out.tombstoned is False
     assert {"found": out.found, "reason": out.reason} == answer
+    assert _removals_of(work) == set()
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["after-the-tombstone", "before-it"])
+@pytest.mark.parametrize(
+    ("label", "removed"),
+    [(UNSEEN, ()), (0, (_LAPSED,))],
+    ids=["label-set", "removal"],
+)
+async def test_a_key_another_remover_took_in_a_version_its_caller_is_not_served_notes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    label: int,
+    removed: tuple[str, ...],
+    late: bool,
+) -> None:
+    """Fails when the check, finding the newer version another remover's tombstone of a
+    version its caller is not served (of a label set it does not read, or carrying a
+    removal entry it does not hold), notes that version's label or entry for the call's
+    audit rows: the caller's own audit row of the call would leave its audit list. With
+    this delete's tombstone written first (`late`), the check compares the other
+    tombstone with it before copying it, which builds both rows."""
+    if removed:
+
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, unheld={NS: (_LAPSED,)})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+    out, _ch, work = await _deleted_while_written(
+        monkeypatch,
+        tmp_path / "run",
+        label=label,
+        removed=removed,
+        caller=CALLER,
+        tombstoned=True,
+        late=late,
+    )
+    assert out.tombstoned is False
+    assert {"found": out.found, "reason": out.reason} == {"found": False, "reason": ""}
+    assert UNSEEN not in _labels_of(work)
     assert _removals_of(work) == set()
 
 
@@ -721,9 +772,9 @@ async def test_every_answer_of_a_key_moved_on_withholds_its_store_parts(
     answer: tuple[bool, str] | None,
 ) -> None:
     """Fails when the answer of a key that moved on names what its statements counted and
-    read in `Server-Timing`: a newest version its caller is not served and another
-    remover's tombstone both answer `found=false` after different statements, so their
-    counts would tell the two apart. A delete that stands keeps them. The newest version
+    read in `Server-Timing` or its ledger row: a newest version its caller is not served
+    and another remover's tombstone both answer `found=false` after different statements,
+    so their counts would tell the two apart. A delete that stands keeps them. The newest version
     (`newest`) is stored below the delete's tombstone, which is not in the key's history."""
     ch = _world(monkeypatch, tmp_path / "run")
     rows = [_row(_READ, SEEN, "Tuesdays")]
@@ -734,7 +785,7 @@ async def test_every_answer_of_a_key_moved_on_withholds_its_store_parts(
     await ch.insert("loom.memory", rows)
     (removed,) = await memory_repo.fetch_version_rows(ORG, SHADOW, [(KEY, _READ)])
     with request_work.http_owner({}):
-        request_work.begin()
+        bag = request_work.begin()
         request_work.note_ch_summary(dict(_SUMMARY))
         out = await _as(
             CALLER,
@@ -743,3 +794,4 @@ async def test_every_answer_of_a_key_moved_on_withholds_its_store_parts(
         header = server_timing_header(5, narrowed=False)
     assert (None if out is None else (out.found, out.reason)) == answer
     assert ("ch;dur" in header) is (newest is None)
+    assert ("out_ch_statements" in request_work_columns(bag)) is (newest is None)
