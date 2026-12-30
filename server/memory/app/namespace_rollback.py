@@ -5,10 +5,12 @@ removed keys tombstoned, one stub embedding row per touched key for the embeddin
 A rollback plans and applies the namespace and its derived shadow alike (`names`), each
 by its own history: a reinstated version is re-emitted with every column it carried, its
 label's entries, items and a person's kept entry included, so it is read by exactly the
-readers it was, and nothing of the caller's reads is added to it. The memory's links to
-the turns a capture stored beside it in the shadow are retired where the version written
-would serve them under another reach: a removal, a reinstated deletion, and a version
-without an entry, removal or item set its head held (`domain.rollback.keeps_turn_links`).
+readers it was, and nothing of the caller's reads is added to it. Every link of a memory
+to the turns a capture stored beside it in the shadow is retired where the version written
+would serve them under another reach: a removal, a reinstated deletion, a version of
+another memory than the head's (both memories' links), and a version without an entry,
+removal or item set its head held (`domain.rollback.keeps_turn_links`); a batch its commit
+refuses gets them back (`_links_back_if_refused`).
 An answer names a key of the shadow, or its hash, only where the caller's label scope
 admits its rows (`readable`): the row's label decides who reads it, not the caller's role
 on the namespace."""
@@ -19,7 +21,7 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -34,6 +36,7 @@ from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.expire_reasons import is_sweep_tombstone
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -313,7 +316,8 @@ async def apply_rollback(
     answered for a check of this plan beside the others of one rollback, so a refusal comes
     before any of them writes. In a derived shadow, each batch first retires the links its
     rows' memories hold to turns stored beside them there, where a row would serve them
-    under another reach (`_retire_turn_links`)."""
+    under another reach (`_retire_turn_links`), and writes them back when its commit
+    refuses it (`_links_back_if_refused`)."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -412,8 +416,9 @@ async def apply_rollback(
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
         await _refuse_swept(batch, checked)
-        await _retire_turn_links(org, namespace, reinstated, ch=ch)
-        await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
+        retired = await _retire_turn_links(org, namespace, reinstated=reinstated, ch=ch)
+        async with _links_back_if_refused(org, namespace, retired, ch=ch):
+            await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 
     async def remove(part: list[svc.RollbackAction]) -> None:
@@ -434,8 +439,9 @@ async def apply_rollback(
             embedded = is_embedded(head.memory_type, head.sensitivity)
             stub = _stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
             batch.append(_Planned(row, head, "memory.tombstoned", stub))
-        await _retire_turn_links(org, namespace, [(None, p.head) for p in batch], ch=ch)
-        await _write(batch, ch=ch, landed=applied.add_removed)
+        retired = await _retire_turn_links(org, namespace, removed=[p.head for p in batch], ch=ch)
+        async with _links_back_if_refused(org, namespace, retired, ch=ch):
+            await _write(batch, ch=ch, landed=applied.add_removed)
         applied.remove_protected += len(heads) - len(batch)
 
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
@@ -459,25 +465,43 @@ async def apply_rollback(
 async def _retire_turn_links(
     org: str,
     namespace: str,
-    pairs: Iterable[tuple[store.MemoryRow | None, store.MemoryRow]],
     *,
+    removed: Sequence[store.MemoryRow] = (),
+    reinstated: Sequence[tuple[store.MemoryRow, store.MemoryRow]] = (),
     ch: Any,
-) -> None:
-    """Retire, before a batch of a derived shadow's writes, the links of the memories it
+) -> list[dict[str, Any]]:
+    """Retire, before a batch of a derived shadow's writes, every link of the memories it
     writes over to the turns a capture stored beside them in the shadow
-    (`apart_turns.retire_turn_links`): of each `(historical, head)` of `pairs`, the memory of
-    a head the batch removes (`historical` None), and those of a reinstated version and of
-    its head where the version does not keep them (`svc.keeps_turn_links`). A namespace's
-    own rows retire none: every reader of the namespace reads the turns stored there. A
-    retirement that fails raises, and the batch is not written."""
+    (`apart_turns.retire_turn_links`): of each head of `removed`, and of each
+    `(historical, head)` of `reinstated` whose version does not keep them
+    (`svc.keeps_turn_links`), the version's memory and the head's. A namespace's own rows
+    retire none: every reader of the namespace reads the turns stored there. Returns the
+    tombstones written. A retirement that fails raises, and the batch is not written."""
     if not naming.is_shadow(namespace):
-        return
-    memories: set[tuple[str, str]] = set()
-    for historical, head in pairs:
-        if historical is None or not svc.keeps_turn_links(historical, head):
-            rows = (head,) if historical is None else (historical, head)
-            memories |= {(r.memory_key, str(r.memory_id)) for r in rows}
-    await apart_turns.retire_turn_links(org, namespace, sorted(memories), ch=ch)
+        return []
+    rows = [*removed]
+    for historical, head in reinstated:
+        if not svc.keeps_turn_links(historical, head):
+            rows += (historical, head)
+    memories = {(r.memory_key, str(r.memory_id)) for r in rows}
+    return await apart_turns.retire_turn_links(org, namespace, memories, ch=ch)
+
+
+@contextlib.asynccontextmanager
+async def _links_back_if_refused(
+    org: str, namespace: str, retired: Sequence[dict[str, Any]], *, ch: Any
+) -> AsyncIterator[None]:
+    """Write back the links `retired` when the batch's commit refuses it: a row protected or
+    deleted since, a head that moved or a write policy that changed refuses the batch whole
+    before any row lands, so each head stays as it was and serves its links again
+    (`apart_turns.restore_turn_links`). The round that judges the batch again
+    (`protection_gate.rejudged`) retires what its rows need. A write that fails otherwise
+    may have landed, and its links stay retired."""
+    try:
+        yield
+    except (MemoryProtectedError, pg_memory.AdmissionContendedError):
+        await apart_turns.restore_turn_links(org, namespace, retired, ch=ch)
+        raise
 
 
 @dataclass

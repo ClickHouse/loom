@@ -885,6 +885,7 @@
 1a6a02f4cb48	SELECT pr_number, title, merged_at FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND merged_at >= {since:DateTime} AND (hasAny(files, {
 1a6f8149e579	SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, captured_conflict_policy, captured_conflict_confidence FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:
 1a70e877116a	SELECT owner_uri AS source_uri, count() AS n FROM loom.item_link_ends WHERE org = {org:String} AND (lowerUTF8(user_id) IN {spellings:Array(String)} OR end_key IN {person_keys:Array(UInt64)} OR other_k
+1a79546ea001	DELETE FROM loom.memory_belief_sources WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NOT NULL AND (memory_key, memory_id, evidence_id, created_at, assumeNotNull(tombstoned_
 1a7c6eee73b7	SELECT count() AS n FROM loom.entity_summaries WHERE org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}
 1a8795116130	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(last_seen) AS l
 1a88a9f5358c	SELECT source_uri, count() AS n FROM loom.discussion_turns WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND revision < transform(source_uri, {uris:Array(

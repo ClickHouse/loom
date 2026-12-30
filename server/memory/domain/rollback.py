@@ -110,15 +110,14 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
 def keeps_turn_links(historical: Any, head: Any) -> bool:
     """Whether a derived shadow's memory reinstated as `historical` over its key's `head`
     keeps its links to the turns a capture stored beside it in the shadow. A read follows
-    a memory's links by its id and judges each turn by the version it reads, so a link a
-    later capture wrote must not be read under an earlier version that admits more
-    readers. A revision's label keeps every entry and removal of the version it replaces,
-    so the head's label holds those of every label the memory's links were written under,
-    and `historical` keeps them when its label holds every entry and removal of the head's
-    and, where the head's label carries items, its label set too. It keeps none as a deletion,
-    which no read serves but a later revision of the memory, under either name, would read
-    them under its own label, nor as another memory than the head's, whose later versions
-    are not read here."""
+    a memory's links by its id and judges each turn by the version it reads, and the live
+    links are those `head` serves now, whichever label each capture read under. So
+    `historical` keeps them where it admits no reader `head` does not: its label holds
+    every entry and removal of the head's and, where the head's label carries items, its
+    label set too. A rollback then never serves a link to a reader the live version does not
+    serve it to. It keeps none as a deletion, which no read serves but a later revision of
+    the memory, under either name, would read them under its own label, nor as another
+    memory than the head's, whose links are not judged here."""
     if column(historical, "tombstoned_at") is not None:
         return False
     if str(column(historical, "memory_id")) != str(column(head, "memory_id")):

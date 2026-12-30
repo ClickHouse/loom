@@ -1310,13 +1310,11 @@ version it was written over, and the rollback's audit row names who rolled back
   other name is removed or reinstated by that name's own history. Under both memory
   authorities the plan reads ClickHouse's history and counts the same keys; under the
   Postgres authority each version is read back as the authority holds it under the name
-  that stores it. A rollback is an admin call over the whole namespace, so `reinstate`,
-  `remove`, the `skipped_*` counts, `truncated`, `held_total` and the audit row count the
-  shadow's keys whether or not the caller reads their rows. The answer names a key of the
-  shadow only where the caller reads its rows (its live row, and the version it goes back
-  to): `sample` leaves the others out, `held` lists none of them, and a refusal counts
-  them without naming them or the pattern that refuses them. A memory kept for another
-  person, or one whose documents' access lists refuse the caller, is such a key.
+  that stores it. The answer names a key of the shadow only where the caller reads its
+  rows (its live row, and the version it goes back to): `sample` leaves the others out,
+  `held` lists none of them and `held_total` counts them, and a refusal counts them
+  without naming them or the pattern that refuses them. A memory kept for another person,
+  or one whose documents' access lists refuse the caller, is such a key.
 - The shadow's history is read by the shadow's own
   [retention window](./retention-and-erasure.md#configured-retention): a row of the shadow
   keeps the retention of the name that stores it, its organization's default, else the
@@ -1324,15 +1322,17 @@ version it was written over, and the rollback's audit row names who rolled back
   window.
 - [Evidence](#evidence-which-turns-a-fact-came-from) follows a memory's links by its id,
   and a turn a capture stored beside a labelled memory in the shadow is served to whoever
-  reads the version that links it. So before it writes, a rollback retires the memory's
-  links to the turns stored in the shadow wherever the version it writes would serve them
-  to readers their label did not admit: a version reinstated without an entry, a removal
-  or a document its key's live version holds (one from before a kept revision, or before a
-  revision whose capture read more namespaces), a reinstated deletion, a version of
-  another memory than the live one, and every row it removes from the shadow. Links to the
+  reads the version that links it. So before it writes, a rollback retires every link of
+  the memory to the turns stored in the shadow, the reinstated version's own included,
+  wherever the version it writes would serve one to a reader the live version does not:
+  a version reinstated without an entry, a removal or a document the live version holds
+  (one from before a kept revision, or before a revision whose capture read more
+  namespaces), a reinstated deletion, and every row it removes from the shadow. A version
+  of another memory than the live one retires the links of both memories. Links to the
   namespace's turns stay. A retired link is not brought back by a later rollback, and a
   person erasure still finds its turns. A retirement that fails stops the rollback at that
-  batch, with nothing of the batch written.
+  batch, with nothing of the batch written. A batch refused at its commit, for a memory
+  protected or deleted since or a head that moved, writes nothing and gets its links back.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

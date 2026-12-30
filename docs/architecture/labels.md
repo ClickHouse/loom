@@ -2118,15 +2118,22 @@ the `as_of` refusal. Under the Postgres authority each version is read back from
 journal of the name that stores it (`pg_memory.revisions_at`), whose floor, redactions and
 erasure evidence decide what comes back. The readers of a capture's turns stored apart
 follow a memory's links by its id and judge the turn by the version they read (below), so
-before a batch of the shadow is written, the rollback tombstones the links to turns stored
-in the shadow (`apart_turns.retire_turn_links`) of each memory it removes there, of each
-deletion it reinstates, of each version of another memory than the key's live one, and of
-each version whose label lacks an entry or a removal the live version holds or, where the
-live label set carries items, that label set (`rollback.keeps_turn_links`): a version from
-before a kept revision, or before a revision whose capture read more namespaces, no longer
-serves the turns read under the later label. Links to the target's turns stay, a person
-erasure still reaches the retired links' turns (`apart_turns.linked`), and a failed
-retirement refuses the batch before any of its rows is written.
+before a batch of the shadow is written, the rollback tombstones every link to a turn
+stored in the shadow (`apart_turns.retire_turn_links`), the reinstated version's own
+included, of each memory it removes there, of each deletion it reinstates, of each
+version whose label lacks an entry or a removal the live version holds or, where the live
+label set carries items, that label set (`rollback.keeps_turn_links`), and, for a version
+of another memory than the key's live one, of both memories: a version from before a kept
+revision, or before a revision whose capture read more namespaces, no longer serves the
+turns read under the later label. Links to the target's turns stay, a person erasure still
+reaches the retired links' turns (`apart_turns.linked`), and a failed retirement refuses
+the batch before any of its rows is written. A commit that refuses the batch whole, for a
+row protected or deleted since, a head that moved or a write policy that changed, leaves
+every head as it was, so the links come back (`namespace_rollback._links_back_if_refused`):
+each is written live a second above its tombstone, which a merge keeps, and then the
+retirement's own tombstones are deleted, since a read takes a link's newest tombstone
+(`argMax` skips the NULL of a live version above it). A write that fails otherwise may
+have landed, and its links stay retired.
 
 ## Storing a labelled write
 

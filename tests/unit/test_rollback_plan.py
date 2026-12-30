@@ -4,6 +4,7 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -905,15 +906,18 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
     assert audited[0]["reinstate"] == 2
 
 
+@pytest.mark.parametrize("refused", [False, True], ids=["committed", "refused 503"])
 async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_links_retired_first(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, refused: bool
 ) -> None:
     """Under the Postgres authority the apply reads each version the shadow's plan
     reinstates as the authority holds it, from the shadow's own journal
     (`pg_memory.revisions_at` under the shadow's name), and writes it back under that name
     with its label. A version without an entry its head held first retires the memory's
     links to the turns stored beside it in the shadow, which ClickHouse holds under both
-    authorities. Fails when the links are retired after the commit, or not at all."""
+    authorities, and a commit that refuses the batch 503 for a head moved since gives back
+    the links that retirement wrote. Fails when the links are retired after the commit, or
+    not at all, or stay retired over a refused batch."""
     from types import SimpleNamespace
 
     import server.embedding as embedding
@@ -950,12 +954,19 @@ async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_link
     async def _heads(keys: list, **_k: object) -> dict:
         return {k: head for k in keys}
 
-    async def _retire(org: str, namespace: str, memories: list, **_k: object) -> int:
-        order.append(("retire", (namespace, memories)))
-        return 1
+    tombs = [{"evidence_id": "e1"}]
+
+    async def _retire(org: str, namespace: str, memories: set, **_k: object) -> list:
+        order.append(("retire", (namespace, sorted(memories))))
+        return tombs
+
+    async def _restore(org: str, namespace: str, retired: list, **_k: object) -> None:
+        order.append(("restore", (namespace, retired)))
 
     async def _commit(rows: list[dict], read: list, **_k: object) -> int:
         order.append(("commit", rows))
+        if refused:
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
         return 0
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -965,22 +976,26 @@ async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_link
     monkeypatch.setattr(store, "conflict_marks", AsyncMock(return_value={}))
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
     monkeypatch.setattr(apart_turns, "retire_turn_links", _retire)
+    monkeypatch.setattr(apart_turns, "restore_turn_links", _restore)
     monkeypatch.setattr(protection_gate, "judges", lambda: False)
     monkeypatch.setattr(rollback.graph_write_marks, "note_rows", lambda rows: None)
     monkeypatch.setattr(embedding, "get_embedder", lambda: SimpleNamespace(model_name="m"))
 
     plan = plan_rollback([{**_r("fact", now=300, at=200)}])
-    await rollback.apply_rollback(
-        "o",
-        shadow,
-        plan,
-        applied_at=datetime(2026, 2, 1),
-        ch=object(),
-        applied=rollback.Applied(),
-        checked=Checked({}, 0),
-    )
+    with pytest.raises(pg_memory.AdmissionContendedError) if refused else nullcontext():
+        await rollback.apply_rollback(
+            "o",
+            shadow,
+            plan,
+            applied_at=datetime(2026, 2, 1),
+            ch=object(),
+            applied=rollback.Applied(),
+            checked=Checked({}, 0),
+        )
     assert journal == [shadow]
-    assert [step for step, _ in order] == ["retire", "commit"]
+    steps = ["retire", "commit", "restore"] if refused else ["retire", "commit"]
+    assert [step for step, _ in order] == steps
+    assert order[2:] == ([("restore", (shadow, tombs))] if refused else [])
     assert order[0][1] == (shadow, [("fact", "11111111-1111-1111-1111-111111111111")])
     (row,) = order[1][1]  # type: ignore[misc]
     # The version reinstated: its own memory and text, under the shadow's name.

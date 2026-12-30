@@ -5246,10 +5246,16 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _rollback_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A rollback's retirement of a shadow's memories' links to the turns stored beside them
-    there: the memories' live links, then which of their turns the shadow holds."""
+    there: the memories' live links, then which of their turns the shadow holds; and the
+    restoration of a link a refused batch retired: the link live again, then the tombstone
+    deleted."""
     from server.memory.store import apart_turns
 
     await apart_turns.retire_turn_links(ORG, shadow_of(NS), [("k", _UUID)], ch=ch)  # type: ignore[arg-type]
+    tomb = {"org": ORG, "namespace": shadow_of(NS), "memory_key": "k", "memory_id": _UUID}
+    tomb |= {"evidence_id": _UUID, "support_type": "window", "char_start": 0, "char_end": 0}
+    tomb |= {"created_at": _DT, "tombstoned_at": _DT}
+    await apart_turns.restore_turn_links(ORG, shadow_of(NS), [tomb], ch=ch)  # type: ignore[arg-type]
 
 
 # A live link of a memory, so the read of its turns renders.

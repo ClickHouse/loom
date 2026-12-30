@@ -22,11 +22,11 @@ whether it is gone, so each is sequential.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.ch_params import chunks as slices
 from server.core.ch_params import chunks_multi, pair_widths
 from server.core.ch_writes import batched_insert_settings
@@ -104,6 +104,16 @@ _LIVE_LINKS_OF = """
     GROUP BY memory_key, memory_id, evidence_id
     HAVING tomb_latest IS NULL
 """
+# The tombstones a retirement wrote, each (memory_key, memory_id, evidence_id, created_at,
+# tombstoned_at) of `{tombs}`, which its restoration deletes once the links are live again
+# above them.
+_UNRETIRE = """
+    DELETE FROM loom.memory_belief_sources
+    WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NOT NULL
+      AND (memory_key, memory_id, evidence_id, created_at, assumeNotNull(tombstoned_at))
+          IN {tombs:Array(Tuple(String, UUID, UUID, DateTime, DateTime))}
+    SETTINGS lightweight_deletes_sync = 2
+"""
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
 _TURNS_STORED = """
     SELECT DISTINCT toString(evidence_id) AS eid
@@ -155,8 +165,8 @@ async def linked(
 
 
 async def retire_turn_links(
-    org: str, shadow: str, memories: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> int:
+    org: str, shadow: str, memories: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
     """Tombstone the live links of each of `memories`, a (memory_key, memory_id) stored in
     `shadow`, that name a turn stored in `shadow`: the turns a capture stored apart beside
     the memory, read under the label its version had then. A read follows a memory's links
@@ -168,10 +178,11 @@ async def retire_turn_links(
     in one waited insert; a person erasure still finds the turns through them (`linked`
     reads every version). The reads decide what readers are served, so they read with
     sequential consistency and the decision settings: one read of the links and one of the
-    turns, a slice of each list at a time. Returns the links retired."""
+    turns, a slice of each list at a time. Returns the tombstones written, which
+    `restore_turn_links` takes back."""
     wanted = sorted(set(memories))
     if not wanted:
-        return 0
+        return []
     client = ch or _default_client()
     at: dict[str, Any] = {"org": org, "ns": shadow}
     with sequential_reads(), decision_reads():
@@ -202,7 +213,35 @@ async def retire_turn_links(
     ]
     if rows:
         await client.insert("loom.memory_belief_sources", rows, settings=batched_insert_settings())
-    return len(rows)
+    return rows
+
+
+async def restore_turn_links(
+    org: str, shadow: str, retired: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Make live again each link `retire_turn_links` retired, `retired` being the tombstones
+    it returned: a rollback batch its commit refused leaves its memories' heads as they
+    were, which served those links. A read of a link takes its newest tombstone, since
+    `argMax` skips the NULL of a live version written above it, so a live version alone
+    would serve the link only to a `FINAL` read until a merge. Each link is written live a
+    second above its tombstone first, which a merge keeps, then exactly the tombstones the
+    retirement wrote are deleted, so a link another write retired since stays retired. A
+    waited insert and a waited lightweight delete, a slice of the tombstones at a time."""
+    if not retired:
+        return
+    client = ch or _default_client()
+    live = [
+        {**r, "created_at": r["created_at"] + timedelta(seconds=1), "tombstoned_at": None}
+        for r in retired
+    ]
+    await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
+    tombs = [
+        (r["memory_key"], r["memory_id"], r["evidence_id"], r["created_at"], r["tombstoned_at"])
+        for r in retired
+    ]
+    params: dict[str, Any] = {"org": org, "ns": shadow}
+    for part in slices(tombs):
+        await mutate_org([org], _UNRETIRE, params | {"tombs": part}, client=client)
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
@@ -224,4 +263,4 @@ def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
     return out
 
 
-__all__ = ["Turns", "linked", "retire_turn_links", "scrubs"]
+__all__ = ["Turns", "linked", "restore_turn_links", "retire_turn_links", "scrubs"]

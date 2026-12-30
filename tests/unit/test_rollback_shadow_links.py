@@ -8,12 +8,13 @@ would serve that capture's turns under its own, wider label; and a shadow row th
 removes, while the namespace holds the same memory, would serve them under the label of a
 later revision back into the shadow. The apply retires those links before it writes
 (`namespace_rollback._retire_turn_links`), keeps them where the reinstated version admits
-no reader the head's label did not, and fails closed. The memory store's reads and writes
-run on clickhouse-local; the version write itself is recorded."""
+no reader the head's label did not, gives them back when the commit refuses the batch, and
+fails closed. The memory store's reads and writes run on clickhouse-local; the version
+write itself is recorded."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,8 +32,9 @@ from server.memory.app import evidence_reads
 from server.memory.app import namespace_rollback as rollback
 from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.rollback import keeps_turn_links, plan_rollback
-from server.memory.store import apart_turns, protection_gate
+from server.memory.store import apart_turns, pg_memory, protection_gate
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_rows import memory_head
@@ -50,6 +52,7 @@ TURN_HOME = "00000000-0000-0000-0000-0000000000e2"
 SOURCE = "00000000-0000-0000-0000-0000000000f1"
 APART_TEXT = "the turn read under legal"
 HOME_TEXT = "the namespace turn"
+_APART_LINKED = "2024-10-02 08:00:00"
 
 
 def _label(*entries: str) -> tuple[int, tuple[str, ...]]:
@@ -113,7 +116,9 @@ def _turn(namespace: str, evidence_id: str, content: str) -> str:
 
 def _world(path: Path, *rows: str) -> KeptCH:
     """`rows`, and the fact's links in the shadow: to the turn a capture after the instant
-    stored there, to a turn of the namespace and to a source memory."""
+    stored there, to a turn of the namespace and to a source memory. The link to the turn
+    stored apart is the oldest, so it is the one a source passage serves while it is
+    live."""
     return KeptCH(
         path,
         ddl("memory"),
@@ -122,9 +127,9 @@ def _world(path: Path, *rows: str) -> KeptCH:
         ddl("memory_evidence"),
         ddl("memory_chunk_sources"),
         *rows,
-        _link(TURN_APART, "2024-10-02 08:00:00"),
-        _link(TURN_HOME, "2024-10-01 09:00:00"),
-        _link(SOURCE, "2024-10-01 10:00:00", "derived_from"),
+        _link(TURN_APART, _APART_LINKED),
+        _link(TURN_HOME, "2024-10-02 09:00:00"),
+        _link(SOURCE, "2024-10-02 10:00:00", "derived_from"),
         _turn(SHADOW, TURN_APART, APART_TEXT),
         _turn(NS, TURN_HOME, HOME_TEXT),
     )
@@ -227,7 +232,7 @@ _RETIRED = {"linked": [TURN_HOME, SOURCE], "deep": [HOME_TEXT], "passage": [HOME
 _KEPT_LINKS = {
     "linked": sorted([TURN_APART, TURN_HOME, SOURCE]),
     "deep": sorted([APART_TEXT, HOME_TEXT]),
-    "passage": [HOME_TEXT],
+    "passage": [APART_TEXT],
 }
 
 
@@ -324,8 +329,146 @@ async def test_a_person_erasure_still_finds_the_turns_of_retired_links(
     it."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
     await _apply(SHADOW, ch, _move(3, 1))
-    found = await apart_turns.linked("o", [((SHADOW, "a", "alice", "-", "fact"), 10**18)], ch=ch)
+    end = [((SHADOW, "a", "alice", "-", "fact"), 10**18)]
+    found = await apart_turns.linked("o", end, ch=ch)
     assert found[SHADOW].evidence_ids == sorted([TURN_APART, TURN_HOME, SOURCE])
+
+
+async def test_a_person_erasure_finds_the_turn_of_a_retired_link_after_a_merge(
+    tmp_path: Path, written: list[dict[str, Any]]
+) -> None:
+    """The links' sort key holds no memory id, so a merge keeps one row of each link: the
+    tombstone, which still names the memory and the turn."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    await _apply(SHADOW, ch, _move(3, 1))
+    await ch.execute("OPTIMIZE TABLE loom.memory_belief_sources FINAL")
+    left = await ch.query_all(
+        "SELECT toString(memory_id) AS mid, tombstoned_at FROM loom.memory_belief_sources"
+        f" WHERE evidence_id = '{TURN_APART}'"
+    )
+    assert [(r["mid"], r["tombstoned_at"] is not None) for r in left] == [(FACT, True)]
+    end = [((SHADOW, "a", "alice", "-", "fact"), 10**18)]
+    found = await apart_turns.linked("o", end, ch=ch)
+    assert TURN_APART in found[SHADOW].evidence_ids
+
+
+def _opened(served: dict[str, Any]) -> dict[str, Any]:
+    """The links and turns of `served`, without the source passage: a link made live again
+    is written a second above its tombstone, and once a merge keeps that version alone the
+    passage of an older link comes first."""
+    return {k: served[k] for k in ("linked", "deep")}
+
+
+def _refusing(monkeypatch: pytest.MonkeyPatch, *errors: BaseException) -> list[dict[str, Any]]:
+    """The commit raises each of `errors` in turn, then records the rows it is sent."""
+    rows: list[dict[str, Any]] = []
+    left = list(errors)
+
+    async def commit(batch: list[dict[str, Any]], read: Any, **_: Any) -> int:
+        if left:
+            raise left.pop(0)
+        rows.extend(batch)
+        return 0
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", commit)
+    return rows
+
+
+async def test_a_row_protected_since_its_heads_were_read_keeps_its_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """The commit refuses the batch for a row protected since its heads were read, and the
+    batch's next round leaves that row: nothing is written, the head stays, and so do the
+    links the first round retired."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    refusal = MemoryProtectedError("fact", "pin", "text", memory_id=FACT, version=3)
+    committed = _refusing(monkeypatch, refusal)
+    rounds: list[int] = []
+
+    async def skipper(*_a: Any, **_k: Any) -> Any:
+        rounds.append(len(rounds))
+        return lambda _head: len(rounds) > 1
+
+    monkeypatch.setattr(protection_gate, "skipper", skipper)
+    monkeypatch.setattr(protection_gate, "keys_held_apart", AsyncMock(return_value=set()))
+    await _apply(SHADOW, ch, _move(3, 1))
+    assert (len(rounds), committed) == (2, [])
+    _reads(monkeypatch, LEGAL[0])
+    assert _opened(await _served(monkeypatch, ch)) == _opened(_KEPT_LINKS)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pg_memory.AdmissionContendedError("the memory changed while it was read"),
+        pg_memory.SourceDeletedError("the memory was deleted while it was read"),
+    ],
+    ids=["head moved", "source deleted"],
+)
+async def test_a_batch_its_commit_refuses_gets_its_links_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    refusal: Exception,
+) -> None:
+    """A Postgres commit refuses the batch 503 before any row lands: the head stays, and
+    so do its links. A removal's batch alike."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    monkeypatch.setattr(store, "insert_versions_over_heads", AsyncMock(side_effect=refusal))
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 0))
+    _reads(monkeypatch, LEGAL[0])
+    assert _opened(await _served(monkeypatch, ch)) == _opened(_KEPT_LINKS)
+
+
+async def test_a_write_that_may_have_landed_leaves_its_links_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """A write that fails with no refusal may have landed, so the links it retired stay
+    retired."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    _refusing(monkeypatch, RuntimeError("the answer was lost"))
+    with pytest.raises(RuntimeError, match="lost"):
+        await _apply(SHADOW, ch, _move(3, 1))
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_a_link_of_the_retirements_own_second_is_retired_and_restored_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link written in the second its retirement runs in gets a tombstone a second above
+    it, and its restoration a second above that, so the latest version decides before and
+    after a merge."""
+    now = datetime.fromisoformat(_APART_LINKED)
+    monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: now)
+    ch = _world(tmp_path, *_versions(SHADOW, (3, LEGAL, False)))
+    retired = await apart_turns.retire_turn_links("o", SHADOW, {("fact", FACT)}, ch=ch)
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+    stamps = [(r["evidence_id"], r["created_at"], r["tombstoned_at"]) for r in retired]
+    assert stamps == [(TURN_APART, now + timedelta(seconds=1), now)]
+    await apart_turns.restore_turn_links("o", SHADOW, retired, ch=ch)
+    assert await _served(monkeypatch, ch) == _KEPT_LINKS
+    await ch.execute("OPTIMIZE TABLE loom.memory_belief_sources FINAL")
+    assert await _served(monkeypatch, ch) == _KEPT_LINKS
+
+
+async def test_a_link_retired_again_since_stays_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restoration deletes only the tombstones its retirement wrote: a link another write
+    retired since stays retired."""
+    ch = _world(tmp_path, *_versions(SHADOW, (3, LEGAL, False)))
+    retired = await apart_turns.retire_turn_links("o", SHADOW, {("fact", FACT)}, ch=ch)
+    (tomb,) = retired
+    again = {**tomb, "created_at": tomb["created_at"] + timedelta(seconds=5)}
+    await ch.insert("loom.memory_belief_sources", [again])
+    await apart_turns.restore_turn_links("o", SHADOW, retired, ch=ch)
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
 
 
 def _version(
