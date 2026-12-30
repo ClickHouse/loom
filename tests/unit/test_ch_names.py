@@ -83,22 +83,49 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
     )
 
 
+# A view of another database, by what its `TO` table and query name; `{db}` is the schema's
+# database. The queries are spelled as `system.tables` holds them.
 @pytest.mark.parametrize(
     ("ddl", "names"),
     [
-        ("CREATE MATERIALIZED VIEW x.v TO {db}.memory AS SELECT 1", True),
-        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT org FROM `{db}`.memory", True),
-        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT org FROM {db}_damaged.memory", False),
-        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT '{db}.memory' AS org FROM x.s", False),
-        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT {db} FROM x.s", False),
+        ("TO {db}.memory (`k` String) AS SELECT 1 AS k", True),
+        ("TO x.t AS SELECT k FROM {db}.memory", True),
+        ("TO x.t AS SELECT k FROM `{db}`.memory", True),
+        ("TO x.t AS SELECT {db}.k FROM {db}.memory AS {db}", True),
+        ("TO x.t AS SELECT a.k FROM x.s AS a, {db}.memory AS b WHERE a.k = b.k", True),
+        ("TO x.t AS SELECT a.k FROM x.s AS a LEFT JOIN {db}.memory AS b ON a.k = b.k", True),
+        ("TO x.t AS SELECT v FROM x.s ARRAY JOIN a AS v LEFT JOIN {db}.memory AS b ON 1", True),
+        ("TO x.t AS SELECT k FROM x.s UNION ALL SELECT k FROM {db}.memory", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE k = (SELECT max(k) FROM {db}.memory)", True),
+        ("TO x.t AS WITH c AS (SELECT k FROM {db}.keys) SELECT k FROM x.s WHERE k IN (c)", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE k NOT IN ({db}.keys)", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE in(k, {db}.keys)", True),
+        # The name is an alias, a table or a query of the view's own, and qualifies a column.
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db}", False),
+        ("TO x.t AS SELECT n, {db}.k FROM x.s AS {db}", False),
+        ("TO x.t AS SELECT x.{db}.k FROM x.{db}", False),
+        ("TO x.t AS WITH {db} AS (SELECT k FROM x.s) SELECT {db}.k FROM {db}", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} LEFT JOIN x.u AS b ON {db}.k = b.k", False),
+        ("TO x.t AS SELECT v FROM x.s AS {db} ARRAY JOIN a AS w, {db}.a AS v", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IS DISTINCT FROM {db}.k", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IN ({db}.k)", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} GROUP BY k, {db}.k", False),
+        # Another database, and a string.
+        ("TO x.t AS SELECT k FROM {db}_damaged.memory", False),
+        ("TO x.t AS SELECT '{db}.memory' AS k FROM x.s", False),
     ],
 )
-def test_ddl_names_the_schema_only_as_a_qualifier(ddl: str, names: bool) -> None:
-    assert ch_names.names_schema(ddl.format(db=ch_names.database())) is names
+@pytest.mark.parametrize("db", ["loom", "acme_loom"])
+def test_a_view_names_the_schema_only_by_a_table_of_it(
+    monkeypatch: pytest.MonkeyPatch, db: str, ddl: str, names: bool
+) -> None:
+    monkeypatch.setattr(settings, "ch_database", db)
+    assert ch_names.names_schema(f"CREATE MATERIALIZED VIEW x.v {ddl.format(db=db)}") is names
 
 
 def test_ddl_names_the_configured_schema(renamed: None) -> None:
-    assert ch_names.names_schema(f"SELECT 1 FROM {ch_names.database()}.memory")
+    db = ch_names.quote(ch_names.database())
+    assert ch_names.names_schema(f"SELECT 1 FROM {db}.memory")
     assert not ch_names.names_schema("SELECT 1 FROM loom.memory")
 
 

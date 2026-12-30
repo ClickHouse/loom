@@ -1613,6 +1613,13 @@ def test_a_restore_refuses_while_a_view_of_another_database_names_the_target(
             f"CREATE MATERIALIZED VIEW reports.other TO reports.days (`org` String) AS "
             f"SELECT '{db}.memory' AS org FROM {db}_damaged.memory",
         ),
+        # An alias spelled as the database: the view reads and writes `reports` alone.
+        (
+            "reports",
+            "daily",
+            f"CREATE MATERIALIZED VIEW reports.daily TO reports.days (`org` String) AS "
+            f"SELECT {db}.org FROM reports.source AS {db}",
+        ),
     ]
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
     assert capsys.readouterr().err == (

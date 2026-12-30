@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import re
+from itertools import pairwise
 from typing import Any
 
 from server.settings import settings
@@ -137,11 +138,50 @@ def unqualify(sql: str) -> str:
     return _translate(sql, [(database(), SCHEMA), (telemetry_database(), TELEMETRY)])
 
 
+# The words and marks of a statement: a string literal, a comment and a quoted identifier
+# are one each.
+_LEXEMES = re.compile(
+    r"""'(?:[^'\\]|\\.|'')*'|--[^\n]*|/\*.*?\*/|`(?:[^`\\]|\\.|``)*`|"(?:[^"\\]|\\.)*"|[\w$]+|[^\s\w]""",
+    re.S,
+)
+# The words that begin a clause, by whether it lists tables. ClickHouse writes the keywords
+# of the DDL it stores in capitals.
+_CLAUSES = dict.fromkeys(("TO", "FROM", "JOIN"), True) | dict.fromkeys(
+    ("SELECT", "WITH", "PREWHERE", "WHERE", "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER")
+    + ("LIMIT", "SETTINGS"),
+    False,
+)
+_IN = re.compile(r"(?:global)?(?:not)?(?:null)?in(?:ignoreset)?", re.IGNORECASE)
+
+
 def names_schema(ddl: str) -> bool:
-    """Whether DDL read back from ClickHouse qualifies a name with the schema's configured
-    database. String literals, comments and other quoted identifiers do not count."""
-    found = _tokens((database(),), "").finditer(ddl)
-    return any(m["bt1"] or m["dq1"] or m["bare1"] for m in found)
+    """Whether the DDL of a materialized view, read back from ClickHouse, names a table of
+    the schema's configured database: as its `TO` table, in a `FROM` or a join, or as the
+    set of an `IN`. A column qualified by an alias or a table spelled as the database is
+    (`SELECT loom.org FROM reports.source AS loom`) names none. `IN (loom.x)` can be
+    either; it is a column where the view gives that name to something itself."""
+    db = database()
+    spelled = {db, f"`{db}`", f'"{db}"'}
+    words = [w for w in _LEXEMES.findall(ddl) if not w.startswith(("--", "/*"))]
+    words = ["", *words, ""]
+    given = any(w in spelled and after != "." for w, after in pairwise(words))
+    # For each open parenthesis, the word before it and whether its clause lists tables.
+    within: list[tuple[str, bool]] = [("", False)]
+    for i, w in enumerate(words[1:-1], 1):
+        before = words[i - 1]
+        opener, tables = within[-1]
+        if w == "(":
+            within.append((before, False))
+        elif w == ")" and len(within) > 1:
+            within.pop()
+        elif w in _CLAUSES and before != "DISTINCT":  # not `IS DISTINCT FROM`
+            within[-1] = (opener, _CLAUSES[w] and before != "ARRAY")
+        elif w in spelled and words[i + 1] == ".":
+            if tables and (before in _CLAUSES or before == ","):
+                return True
+            if before in ("(", ",") and _IN.fullmatch(opener) and not given:
+                return True
+    return False
 
 
 # The driver methods that take a statement first, positionally or by name.
