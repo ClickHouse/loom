@@ -2298,20 +2298,23 @@ async def test_the_first_read_of_an_org_s_index_counts_in_no_caller_s_request(
     assert seen == [(org_quota_key(ORG), ORG, None, None)] * 2
 
 
-def _waiting(monkeypatch: pytest.MonkeyPatch, *, fails: bool = False) -> asyncio.Event:
-    """Index reads whose label read waits for the event answered, then answers no label,
-    or raises when `fails`."""
-    IndexReads(monkeypatch, [])
+def _waiting(
+    monkeypatch: pytest.MonkeyPatch, *, fails: bool = False
+) -> tuple[asyncio.Event, IndexReads]:
+    """Index reads, recorded, whose label read waits for the event answered, then answers
+    no label, or raises when `fails`."""
+    reads = IndexReads(monkeypatch, [])
     gate = asyncio.Event()
 
     async def org_label_counts(org: str) -> list[dict[str, Any]]:
+        reads.calls.append("labels")
         await gate.wait()
         if fails:
             raise RuntimeError("store down")
         return []
 
     monkeypatch.setattr(store, "org_label_counts", org_label_counts)
-    return gate
+    return gate, reads
 
 
 async def _both_waiting() -> tuple[asyncio.Future[Any], asyncio.Future[Any]]:
@@ -2333,9 +2336,9 @@ async def test_a_caller_that_stops_waiting_leaves_the_read_to_the_others(
 ) -> None:
     """Fails when a caller that stops waiting on the index's read, as a request past its
     deadline does, cancels the read for the callers that wait with it: whether the links
-    read that started it or the worklist that joined it stops, the other takes the index,
-    and the index is stored."""
-    gate = _waiting(monkeypatch)
+    read that started it or the worklist that joined it stops, the other takes the index
+    of the one read, and the index is stored."""
+    gate, reads = _waiting(monkeypatch)
     missed, joined = await _both_waiting()
 
     (missed if stops == "missed" else joined).cancel()
@@ -2348,6 +2351,8 @@ async def test_a_caller_that_stops_waiting_leaves_the_read_to_the_others(
     else:
         assert await missed == StrongOnly(frozenset()) and joined.cancelled()
     assert link_audits._serving.get(ORG) is not None
+    # One read, labels once: the worklist joined the running read.
+    assert reads.calls == ["sources", "profiles", "labels"]
 
 
 async def test_a_failed_read_reaches_every_caller_that_waits_on_it(
@@ -2355,8 +2360,9 @@ async def test_a_failed_read_reaches_every_caller_that_waits_on_it(
 ) -> None:
     """Fails when the error of the index's read reaches only the caller that started it:
     the links read that missed the index serves every extractor row as a lead and says
-    so, the worklist that joined its read raises it, and nothing is stored."""
-    gate = _waiting(monkeypatch, fails=True)
+    so, the worklist that joined its read raises it, and nothing is stored: one read, whose
+    labels both waited on."""
+    gate, reads = _waiting(monkeypatch, fails=True)
     degradations.begin()
     missed, joined = await _both_waiting()
 
@@ -2367,6 +2373,8 @@ async def test_a_failed_read_reaches_every_caller_that_waits_on_it(
         await joined
     assert degradations.current() == ["knowledge: extractor_links_lead (serving_unread)"]
     assert link_audits._serving.get(ORG) is None
+    # One read, labels once: the worklist joined the running read.
+    assert reads.calls == ["sources", "profiles", "labels"]
 
 
 async def test_a_label_does_not_take_an_index_read_begun_before_it(
