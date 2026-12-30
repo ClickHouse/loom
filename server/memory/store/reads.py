@@ -1270,21 +1270,25 @@ async def _served_heads(
     keys: Sequence[IdentityKey], columns: tuple[str, ...]
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`columns` of each head of `keys` the request may read, by identity key: those the
-    request's label condition keeps over the targets of the keys' namespaces, a derived
-    shadow's read through its target (`naming.target_of`), on `loom.memory`'s rules (the
-    sets read on the request's own rows alone included) and with no version an open
-    publication request lets in (`label_scope.without_requested`), which no read beside
-    the rows an answer serves reads. One statement for each org the keys name."""
+    request's label condition keeps over the targets of the keys' stored namespaces
+    (`label_scope.where_stored`), on `loom.memory`'s rules (the sets read on the request's
+    own rows alone included) and with no version an open publication request lets in,
+    which no read beside the rows an answer serves reads. One statement for each org the
+    keys name."""
     out: dict[IdentityKey, dict[str, Any]] = {}
     for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
         part = list(of_org)
-        held = await label_scope.scope(org, sorted({target_of(k[1]) for k in part}))
-        label = label_scope.without_requested(held)
         if pg.enabled():
-            out |= await pg_memory.guidance_heads_in(part, columns, label)
+            out |= await pg_memory.guidance_heads_in(org, part, columns)
             continue
         params: dict[str, Any] = {}
-        where = label_scope.namespaces_sql(label, params, table="loom.memory")
+        where = await label_scope.where_stored(
+            params,
+            org=org,
+            stored=[k[1] for k in part],
+            table="loom.memory",
+            requested=False,
+        )
         rows = await _head_columns(part, ", ".join(columns), where, params)
         out |= {identity_key(r): r for r in rows}
     return out
