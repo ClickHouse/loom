@@ -89,14 +89,16 @@ async def _world(ch: KeptCH) -> None:
     await _chunk(ch, "c.md", 0, [1.0, 1.0], model="m-2")  # another model
     await _chunk(ch, "d.md", 0, [1.0, 1.0])
     await _chunk(ch, "e.md", 0, [1.0, 1.0])
-    # kept out of the content checks: d.md by its switch, e.md by its frontmatter
+    # kept out of the content checks: d.md by its switch, e.md by its frontmatter in the
+    # record current for its text
     await ch.execute(
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
-        " check_off) VALUES ('acme', 'docs', 'd.md', 't', [], 1, 1)"
+        " check_off) VALUES ('acme', 'docs', 'd.md', 't', [], 1, 1), ('acme', 'docs',"
+        " 'e.md', 't', [], 1, 0)"
     )
     await ch.execute(
-        "INSERT INTO loom.document_parses (org, namespace, source_uri, fm_check, version)"
-        " VALUES ('acme', 'docs', 'e.md', 0, 1)"
+        "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version, fm_check,"
+        " version) VALUES ('acme', 'docs', 'e.md', 1, 0, 1)"
     )
 
 
