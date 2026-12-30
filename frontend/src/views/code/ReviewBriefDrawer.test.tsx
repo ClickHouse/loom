@@ -105,6 +105,23 @@ describe("the review brief drawer", () => {
     }
   });
 
+  // Fails when the run's short name hides the row of its id, or finds a namesake on another host.
+  it.each([false, true])("opens the row of the run's id under a name with its host, namesake %s", async (namesake) => {
+    const documents = { repo_id: "bbb" } as CodeRepoSummary["documents"];
+    const own = repo({
+      namespace: "code-own",
+      primary_namespace: "code-own",
+      repo: "git.example.com/acme/app",
+      documents,
+    });
+    const other = repo({ namespace: "code-other", primary_namespace: "code-other" });
+    sharedCodeRepos.mockResolvedValue(namesake ? [other, own] : [own]);
+    reviewBrief.mockResolvedValue(brief());
+    show({ repo: "acme/app", repoId: "bbb" }, 7);
+    await screen.findByText("billing.f2");
+    expect(reviewBrief.mock.calls[0][1]).toEqual({ namespace: "code-own" });
+  });
+
   // Fails when a repository indexed from a mirror, under an id that is not the run's, opens nothing.
   it("opens by name where no row has the run's id and the name is one remote's", async () => {
     const documents = { repo_id: "mirror" } as CodeRepoSummary["documents"];

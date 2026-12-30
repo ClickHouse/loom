@@ -5432,6 +5432,32 @@ async def test_a_repository_named_by_its_url_is_the_one_on_that_remote(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", [1, -1], ids=["as listed", "reversed"])
+async def test_a_fork_named_by_its_url_is_found_under_its_originals_name(
+    monkeypatch, order
+) -> None:
+    """Fails when a fork listed under its original's name is not found by its own URL, or
+    when that URL finds a repository of the fork's name on another host."""
+    from server.code.app import repo_scope
+    from server.code.domain.index.remote import entry_tag
+    from tests.unit import code_registry_fake
+
+    fork = "https://github.com/SomeFork/w.git"
+    entries = [
+        code_registry_fake.entry("code-m", "Acme/w", "https://github.com/Acme/w.git", org="o"),
+        code_registry_fake.entry("code-fork", "Acme/w", fork, org="o"),
+    ]
+    other = "https://git.example.com/SomeFork/w.git"
+    namesake = code_registry_fake.entry("code-other", "SomeFork/w", other, org="o")
+    want = ("code-fork", entry_tag(fork, "Acme/w"))
+    for listed in (entries, [*entries, namesake]):
+        code_registry_fake.configure(monkeypatch, *listed[::order])
+        assert repo_scope.repo_trunk("o", fork) == want
+    assert repo_scope.repo_trunk("o", other) == ("code-other", entry_tag(other, "SomeFork/w"))
+    assert repo_scope.repo_trunk("o", "SomeFork/w")[0] == "code-other"
+
+
+@pytest.mark.asyncio
 async def test_repo_trunk_matches_owner_name_or_a_remote_url(monkeypatch) -> None:
     from server.code.app import repo_scope
     from server.code.app.index import repo_registry
