@@ -497,17 +497,16 @@ async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]
 @dataclass(frozen=True)
 class EndedLineage:
     """The derived_from edges `end_left_behind` ended, as it wrote them. A delete leaves
-    them live and inert for a restore, so a write whose row did not land writes them back
-    (`take_back`); the rest of what it ended is the delete's own effects, which stay."""
+    them live and inert for a restore, so a write whose row is known not to have landed
+    writes them back (`take_back`); the rest of what it ended is the delete's own
+    effects, which stay."""
 
     edges: tuple[LinkRow, ...] = ()
 
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
         and actor, as private work. A failure is logged and leaves them ended: the caller
-        answers its own failure."""
-        if not self.edges:
-            return
+        answers its own failure. Its callers start it only when there are edges."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
         try:
             with private_work(logs_after=True), op_named():
@@ -552,7 +551,7 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
             await anchoring.write_plans([plan], links=edges)
     except BaseException:  # re-raised: the write stores nothing, so the edges come back
         if ended.edges:
-            # Under the claim to its end, however often the request is cancelled.
+            # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise
     return ended

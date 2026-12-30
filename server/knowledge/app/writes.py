@@ -2073,9 +2073,9 @@ async def commit_text(
         await discussion_writes.record_turn_map(doc_row, turn_map)
         await _after_stored(p, head, seen)
         raise
-    except BaseException as e:  # re-raised: a row known not to have landed gives them back
+    except BaseException as e:  # re-raised: a row known not to have landed gives the edges back
         if ended.edges and row.none_landed(e):
-            # Under the claim to its end, however often the request is cancelled.
+            # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
         raise
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))

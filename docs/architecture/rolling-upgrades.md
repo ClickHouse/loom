@@ -28101,9 +28101,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       because of its record. The record N writes goes past that record's version. N-1
       runs all of it as the request's counted work, and its new document takes the
       section keys of the hidden document's record, which later writes of the document
-      carry on. Both builds write the same rows, so a rollback needs no step.
-      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      carry on. Each build reads the rows the other writes, so a rollback needs no
+      step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
