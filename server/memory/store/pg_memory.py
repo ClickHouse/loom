@@ -3679,14 +3679,16 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     from becoming a join that could skip the backlog when no head is found. A row that
     matches no row key stands in the hash table beside the heads, so it is never empty and
     every backlog row computes, hashes and looks up its row key whatever heads were found,
-    where an empty table would answer each row without its key. The last branch counts the
-    revisions that test keeps under a filter no count meets: it returns no row, and the
-    backlog is read and tested whole whatever heads the asked keys hold. What depends on
-    those heads is the revisions of their row keys, whose payloads alone are parsed (once
-    each: `OFFSET 0` keeps the parsed row out of each field's expression) and aggregated,
-    the count over their row keys, and the final join, O(K) for K heads. No index of the
-    deliveries or the journal reads by key, so the backlog cannot be bounded by those
-    heads."""
+    where an empty table would answer each row without its key. That row's marker column
+    is an integer: Postgres folds `true = x` to `x`, and a test that is not all operators
+    is not hashed, so each row would scan every head. The last branch counts the revisions
+    that test keeps under a filter no count meets: it returns no row, and the backlog is
+    read and tested whole whatever heads the asked keys hold. What depends on those heads
+    is the revisions of their row keys, whose payloads alone are parsed, once each
+    (`OFFSET 0` keeps the parsed row out of each field's expression), and aggregated, the
+    count over their row keys, and the hash table's build and the final join, each O(K)
+    for K heads. No index of the deliveries or the journal reads by key, so the backlog
+    cannot be bounded by those heads."""
 
     def leg(state: str) -> str:
         return (
@@ -3718,9 +3720,10 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
         SELECT b.agent, b.user_id, b.session_id, b.memory_key, b.memory_id, b.version,
             b.payload->'row' AS stored
         FROM backlog b
-        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, true) IN (
-            SELECT agent, user_id, session_id, memory_key, true FROM kept
-            UNION ALL SELECT '', '', '', '', false)) IS TRUE
+        -- An integer marker: Postgres folds `true = x` to `x` and would not hash the test.
+        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, 1) IN (
+            SELECT agent, user_id, session_id, memory_key, 1 FROM kept
+            UNION ALL SELECT '', '', '', '', 0)) IS TRUE
         OFFSET 0
     ) r
     GROUP BY r.agent, r.user_id, r.session_id, r.memory_key

@@ -492,7 +492,8 @@ async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
     their rows and buffers, and the statement's planning and execution times with no clock
     read at each node: the measurement of what such a backlog costs a read (shown under
     `-s` or `-rP`). Fails when the two read different rows, or the backlog is matched by
-    anything but a hashed sub-select."""
+    anything but a hashed sub-select: a plain one, which a marker Postgres folds out of the
+    test leaves, scans every head for each row, so its work grows with the heads found."""
     org = unique_org("past-time-backlog-pg")
     await _write(
         heads,

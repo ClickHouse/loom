@@ -1243,31 +1243,31 @@ The other labelled tables follow the same placement:
   version, was written between the two and cuts the identity. The statement reads the
   shadow's whole owed and parked delivery backlog, each delivery with its journal row,
   whenever the request has a kept set of the shadow it does not read, whatever the asked
-  keys hold, and tests every row of it against the kept heads it found by a hashed
-  sub-select, which no plan skips as it can a join, and whose table holds a row that
-  matches none beside them, so every row is hashed and looked up whether or not a head was
-  found: no index of the deliveries or the journal reads by key. Only the revisions of the
-  kept heads' row keys are parsed and returned. So under the Postgres authority its time,
-  in the `pg` part of `Server-Timing`, grows with that backlog for such a request on every
+  keys hold: no index of the deliveries or the journal reads by key. It tests every row of
+  it against the kept heads it found by a hashed sub-select, which no plan skips as it can
+  a join, and whose table holds a row that matches none beside them, so every row is
+  hashed and looked up whether or not a head was found. Only the revisions of the kept
+  heads' row keys are parsed and returned. So under the Postgres authority its time, in
+  the `pg` part of `Server-Timing`, grows with that backlog for such a request on every
   read, for every key alike, and a large backlog can run the upstream notes past their
   slice (`upstream.SLICE_S`), which answers them `unknown` with `upstream_unavailable`, or
   a read past the Postgres statement timeout, for every key alike. Beyond the request's
   scope and that backlog, what a kept head among the asked keys adds to the statement's
   work is its own row key's revisions, which are parsed and aggregated, the count over the
-  row keys that hold them, and the join that returns them, O(K) for K kept heads. A
-  statement that only names keys or versions, or reads a fact of a key's whole history
-  (its newest version, whether any version is `high`), reads the names alone, and the text
-  of a version is read again under the whole condition. The upstream notes and the marks
-  of a replaced decision read a served shadow row under the shadow's target
-  (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
-  its label sets and reads every row of it, and the row's edges are stored under the
-  target. Each row is still answered under the name it was served from, with the marks of
-  its own text, so a kept version and the shared one at its key are marked apart. They are
-  dated together: a kept version stored under the identity of the shared one keeps its
-  `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
-  dated by the newest of them the caller may read. One it may not read answers as missing,
-  as in the ladder above: the shared one is dated by its own versions. The list of
-  replaced decisions a process keeps for every reader of a namespace holds the target's
+  row keys that hold them, and the hash table's build and the join that returns them, each
+  O(K) for K kept heads. A statement that only names keys or versions, or reads a fact of
+  a key's whole history (its newest version, whether any version is `high`), reads the
+  names alone, and the text of a version is read again under the whole condition. The
+  upstream notes and the marks of a replaced decision read a served shadow row under the
+  shadow's target (`upstream.RowRef.under_target`): a condition whose target is the shadow
+  holds none of its label sets and reads every row of it, and the row's edges are stored
+  under the target. Each row is still answered under the name it was served from, with the
+  marks of its own text, so a kept version and the shared one at its key are marked apart.
+  They are dated together: a kept version stored under the identity of the shared one
+  keeps its `memory_id`, so the confirmation reads both as one memory's versions, and a
+  mark is dated by the newest of them the caller may read. One it may not read answers as
+  missing, as in the ladder above: the shared one is dated by its own versions. The list
+  of replaced decisions a process keeps for every reader of a namespace holds the target's
   decisions alone, so a decision stored in the shadow marks no memory.
 - At a past time, `memory.get`, `memory.list`, `memory.history`, `memory.search`,
   `memory.changes` and `namespace.history_coverage` leave out the rows of the shadow's
