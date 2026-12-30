@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from server.code.domain.index.repo_documents import repo_document_of
 from server.core.content_tag import CONTENT
 from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.naming import target_of
 from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -176,7 +177,8 @@ def text_owner(
 
     `namespace` and `content_sha256` are the document's: a caller that sends them gets, for
     a document drafted from code whose live text is the drafted text, its redraft command
-    in `redraft` (`code_doc_meta.redraft_command`)."""
+    in `redraft` (`code_doc_meta.redraft_command`), which names the namespace a write
+    names: the target of a document stored in its derived shadow."""
     found = repo_document_of(source_uri, tags)
     if found is not None:
         rid, path = found
@@ -195,7 +197,7 @@ def text_owner(
         return TextOwner(kind="file")
     command = redraft_command(
         source_uri=source_uri,
-        namespace=namespace,
+        namespace=target_of(namespace),
         tags=tags,
         metadata=metadata,
         content_sha256=content_sha256,

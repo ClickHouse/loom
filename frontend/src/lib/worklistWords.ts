@@ -48,6 +48,17 @@ export const READS_FOR_NOBODY = "reads for nobody";
 export const PERSON_LEFT = "Person left";
 export const keptCount = (n: number) => `${fmtInt(n)} ${n === 1 ? "memory" : "memories"} kept`;
 
+/** The two lists of the Review queue's Suggestions tab, headed on the Worklist card as on
+ *  the tab: what agents ask a person to change, and what Loom suggested from coding sessions. */
+export const CHANGES_ASKED = "Changes agents ask for";
+export const LOOM_SUGGESTED = "Kinds and links Loom suggested";
+
+/** What a suggestion a list counts and does not show is, on the tab and on the card: it
+ *  names a memory the caller cannot read, or one that changed or left since the suggestion
+ *  was made. The card says it of its count, with no number of its own. */
+export const NOT_SHOWN = "you cannot read or that changed since";
+export const COUNT_HOLDS_NOT_SHOWN = `The count includes suggestions that name memories ${NOT_SHOWN}.`;
+
 /** The kind of the regression suites whose draft cases wait: its heading, and the
  *  accessible name of a row's link to its suite. */
 export const SUITE_DRAFTS = "Draft suite cases";

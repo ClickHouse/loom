@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from server.core.naming import shadow_of
-from server.memory.app.labels import SUPERSEDED_TRACE
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 _PAGE = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "copy-rules.md"
