@@ -4,7 +4,9 @@ label selects, the target's derived shadow while it names a namespace and the ta
 it is empty, and retires the version under the other name, so the key keeps one current
 version. A row that moved since the selection is left as it is. A memory row whose key
 holds a newer live version under the other name, which that version's write failed to
-supersede, is superseded now and not rewritten, so no later dry run selects it again."""
+supersede, is superseded now and not rewritten, so no later dry run selects it again. A
+declassification discloses a memory row, never the turns a capture stored beside it in
+the shadow: its links to them are retired before its new version is stored."""
 
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from server.memory.app import labels, working_memory
 from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.webhook_events import EventType
+from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, next_version, version_over
@@ -66,8 +69,13 @@ async def _memory(
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
     older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is. Returns the
-    announcement of a row moved to the target (`Moved`), else None."""
+    row that moves is queued for the embedding worker, as a copy is. Before the write, the
+    row's links in the shadow to turns stored there are retired (`apart_turns.retire_links`):
+    those turns were read under the label being narrowed, and a read judges a turn by the
+    label of the memory version whose link it follows, this one or a later version of the
+    same id stored in the shadow again under another label. A retirement that fails stops
+    the row unwritten; a write refused after it leaves the row with no links to them.
+    Returns the announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -94,6 +102,8 @@ async def _memory(
         updated_at=memory_repo.written_now(),
         **labels.label_columns(label),
     )
+    if naming.is_shadow(namespace):
+        await apart_turns.retire_links(org, namespace, key, row.id, ch=ch)
     try:
         await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
     except AdmissionContendedError:

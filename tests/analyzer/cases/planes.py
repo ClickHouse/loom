@@ -4413,6 +4413,25 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+async def _declassified_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The declassify writer's retirement of a memory's links in the shadow to turns stored
+    there: the memory's live links, then which of their turns the shadow holds."""
+    from server.memory.store import apart_turns
+
+    await apart_turns.retire_links(ORG, shadow_of(NS), "k", _UUID, ch=ch)  # type: ignore[arg-type]
+
+
+# A live link of the memory, so the read of its turns renders.
+_LIVE_LINK = {
+    "eid": _UUID,
+    "support_type": "window",
+    "char_start": 0,
+    "char_end": 0,
+    "at": _DT,
+    "tomb_latest": None,
+}
+
+
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's exclusion rules: the active rows of some sources
     (without and with their profile rows), the rules version, the deployment's ruled
@@ -5926,6 +5945,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(
+        Case(
+            "declassified_links",
+            "server.memory.store.apart_turns",
+            _declassified_links,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_LIVE_LINK]}),
+        )
+    )
     out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(

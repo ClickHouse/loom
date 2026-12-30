@@ -317,6 +317,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    apart_turns,
     conflict_resolver,
     conflicts,
     decision_sources,
@@ -3333,6 +3334,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
+    # Which links of a memory a declassification retires before it widens the row.
+    "declassified link retirement": lambda c: apart_turns.retire_links(
+        "acme",
+        "team~derived",
+        "k",
+        "00000000-0000-4000-8000-00000000000a",
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(

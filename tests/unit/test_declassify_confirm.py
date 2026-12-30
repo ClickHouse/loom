@@ -37,11 +37,23 @@ from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts, set_chunks
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.labels import LabelSet
+from server.memory.store import apart_turns
 from server.memory.store import declassify as store
 from server.memory.store.pg_memory import AdmissionContendedError
 
 HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
 _REAL_PLACE = declassify_places.place
+
+
+def _no_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memory writer with no ClickHouse client: its stores are stood in for, and a row
+    holds no link to retire."""
+
+    async def no_links(*a: Any, **kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(apart_turns, "retire_links", no_links)
 
 
 def _row(i: int) -> store.Selected:
@@ -152,7 +164,7 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
         return 0
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", refuse)
@@ -189,7 +201,7 @@ async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
         superseded.append((rows, op))
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
@@ -226,7 +238,7 @@ async def test_a_memory_row_counts_once_its_version_landed(
         raise RuntimeError("the backend is unavailable")
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
@@ -265,7 +277,7 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
         return None
 
     repo = declassify_places.memory_repo
-    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    _no_client(monkeypatch)
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
     monkeypatch.setattr(repo, "insert_versions_over_heads", done)

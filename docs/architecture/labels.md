@@ -3016,7 +3016,10 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. Every other
+its reader is served, never through a fact of the namespace that links it. Each of these
+reads judges such a turn by the label of the fact's version whose link it follows, so the
+declassify writer retires a fact's links to the turns stored beside it before it stores
+the fact under a narrower label ([declassify](#declassify)). Every other
 read that serves a session's turns reads the target alone, the session read that tells
 whether a session holds evidence turns among them (`session_lexical.session_source`), so
 such a turn never shows. Who may delete a session
@@ -4004,7 +4007,18 @@ A confirm stores each new label set first, then rewrites each row through its ta
 writer: under the target's shadow while the label still names a namespace or carries
 items, under the target once it holds neither, with the version under the other name
 retired, so the key keeps one current version. A memory row that stays keeps its vectors
-and chunks, relabelled; one that moves is queued for embedding, as a copy is. A document
+and chunks, relabelled; one that moves is queued for embedding, as a copy is. A
+declassification discloses a memory row, never the turns a capture stored beside it in
+the shadow: before the row's new version is stored, its links in the shadow to turns
+stored there are tombstoned (`apart_turns.retire_links`). Those turns were read under the
+label being narrowed, and `memory.evidence`, the deep pass and source passages judge a
+turn by the label of the memory version whose link they follow, which would be the row's
+new version, or a later version of its id stored in the shadow again under another label,
+such as a write that reads another namespace revising the row once it moved. A link to a
+turn of the target stays, and a person erasure still finds the turns through the retired
+links. A retirement that fails stops the confirm with the row unwritten; a row whose write
+is then refused because its head moved keeps no link to those turns. A disclosure of a
+labelled row, rewritten by the same writer, retires them too. A document
 that stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
