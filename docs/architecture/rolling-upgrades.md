@@ -27994,8 +27994,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1097. **A read that leaves a `high` decision's value out serves no people and no check
-      flag of it** (no migration, no setting, no stored form, no wire field;
+1097. **A read that leaves a `high` decision's value out serves no people field and no
+      check flag of it** (no migration, no setting, no stored form, no wire field;
       `apply_page_trust` and `without_words` in `server/memory/app/decision_trust.py`).
       `memory.list`, `conflicts.list`, `namespace.worklist` and `memory.inspect` list a
       row whose sensitivity is `high` without its value, `memory.get_by_id` with

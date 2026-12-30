@@ -21,13 +21,7 @@ from server.memory.app import conflicts_ops
 from server.memory.app.decision_trust import PEOPLE_WIRE
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
-from tests.unit.test_decision_trust import (
-    _PEOPLE,
-    _classed_record,
-    _edge,
-    _flag,
-    _people_record,
-)
+from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
 
@@ -398,17 +392,15 @@ async def test_a_row_keeps_its_class_when_the_people_read_fails(
 MINED = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
 
 
-def _minuted(reads: SimpleNamespace, records: SimpleNamespace, sensitivity: str) -> dict[str, Any]:
-    """A conflicted meeting decision the extractor mined, located with `sensitivity`, its
-    value read unless it is `high`: its edge flags a word of its outcome, and its active
-    record, which a copy wrote, names who decided, who owns it and when it is due."""
+def _conflicted(
+    reads: SimpleNamespace, records: SimpleNamespace, sensitivity: str
+) -> dict[str, Any]:
+    """A conflicted meeting decision the extractor mined (`_minute`), located with
+    `sensitivity`, its value read unless it is `high`."""
     value = None if sensitivity == "high" else '"Ship the beta on the 18th"'
     row = {**_located(3, value, sensitivity), "memory_type": "decision", **MINED}
     row |= {"memory_id": "0b9c6f3e-5d0a-4c1e-9a43-1f6f2c7d8e90", "source_class": "derived"}
-    stored = {**row, "namespace": "n"}
-    flagged = _edge(stored, check_flags=(_flag(field="outcome", quote_index=None),))
-    reads.edges[("n", *MINED.values(), row["memory_key"])] = [flagged]
-    records.by_ns = {"n": [_people_record(stored, **_PEOPLE)._replace(source_class="external")]}
+    _minute(reads, records, {**row, "namespace": "n"})
     return row
 
 
@@ -428,12 +420,15 @@ async def test_a_high_decision_is_listed_without_its_people_and_check_flags(
     of the decision, or under the class of a record whose people it does not carry,
     whole or under `fields` that name them; or when it is listed without its key, id,
     type or sensitivity."""
-    row = _minuted(reads, records, "high")
+    row = _conflicted(reads, records, "high")
     (served,) = (await _listed(monkeypatch, [row], 1, fields=fields)).model_dump(mode="json")[
         "rows"
     ]
     assert not PEOPLE_WIRE & served.keys()
-    assert served.get("check_flags", []) == []
+    if fields is None or "check_flags" in fields:
+        assert served["check_flags"] == []
+    else:
+        assert "check_flags" not in served
     assert "source_class" not in served
     kept = {"memory_id": row["memory_id"], "memory_key": "decision/3", "sensitivity": "high"}
     assert {k: served[k] for k in kept} == kept
@@ -453,7 +448,7 @@ async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_f
 ) -> None:
     """Fails when a conflicted decision that is not `high` loses its people, its check
     flags or the class its record is read by."""
-    row = _minuted(reads, records, sensitivity)
+    row = _conflicted(reads, records, sensitivity)
     (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
     assert (served["decision_maker"], served["owner"], served["due"]) == (
         "Ana Ruiz",

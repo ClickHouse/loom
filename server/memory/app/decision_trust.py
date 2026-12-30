@@ -2090,21 +2090,21 @@ async def apply_page_trust(
     *,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
-    serves_value: bool = False,
+    serves_high_value: bool = False,
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
     that serves no quote reads no cited document. The model of a `high` row, which a page
     serves without its value (`_value_withheld`), takes no people, so it keeps its own
-    class, and no check flag (`without_words`). `serves_value` is for the read that
-    serves each row's value and audits its read of a `high` one (memory.evidence): its
-    model takes them all."""
+    class, and no check flag (`without_words`). `serves_high_value` is for the read
+    that serves each row's value and audits its read of a `high` one (memory.evidence):
+    its model takes them all."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
     trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
     for model, row in pairs:
         t = trust.get(str(_field(row, "memory_id")))
-        if t is not None and not serves_value and _value_withheld(row):
+        if t is not None and not serves_high_value and _value_withheld(row):
             t = without_words(t)
         apply_trust(model, t)
 

@@ -62,13 +62,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import server.memory.store as memory_repo
     from server.observability import audit
 
-    w = SimpleNamespace(audits=[], revision=REVISION, words={})
-    row = _row(sensitivity="high").model_copy(
+    w = SimpleNamespace(audits=[], revision=REVISION, words={}, sensitivity="high")
+    stored = _row(sensitivity="high").model_copy(
         update={"memory_type": "decision", "source_class": "derived"}
     )
 
+    def row() -> Any:
+        """The decision, stored with the sensitivity the case sets."""
+        return stored.model_copy(update={"sensitivity": w.sensitivity})
+
     async def by_id(*_a: Any, **_k: Any) -> Any:
-        return row
+        return row()
 
     async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True
@@ -84,7 +88,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 return RowTrust(fields)
             # With the guidance reads of a row read alone, neither of which answered.
             reads = decision_trust._GuidanceReads(["unknown"], ["unknown"], [None])
-            return RowTrust(fields, decision_trust.guidance_head(row), reads)
+            return RowTrust(fields, decision_trust.guidance_head(row()), reads)
 
         return read()
 
@@ -144,6 +148,23 @@ async def test_a_read_without_the_value_serves_no_people_check_flag_or_quoted_wo
     assert out.quote == QUOTE.model_copy(update={"text": ""})
     assert out.origin == "email" and out.use_guidance is not None
     assert "check_flags_open" not in out.use_guidance.reasons
+    assert world.audits == []
+
+
+@pytest.mark.parametrize("sensitivity", ["", "medium"])
+async def test_a_decision_that_is_not_high_is_served_whole_under_omit_high_value(
+    world: SimpleNamespace, sensitivity: str
+) -> None:
+    """`omit_high_value` leaves out the value of a `high` row only. Fails when a decision
+    that is not `high` loses its value, its people, a check flag, its quote's text or the
+    class its record is read by under that field, or when the read writes an audit row."""
+    world.words = WORDS
+    world.sensitivity = sensitivity
+    out = await _read(omit_high_value=True)
+    assert out.found and out.value is not None and out.content_sha256 != ""
+    assert (out.decision_maker, out.owner, out.due) == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
+    assert [f.text for f in out.check_flags or []] == ["18"]
+    assert (out.quote, out.source_class) == (QUOTE, "external")
     assert world.audits == []
 
 

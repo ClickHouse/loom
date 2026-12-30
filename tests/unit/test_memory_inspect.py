@@ -26,11 +26,8 @@ from server.memory.store.inspect import excerpt
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
-    _PEOPLE,
     _classed_record,
-    _edge,
-    _flag,
-    _people_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -508,10 +505,7 @@ async def test_a_listed_high_decision_carries_no_people_and_no_check_flag(
     def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [_newest(sql, params)[0] | listed]
 
-    stored = decision("", {})[0] | {"memory_id": MID}
-    flagged = _edge(stored, check_flags=(_flag(field="outcome", quote_index=None),))
-    trust_reads.edges[("ns", *mined.values(), "deploy/window")] = [flagged]
-    records.by_ns = {"ns": [_people_record(stored, **_PEOPLE)._replace(source_class="external")]}
+    _minute(trust_reads, records, decision("", {})[0] | {"memory_id": MID})
     fake = _ch(newest=decision)
     fake.strict = False
     fake.install(monkeypatch, "server.identity.app.namespace_catalog")
@@ -520,12 +514,12 @@ async def test_a_listed_high_decision_carries_no_people_and_no_check_flag(
     assert (row.memory_id, row.memory_key, row.memory_type) == (MID, "deploy/window", "decision")
     assert (row.sensitivity, row.origin) == (sensitivity, "meeting")
     people = (row.decision_maker, row.owner, row.due)
-    flags = [f.text for f in row.check_flags or []]
     if sensitivity == "high":
-        assert (people, flags, row.source_class) == ((None, None, None), [], "derived")
+        assert (people, row.check_flags, row.source_class) == ((None, None, None), [], "derived")
     else:
         assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
-        assert (flags, row.source_class) == (["18"], "external")
+        assert [f.text for f in row.check_flags or []] == ["18"]
+        assert row.source_class == "external"
 
 
 @pytest.mark.usefixtures("trust_reads")

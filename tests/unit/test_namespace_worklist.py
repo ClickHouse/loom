@@ -144,11 +144,8 @@ from server.transport import mcp_op
 from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
-    _PEOPLE,
     _classed_record,
-    _edge,
-    _flag,
-    _people_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -5823,21 +5820,18 @@ def test_a_high_decision_that_waits_carries_no_people_and_no_check_flag(
     mined = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
     waiting = _row("proposal", 1, memory_type="decision", source_class="derived", **mined)
     waiting["sensitivity"] = sensitivity
-    stored = {**waiting, "namespace": "n", "memory_id": _id(1)}
-    flagged = _edge(stored, check_flags=(_flag(field="outcome", quote_index=None),))
-    trust_reads.edges[("n", *mined.values(), "k1")] = [flagged]
-    records.by_ns = {"n": [_people_record(stored, **_PEOPLE)._replace(source_class="external")]}
+    _minute(trust_reads, records, {**waiting, "namespace": "n", "memory_id": _id(1)})
     _ch([waiting]).install(monkeypatch)
     (item,) = _run(kinds=["proposal"]).items
     assert (item.memory_id, item.memory_key, item.memory_type) == (_id(1), "k1", "decision")
     assert (item.sensitivity, item.origin) == (sensitivity, "meeting")
     people = (item.decision_maker, item.owner, item.due)
-    flags = [f.text for f in item.check_flags or []]
     if sensitivity == "high":
-        assert (people, flags, item.source_class) == ((None, None, None), [], "derived")
+        assert (people, item.check_flags, item.source_class) == ((None, None, None), [], "derived")
     else:
         assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
-        assert (flags, item.source_class) == (["18"], "external")
+        assert [f.text for f in item.check_flags or []] == ["18"]
+        assert item.source_class == "external"
 
 
 @pytest.mark.usefixtures("trust_reads")

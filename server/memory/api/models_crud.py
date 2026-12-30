@@ -1734,7 +1734,7 @@ class _MemoryListEntry(
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
     # A high row comes with no value, no hash and no entities, and a high decision with
-    # no people and no check flags: read it by key.
+    # no people fields and no check flags: read it by key.
     value_truncated: bool = False
     content_sha256: str = ""
     char_limit: int | None = None

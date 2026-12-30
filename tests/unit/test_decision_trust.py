@@ -1750,13 +1750,21 @@ _WORDS = ("Ana Ruiz", "Ben Lee", date(2026, 12, 1), ["18"])
 _NO_WORDS: tuple[Any, ...] = (None, None, None, [])
 
 
+def _minute(reads: Any, records: Any, stored: dict[str, Any]) -> None:
+    """Makes `stored`, a decision's stored row, a mined meeting decision: its edge flags a
+    word of its outcome, and its active record, which a copy wrote, names who decided, who
+    owns it and when it is due."""
+    flagged = _edge(stored, check_flags=(_flag(field="outcome", quote_index=None),))
+    _with_edge(reads, stored, flagged)
+    recorded = _people_record(stored, **_PEOPLE)._replace(source_class="external")
+    records.by_ns = {stored["namespace"]: [recorded]}
+
+
 def _minuted(reads: Any, records: Any, sensitivity: str) -> dict[str, Any]:
-    """A mined meeting decision stored with `sensitivity`, as a listing's statement reads
-    its row: its edge flags a word of its outcome, and its active record, which a copy
-    wrote, names who decided, who owns it and when it is due."""
+    """A mined meeting decision (`_minute`) stored with `sensitivity`, as a listing's
+    statement reads its row."""
     row = {**_row(), **_HEAD_COLUMNS, "memory_id": _MINUTED_ID, "sensitivity": sensitivity}
-    _with_edge(reads, row, _edge(row, check_flags=(_flag(field="outcome", quote_index=None),)))
-    records.by_ns = {NS: [_people_record(row, **_PEOPLE)._replace(source_class="external")]}
+    _minute(reads, records, row)
     return row
 
 
@@ -1857,7 +1865,7 @@ async def test_a_read_that_serves_a_high_decisions_value_serves_its_people_and_c
 
     row = _minuted(reads, records, "high")
     out = MemoryEvidenceOutput(found=True, value="Ship the beta on the 18th")
-    await apply_page_trust(ORG, [(out, row)], serves_value=True)
+    await apply_page_trust(ORG, [(out, row)], serves_high_value=True)
     assert _words(out) == _WORDS
     assert out.source_class == "external"
 
@@ -1866,9 +1874,10 @@ async def test_a_read_that_serves_a_high_decisions_value_serves_its_people_and_c
 async def test_a_model_that_holds_a_text_takes_no_people_of_a_high_decision_from_a_page(
     reads, records
 ):
-    """The read says whether it serves the value and audits a `high` row (`serves_value`);
-    the served model's fields do not. Fails when a model that holds a text in `value` for
-    a `high` row takes the decision's people or a check flag from a page's trust read."""
+    """The read says whether it serves the value and audits a `high` row
+    (`serves_high_value`); the served model's fields do not. Fails when a model that holds
+    a text in `value` for a `high` row takes the decision's people or a check flag from a
+    page's trust read."""
     from server.memory.api.models_lifecycle import MemoryEvidenceOutput
 
     row = _minuted(reads, records, "high")
@@ -1910,9 +1919,10 @@ async def test_a_related_or_timeline_decision_whose_head_reads_high_serves_no_pe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["score", "recency"])
 @pytest.mark.parametrize("fields", [[], ["owner", "decision_maker", "due", "check_flags"]])
 async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
-    reads, records, monkeypatch, fields
+    reads, records, monkeypatch, fields, order
 ):
     """`memory.list` over a store that lists one `high` decision: by recency its handler
     builds the entry of the `MemoryRow` listed (`query._handle_memory_list`), by score of
@@ -1935,7 +1945,6 @@ async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
     # Selected by the score statement; the entry reads them for `expired`.
     stored |= {"expires_at": None, "on_expire": "", "tombstoned_at": None}
     asked = MemoryListInput(org=ORG, namespace=NS, agent="*", fields=fields)
-    (by_score,) = await query._score_entries(asked, [stored], {}, code_states=False)
     head = MemoryRow(
         **{k: v for k, v in stored.items() if k in MemoryRow.model_fields},
         confidence=1,
@@ -1957,11 +1966,13 @@ async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
     monkeypatch.setattr(memory_repo, "namespace_version", one)
     monkeypatch.setattr(query, "_instruction_refs", no_refs)
     query.reset_list_counts_cache()
-    (by_recency,) = (await query._handle_memory_list(asked, None)).entries
-    for entry in (by_score, by_recency):
-        assert _words(entry) == _NO_WORDS
-        assert (entry.origin, entry.source_class) == ("meeting", "derived")
-        assert not decision_trust.PEOPLE_WIRE & entry.model_dump(mode="json").keys()
-        assert (entry.memory_key, entry.memory_id) == ("beta-date", _MINUTED_ID)
-        assert (entry.memory_type, entry.sensitivity) == ("decision", "high")
-        assert (entry.value, entry.value_truncated) == (None, True)
+    if order == "score":
+        (entry,) = await query._score_entries(asked, [stored], {}, code_states=False)
+    else:
+        (entry,) = (await query._handle_memory_list(asked, None)).entries
+    assert _words(entry) == _NO_WORDS
+    assert (entry.origin, entry.source_class) == ("meeting", "derived")
+    assert not decision_trust.PEOPLE_WIRE & entry.model_dump(mode="json").keys()
+    assert (entry.memory_key, entry.memory_id) == ("beta-date", _MINUTED_ID)
+    assert (entry.memory_type, entry.sensitivity) == ("decision", "high")
+    assert (entry.value, entry.value_truncated) == (None, True)
