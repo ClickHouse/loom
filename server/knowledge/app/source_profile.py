@@ -1649,9 +1649,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     would add, remove and keep, with the values its facet rules drop, what its strip
     rules would remove, the machine blocks its block rules read, and whether only a
     fetch makes the item whole under it. All of it is planned over the text a read
-    serves (`_as_served`), spans being offsets into that text: a passage a read leaves out gives
-    no match, link, key, facet value, strip, block or count. Its links and facet values
-    are those a write's derive gives, which reads the same text
+    serves (`_as_served`), spans being offsets into that text: a passage a read leaves
+    out gives no match, link, key, facet value, strip, block or count. Its links and
+    facet values are those a write's derive gives, which reads the same text
     (`item_links_write.served_text`), and its keys those a write gives, read over that
     text with no passage shown (`key_outputs.key_text`). The write reads machine blocks
     over the stored text, which keeps a block written as an HTML comment though no read
@@ -1728,8 +1728,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items `_readable` keeps, of a
-        # mirrored source the selected copies, never the store's, which counts the items
-        # hidden from the caller.
+        # mirrored or observed source the selected copies, never the store's, which counts
+        # the items hidden from the caller.
         known = (
             extraction.highest_numbers(
                 loaded.container, map(item_links_write.owner_address, checked)

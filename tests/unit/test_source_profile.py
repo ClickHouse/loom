@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -1197,10 +1197,13 @@ async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_ans
 @dataclass
 class _Draw:
     """What a preview's draw read: the number of addresses each draw asked for, and the
-    number of addresses each visibility check of a slice judged, in the order made."""
+    number of addresses each visibility check of a slice judged, in the order made; apart
+    from what two draws compare by, the number of addresses each read of the withhold
+    judged (`copy_freshness.kept`)."""
 
     asked: list[int]
     slices: list[int]
+    held: list[int] = field(default_factory=list, compare=False)
 
 
 def _hidden_world(
@@ -1223,6 +1226,7 @@ def _hidden_world(
     )
     sample = source_profile.sources_store.sample_source_uris
     visible = item_links_read.visible
+    kept = source_profile.copy_freshness.kept
     draw = _Draw([], [])
 
     async def drawn(org: str, namespace: str, tag: str, n: int, **kw: Any) -> list[str]:
@@ -1234,8 +1238,14 @@ def _hidden_world(
         draw.slices.append(len(heads))
         return await visible(org, scope, heads, *args, **kw)
 
+    async def withheld(held: Any, org: str, namespace: str, uris: Any, **kw: Any) -> list[str]:
+        uris = list(uris)
+        draw.held.append(len(uris))
+        return await kept(held, org, namespace, uris, **kw)
+
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", drawn)
     monkeypatch.setattr(item_links_read, "visible", checked)
+    monkeypatch.setattr(source_profile.copy_freshness, "kept", withheld)
     return draw
 
 
@@ -1298,31 +1308,49 @@ async def test_a_source_whose_every_item_is_withheld_costs_its_preview_one_draw(
 ) -> None:
     """A source whose every item a read of its home withholds, as a native withhold of
     the source itself or a stamp past the bound does, costs its dry run one draw and one
-    read of the withhold, and no head read or visibility check: the sample is empty, as
-    for a source with no item. Fails when the checks read the draw past its first slice
-    with another statement of the source's rows, or check an empty slice."""
+    read of the withhold over the whole draw, and no head read or visibility check: the
+    sample is empty, as for a source with no item. Fails when the draw is read again with
+    another statement of the source's rows, when the withhold is read a slice at a time,
+    which while a native withhold applies reads the tags once a slice, or when an empty
+    slice is checked."""
     hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(2500)]
     draw = _hidden_world(monkeypatch, "withheld", hidden, [])
     got = await _previewed()
     assert draw == _Draw([2000], [])
+    assert draw.held == [2000]
     assert got.answer.sampled == 0 and got.answer.items == []
     assert got.ledger["out_ch_statements"] == "1"
 
 
-async def test_a_full_last_slice_ends_a_preview_s_checks(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("dropped", "readable", "slices"),
+    [(0, 1000, 1), (800, 1200, 3), (1600, 500, 5)],
+    ids=["none_dropped", "two_slices_dropped", "last_slice"],
+)
+async def test_a_preview_s_checks_end_at_the_slice_that_keeps_400_items(
+    profile_world: ProfileWorld,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    dropped: int,
+    readable: int,
+    slices: int,
 ) -> None:
-    """Of a source whose first 1,600 addresses are items the checks drop and whose next
-    400 the caller reads, the draw's fifth slice keeps the 400 items the sample takes:
-    the checks end there, with no read past it, and the items past the draw are never
-    read. The preview samples 200 of them and lists the first 50."""
-    readable = [f"https://tracker.example.com/acme/{n}" for n in range(1000, 1500)]
-    hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(1600)]
-    draw = _hidden_world(monkeypatch, "unreached", hidden, readable)
+    """Of a source whose first `dropped` addresses are items the checks drop and whose
+    next `readable` ones the caller reads, the checks stop at the slice that keeps the
+    400th item the caller reads: the first with none dropped, the third past 800. Fails
+    in those two cases when the checks read on past that slice, which checks every slice
+    of the draw and keeps more than 400 items, whose highest numbers a range check would
+    then read. Past 1,600 dropped the fifth slice, the draw's last, keeps the 400, which
+    holds with or without the stop. The preview samples 200 and lists the first 50 in
+    each."""
+    kept = [f"https://tracker.example.com/acme/{n}" for n in range(1000, 1000 + readable)]
+    hidden = [f"https://tracker.example.com/acme/secret-{n}" for n in range(dropped)]
+    draw = _hidden_world(monkeypatch, "unreached", hidden, kept)
     got = await _previewed()
-    assert draw == _Draw([2000], [400] * 5)
+    assert draw == _Draw([2000], [400] * slices)
+    assert draw.held == [min(dropped + readable, 2000)]  # the whole draw at once
     assert got.answer.sampled == source_profile.PREVIEW_ITEMS
-    assert [i.source_uri for i in got.answer.items] == readable[: source_profile.PREVIEW_LISTED]
+    assert [i.source_uri for i in got.answer.items] == kept[: source_profile.PREVIEW_LISTED]
 
 
 # A mirrored source and the mirror its copies are stored in.
