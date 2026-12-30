@@ -426,6 +426,9 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # write stores no weaker class than one of them holds for the same text
     # (`writes._stored_class`). Never on the wire.
     _replaced: tuple[Any, ...] = PrivateAttr(default=())
+    # Whether the write replaces a document under the other name (`_Labelled.elsewhere`):
+    # one not yet published retires it under its own claim (`writes.commit_text`).
+    _retires_other_name: bool = PrivateAttr(default=False)
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):

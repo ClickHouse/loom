@@ -28801,48 +28801,80 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1119. **A document, a working-memory block, a context offload and a conversation turn wait
+      for an unfinished erasure that may reach them, on N only** (no migration, no stored
+      form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
+      ledger right before it stores a document's row (under the Postgres authority its
+      head, on the commit's transaction), a working-memory block or its ClickHouse
+      tombstone, a context offload, and a conversation turn, its vector or its save's
+      head, and refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
+      (`ErasureUnfinished`) while an erasure of the target of the namespace it stores
+      under, of a list that names that target, of a scope type N cannot read, or of the
+      turn's own session is unfinished ([memory consent](memory-consent.md)). N's document
+      delete, bulk delete and move, and its ClickHouse working-memory delete, read the
+      ledger before they record a removal, and N's move reads it again under its claims
+      before it copies. A source sync file N holds back keeps the wait reason
+      `erasure_unfinished`, which N reads as class `dependency` and N-1 as `item`, so a
+      retry of dependency failures that N-1 serves leaves it given up until the next full
+      listing. N's save takes the namespace's conversation heads lock shared, and N's
+      erasure page of a namespace's or a session's heads takes it alone. Under the
+      Postgres authority N reads the ledger for a context offload, a turn and its vector
+      on a pooled connection, which no lock orders with the erasure's step, so such a
+      write whose read came before the erasure was recorded can land after that step, as
+      any write can on ClickHouse. N-1 reads no ledger on those paths and its save takes
+      no heads lock, so a write an N-1 replica admits while an erasure runs can land after
+      the step that erases its table too. The residue census counts such a row and the
+      saga does not complete while one is left, as beside every build. An N-1 erasure page
+      takes no heads lock, so an N save it does not wait for may commit a first head after
+      that page; the census counts it the same way. An N speaker run whose rewrite N's
+      funnel holds back gives its attempt back. No row changes shape, so a rollback needs
+      no step and no operator step is needed.
+      `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1116. **A write over a document its writer is not served that stores its row sends, but
       for the Postgres confirm reads, the statements a write at an empty address sends,
       and `knowledge.upsert` and `knowledge.bulk_add` answer no store part** (no
       migration, no setting, no wire field; `writes._head_after_removing_unserved`,
-      `writes._write_labelled`, `writes._prior_counts`, `source_claims.heads_under_claim`,
-      `document_effects.end_left_behind`, `document_parses.left_behind`,
-      `screening.held_rows`, `screening.retire_unserved`, `WaveReads`,
-      `request_work.withhold_store_parts`). N removes that document, under the write's
-      name or the other one, and re-reads the address after, as private work, and reads it
-      whole under the claim as private work when it names a person; right before the store
-      it outdates that document's open drafts, as its delete would, and stores its parse
-      record as a tombstone whose `doc_version` is 0 (`document_parses.LEFT_BEHIND`), both
-      as private work; it places none of that document's held rows again; once its row is
-      in, it retires that document's held rows but those of the values its own screen
-      held, as private work; and it counts the chunks the write supersedes as at an empty
-      address. N reads a record stored so as none, so the write, a retry that applies its
-      links and the reconcile of a row still to publish anchor as over no record, and a
-      `marks.confirm` or a `knowledge.move` before that reconcile keys the text or carries
-      code state as from none: none carries that document's section keys or reads an
-      anchor row or edge because of its record, and the record each writes goes past that
-      record's version. A write whose store is known not to have landed puts the
-      record's `doc_version` back (`EndedLineage.take_back`). The end stores the record
-      last and on its own, so an end that fails before it leaves the record as it was, and
-      the reconcile still runs a delete's effects that did not land. After a store that
-      may have landed, or an insert of that record the end sent and saw fail, the record
-      stays so, and keeps its delete's instant, so a restore within the revive window
-      (`anchoring.revive`) finds what that delete left and sets the record's `doc_version`
-      again; past that window, or when that revive fails, the restored document's parse
-      and its owner's next write over the deleted document both key every section anew. A
-      write whose removal of that document an erasure refuses while the address still
-      reads it live is refused 409 and writes nothing. N answers every `knowledge.upsert`
-      and `knowledge.bulk_add` with no `ch` or `pg` part in its `Server-Timing`. N-1 runs
-      that removal and re-read, the whole-row read, the outdating of those drafts and the
-      retirement of those held rows as the request's counted work, sends no chunk count
-      over a hidden document, places the hidden document's held row of a placeholder the
-      new text keeps again, lands above a document under erasure that the address still
-      reads live, answers both parts, and its new document takes the section keys of the
-      hidden document's record, which later writes of the document carry on. N-1 reads a
-      record N stored as a tombstone like any other, so a write, a retry, a reconcile or a
-      `marks.confirm` N-1 runs over it carries its section keys too, a move N-1 runs
-      counts the read of its anchor rows, and N-1's restore revives the record as N's
-      does. Each build reads the rows the other writes, so a rollback needs no step.
+      `writes._retire_other_name`, `writes._prior_counts`,
+      `source_claims.heads_under_claim`, `document_effects.end_left_behind`,
+      `document_parses.left_behind`, `screening.held_rows`, `screening.retire_unserved`,
+      `WaveReads`, `request_work.withhold_store_parts`). N removes that document, under
+      the write's name or the other one, and re-reads the address after, as private work,
+      and reads it whole under the claim as private work when it names a person; right
+      before the store it outdates that document's open drafts, as its delete would, and
+      stores its parse record as a tombstone whose `doc_version` is 0
+      (`document_parses.LEFT_BEHIND`), both as private work; it places none of that
+      document's held rows again; once its row is in, it retires that document's held rows
+      but those of the values its own screen held, as private work; and it counts the
+      chunks the write supersedes as at an empty address. N reads a record stored so as
+      none, so the write, a retry that applies its links and the reconcile of a row still
+      to publish anchor as over no record, and a `marks.confirm` or a `knowledge.move`
+      before that reconcile keys the text or carries code state as from none: none carries
+      that document's section keys or reads an anchor row or edge because of its record,
+      and the record each writes goes past that record's version. A write whose store is
+      known not to have landed puts the record's `doc_version` back
+      (`EndedLineage.take_back`). The end stores the record last and on its own, so an end
+      that fails before it leaves the record as it was, and the reconcile still runs a
+      delete's effects that did not land. After a store that may have landed, or an insert
+      of that record the end sent and saw fail, the record stays so, and keeps its
+      delete's instant, so a restore within the revive window (`anchoring.revive`) finds
+      what that delete left and sets the record's `doc_version` again; past that window,
+      or when that revive fails, the restored document's parse and its owner's next write
+      over the deleted document both key every section anew. A write whose removal of that
+      document an erasure refuses while the address still reads it live is refused 409 and
+      writes nothing. N answers every `knowledge.upsert` and `knowledge.bulk_add` with no
+      `ch` or `pg` part in its `Server-Timing`. N-1 runs that removal and re-read, the
+      whole-row read, the outdating of those drafts and the retirement of those held rows
+      as the request's counted work, sends no chunk count over a hidden document, places
+      the hidden document's held row of a placeholder the new text keeps again, lands
+      above a document under erasure that the address still reads live, answers both
+      parts, and its new document takes the section keys of the hidden document's record,
+      which later writes of the document carry on. N-1 reads a record N stored as a
+      tombstone like any other, so a write, a retry, a reconcile or a `marks.confirm` N-1
+      runs over it carries its section keys too, a move N-1 runs counts the read of its
+      anchor rows, and N-1's restore revives the record as N's does. Each build reads the
+      rows the other writes, so a rollback needs no step.
       `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
       does not check this rule.
 
