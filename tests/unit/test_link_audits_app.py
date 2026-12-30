@@ -95,10 +95,12 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
 from server.memory.app.decision_ends import DecisionEnd
 from server.observability import degradations
+from server.observability.event_args import request_work_columns
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
+from server.transport.http import server_timing_header
 from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, over_http, principal
@@ -973,6 +975,202 @@ async def test_waiting_samples_are_read_until_the_count_is_held(
     assert world.read_owners == [[A, B], [C]] and world.candidate_calls == []
 
 
+# --- what a sample the caller cannot read leaves on the request ---------------------------
+
+# An end no read lets the caller read.
+HIDDEN_END = "https://tracker.example.com/OPS/99"
+# A removal entry the caller does not hold.
+FINANCE = "eng#1:finance"
+
+
+def _statement(rows: int) -> None:
+    """One statement of the request that read `rows` rows (`request_work.note_ch_summary`)."""
+    request_work.note_ch_summary({"read_rows": rows, "read_bytes": 64 * rows, "elapsed_ns": 10**6})
+
+
+@dataclasses.dataclass(frozen=True)
+class _Figures:
+    """What one call leaves: its answer, and the request's `Server-Timing` and ledger row
+    figures."""
+
+    answer: Any
+    timing: str
+    ledger: dict[str, str]
+
+
+def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each read and write the audit sends notes one statement of the request, of as many
+    rows as it is keyed by or answers, as the store's summaries would; the read of the
+    source and of the label counts too, which no sample the caller reads decides."""
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        _statement(1)
+        return world.source if (namespace, name) == (NS, world.source.name) else None
+
+    async def served(org: str, namespace: str, uris: Iterable[str], **_: Any) -> list[str]:
+        held = list(uris)
+        _statement(len(held))
+        return held
+
+    samples, candidates, live_samples = store.samples, store.candidates, store.live_samples
+    insert_samples, label_counts = store.insert_samples, store.label_counts
+    head_columns, get_many = documents_store.head_columns, documents_store.get_many_by_uris
+    readable, resolve = link_targets.readable_rows, item_links_read.resolve
+
+    async def counted_samples(*audit: Any) -> list[dict[str, Any]]:
+        _statement(len(world.rows))
+        return await samples(*audit)
+
+    async def counted_candidates(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        found = await candidates(*args, **kw)
+        _statement(len(found))
+        return found
+
+    async def counted_live(org: str, ns: str, asserter: str, owners: Sequence[str]) -> set[str]:
+        _statement(len(owners))
+        return await live_samples(org, ns, asserter, owners)
+
+    async def counted_insert(rows: list[dict[str, Any]]) -> None:
+        _statement(len(rows))
+        await insert_samples(rows)
+
+    async def counted_labels(*audit: Any) -> tuple[int, int, int]:
+        # The one row it answers: what it counts is the version's, as the answer's counts.
+        _statement(1)
+        return await label_counts(*audit)
+
+    async def counted_heads(org: str, ns: str, uris: list[str], cols: Any, **kw: Any) -> dict:
+        _statement(len(uris))
+        return await head_columns(org, ns, uris, cols, **kw)
+
+    async def counted_texts(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+        _statement(len(uris))
+        return await get_many(org, ns, uris)
+
+    async def counted_readable(org: str, targets: Iterable[tuple[str, str]]) -> set:
+        wanted = set(targets)
+        _statement(len(wanted))  # the gate's checks and the withheld copies' read
+        return await readable(org, wanted)
+
+    async def counted_resolve(scope: Any, ends: Mapping[str, Any], *a: Any, **kw: Any) -> Any:
+        _statement(len(ends))  # the alias, head and check reads of the ends
+        return await resolve(scope, ends, *a, **kw)
+
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    for name, fn in (
+        ("samples", counted_samples),
+        ("candidates", counted_candidates),
+        ("live_samples", counted_live),
+        ("insert_samples", counted_insert),
+        ("label_counts", counted_labels),
+    ):
+        monkeypatch.setattr(store, name, fn)
+    monkeypatch.setattr(documents_store, "head_columns", counted_heads)
+    monkeypatch.setattr(documents_store, "get_many_by_uris", counted_texts)
+    monkeypatch.setattr(link_targets, "readable_rows", counted_readable)
+    monkeypatch.setattr(item_links_read, "resolve", counted_resolve)
+
+
+async def _figures(world: World, call: KnowledgeLinksAuditInput) -> _Figures:
+    """The answer of `call`, or what it raised, and the figures its request leaves, as an
+    HTTP request of its own."""
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        try:
+            answer: Any = await link_audits.handle_knowledge_links_audit(call)
+        except LoomServerError as e:
+            answer = (type(e).__name__, str(e))
+        return _Figures(
+            answer, server_timing_header(9, 8, narrowed=False), request_work_columns(bag)
+        )
+
+
+def _fresh(world: World) -> None:
+    """No sample stored, no draw position held and nothing recorded: a call after this
+    runs as the version's first."""
+    for cache in (link_audits._arms, link_audits._starts):
+        cache.clear()
+    world.rows.clear()
+    world.inserted.clear()
+    world.noted.clear()
+    world.candidate_calls.clear()
+
+
+def _with_unreadable(world: World, how: str, *, hidden: bool) -> KnowledgeLinksAuditInput:
+    """A world where the caller reads OPS-1's link to OPS-7 and, when `hidden`, a sample or
+    link it cannot read lies beside it: a waiting sample whose owner carries a removal the
+    caller does not hold (`owner`), a waiting sample whose other end it cannot read
+    (`end`), or a live link of the version whose owner carries that removal, which a draw
+    examines in the round that keeps OPS-1's (`drawn`). The call a sample takes there."""
+    _fresh(world)
+    world.docs = {u: _doc(u, f"Ticket {u[-1]}", "Blocked by OPS-7.") for u in (A, B, C)}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    world.removed = {B: (FINANCE,)}
+    world.labels = LabelScope(targets=(NS,), unheld={NS: (FINANCE,)})
+    world.hidden = {HIDDEN_END}
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+    readable = _link(A, sample_id="00000000000000a1")
+    if how == "drawn":
+        world.starts = [A, B]
+        world.candidates = [readable, *([_link(B, sample_id="00000000000000b1")] * hidden)]
+        return _input(action="sample", count=2)
+    unread = _link(B, sample_id="00000000000000b1")
+    if how == "end":
+        unread = _link(C, HIDDEN_END, sample_id="00000000000000c1")
+    for link in (readable, *([unread] * hidden)):
+        world.rows[link["sample_id"]] = _stored(link, 4, span)
+    return _input(action="sample", count=1)
+
+
+@pytest.mark.parametrize("how", ["owner", "end", "drawn"])
+async def test_a_sample_the_caller_cannot_read_moves_no_figure_of_the_request(
+    world: World, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the reads that judge the samples a call walks count in its request: a
+    waiting sample whose owner or other end the caller cannot read, or a link of the
+    version whose owner it cannot read that a draw examines, would add its owner's head,
+    withheld-copies and liveness reads, the gate's check and its ends' resolution to the
+    request's `Server-Timing` and ledger row, which a world without it leaves alone. The
+    caller is served the same samples in both, and the reads of the source and the label
+    counts still count. The counts are the version's, a waiting sample of another admin's
+    included."""
+    _counting(world, monkeypatch)
+
+    without = await _figures(world, _with_unreadable(world, how, hidden=False))
+    got = await _figures(world, _with_unreadable(world, how, hidden=True))
+
+    assert [s.sample_id for s in got.answer.samples] == ["00000000000000a1"]
+    assert got.answer.samples == without.answer.samples
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+    # The source and the label counts.
+    assert got.ledger["out_ch_statements"] == "2"
+
+
+async def test_a_batch_of_samples_the_caller_cannot_read_moves_no_figure_of_the_request(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call's walk over the waiting samples counts in its request: a waiting
+    sample the caller cannot read, between two it reads, puts the second in a batch of
+    its own, so the owners' text is read in two statements where a world without it reads
+    it in one."""
+    monkeypatch.setattr(link_audits, "_TEXT_BATCH", 2)
+    _counting(world, monkeypatch)
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+
+    async def walk(hidden: bool) -> _Figures:
+        _with_unreadable(world, "owner", hidden=hidden)
+        world.rows["00000000000000c1"] = _stored(_link(C, sample_id="00000000000000c1"), 4, span)
+        return await _figures(world, _input(action="sample", count=2))
+
+    without, got = await walk(False), await walk(True)
+
+    assert [s.sample_id for s in got.answer.samples] == ["00000000000000a1", "00000000000000c1"]
+    assert got.answer.samples == without.answer.samples
+    assert world.read_owners[-2:] == [[A], [C]]
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+
+
 async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     """A mirrored source's links live in its namespace's mirror, under its id: the draw
     starts from the mirror's copies, admitted by their access list, reads its asserter
@@ -1624,6 +1822,34 @@ async def test_label_of_an_unreadable_sample_is_not_found(world: World) -> None:
 
     assert str(theirs.value) == str(absent.value) == "no such audit sample"
     assert world.rows["00000000000000a1"]["label"] == "unlabelled"
+
+
+@pytest.mark.parametrize("how", ["owner", "end"])
+async def test_a_label_of_a_sample_the_caller_cannot_read_leaves_the_figures_of_a_missing_one(
+    world: World, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a label of a stored sample whose owner or other end the caller cannot
+    read sends what a label of an id no sample has does not: the caller's link scope taken
+    for the stored one alone, or the reads that judge it counted in the request, would
+    tell the two apart in `Server-Timing` and the ledger row where the answer does not."""
+    _counting(world, monkeypatch)
+    scope_for = item_links_read.scope_for
+
+    async def counted_scope(org: str, namespace: str, **kw: Any) -> LinkScope:
+        _statement(3)  # the read plan's registrations and the label scope's sets
+        return await scope_for(org, namespace, **kw)
+
+    monkeypatch.setattr(item_links_read, "scope_for", counted_scope)
+    _with_unreadable(world, how, hidden=True)
+    unread = "00000000000000b1" if how == "owner" else "00000000000000c1"
+    label = {"action": "label", "label": "correct"}
+
+    stored = await _figures(world, _input(sample_id=unread, **label))
+    missing = await _figures(world, _input(sample_id="0123456789abcdef", **label))
+
+    assert stored.answer == missing.answer == ("NotFoundError", "no such audit sample")
+    assert (stored.timing, stored.ledger) == (missing.timing, missing.ledger)
+    assert world.rows[unread]["label"] == "unlabelled"
 
 
 async def test_an_owner_the_label_scope_leaves_out_is_neither_sampled_nor_labelled(

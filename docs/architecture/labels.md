@@ -2661,6 +2661,14 @@ that cannot be read, or for a head moved or not yet published
 (`writes._head_after_removing_unserved`), refuses the write, which stores nothing above
 that document.
 
+`knowledge.links.audit` checks each sample's owner and ends as a links read checks them,
+a labelled end in its target's shadow by the caller's label scope and an owner that
+carries a removal the caller does not hold left out (`item_links_read.visible`). A sample
+it leaves out is not answered, and `label` refuses it as a missing one. The walk over the
+samples and the checks run as private work, so the request's `Server-Timing` and ledger
+row are the same whether or not such a sample lies on the walk
+([extractor audits](links.md#extractor-audits)).
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope

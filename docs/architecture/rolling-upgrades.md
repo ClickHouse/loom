@@ -29191,6 +29191,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1126. **An extractor audit's walk over its samples counts in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._picked`, `link_audits._label`). Inside an HTTP request, N runs a
+      `knowledge.links.audit` `sample` call's walk, from its read of the version's samples
+      to the draw's last round, as private work (`item_links_read.uncounted`), and so the
+      check of a labelled sample's owner and ends: the head, withheld-copies, liveness and
+      text reads, the gate's checks, the ends' resolution and the samples the walk stores
+      count in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's
+      statement figures, and carry no request id in `log_comment`, so `cost.summary`'s
+      compute CPU leaves them out. N's `label` takes the caller's link scope before it
+      reads the sample, whether or not one is stored; N-1 takes it only for a stored
+      sample. N-1 counts all of those statements in the request, so a sample or link the
+      caller may not read on the walk, or a label of a stored sample it may not read,
+      moves the request's figures on N-1 alone. While both serve, a call's figures and
+      compute CPU follow the build that served it; its answer, the samples it stores and
+      the draw's positions are the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
