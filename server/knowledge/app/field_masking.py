@@ -3,7 +3,8 @@
 A facet field a source's profile declares with a class is classed in the namespace the
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
-item holds under it, at any revision, in every content field of the answer
+item holds under it (as stored, with every run of whitespace one space, and in the form
+quotes are compared in), at any revision, in every content field of the answer
 (`server.operations.content`). A model nested in an answer that names another item (a
 link's node, a replacing document) is masked by that item's values, a link's edge by the
 values of the items it records, its two ends, every other item the link found at the
@@ -25,7 +26,7 @@ import dataclasses
 import logging
 import math
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -44,6 +45,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import (
     MASKED,
+    MIN_TERM_CHARS,
     NO_MASKING,
     Cut,
     Declaration,
@@ -83,6 +85,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
+from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
@@ -492,10 +495,25 @@ def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
         out.add(named)
 
 
+def _spellings(value_type: str, value: str) -> Iterator[str]:
+    """The spellings of one stored value to look for in its item's texts: each one
+    `text_terms` gives as stored, then as two kinds of served text spell it, where
+    that differs: with every run of whitespace one space, as a heading is cleaned
+    (`section_split`), and in the form quotes are compared in (`compared_text`), which
+    the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is left
+    out, as a stored spelling that short is."""
+    for s in text_terms(value_type, value):
+        yield s
+        for form in (" ".join(s.split()), compared_text(s)):
+            if form != s and len(form) >= MIN_TERM_CHARS:
+                yield form
+
+
 async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[Item, ItemMasking]:
     """The masking of each item whose storage namespace hides a name from the caller; the
-    values they hold under those names come from one read keyed by item. When that read
-    meets its bound the values are incomplete, and the items' texts read MASKED whole."""
+    values they hold under those names come from one read keyed by item and are looked
+    for under each of their `_spellings`. When that read meets its bound the values are
+    incomplete, and the items' texts read MASKED whole."""
     keys = sorted(set(keys))
     if not keys:
         return {}
@@ -516,7 +534,7 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
         if cls is not None:
             key = (r.namespace, r.source_uri)
             classes.setdefault(key, set()).add(cls)
-            pairs.setdefault(key, []).extend((cls, s) for s in text_terms(r.value_type, r.value))
+            pairs.setdefault(key, []).extend((cls, s) for s in _spellings(r.value_type, r.value))
     out = {}
     for k in hiding:
         names, unverified = masking.names(k[0]), k[0] in masking.unverified

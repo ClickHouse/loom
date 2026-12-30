@@ -34,6 +34,7 @@ from server.core.field_classes import (
     text_terms,
 )
 from server.knowledge.app import field_masking
+from server.knowledge.domain.citations import compared_text
 from server.settings import settings
 from tests.unit._field_class_world import classed_world
 
@@ -418,6 +419,38 @@ async def test_a_read_masks_as_one_the_values_of_an_item_that_overlap_and_counts
     # The one text is counted once under the class of each value it replaced.
     assert world.counted == [("contact", "search", 1), ("customer_id", "search", 1)]
     assert [items for items, _, _ in world.reads] == [[item]]
+
+
+async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_compared_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a text that spells a value as stored, with each run of whitespace one
+    space, and in the form quotes are compared in does not read `masked` at each of the
+    three or is counted more than once; when a form shorter than MIN_TERM_CHARS is looked
+    for; or when a request that reads the class is served a changed text or reads the
+    item's values."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    stored, short = "Socie\u0301te\u0301\u00a0Corp", "a\u0301b"
+    spaced, compared = " ".join(stored.split()), compared_text(stored)
+    assert len({stored, spaced, compared}) == 3
+    # The compared form of the second value has two characters.
+    assert (len(short), compared_text(short)) == (MIN_TERM_CHARS, "\u00e1b")
+    world.value(item[1], stored, ns="a")
+    world.value(item[1], short, ns="a")
+    text = f"{stored}, {spaced} and {compared}; {short} is not \u00e1b"
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
+
+    assert m.text == f"{MASKED}, {MASKED} and {MASKED}; {MASKED} is not \u00e1b"
+    assert world.counted == [("customer_id", "search", 1)]
+    world.held["a"] = Held(False, frozenset({"customer_id"}))
+    world.reads.clear()
+    (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
+    assert (m.text, m.cuts, world.reads) == (text, (), [])
 
 
 def test_a_value_inside_a_longer_one_adds_no_range_and_no_class() -> None:
