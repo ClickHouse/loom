@@ -1104,6 +1104,7 @@ async def _retry_belief_sources(
     A failure that names no key and no adopted row (a capture that only adopted, recorded
     by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`):
     no pass can tell which rows to link.
+
     The rows found are linked. It fails while a row it names that `loom.memory` does not
     show is a live head (`_unpublished`), so a later pass links that one; one deleted
     since is waited for no longer, whether named by id or by key alone. A delete leaves a
@@ -1193,9 +1194,9 @@ async def _retry_apart_links(
     """The links of rows a capture stored apart, by the ids their failure names, since
     another user's row of the same key in that namespace is not theirs to link (one that
     names no id is given up before any read, `NO_ROWS_NAMED`), and only while each head
-    stands for the version the capture stored (`labels.stands_for`): the
-    turns were stored under that version's label, and a later version under another label
-    may admit readers it did not, as a declassification's does. The heads are read from the
+    stands for the version the capture stored (`labels.stands_for`): the turns were
+    stored under that version's label, and a later version under another label may admit
+    readers it did not, as a declassification's does. The heads are read from the
     authority (`heads_by_ids_for_write`: Postgres's under its authority, else ClickHouse
     with sequential consistency and the decision settings), and once the links are in,
     each row is read again and the links of one that no longer stands are retired
