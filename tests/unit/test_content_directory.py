@@ -752,7 +752,8 @@ async def test_a_new_shard_id_carries_the_cells_number_and_another_cells_id_is_k
 ) -> None:
     """A cell's new shard id has its number above the sequence, as an org's id does, so no
     two cells give one id to two shards; a shard another cell registered keeps that cell's
-    id here, and an id this registry holds already is refused."""
+    id here. An id this registry holds already is refused, a drawn one too, and so is one
+    with this cell's number, which its own sequence draws."""
     monkeypatch.setattr(settings, "cell_number", 3)
     conn = _Conn(SHARDS, warehouses=("w1",))
     w = content_directory.Writing(conn)
@@ -764,6 +765,14 @@ async def test_a_new_shard_id_carries_the_cells_number_and_another_cells_id_is_k
     assert kept == theirs and conn.drawn == 1
     with pytest.raises(ShardRefused, match="registered here already"):
         await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=1)
+    mine = (3 << 48) | 200
+    with pytest.raises(ShardRefused, match="carries this cell's number"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5, shard_id=mine)
+    # A sequence rewound by a restore draws an id it gave before.
+    conn.shards.append(_shard((3 << 48) | 102))
+    with pytest.raises(ShardRefused, match="registered here already"):
+        await content_directory.register_shard(w, "pooled", "", "w1", "db7", 5)
+    assert conn.drawn == 2 and len(conn.inserted) == 2
 
 
 WRITER = "writer.internal:8443"

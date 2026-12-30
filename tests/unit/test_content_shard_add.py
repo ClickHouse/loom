@@ -165,7 +165,8 @@ async def test_a_shard_another_cell_registered_keeps_its_id_here(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`--shard` registers the shard under the id another cell gave it; a shard registered
-    here under another id, or an id this registry holds, is refused."""
+    here under another id, an id this registry holds and one with this cell's number are
+    refused."""
     registered: list[int] = []
 
     async def register_shard(w: Any, *args: Any, shard_id: int) -> int:
@@ -179,6 +180,7 @@ async def test_a_shard_another_cell_registered_keeps_its_id_here(
     monkeypatch.setattr(content_directory, "writing", writing)
     monkeypatch.setattr(content_directory, "register_shard", register_shard)
     monkeypatch.setattr(content_migrate, "apply_at", AsyncMock(return_value=[]))
+    monkeypatch.setattr(settings, "cell_number", 2)
     theirs = (4 << 48) | 3
     run = await content_shard_add.plan("pool", "pool_b", shard_id=theirs)
     assert (await content_shard_add.add(run)).shard == theirs
@@ -187,6 +189,8 @@ async def test_a_shard_another_cell_registered_keeps_its_id_here(
         await content_shard_add.plan("pool", "pool_a", shard_id=theirs)
     with pytest.raises(ShardRefused, match="shard 2 is registered here already"):
         await content_shard_add.plan("pool", "pool_b", shard_id=2)
+    with pytest.raises(ShardRefused, match="carries this cell's number"):
+        await content_shard_add.plan("pool", "pool_b", shard_id=(2 << 48) | 5)
 
 
 def _args(*argv: str) -> argparse.Namespace:

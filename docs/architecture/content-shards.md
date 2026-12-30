@@ -2257,6 +2257,11 @@ the shard's lease (`content-backup:<shard>`):
    due backup, so none that waits or starts later goes unreported. A shard whose backups
    keep failing or waiting so fails every look, and the worker reads as degraded.
 
+Each cell that holds a shard and backs it up itself keeps its own chain of it, under its own
+number: a shard two cells hold costs two chains, and an org's move between cells deletes the
+old cell's chains of the org's dedicated shards at removal
+([moving an org](cells.md#content-shards)).
+
 A shard a whole shard's [restore](#restore) replaced takes no backup and is not reported
 overdue. Each look deletes its backups once the shard it was restored into has a complete
 backup of its own, or is not one the worker backs up: replaced or being restored itself,
@@ -3111,9 +3116,9 @@ brings them back.
 **An org moving between cells.** A namespace move is how an org's content reaches a shard
 another cell holds: its runner writes the target's `placement` row naming the namespace's
 current cell, so its writers, holds and passes stay with the cell that serves the org until
-`loom cell move` switches it. The switch moves each namespace one generation on and names
-the new cell in its `placement` rows, and the org's dedicated shards are attached to the new
-cell with their ids ([moving an org](cells.md#content-shards)).
+`loom cell move` switches it. The org's dedicated shards are registered at the new cell
+under their ids before the move, and the switch moves each namespace one generation on and
+names the new cell in its `placement` rows ([moving an org](cells.md#content-shards)).
 
 ## A namespace larger than a shard
 

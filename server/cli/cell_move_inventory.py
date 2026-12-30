@@ -202,22 +202,22 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The org's content directory rows, its shard and hold keys, its shards' restores and
-    # its mirrored sources' permission feeds. The directory and the restores name shards by
+    # The org's content directory rows, its namespace moves between shards, which a restore
+    # of a shard reads, its shard and hold keys, its shards' restores and its mirrored
+    # sources' permission feeds. The directory, the moves and the restores name shards by
     # id, which C2 holds under the same ids (`cell_move_content.blockers`).
     **_all(
         "fenced",
-        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
-        "content_restores content_source_keys content_speaker_keys permission_feeds",
+        "content_hold_keys content_hold_source_keys content_moves content_namespaces "
+        "content_orgs content_restores content_source_keys content_speaker_keys "
+        "permission_feeds",
     ),
-    # The org's dedicated shards and their warehouses, which C2's switch attaches and
-    # removal takes from C1 (`cell_move_content`).
+    # The org's dedicated shards and their warehouses, which the operator registers at C2
+    # before `plan` and removal takes from C1 (`cell_move_content`).
     "content_shards": Table("attached"),
     "content_warehouses": Table(
         "attached", finder="the warehouses X's dedicated content_shards rows name"
     ),
-    # X's namespace moves between shards, each ended before the move (`blockers`).
-    "content_moves": Table("coord"),
 }
 
 # ---- ClickHouse --------------------------------------------------------------------------

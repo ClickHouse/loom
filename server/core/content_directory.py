@@ -537,6 +537,16 @@ def check_shard(
             raise ShardRefused("the warehouse holds another org's dedicated shards")
 
 
+def check_shard_id(shard_id: int) -> None:
+    """Refuse an id another cell gave a shard (`register_shard`'s `shard_id`) that carries
+    this cell's number: this cell's own sequence draws those."""
+    if shard_id >> ID_BITS == settings.cell_number:
+        raise ShardRefused(
+            f"shard {shard_id} carries this cell's number: --shard names the id another "
+            "cell gave a shard"
+        )
+
+
 async def register_shard(
     w: Writing,
     kind: str,
@@ -565,10 +575,12 @@ async def register_shard(
     places = [(r["kind"], r["org"], r["database"]) for r in others]
     check_shard(kind, org, database, target_bytes, places)
     if shard_id:
-        if await w.conn.fetchval("SELECT true FROM loom.content_shards WHERE shard = $1", shard_id):
-            raise ShardRefused(f"shard {shard_id} is registered here already")
+        check_shard_id(shard_id)
     else:
         [shard_id] = await _draw(w.conn, "loom.content_shard_ids", 1)
+    # A drawn id too: a rewound sequence draws one again.
+    if await w.conn.fetchval("SELECT true FROM loom.content_shards WHERE shard = $1", shard_id):
+        raise ShardRefused(f"shard {shard_id} is registered here already")
     await w.conn.execute(
         "INSERT INTO loom.content_shards (org, shard, kind, warehouse, database, target_bytes) "
         "VALUES ($1, $2, $3, $4, $5, $6)",
@@ -1286,21 +1298,6 @@ async def forget_org(org: str, org_id: int, warehouses: Collection[str], limit: 
 # -- an org's move between cells (docs/architecture/cells.md#content-shards) ---------------
 
 
-@dataclass(frozen=True)
-class Attached:
-    """An org's dedicated shards' rows and their warehouses' rows, as one cell holds them:
-    what the cell an org moves to registers at its switch."""
-
-    shards: list[tuple[Any, ...]]
-    warehouses: list[tuple[Any, ...]]
-
-    def shard_ids(self) -> list[int]:
-        return [int(r[0]) for r in self.shards]
-
-
-_ATTACHED_COLUMNS = f"{_SHARD_COLUMNS}, {_LOAD_COLUMNS}"
-
-
 async def org_rows(conn: Any, org: str) -> list[Entry]:
     """Every directory row of `org` on `conn`, in namespace order: a read of a cell whose
     directory this process does not cache."""
@@ -1320,57 +1317,26 @@ async def shards_on(conn: Any) -> dict[int, Shard]:
     return {s.shard: s for s in map(_shard, rows)}
 
 
-async def attached(conn: Any, org: str) -> Attached:
-    """`org`'s dedicated shards' rows on `conn` and the rows of the warehouses they name."""
-    shards = await conn.fetch(
-        f"SELECT {_ATTACHED_COLUMNS} FROM loom.content_shards WHERE org = $1 ORDER BY shard", org
-    )
-    names = sorted({str(r["warehouse"]) for r in shards})
-    warehouses = await conn.fetch(
-        f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses "
-        "WHERE warehouse = ANY($1::text[]) ORDER BY warehouse",
-        names,
-    )
-    return Attached([tuple(r.values()) for r in shards], [tuple(r.values()) for r in warehouses])
-
-
-async def attach(w: Writing, org: str, found: Attached) -> None:
-    """At the switch of `org`'s move to this cell: the rows of `found` registered here under
-    their ids, every namespace of `org` one generation on, so a writer of the cell it left,
-    still at the old one, fails the head-insert guard once `placement` names this cell at
-    the new one, and a released lease row for each of its writer buckets, which the move
-    found released or expired at the cell it left. A row already here is kept."""
-    for row in found.warehouses:
-        await w.conn.execute(
-            f"INSERT INTO loom.content_warehouses ({_WAREHOUSE_COLUMNS}) "
-            "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (warehouse) DO NOTHING",
-            *row,
-        )
-    for row in found.shards:
-        await w.conn.execute(
-            f"INSERT INTO loom.content_shards ({_ATTACHED_COLUMNS}) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "
-            "ON CONFLICT (org, shard) DO NOTHING",
-            *row,
-        )
-    if found.shards:
-        await w.bump("", REGISTRY_KIND)
+async def next_generation(w: Writing, org: str) -> None:
+    """At the switch of `org`'s move to this cell: every namespace of `org` one generation
+    on, so a writer of the cell it left, still at the old one, fails the head-insert guard
+    once `placement` names this cell at the new one, and a released lease row for each of
+    its writer buckets, which the move found released or expired at the cell it left."""
     rows = await w.conn.fetch(
         "UPDATE loom.content_namespaces SET generation = generation + 1, version = version + 1 "
         "WHERE org = $1 RETURNING ns_id, writer_buckets",
         org,
     )
-    if rows:
-        org_id = int(
-            await w.conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org)
-        )
-        names = [
-            name
-            for r in rows
-            for name in writer_leases(org_id, int(r["ns_id"]), int(r["writer_buckets"]))
-        ]
-        await leases.insert_released(w.conn, names)
-        await w.bump(org)
+    if not rows:
+        return
+    org_id = int(await w.conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org))
+    names = [
+        name
+        for r in rows
+        for name in writer_leases(org_id, int(r["ns_id"]), int(r["writer_buckets"]))
+    ]
+    await leases.insert_released(w.conn, names)
+    await w.bump(org)
 
 
 async def detach(w: Writing, org: str) -> list[int]:

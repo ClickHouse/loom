@@ -3,8 +3,8 @@ on a Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_C
 one database standing for both cells, each cell by its number: the switch moves each
 namespace one generation on and its `placement` rows to the new cell, so a writer of the
 old cell fails the head-insert guard and one of the new cell passes it; the writer leases a
-run waits for; and removal's id-only `dropped` rows, which a rewound old cell's next
-placement refuses."""
+run waits for; removal's id-only `dropped` rows, which a rewound old cell's next placement
+on any pooled shard refuses; and removal under the move's fence."""
 
 from __future__ import annotations
 
@@ -12,10 +12,18 @@ from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 
-from server.cli import cell_move_content
-from server.core import content_directory, content_placement, pg, pg_generations, rmt_carry
+from server.cli import cell_move_content, cell_move_copy
+from server.core import (
+    cell_triggers,
+    content_directory,
+    content_placement,
+    pg,
+    pg_generations,
+    rmt_carry,
+)
 from server.core.content_directory import ShardRefused
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
@@ -32,10 +40,14 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 
 @pytest.fixture
 async def cells() -> AsyncIterator[Any]:
-    """Both cells' Postgres as a move's commands open them: the test's one database."""
+    """Both cells' Postgres as a move's commands open them, the test's one database, and
+    the old cell's settings, with no backup destination: no backup of a shard is taken."""
     conn = await pg.connect_dedicated()
+    source = SimpleNamespace(
+        content_backup_destination="", cell_number=1, acl_watermark_max_stale_seconds=0.0
+    )
     try:
-        yield SimpleNamespace(source_pg=conn, target_pg=conn)
+        yield SimpleNamespace(source_pg=conn, target_pg=conn, source=source)
     finally:
         await conn.close()
 
@@ -49,11 +61,10 @@ async def _place(org: str, namespace: str, shard: int) -> content_directory.Entr
 
 async def _switch(cells: Any, org: str) -> int:
     """C2's switch (9c) and the take-over after it, under C2's number."""
-    found, restores = await cell_move_content.attached(cells, org)
     conn = cells.target_pg
     async with conn.transaction():
         w = content_directory.Writing(conn)
-        await cell_move_content.attach(w, org, found, restores)
+        await content_directory.next_generation(w, org)
     await pg_generations.notify(w.notices)
     content_directory.clear()
     return await cell_move_content.take_over(cells, org)
@@ -118,20 +129,30 @@ async def test_a_run_waits_for_a_held_writer_lease_until_released_or_long_expire
 async def test_removal_leaves_ids_a_rewound_cell_never_places_again(
     shards: Shards, cells: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Every namespace of the org, on its dedicated shard or a pooled one, leaves its id on
+    each pooled shard that holds no row of it."""
     org = shards.dedicated_org
     monkeypatch.setattr(settings, "cell_number", 1)
     start = await shards.fetch("SELECT last_value, is_called FROM loom.content_ns_ids")
+    team = await _place(org, "team", shards.pooled[0])
     big = await _place(org, "big", shards.dedicated)
 
     monkeypatch.setattr(settings, "cell_number", 2)
-    assert await _switch(cells, org) == 1
-    assert await cell_move_content.leave(cells, org, _no_guard) == 2
+    assert await _switch(cells, org) == 2
+    the = cell_move_copy.Move("m" * 32, "o" * 32, org)
+    assert await cell_move_content.leave(cells, the, _no_guard) == 3
     content_directory.clear()
     for shard in shards.pooled:
         c = await content_directory.writer_client(shard)
-        found = await content_placement.rows(c, big.org_id, [big.ns_id])
+        found = await content_placement.rows(c, big.org_id, [team.ns_id, big.ns_id])
         assert found[big.ns_id] == content_placement.Placed(
             big.org_id, big.ns_id, big.generation + 1, "dropped", 2, "", ""
+        )
+        # The namespace on the pooled shard keeps its row there, naming the new cell.
+        state = "active" if shard == shards.pooled[0] else "dropped"
+        names = (org, "team") if state == "active" else ("", "")
+        assert found[team.ns_id] == content_placement.Placed(
+            team.org_id, team.ns_id, team.generation + 1, state, 2, *names
         )
     assert not await shards.fetch("SELECT 1 FROM loom.content_shards WHERE org = $1", org)
     assert not await shards.fetch(
@@ -141,11 +162,41 @@ async def test_removal_leaves_ids_a_rewound_cell_never_places_again(
         "SELECT 1 FROM loom.leases WHERE starts_with(name, $1)", f"content-writer:{big.org_id}:"
     )
     # A re-run finds it done.
-    assert await cell_move_content.leave(cells, org, _no_guard) == 0
+    assert await cell_move_content.leave(cells, the, _no_guard) == 0
 
-    # The old cell's Postgres rewound to before the namespace: its next placement on either
-    # pooled shard draws the id again, and the shard refuses it.
+    # The old cell's Postgres rewound to before the namespaces: its next placement on the
+    # pooled shard the org never used draws an id again, and the shard refuses it.
     monkeypatch.setattr(settings, "cell_number", 1)
     await shards.fetch("SELECT setval('loom.content_ns_ids', $1, $2)", start[0][0], start[0][1])
     with pytest.raises(ShardRefused, match="issued again"):
         await _place(unique_org("move-rewound"), "team", shards.pooled[1])
+
+
+async def test_removal_detaches_the_dedicated_shards_under_the_moves_fence(
+    shards: Shards, cells: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At removal the old cell's row of the org is `moved` under the move and its fence is
+    on, so only the move's own session deletes the org's rows."""
+    org = shards.dedicated_org
+    monkeypatch.setattr(settings, "cell_number", 1)
+    await _place(org, "big", shards.dedicated)
+    monkeypatch.setattr(settings, "cell_number", 2)
+    assert await _switch(cells, org) == 1
+    the = cell_move_copy.Move("m" * 32, "o" * 32, org)
+    conn = cells.source_pg
+    await conn.execute(
+        "INSERT INTO loom.tenancy (org, state, move_id, owner, peer_cell, change_seq) "
+        "VALUES ($1, 'moved', $2, $3, 'eu-2', nextval('loom.orgs_change_seq'))",
+        org,
+        the.move_id,
+        the.owner,
+    )
+    assert await cell_triggers.put_fence(conn) == []
+    try:
+        # Any other session is refused the org's rows.
+        with pytest.raises(asyncpg.PostgresError, match="is moving between cells"):
+            await conn.execute("DELETE FROM loom.content_shards WHERE org = $1", org)
+        await cell_move_content.leave(cells, the, _no_guard)
+    finally:
+        assert await cell_triggers.drop_fence(conn) == []
+    assert not await shards.fetch("SELECT 1 FROM loom.content_shards WHERE org = $1", org)

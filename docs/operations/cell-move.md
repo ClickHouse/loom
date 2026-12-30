@@ -26,19 +26,25 @@ that exits 4 had an unknown outcome: run the same command again.
   claims) and `orgs` that match the org: its tokens go by their `org` claim to the org's
   cell, so from the flip C2 verifies them. `plan` names an issuer C2 lacks, and `apply`
   checks again before its drain.
-- Every content namespace of the org is `active` and on a shard C2 holds under the same id:
-  one of the org's dedicated shards, which the flip attaches to C2, or a pooled shard both
-  cells hold. Register a pooled shard of C1 at C2 under its id, or move each namespace off a
-  pooled shard only C1 holds, before `plan`:
+- Every content namespace of the org is `active`, and C2 holds under the same id, and has
+  backed up, each of the org's dedicated shards and each pooled shard its namespaces sit on.
+  Register each at C2 under its id, or move a namespace off a pooled shard only C1 holds to
+  one both cells hold, before `plan`:
 
   ```bash
   loom content shard add --shard 281474976710657 --warehouse pool-1 --database pool_1 \
     --writer pool-1-writer:9440 --search pool-1-search:9440 --apply   # at C2
+  loom content shard add --dedicated --org acme --shard 281474976710660 \
+    --warehouse acme-1 --database acme_1 --writer acme-1-writer:9440 --apply   # at C2
   loom content move --namespace acme/docs --to 281474976710657       # at C1
   ```
 
-  `plan` names each namespace that is not ready
-  ([content shards](../architecture/cells.md#content-shards)).
+  C2's content backups start the first backup of each at their next hourly look, unless a
+  ClickHouse Cloud service backs its warehouse up. `plan` names each namespace or shard that
+  is not ready ([content shards](../architecture/cells.md#content-shards)). Removal deletes
+  C1's backups of the dedicated shards, at C1's `LOOM_CONTENT_BACKUP_DESTINATION`, with the
+  credentials it runs with.
+
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).
 - Plan the backups: removal waits for a backup of each of C2's stores that started an hour

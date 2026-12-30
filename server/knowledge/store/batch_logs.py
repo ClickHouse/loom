@@ -74,18 +74,18 @@ _ENGINE = (
 
 @dataclass(frozen=True)
 class Log:
-    """One row of the table. `written_at` is UTC, aware in a row read back. `org` names the
-    org, which a move between cells finds the org's rows by."""
+    """One row of the table. `org` names the org, by which a move between cells finds its
+    rows. `written_at` is UTC, aware in a row read back."""
 
     org_id: int
     ns_id: int
+    org: str
     writer_bucket: int
     head_version: int
     kind: str
     prev_landed: bool
     payload: str
     written_at: datetime
-    org: str = ""
 
     def row(self) -> dict[str, Any]:
         return {
@@ -112,13 +112,13 @@ def _log(row: dict[str, Any]) -> Log:
     return Log(
         int(row["org_id"]),
         int(row["ns_id"]),
+        str(row["org"]),
         int(row["writer_bucket"]),
         int(row["head_version"]),
         str(row["kind"]),
         bool(row["prev_landed"]),
         str(row["payload"]),
         as_aware_utc(row["written_at"]),
-        str(row["org"]),
     )
 
 

@@ -35,11 +35,10 @@ while C1 trusts an end-user issuer for the org that this cell does not.
    while the org's directory row is `active`; the row is written into C2's `loom.orgs`.
    (b) C2's task stamps move above the org's copied ones. (c) One C2 transaction, once every
    C2 reader row acknowledges the org's registry row: C2's row `incoming -> held`, the org's
-   dedicated content shards attached and its content namespaces one generation on, the
-   org's cache generations bumped. This commit is the authority switch, and ends the write
-   pause. Then each content shard's `placement` row of the org names C2 at that generation,
-   and C2's audit trail of the org gains an `org.move_in` row. (d) The router moves the
-   placement to C2.
+   content namespaces one generation on, the org's cache generations bumped. This commit is
+   the authority switch, and ends the write pause. Then each content shard's `placement` row
+   of the org names C2 at that generation, and C2's audit trail of the org gains an
+   `org.move_in` row. (d) The router moves the placement to C2.
 10. **C1.** C1's row `sealed -> moved`, naming C2 and the org's host there.
 
 Before 9a a passed `--max-window` or a failed check lifts the run: C1's constraints dropped,
@@ -875,15 +874,13 @@ async def switch(
     cells: cell_move.Cells, ident: cell_move_copy.Move, frm: tuple[str, ...] = ("incoming",)
 ) -> bool:
     """9c: one C2 transaction, once every C2 reader row acknowledges the org's registry
-    row: C2's row `held` from a state of `frm`, the org's content shards attached
-    (`cell_move_content.attach`), the org's cache generations bumped. False when a re-run
-    finds it done."""
+    row: C2's row `held` from a state of `frm`, the org's content namespaces one generation
+    on (`content_directory.next_generation`), the org's cache generations bumped. False when
+    a re-run finds it done."""
     conn, org = cells.target_pg, ident.org
     found = await _row(conn, org)
     if found["state"] == org_move.HELD and found["move_id"] == ident.move_id:
         return False
-    # C1 is sealed: its rows of the org's content shards no longer change.
-    shards, restores = await cell_move_content.attached(cells, org)
     said = 0.0
     while True:
         async with conn.transaction():
@@ -911,7 +908,7 @@ async def switch(
                         "abort or another run took it; read `loom cell move status`"
                     )
                 content = content_directory.Writing(conn)
-                await cell_move_content.attach(content, org, shards, restores)
+                await content_directory.next_generation(content, org)
                 notices = await pg_generations.bump(conn, org, FLIP_GENERATIONS)
                 notices += content.notices
                 break

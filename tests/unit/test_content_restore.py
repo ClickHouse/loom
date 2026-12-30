@@ -96,7 +96,7 @@ def _segment(doc: bytes, chunk: int) -> dict[str, Any]:
 def _log(bucket: int, epoch: int, batch: int, at: datetime, **rows: Any) -> Log:
     kind = batch_logs.CLOSING if rows.pop("closing", False) else batch_logs.BATCH
     hv = cb.head_version(epoch, batch)
-    return Log(7, 9, bucket, hv, kind, True, cb.payload(rows), at)
+    return Log(7, 9, "acme", bucket, hv, kind, True, cb.payload(rows), at)
 
 
 async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:

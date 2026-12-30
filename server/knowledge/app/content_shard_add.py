@@ -66,7 +66,8 @@ async def plan(
     none, or the ones it has. `shard_id` registers it under the id another cell gave it.
     ShardRefused for what `register_warehouse` and `register_shard` refuse, for a new
     warehouse with no writer, for other services than a registered one's, and for a
-    `shard_id` other than the one the shard is registered under here."""
+    `shard_id` other than the one the shard is registered under here or one with this
+    cell's number."""
     kind = "dedicated" if org else "pooled"
     target = target_bytes or settings.content_shard_target_bytes
     search = search or writer
@@ -83,6 +84,8 @@ async def plan(
         if shard_id and shard_id != same.shard:
             raise ShardRefused(f"the shard is registered here as shard {same.shard}")
         return Plan(warehouse, database, kind, org, same.target_bytes, False, shard=same.shard)
+    if shard_id:
+        content_directory.check_shard_id(shard_id)
     if shard_id in registry.shards:
         raise ShardRefused(f"shard {shard_id} is registered here already")
     if found is None:

@@ -144,9 +144,12 @@ class Restores:
     replaced: Mapping[int, int] = field(default_factory=dict)
 
 
-async def restores() -> Restores:
-    """Every run's mark on the backups (`Restores`)."""
-    rows = await pg.fetch("SELECT shard, target, step, ended_at FROM loom.content_restores")
+async def restores(conn: Any = None) -> Restores:
+    """Every run's mark on the backups (`Restores`), read on `conn` when given: the cell an
+    org moves from."""
+    rows = await (conn or pg).fetch(
+        "SELECT shard, target, step, ended_at FROM loom.content_restores"
+    )
     skipped: set[int] = set()
     ended: dict[int, datetime] = {}
     replaced: dict[int, int] = {}
@@ -161,6 +164,15 @@ async def restores() -> Restores:
         if into not in ended or r["ended_at"] > ended[into]:
             ended[into] = r["ended_at"]
     return Restores(frozenset(skipped), ended, replaced)
+
+
+async def forget_shards(conn: Any, shards: Sequence[int]) -> None:
+    """Delete the whole shard runs of `shards`, shards the cell no longer holds, in the
+    caller's transaction `conn`."""
+    await conn.execute(
+        "DELETE FROM loom.content_restores WHERE org = '' AND shard = ANY($1::bigint[])",
+        list(shards),
+    )
 
 
 # -- a warehouse's databases --------------------------------------------------------------

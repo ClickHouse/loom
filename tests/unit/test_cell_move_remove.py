@@ -12,36 +12,18 @@ from typing import Any
 import pytest
 
 from server.cli import cell_move as move
-from server.cli import cell_move_content, cell_move_copy, cell_restore
+from server.cli import cell_move_copy, cell_restore
 from server.cli import cell_move_inventory as inventory
 from server.cli import cell_move_recover as recover
 from server.cli import cell_move_remove as remove
 from server.cli import cell_restore_moves as restore_moves
 from server.cli.cell_restore_pg import NotRestored
-from server.core import content_directory, org_move, pg_code_repos
+from server.core import org_move, pg_code_repos
 from server.erasure.store import census
 from server.router import moves
 
-
-@pytest.fixture(autouse=True)
-def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The move's content leg, which `test_cell_move_content.py` tests, finds no content."""
-
-    async def _none(*args: Any) -> list[Any]:
-        return []
-
-    async def _nothing_attached(*args: Any) -> tuple[content_directory.Attached, list[Any]]:
-        return content_directory.Attached([], []), []
-
-    async def _no_rows(*args: Any) -> int:
-        return 0
-
-    monkeypatch.setattr(cell_move_content, "blockers", _none)
-    monkeypatch.setattr(cell_move_content, "writers", _none)
-    monkeypatch.setattr(cell_move_content, "attached", _nothing_attached)
-    monkeypatch.setattr(cell_move_content, "take_over", _no_rows)
-    monkeypatch.setattr(cell_move_content, "leave", _no_rows)
-
+# The content leg, which `test_cell_move_content.py` tests, finds no content.
+pytestmark = pytest.mark.usefixtures("no_cell_move_content")
 
 T = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
