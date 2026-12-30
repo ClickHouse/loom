@@ -1,0 +1,273 @@
+"""The shard statements of legal holds on content namespaces
+(docs/architecture/legal-holds.md#holds-on-content-shards; the SQL is
+`server.knowledge.domain.content_holds`'s): the source keys a hold keeps, the `held_keys`
+rows a document target lacks and their read-back, the holds that name a document, the hold
+rule's `erased` heads, the waiting `hold_waits` rows and the done rows the release leg
+writes. The writer writes the `held_keys` rows and the waits (`content_batch.Op.CARRY`), so
+they reach the batch log a restore replays. Each goes through the client its caller
+resolved, the writer's for every write and every read a step decides by, which sends it
+under the decision settings. ClickHouse-only and Loom Lite never call this module.
+"""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Final
+from uuid import UUID
+
+from server.core import ch, ch_params, pg
+from server.core.content_directory import Entry
+from server.knowledge.domain import content_holds as domain
+from server.knowledge.domain import content_seal
+from server.knowledge.domain.content_holds import ShardHolds
+from server.knowledge.domain.content_seal import DocumentKey
+from server.knowledge.store import hold_keys
+from server.knowledge.store.legal_holds import hold_owners
+
+WAITS: Final = "/* content:hold_waits */"
+
+_WAIT_KEY = "Tuple(UInt32, UUID, FixedString(16))"
+# The waiting rows of the namespace past the key `after`, each one's newest row: a done row
+# outranks its wait.
+_WAITING = (
+    f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id FROM hold_waits FINAL "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
+    f"AND (hold, erasure, doc_key) > {{after:{_WAIT_KEY}}} "
+    "ORDER BY hold, erasure, doc_key LIMIT {limit:UInt32}"
+)
+# Before every wait's key.
+WAIT_START: Final = (0, UUID(int=0), bytes(16))
+
+# The namespaces with a waiting row on the shard.
+_WAITING_NAMESPACES = (
+    f"{WAITS} SELECT org_id, ns_id, any(org) AS org FROM hold_waits FINAL WHERE done = 0 "
+    "GROUP BY org_id, ns_id ORDER BY org_id, ns_id"
+)
+
+_DONE_KEY = "Tuple(UInt64, UInt64, UInt32, UUID, FixedString(16))"
+# The keys past `after` whose newest row is done and was written before `before`.
+_DONE = (
+    f"{WAITS} SELECT org_id, ns_id, hold, erasure, hex(doc_key) AS doc_key_hex "
+    "FROM hold_waits FINAL WHERE done = 1 AND ins_time < {before:DateTime64(3)} "
+    f"AND (org_id, ns_id, hold, erasure, doc_key) > {{after:{_DONE_KEY}}} "
+    "ORDER BY org_id, ns_id, hold, erasure, doc_key LIMIT {limit:UInt32}"
+)
+# Every row of the keys given written before `before`: a wait written again since stays.
+_FORGET_DONE = (
+    "/* content:hold_waits_done */ DELETE FROM hold_waits WHERE ins_time < {before:DateTime64(3)} "
+    f"AND (org_id, ns_id, hold, erasure, doc_key) IN {{keys:Array({_DONE_KEY})}}"
+)
+
+
+@dataclass(frozen=True)
+class Lacking:
+    """A version a document target names whose `held_keys` row of `hold_no` is not on the
+    shard, with its document's address and the key its newest head records."""
+
+    doc_key: bytes
+    content_version: int
+    source_uri: str
+    source_id: UUID
+    key_no: int
+    wrapped_key: bytes
+    hold_no: int
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """A `hold_waits` row not done: the user erasure `erasure` skipped `doc_key` under
+    `hold`, for the user `user_id`."""
+
+    hold: int
+    erasure: UUID
+    doc_key: bytes
+    user_id: str
+
+
+def _ids(org_id: int, ns_id: int) -> dict[str, Any]:
+    return {"org_id": org_id, "ns_id": ns_id}
+
+
+async def source_keys(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    holds: ShardHolds,
+    bucket: int,
+    writer_buckets: int,
+) -> list[tuple[UUID, int, int]]:
+    """(source_id, key_no, hold_no) of each source key that seals a version of writer
+    bucket `bucket` of `writer_buckets` that a source or repository target of `holds`
+    names, on the shard behind `c`. The document targets change none of its rows, so it
+    binds none."""
+    if not holds.key_holds:
+        return []
+    targets = replace(holds, docs=()).bound()
+    bounds = domain.bucket_params(bucket, writer_buckets)
+    params = {**_ids(org_id, ns_id), **targets.params, **bounds}
+    rows = await c.query_all(domain.source_keys_sql(targets), params)
+    return [(r["source_id"], int(r["key_no"]), int(r["hold_no"])) for r in rows]
+
+
+async def lacking(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, holds: ShardHolds
+) -> list[Lacking]:
+    """Each version a document target of `holds` names whose `held_keys` row of that hold is
+    not on the shard behind `c`, read a part of the document targets at a time. A part binds
+    its own targets alone: the rows it reads are its documents' versions under the holds
+    that name them by those targets, so the source and repository targets change none."""
+    found: list[Lacking] = []
+    for part in ch_params.chunks(holds.docs):
+        targets = ShardHolds(docs=tuple(part)).bound()
+        keys = sorted({k for k, _ in part})
+        params = {**_ids(org_id, ns_id), **targets.params, "doc_keys": keys}
+        for r in await c.query_all(domain.lacking_sql(targets), params):
+            found.append(
+                Lacking(
+                    bytes.fromhex(str(r["doc_key_hex"])),
+                    int(r["content_version"]),
+                    str(r["source_uri"]),
+                    r["source_id"],
+                    int(r["key_no"]),
+                    base64.b64decode(str(r["wrapped_key_base64"])),
+                    int(r["hold_no"]),
+                )
+            )
+    return found
+
+
+async def held_keys(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    versions: Iterable[tuple[bytes, int]],
+    holds: Iterable[int],
+) -> dict[tuple[bytes, int], dict[int, bytes]]:
+    """The `held_keys` rows of `versions` of the holds `holds` on the shard behind `c`: each
+    version's wrapped document key by hold."""
+    wanted, numbers = sorted(set(versions)), sorted(set(holds))
+    found: dict[tuple[bytes, int], dict[int, bytes]] = {}
+    if not wanted or not numbers:
+        return found
+    for part in ch_params.chunks(wanted):
+        params = {**_ids(org_id, ns_id), "versions": list(part), "holds": numbers}
+        for r in await c.query_all(domain.HELD_KEYS_READ, params):
+            version = (bytes.fromhex(str(r["doc_key_hex"])), int(r["content_version"]))
+            wrapped = base64.b64decode(str(r["wrapped_key_base64"]))
+            found.setdefault(version, {})[int(r["hold_no"])] = wrapped
+    return found
+
+
+async def named(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, holds: ShardHolds, doc_keys: Iterable[bytes]
+) -> dict[bytes, tuple[int, ...]]:
+    """The numbers of the holds of `holds` that name each of `doc_keys` that one names."""
+    found: dict[bytes, tuple[int, ...]] = {}
+    wanted = sorted(set(doc_keys))
+    if holds.empty() or not wanted:
+        return found
+    for part in ch_params.chunks(wanted):
+        targets = holds.of_docs(set(part)).bound()
+        params = {**_ids(org_id, ns_id), **targets.params, "doc_keys": part}
+        for r in await c.query_all(domain.named_read_sql(targets), params):
+            numbers = {int(h) for h in (*r["by_key"], *r["by_doc"])}
+            found[bytes.fromhex(str(r["doc_key_hex"]))] = tuple(sorted(numbers))
+    return found
+
+
+async def apply_rule(c: ch.ContentShardClient, sql: str, params: Mapping[str, Any]) -> int:
+    """The hold rule over one writer bucket (`content_holds.rule_statement` with the
+    bucket's `bucket_params`): the `erased` heads written. Its retry selects again what a
+    cut attempt left, so it goes without a deduplication token."""
+    return await c.execute(sql, dict(params), form_params=True, dedup=False)
+
+
+async def insert_waits(c: ch.ContentShardClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """`hold_waits` done rows, each outranking its wait."""
+    if rows:
+        await c.insert("hold_waits", [dict(r) for r in rows])
+
+
+async def waiting(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    limit: int,
+    after: tuple[int, UUID, bytes] = WAIT_START,
+) -> list[Waiting]:
+    """Up to `limit` waiting rows of the namespace on the shard behind `c`, in key order
+    past `after` (hold, erasure, doc_key)."""
+    rows = await c.query_all(_WAITING, {**_ids(org_id, ns_id), "limit": limit, "after": after})
+    return [
+        Waiting(
+            int(r["hold"]),
+            _uuid(r["erasure"]),
+            bytes.fromhex(str(r["doc_key_hex"])),
+            str(r["user_id"]),
+        )
+        for r in rows
+    ]
+
+
+async def waiting_namespaces(c: ch.ContentShardClient) -> list[tuple[int, int, str]]:
+    """(org_id, ns_id, org) of each namespace with a waiting row on the shard behind `c`."""
+    rows = await c.query_all(_WAITING_NAMESPACES)
+    return [(int(r["org_id"]), int(r["ns_id"]), str(r["org"])) for r in rows]
+
+
+async def forget_done(c: ch.ContentShardClient, before: datetime, page: int) -> int:
+    """Delete every row of each wait whose done row was written before `before`, `page`
+    keys a read: the keys deleted. A wait written again since keeps its rows."""
+    after: tuple[Any, ...] = (0, 0, 0, UUID(int=0), bytes(16))
+    forgotten = 0
+    while True:
+        rows = await c.query_all(_DONE, {"before": before, "after": after, "limit": page})
+        keys = [
+            (
+                int(r["org_id"]),
+                int(r["ns_id"]),
+                int(r["hold"]),
+                _uuid(r["erasure"]),
+                bytes.fromhex(str(r["doc_key_hex"])),
+            )
+            for r in rows
+        ]
+        for part in ch_params.chunks(keys):
+            await c.execute(_FORGET_DONE, {"before": before, "keys": part})
+        forgotten += len(keys)
+        if len(keys) < page:
+            return forgotten
+        after = keys[-1]
+
+
+def _uuid(value: Any) -> UUID:
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+async def held_document_keys(
+    entry: Entry, c: ch.ContentShardClient, versions: Collection[tuple[bytes, int]]
+) -> dict[tuple[bytes, int], DocumentKey]:
+    """The document key of each of `versions` (doc_key, content_version) of `entry` on the
+    shard behind `c` that an active hold keeps in a `held_keys` row, unwrapped under the
+    hold's key: how a read, a writer or the embedding drain opens a version a document hold
+    keeps once its source key is gone."""
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(versions)):
+        params = {**_ids(entry.org_id, entry.ns_id), "versions": part}
+        rows.extend(await c.query_all(domain.HELD_KEYS_ANY, params))
+    if not rows:
+        return {}
+    owner = (await hold_owners(entry.org, [entry.namespace])).get(entry.namespace, entry.namespace)
+    async with pg.connection() as conn:
+        keys = await hold_keys.unwrapped(conn, entry.org, owner, {int(r["hold_no"]) for r in rows})
+    opened: dict[tuple[bytes, int], DocumentKey] = {}
+    for r in sorted(rows, key=lambda r: int(r["hold_no"])):
+        version = (bytes.fromhex(str(r["doc_key_hex"])), int(r["content_version"]))
+        key = keys.get(int(r["hold_no"]))
+        if key is not None and version not in opened:
+            wrapped = base64.b64decode(str(r["wrapped_key_base64"]))
+            opened[version] = content_seal.unwrap(content_seal.hold_wrap_key(key), wrapped)
+    return opened

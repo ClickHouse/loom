@@ -12,6 +12,11 @@ from contextvars import ContextVar
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 _codes_only: ContextVar[bool] = ContextVar("loom_codes_only_diagnostics", default=False)
+# Inside `private_work(logs_after=True)`, outside any private work nested in it: the records
+# `public_log` dropped there, logged once that block ends.
+_held: ContextVar[list[logging.LogRecord] | None] = ContextVar(
+    "loom_logs_after_private_work", default=None
+)
 
 
 def codes_only() -> bool:
@@ -29,16 +34,25 @@ def public_diagnostics() -> bool:
 
 
 @contextmanager
-def private_work() -> Iterator[None]:
+def private_work(*, logs_after: bool = False) -> Iterator[None]:
+    """Inside the block, a log record, a metric or a span is dropped, and the request's bag
+    is hidden (`request_work.current`). With `logs_after`, for work run private for what it
+    would leave on the request rather than for what it reads (an audit page's reads past
+    the rows it leaves out), the records logged inside are logged once the block ends, where
+    the diagnostics around it allow: those of private work nested in it stay dropped."""
     for handler in (*logging.getLogger().handlers, logging.lastResort):
         if handler is not None and public_log not in handler.filters:
             handler.addFilter(public_log)
-    token = _codes_only.set(True)
+    held: list[logging.LogRecord] | None = [] if logs_after else None
+    token, held_token = _codes_only.set(True), _held.set(held)
     try:
         with suppress_instrumentation():
             yield
     finally:
+        _held.reset(held_token)
         _codes_only.reset(token)
+        for record in held or ():
+            logging.getLogger(record.name).handle(record)
 
 
 def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:
@@ -53,17 +67,24 @@ def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 
 def public_log(record: logging.LogRecord) -> bool:
-    """Handler filter: descendants propagate to handlers without root logger filters."""
+    """Handler filter: descendants propagate to handlers without root logger filters. A
+    record dropped inside `private_work(logs_after=True)` is held for that block to log
+    when it ends, once however many handlers drop it."""
     try:
         from server.core.request_errors import marked_error
 
-        if not public_diagnostics() or marked_error(sys.exception()):
+        if marked_error(sys.exception()):
             return False
         if record.exc_info:
             if not isinstance(record.exc_info, tuple) or len(record.exc_info) != 3:
                 return False
             if marked_error(record.exc_info[1]):
                 return False
-        return True
+        if public_diagnostics():
+            return True
+        held = _held.get()
+        if held is not None and all(r is not record for r in held):
+            held.append(record)
+        return False
     except Exception:  # noqa: BLE001 — classification failure drops the record before formatting
         return False

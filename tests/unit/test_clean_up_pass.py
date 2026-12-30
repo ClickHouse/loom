@@ -142,7 +142,6 @@ class _World:
         since: Any,
         limit: int,
         reasons: Any,
-        **_: Any,
     ) -> list[AuditListRow]:
         rows = [
             r
