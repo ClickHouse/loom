@@ -50,7 +50,15 @@ class _Field(NamedTuple):
     name: str
 
 
-_Known = dict[str | _Field, object]
+class _Known(dict[str | _Field, object]):
+    """Branches and forwarded arguments share receiver identities, but not local writes."""
+
+    def __init__(self, values: Mapping[str | _Field, object], parent: _Known | None = None) -> None:
+        super().__init__(values)
+        self.receivers: dict[object, object] = parent.receivers if parent is not None else {}
+
+    def copy(self) -> _Known:
+        return _Known(self, self)
 
 
 def _binding(value: ast.expr, known: _Known) -> str | _Field:
@@ -58,7 +66,9 @@ def _binding(value: ast.expr, known: _Known) -> str | _Field:
     if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
         owner = known.get(value.value.id)
         if isinstance(owner, _Runtime) and owner.may_be_object:
-            return _Field(owner.source, value.attr)
+            # A pair can refer to the same parent twice. Keep its history out of field keys.
+            receiver = known.receivers.setdefault(owner.source, object())
+            return _Field(receiver, value.attr)
     return _name(value)
 
 
@@ -755,9 +765,10 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    known: _Known = {
-        a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs
-    }
+    known = _Known(
+        {a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs},
+        inherited,
+    )
     known.update((key, val) for key, val in (inherited or {}).items() if isinstance(key, _Field))
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -2143,6 +2144,42 @@ def test_a_conditional_replacement_keeps_only_values_that_skipped_the_write(
 ) -> None:
     setup = f"enabled = order.active\n    {update}\n    if {guard}: raise RuntimeError\n    "
     _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+def test_repeated_field_lookups_do_not_rehash_the_receiver_history() -> None:
+    hashes = 0
+
+    def count_hash(arg: ast.arg) -> int:
+        nonlocal hashes
+        if arg.arg == "order":
+            hashes += 1
+        return object.__hash__(arg)
+
+    def check(depth: int) -> int:
+        before = hashes
+        setup = (
+            "item = order.item\n    "
+            + "item = item.foo or (item.bar and False)\n    " * depth
+            + "if item.done: raise RuntimeError\n    "
+        )
+        source = _SOURCE.replace("return ship_order", setup + "return ship_order")
+        _check_bindings(source, expected=_PAIR)
+        return hashes - before
+
+    with patch.object(ast.arg, "__hash__", count_hash):
+        short = check(4)
+        assert check(8) <= 2 * short
+
+
+def test_repeated_lookups_of_the_same_receiver_keep_the_same_identity() -> None:
+    setup = (
+        "first = order.item\n    second = order.item\n    "
+        "first = first.foo or (first.bar and False)\n    "
+        "second = second.foo or (second.bar and False)\n    "
+        "enabled = not first.done\n    if second.done: enabled = True\n    "
+        "if enabled: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace("return ship_order", setup + "return ship_order"))
 
 
 def test_two_unresolved_bindings_can_have_different_numbers_of_choices() -> None:
