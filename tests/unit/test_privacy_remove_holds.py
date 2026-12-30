@@ -1,6 +1,8 @@
 """The backstop catches of `privacy_remove` and `tombstone_again`: a hold placed after the
 caller read the holds refuses a page's tombstones, which then delete nothing; the page's
-held documents are recorded `deferred` with the holds covering them, never `removed`."""
+held documents are recorded `deferred` with the holds covering them, never `removed`. A
+`HeadMoved` the delete sent again raises ends the call before that, its records still
+`removed`."""
 
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_hmac, 
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import NoHolds
 from server.knowledge.store import document_removals as store
+from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit.test_document_removals import (
     ACTOR,
     DOC_A,
@@ -122,6 +125,23 @@ async def test_the_delete_sent_again_after_a_hold_s_refusal_is_handed_the_same_v
     result = await _remove([U1, U2])
     assert (result.removed, result.deferred) == ([U2], [U1])
     assert deletes.handed == [{U1: 5, U2: 6}, {U2: 6}]
+
+
+# Fails when a `HeadMoved` the delete sent again raises does not end the call, or when
+# the held address's record or its audit row is written `deferred` before that delete
+# answers.
+async def test_the_delete_sent_again_refused_for_a_moved_address_ends_the_removal_with_the_held_record_removed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.heads = {U1: _head(DOC_A, version=5), U2: _head(DOC_B, version=6)}
+    refusals = [LegalHoldError("held", held_count=1), HeadMoved(U2)]
+    deletes = _refuse(monkeypatch, world, refusals, {U1: (7,)})
+    with pytest.raises(HeadMoved) as refused:
+        await _remove([U1, U2])
+    assert (refused.value.source_uri, refused.value.status_code) == (U2, 409)
+    assert deletes.calls == [[U1, U2], [U2]]
+    assert _state(world, U1) == ("removed", [])
+    assert _audited(world, DEFERRED) == set()
 
 
 async def test_unread_holds_defer_the_whole_page(

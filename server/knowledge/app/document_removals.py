@@ -278,7 +278,9 @@ async def privacy_remove(
     Idempotent per (change or pass, address). Each tombstone is written only over the
     version this call read at its address, the one its record holds: a delete that finds
     an address at another version raises `HeadMoved` (409) out of the call and deletes
-    nothing of its page, the records written stay, and the caller asks again.
+    nothing of its page, the records written stay, and the caller asks again. On a page a
+    hold refused before that delete, a held document's record stays `removed` until the
+    caller asks again or the purge's walk defers it (`_defer_held`).
     With `expected` (address -> the doc_id the caller read at its head), an address whose
     head is now another document, or that `expected` does not name, is left alone and
     answered in `moved`: what was written there since is not what the caller decided to
@@ -470,8 +472,10 @@ async def _defer_refused(
     """The records of tombstones a hold placed after the caller's read refused, written
     `deferred` (the row of `rows` rewritten in place, so its audit row reads deferred):
     the held ones with their hold numbers, the others with none once a second delete,
-    handed the versions the caller read (`read`), is refused too. Answers the addresses
-    deferred."""
+    handed the versions the caller read (`read`), is refused too. A `HeadMoved` the
+    second delete raises ends the call before any record is rewritten: the held ones
+    stay `removed`, with no hold number, until the caller asks again or the purge's
+    walk defers them (`_defer_held`). Answers the addresses deferred."""
     now = await _held_now(org, namespace, refused)
     if unheld := {u: read[u] for u in refused if u not in now}:
         now.update({u: () for u in await _tombstone(org, namespace, unheld, actor)})

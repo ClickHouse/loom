@@ -898,15 +898,15 @@ tombstones an address only at that version, under either authority: when the del
 an address at another version under the sources' claims, written or deleted after the
 removal read it, it deletes and records nothing of its page and the removal answers the
 409 of a moved head (`HeadMoved`). The records written stay `removed`, each naming the
-document its removal read: at an address written since, the purge deletes only the
-versions below the written document's revision (below); the removal's caller asks again
-and decides on what the address holds then. The purge's repair hands its delete the
-version it read in the same way. Under the Postgres authority the removal first asks, in
-the read a list delete uses, whether an address of the call (one it was given, or the
-summary's address of a recording's transcript it was given) has a head above the row it
-read of it, or a head and no row. With one, the whole call is refused with 409
-(`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read) before
-it writes a record, a tombstone or an audit row ([storage
+document its removal read: at an address whose head is another document by then, the
+purge deletes only the versions below that head's revision (below); the removal's caller
+asks again and decides on what the address holds then. The purge's repair hands its
+delete the version it read in the same way. Under the Postgres authority the removal
+first asks, in the read a list delete uses, whether an address of the call (one it was
+given, or the summary's address of a recording's transcript it was given) has a head
+above the row it read of it, or a head and no row. With one, the whole call is refused
+with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read)
+before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_hmac`, a hash of its address keyed by the root secret, never by

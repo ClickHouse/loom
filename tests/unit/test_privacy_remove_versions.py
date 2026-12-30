@@ -183,8 +183,26 @@ async def _row_gone(docs: _Deletes) -> None:
     del docs.documents[URI]
 
 
+def _entered(monkeypatch: pytest.MonkeyPatch, *seams: tuple[Any, str]) -> list[str]:
+    """The names of `seams` (a module and a function of it) in the order they are called
+    from here on; each call goes on to the function."""
+    entered: list[str] = []
+
+    def recorded(inner: Any, name: str) -> Any:
+        def call(*a: Any, **kw: Any) -> Any:
+            entered.append(name)
+            return inner(*a, **kw)
+
+        return call
+
+    for module, name in seams:
+        monkeypatch.setattr(module, name, recorded(getattr(module, name), name))
+    return entered
+
+
 # Fails when a list delete handed versions tombstones a source it reads at another
-# version under its claim, or refuses only once it has retired chunks or written a row.
+# version under its claim, or refuses only once it has read the heads, judged the call
+# (`judge_all`), entered its governance removal, retired chunks or written a row.
 @pytest.mark.overtaken_check
 @AUTHORITIES
 @pytest.mark.parametrize("change", [_written_again, _deleted, _row_gone])
@@ -197,12 +215,20 @@ async def test_a_list_delete_handed_versions_refuses_a_source_at_another_version
     await change(docs)
     after = docs.documents.get(URI)
     inserts, retired, log = docs.document_inserts, set(docs.retired), list(docs.log)
+    entered = _entered(
+        monkeypatch,
+        (documents_repo, "document_heads"),
+        (kh.document_rules, "judge_all"),
+        (kh, "_removal"),
+    )
     with pytest.raises(HeadMoved) as refused:
         await _list_delete(over)
     assert (refused.value.source_uri, refused.value.status_code) == (URI, 409)
     assert "reason" not in refused.value.to_detail()
     # The delete's one read under its claim, and nothing after it.
     assert docs.log == [*log, "rows read"]
+    # Refused before the head read, the judgement and the governance removal.
+    assert entered == []
     assert (docs.document_inserts, docs.retired) == (inserts, retired)
     assert docs.documents.get(URI) == after
     assert docs.documents[OTHER].superseded_at is None and docs.live_text(OTHER) == {FIRST}
@@ -237,7 +263,8 @@ async def test_a_list_delete_handed_the_versions_it_reads_deletes_as_one_handed_
 
 
 # Fails when a source the delete was handed no version of is deleted on the delete's own
-# read: the comparison that cannot be made refuses.
+# read (the comparison that cannot be made refuses), or when the refusal names the first
+# such source of the call in place of the least.
 @pytest.mark.overtaken_check
 @AUTHORITIES
 async def test_a_list_delete_refuses_a_source_it_was_handed_no_version_of(
@@ -247,7 +274,7 @@ async def test_a_list_delete_refuses_a_source_it_was_handed_no_version_of(
     await _bulk_add(FIRST)
     inserts = docs.document_inserts
     with pytest.raises(HeadMoved) as refused:
-        await _list_delete({})
+        await _list_delete({}, (OTHER, URI))
     assert refused.value.source_uri == min(URI, OTHER)
     with pytest.raises(HeadMoved) as refused:
         await _list_delete({URI: docs.documents[URI].version})
