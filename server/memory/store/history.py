@@ -248,8 +248,8 @@ async def list_history(
     # client wrote has a history too; each row names its writer.
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
-    # The versions the condition leaves out are read too, so a scope that can leave one out
-    # holds the request's store figures back.
+    # The versions the condition leaves out are read too, so the read holds the request's
+    # store figures back by its scope.
     params: dict[str, Any] = {}
     label = await label_scope.scope(identity.org, [identity.namespace])
     await request_work.withhold_store_parts_under(identity.org, label)
@@ -372,7 +372,7 @@ async def versions_by_hashes(
     as the target holds none of its sets and would read every row of it. A hash no version
     holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
     namespace's label scope leaves out, is absent. The condition is applied after the merge,
-    so a scope that can leave a version out holds the request's store figures back
+    so the read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
@@ -409,8 +409,8 @@ async def key_versions(
     """The newest `limit` versions of `memory_key` under every identity, newest first: each
     one's version, status and creation time (`memory.backlinks`). Each version is judged by
     its own label columns, as `list_history` judges them, so one the namespace's label scope
-    leaves out is absent, and a scope that can leave one out holds the request's store
-    figures back."""
+    leaves out is absent, and the read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)

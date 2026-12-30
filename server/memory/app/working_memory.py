@@ -1478,8 +1478,8 @@ async def handle_working_memory_delete(
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
     """The identity's live blocks in `block_key` order, only `block_keys` when given: per
     key the newest live row the request's label scope admits (after FINAL, so each name's
-    newest version decides, and a tombstone retires the row of its own name alone). A
-    scope that can leave a row out holds the request's store figures back
+    newest version decides, and a tombstone retires the row of its own name alone). The
+    read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(input.org, [input.namespace])
     await request_work.withhold_store_parts_under(input.org, label)

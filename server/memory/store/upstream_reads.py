@@ -41,8 +41,7 @@ Postgres authority the heads read beside the ladder are judged the same way, so 
 whose head is hidden keeps no version even before the history holds that head, though a
 cut the ladder made under that name below it stands until then (`upstream.read_ladder`).
 The ladder and the Postgres heads read the versions a label leaves out too, so a request
-whose scope can leave one out holds its store figures back
-(`request_work.withhold_store_parts_under`).
+holds its store figures back by its scope (`request_work.withhold_store_parts_under`).
 """
 
 from __future__ import annotations
@@ -322,8 +321,8 @@ async def _ladder(
     names, named under '', unless it is a hidden head, which answers as missing
     (`ladder_versions`). Only `by_name` reads each row's oldest admitted version beside
     it. The versions are read by the names alone and judged after, so the read holds the
-    request's store figures back by `label` (`request_work.withhold_store_parts_under`), a plain one
-    where the org may hold a labelled row."""
+    request's store figures back by `label` (`request_work.withhold_store_parts_under`), a
+    plain one where the org may hold a labelled row."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return NamedLadder(out, set(), {})
@@ -459,7 +458,7 @@ async def pg_head_versions(
     reads a list a hidden head ends, on label state read whole or short, whatever version
     of it the history holds yet: one the history has not received would otherwise leave
     its older version standing for the key. The heads are judged after they are read, so
-    a `label` that can leave one out holds the request's store figures back
+    the read holds the request's store figures back by `label`
     (`request_work.withhold_store_parts_under`)."""
     if not pg.enabled():
         return {}, set()

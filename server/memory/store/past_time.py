@@ -18,7 +18,7 @@ statement that only names keys or versions, or reads a fact of a key's whole his
 namespace's history starts, which a read reports, is read under the whole condition on
 each version (`oldest_version`, `before_retained_history`). The statements that read a
 key's versions or heads at the keys or id a read asks for read the ones the condition
-leaves out too, so a request whose scope can leave one out holds its store figures back
+leaves out too, so a request holds its store figures back by its scope
 (`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row alike.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
@@ -267,8 +267,8 @@ async def scope_filled(
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/` and the request's label condition
     of `namespace` at its places (`label_scope.fill`). Its statements read a key's versions
-    by the names alone and judge them after, so a scope that can leave one out holds the
-    request's store figures back (`request_work.withhold_store_parts_under`)."""
+    by the names alone and judge them after, so the read holds the request's store figures
+    back by its scope (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     sql = sql.replace(_SCOPE, scope_and(scope, params))
@@ -977,8 +977,8 @@ async def holders_at(
     `user_id` and `session_id` keep it to one user's and one session's rows; None reads
     every one in scope. An identity whose version at the bound the request may not read
     holds nothing to it: the label condition is tested on that version's label columns,
-    so another identity answers in its place, and a scope that can leave one out holds the
-    request's store figures back (`request_work.withhold_store_parts_under`)."""
+    so another identity answers in its place, and the read holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`)."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
@@ -1109,8 +1109,8 @@ async def key_of_id(
     """The key in `namespace` whose newest version under `memory_id` is the newest of
     the id there, found by the id's skip index; None when the history holds none in
     scope. The namespace is read by its names alone: the key's versions are read again
-    under the whole label condition, and a scope that can leave a version out holds the
-    request's store figures back (`request_work.withhold_store_parts_under`)."""
+    under the whole label condition, and the read holds the request's store figures back
+    by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
     sql = f"""
