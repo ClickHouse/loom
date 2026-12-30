@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.read_envelope import ABSENCE_SENTENCE
 from server.memory.app import private_notes
 from server.memory.app.search import taken_up
 from server.settings import settings
@@ -175,7 +176,8 @@ async def test_get_and_loom_search(
         assert structured["searched"] == WITH_NOTES, tool
     (reply,) = await team.mcp(("memory.get", {"namespace": TEAM, **ASKS["memory.get"]}))
     assert reply["result"]["structuredContent"]["searched"] == WITH_NOTES
-    assert reply["result"]["content"][0]["text"].startswith(WITH_NOTES + "\n{")
+    lead = f"{WITH_NOTES}\nSearched memory. {ABSENCE_SENTENCE}\n{{"
+    assert reply["result"]["content"][0]["text"].startswith(lead)
 
     await team.ok("bob", "memory.set", agent="helper", memory_key=KEY, value=TEXT)
     await _in_process.drain()

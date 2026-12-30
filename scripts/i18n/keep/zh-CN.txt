@@ -1,0 +1,1 @@
+ClickHouse Loom：编程 Agent 的上下文平面。记忆、代码索引和文档放在一台自托管的 ClickHouse 服务器上，Claude Code、Codex、Cursor 共用。记忆里提到的代码改了，这条记忆会被标记出来。

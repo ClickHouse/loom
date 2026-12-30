@@ -68,7 +68,13 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
+from server.knowledge.app.item_links_read import (
+    EVERY_EXTRACTOR,
+    LinkScope,
+    Resolved,
+    ServedRow,
+    StrongOnly,
+)
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.addresses import key
@@ -354,6 +360,7 @@ class World:
                     "revision": doc.revision,
                     "source_class": "",
                     "actor": "",
+                    "input_namespaces": [],
                     "label_set_id": 0,
                     "reach_removed": list(w.removed.get(u, ())),
                 }
@@ -1271,6 +1278,41 @@ async def test_a_sample_is_refused_where_a_field_class_is_hidden_from_the_reques
         await link_audits.handle_knowledge_links_audit(sample)
     assert _reads(world) == before
     assert (await link_audits.handle_knowledge_links_audit(_input())).correct == 1
+
+
+async def test_a_sample_notes_its_ends_rows_on_the_run_s_record(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answered sample's ends go unnoted: an end found in the namespace's
+    derived shadow, a labelled document whose title the sample serves, leaves its label
+    set off the run's record, and a write drawn from the answer carries no label."""
+    shadow = f"{NS}~derived"
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """The link's `to` end labelled in the shadow, every other end in the namespace."""
+        found = {
+            k: Resolved(
+                e.address, shadow, NS, e.address, "live", "Labelled", row=ServedRow(shadow, 7, ())
+            )
+            if e.address == TARGET
+            else Resolved(e.address, NS, NS, e.address, "live", e.address, row=ServedRow(NS, 0, ()))
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+
+    with request_work.collect_served() as served:
+        [sample] = (await link_audits.handle_knowledge_links_audit(_input(action="sample"))).samples
+
+    assert sample.to.title == "Labelled"
+    assert (shadow, 7) in served.label_sets
+    assert NS in served.namespaces
 
 
 async def test_an_end_stored_where_a_field_class_is_hidden_reads_its_title_masked(

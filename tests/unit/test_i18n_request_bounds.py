@@ -147,7 +147,7 @@ def test_request_estimate_and_calls_use_the_same_slices_and_usage(monkeypatch) -
     assert calls == requests
     assert spend.input_tokens == 7 * len(requests)
     assert spend.output_tokens == 11 * len(requests)
-    system = t.SYSTEM.format(language=lang.english, style=lang.style)
+    system = t.request_system(lang)
     assert t.request_chars("docs/example.md", lang) == sum(len(p) + len(system) for p in calls)
 
 

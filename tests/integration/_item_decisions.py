@@ -25,7 +25,7 @@ import json
 import re
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -109,6 +109,19 @@ def store_parts(response: httpx.Response) -> list[str]:
     timing = response.headers.get("Server-Timing", "")
     parts = re.findall(r'(?:^|,)\s*(ch|pg);dur=[0-9.]+;desc="([^"]*)"', timing)
     return sorted(f"{name}:{desc}" for name, desc in parts)
+
+
+async def warmed(
+    call: Callable[[str, str, dict[str, Any]], Awaitable[httpx.Response]],
+    who: str,
+    op: str,
+    body: dict[str, Any],
+) -> httpx.Response:
+    """The answer to `who`'s call sent a second time. Its first sending reads what the
+    server then keeps of the caller (aliases, grants, collections), so two calls compared
+    by `store_parts` differ only in what each reads."""
+    await call(who, op, body)
+    return await call(who, op, body)
 
 
 async def mirror_decisions(store: Any, org: str, mirror: str) -> dict[str, dict[str, Any]]:
@@ -416,6 +429,8 @@ async def readers(
         return True  # this process sends no heartbeat
 
     monkeypatch.setattr(instances, "fleet_at_cached", every_live_build)
+    # The items a read serves are recorded, as once every live build keeps them.
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda *_: True)
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     # The fake embedder's similarities are trigram overlaps: no read rests on a floor.
