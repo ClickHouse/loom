@@ -591,11 +591,17 @@ _WRITER_LABEL = (
 # head (`live`, under either name: `_WRITER_LIVE`), with the label of its memory head at the
 # key (`_WRITER_LABEL`), which the record it writes carries: `r` is a row of the bound
 # values.
-_WRITER_ROW = (
-    f"SELECT {_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* FROM (SELECT "
-    "$1::text AS org, $2::text AS namespace, $3::text AS memory_key, "
+_WRITER_OF = (
+    "FROM (SELECT $1::text AS org, $2::text AS namespace, $3::text AS memory_key, "
     "$4::text AS identity_agent, $5::text AS user_id, $6::text AS session_id) r "
     f"{_WRITER_LABEL}"
+)
+_WRITER_ROW = f"SELECT {_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* {_WRITER_OF}"
+# `_WRITER_ROW` with `live` judged by the writer's row under the namespace alone
+# (`_HEAD_WRITER_LIVE`), as a build that predates the shadow's rows keeping a record judges
+# it: a record write while one may serve (`write`'s `shadow_keeps`).
+_NAMESPACE_WRITER_ROW = (
+    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} AS live, w.* {_WRITER_OF}"
 )
 # Whether the memory head of head `r`'s writer at its key that its record is read by
 # (`_WRITER_HEAD_OF`) is one the condition `{admits}` leaves out.
@@ -1046,6 +1052,7 @@ async def write(
     close_at: datetime,
     now: datetime,
     retire_unless_live: bool = False,
+    shadow_keeps: bool = True,
 ) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
@@ -1057,7 +1064,9 @@ async def write(
     (`_close_label`), and the new record and its field rows with the label `build` gave
     them. With `retire_unless_live`, a writer with no live shared row of the kind at the
     key, under the namespace or its derived shadow (`_WRITER_LIVE`), gets no head and the
-    job carries the record retired too. Returns the job, what `build` made and whether the
+    job carries the record retired too; with `shadow_keeps` False, one with no live row of
+    the kind under the namespace (`_NAMESPACE_WRITER_ROW`), as a build that predates the
+    shadow's rows keeping a record judges it. Returns the job, what `build` made and whether the
     record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a retryable
     503."""
     mine, by = _of_writer(schema_name, writer)
@@ -1084,7 +1093,14 @@ async def write(
                     _writer_label(head),
                     _close_label(head),
                 )
-            own = await conn.fetchrow(_WRITER_ROW, org, namespace, memory_key, *writer, schema_name)
+            own = await conn.fetchrow(
+                _WRITER_ROW if shadow_keeps else _NAMESPACE_WRITER_ROW,
+                org,
+                namespace,
+                memory_key,
+                *writer,
+                schema_name,
+            )
             written = build(prior, version, _writer_label(own))
             records = []
             labels = {str(written.record["record_id"]): written.label}

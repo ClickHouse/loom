@@ -49,7 +49,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import label_scope, pg, pg_lease
+from server.core import audit_label, label_scope, pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -79,7 +79,7 @@ from server.memory.api.models_records import (
     RecordFieldInput,
     SchemaFieldInput,
 )
-from server.memory.app import decision_gates, kind_status, upstream_settle
+from server.memory.app import decision_gates, kind_status, labels, upstream_settle
 from server.memory.app.kind_edges import edge_input, edge_keys, link_structural, not_linked
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
@@ -119,6 +119,7 @@ from server.memory.domain.record_kinds import (
 from server.memory.domain.sensitivity import HIGH, Sensitivity, attribute_tags
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
+    Identity,
     MemoryRow,
     assessed_fields,
     memory_rows_by_identity_keys,
@@ -235,9 +236,8 @@ async def admitted_heads(
 async def held_writer_heads(
     org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, MemoryRow]:
-    """`writer_heads` for a record write, which decides on the writer's row whatever the
-    caller may see: a row the label scope leaves out still answers, so a write never
-    retypes or rewrites it blind. A row outside the read scope is absent."""
+    """`writer_heads` before the label scope's judgement: each record's writer's row under
+    `namespace`, whatever the caller may see. A row outside the read scope is absent."""
     scope = request_scope()
     in_scope = {k: r for k, r in recs.items() if row_in_read_scope(scope, *r["_identity"][1:])}
     return await writer_rows(org, namespace, in_scope)
@@ -256,12 +256,13 @@ async def writer_rows(
 
 async def shared_writer_head(
     org: str, namespace: str, writer: tuple[str, str, str], key: str
-) -> dict[str, Any] | None:
-    """The newest shared head of `writer` (agent, user_id, session_id) at `key`, under
-    `namespace` or its derived shadow, as Postgres holds it: where a record write lands
-    its row, beside a version a labelled write stored there, and the row a write whose
-    publication is pending stored; None with none live. A person's kept version there is
-    never it."""
+) -> MemoryRow | None:
+    """The newest live shared head of `writer` (agent, user_id, session_id) at `key`, under
+    `namespace` or its derived shadow, whatever the request may see, as Postgres holds it
+    under its authority: the row a record write decides on, one a labelled write stored in
+    the shadow included, and the row a write whose publication is pending stored; None
+    with none live. A person's kept version there is never it. Under ClickHouse, the head
+    ClickHouse holds (`memory_rows_by_identity_keys`)."""
     agent, user_id, session_id = writer
     idents = [
         (org, name, agent, user_id or SENTINEL, session_id or SENTINEL, key)
@@ -269,28 +270,59 @@ async def shared_writer_head(
     ]
     heads = await memory_rows_by_identity_keys(idents)
     shared = [h for h in heads.values() if not label_scope.holds_kept(h.input_namespaces)]
-    newest = max(shared, key=lambda h: int(h.version), default=None)
-    return None if newest is None else newest.model_dump()
+    return max(shared, key=lambda h: int(h.version), default=None)
 
 
 async def require_shadow_records(
     org: str, namespace: str, writer: tuple[str, str, str], key: str
-) -> None:
+) -> bool:
     """Under the Postgres memory authority, refuse with 503 `rollout_incomplete` a kind's
-    record write whose writer's head at `key` a labelled write stored in the namespace's
-    derived shadow (`decision.record`, `decision.outcome`, a decision's correction or
-    accepted revision, a mined decision's version, `requirement.record`,
-    `hypothesis.record`, `experiment.record`), until every live server judges a record by
-    its writer's newest shared row under either name (`decision_gates.shadow_records_ready`).
-    This build keeps such a record live while that row is (`pg_records._WRITER_LIVE`); an
-    older build judges it by the writer's row under the namespace alone, and would serve it
-    to a reader the shadow row's removals leave out. While the gate is closed this reads
-    the head first (`shared_writer_head`), one keyed statement; once it opens, nothing."""
+    record write over a shared version a labelled write stored in the namespace's derived
+    shadow (`decision.record`, `decision.outcome`, a decision's correction or accepted
+    revision, a mined decision's version, `requirement.record`, `hypothesis.record`,
+    `experiment.record`), until every live server judges a record by its writer's newest
+    shared row under either name (`decision_gates.shadow_records_ready`). This build keeps
+    such a record live while that row is (`pg_records._WRITER_LIVE`); an older build
+    judges it by the writer's row under the namespace alone, and would serve it to a
+    reader the shadow row's removals leave out. The version judged is the shared one the
+    request is served at the key (`labels.key_pair`, `Pair.shared`): memory.set lands the
+    row beside it, or, for a person's kept write, leaves it as it was, and either keeps
+    the record live. A shadow version the request's label scope leaves out is not served,
+    so the row lands in the namespace, and the call goes ahead as one over no version
+    does, with the same statements. While the gate is closed this reads the key's versions
+    first, as memory.set does; once it opens, nothing. Returns whether a row in the shadow
+    keeps the record live in the record write's check (`write_record`'s `shadow_keeps`):
+    until every server judges so, a row that lands there after this read, as a labelled
+    write moves it meanwhile, retires the record, as on an older build."""
     if not pg.enabled() or await decision_gates.shadow_records_ready():
-        return
-    head = await shared_writer_head(org, namespace, writer, key)
-    if head is not None and is_shadow(str(head["namespace"])):
+        return True
+    agent, user_id, session_id = writer
+    identity = Identity(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id or SENTINEL,
+        session_id=session_id or SENTINEL,
+    )
+    # The version is noted for the request's audit rows by the memory.set that follows.
+    with audit_label.unnoted():
+        shared = (await labels.key_pair(identity, key, scope=request_scope())).shared
+    if shared is not None and is_shadow(shared.namespace):
         raise machines.rollout_refusal()
+    return False
+
+
+async def _own_head(
+    org: str, namespace: str, identity: tuple[str, str, str], key: str
+) -> MemoryRow | None:
+    """A record op's writer's shared row at `key` under the namespace or its derived shadow
+    (`shared_writer_head`), whatever the caller may see, read sequentially; None outside
+    the request's read scope. A record stays live beside a row a labelled write stored in
+    the shadow, so the op decides on that row too: a retype, and a hypothesis's liveness."""
+    if not row_in_read_scope(request_scope(), *identity[1:]):
+        return None
+    with own_write_reads():
+        return await shared_writer_head(org, namespace, identity, key)
 
 
 def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
@@ -422,8 +454,7 @@ async def record_kind(
     identity = (input.agent, input.user_id or SENTINEL, input.session_id or SENTINEL)
     # Read sequentially, as memory.set reads its head: a lagging replica could show a
     # deleted or retired row as live and assessed, which would skip the recompute below.
-    with own_write_reads():
-        head = (await held_writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+    head = await _own_head(org, namespace, identity, key)
     if head is not None and head.memory_type != spec.kind:
         # A silent retype would turn a fact into a kind.
         raise ValidationError(
@@ -434,7 +465,7 @@ async def record_kind(
         )
     # Before anything is written: an older build would serve a record kept live by a row
     # stored in the shadow to a reader that row's removals leave out.
-    await require_shadow_records(org, namespace, identity, key)
+    shadow_keeps = await require_shadow_records(org, namespace, identity, key)
     live = head is not None and is_live(head.status, head.tombstoned_at)
     assessed = head is not None and live and bool(tag_value(head.tags, STATUS_BY))
     # The caller's text, checked below; the stated status the server stamps is not.
@@ -506,6 +537,7 @@ async def record_kind(
             # Under Postgres a failed send is the publish loop's: the edges and status still
             # follow, and the kind's reads serve the head.
             retire_unless_live=True,
+            shadow_keeps=shadow_keeps,
             raise_pending=False,
             removals=_row_removals(written, head),
         )
@@ -608,9 +640,8 @@ async def _written_state(
 ) -> KindState:
     """The kind state of the writer's row at `key`, read back by its identity inside the
     caller's read scope, however many other rows the key holds: the write answers for
-    the row it wrote, whatever its label (`held_writer_heads`)."""
-    with own_write_reads():
-        head = (await held_writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+    the row it wrote, whatever its label and whichever name holds it (`_own_head`)."""
+    head = await _own_head(org, namespace, identity, key)
     state = state_of(kind, head.tags if head else ())
     assert state is not None  # a kind's row reads a state
     return KindState.of(state)

@@ -1439,11 +1439,12 @@ def deleted_kind_record(row: Mapping[str, Any]) -> bool:
     goes once it is visible. Not the one a write leaves on the namespace's version when it
     stores the key's row in the derived shadow (`SUPERSEDED_TRACE`): the key lives on in
     that row, under the same identity, and its record with it, as on ClickHouse
-    (`handlers.tombstone_unannounced`)."""
+    (`handlers.tombstone_unannounced`), while that row is of the same type. A labelled
+    write of another type at the key, or a restore of a version of another type, leaves
+    the record's head with no live row of its kind."""
     if row.get("memory_type") not in KIND_TYPES or row.get("tombstoned_at") is None:
         return False
-    moved = row.get("source_trace") == SUPERSEDED_TRACE
-    return not (moved and not is_shadow(str(row.get("namespace", ""))))
+    return row.get("source_trace") != SUPERSEDED_TRACE or is_shadow(str(row.get("namespace", "")))
 
 
 def _batch_indexes(

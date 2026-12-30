@@ -789,10 +789,17 @@ which the record reads judge it by ([every rewrite carries
 them](#every-rewrite-carries-them)). A Postgres head is read by the writer's newest shared
 version at the key under either name, live first, deleted or not, read as a row of the
 namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). Under Postgres a
-record write of any kind (a decision's, a requirement's, a hypothesis's or an experiment's)
-over a head stored in the shadow waits for every live server to read a head so
+decision write (`decision.record`, `decision.outcome`, a correction or an accepted
+revision, a mined decision's version), `requirement.record`, `hypothesis.record` and
+`experiment.record` wait for every live server to read a head so when the shared version
+the caller is served at the key is stored in the shadow
 (`kind_records.require_shadow_records`, `rollout_incomplete`, [rolling
-upgrades](rolling-upgrades.md)), and `decision.review` refuses a correction, its dry run
+upgrades](rolling-upgrades.md)): memory.set lands the row beside that version. A shadow
+version the caller is not served sends the row to the namespace, and the call goes ahead
+as one over no version does. Until every server reads a head so, the record such a write
+makes is kept by its writer's row under the namespace alone, as an older build keeps it
+(`pg_records._NAMESPACE_WRITER_ROW`): a record whose row a labelled write moved into the
+shadow meanwhile is retired, and a decision write answers 409. `decision.review` refuses a correction, its dry run
 included, or an accept of such a decision before it writes a version, a record, a pin of a
 source edge or a review record. The review queue and
 the trust fields read the caller's grants on the namespace, and offer, refuse and name on
@@ -3921,7 +3928,10 @@ tombstoned one included.
   run ledger, the summaries that cite it, its kind records) stays with the new row: under
   the Postgres authority the tombstone of the namespace's version owes no record
   retirement (`pg_memory.deleted_kind_record`), and that of a shadow's version owes one
-  that keeps the record while its writer's row under the namespace is live. The
+  that keeps the record while its writer's row under the namespace is live. The record
+  stays with a new row of the same type: a labelled `memory.set` of another type at a
+  kind's key, or a restore of a version of another type, leaves the record's head in
+  Postgres with no live row of its kind. The
   tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
   which would name a version the caller may not be served: the write's own row records
   the key. Under the Postgres authority each tombstone is a commit of its own after the

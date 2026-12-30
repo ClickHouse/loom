@@ -28208,11 +28208,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or not; N-1's judge it by the writer's row under the namespace alone, which after a
       labelled move is a deleted version that may lack the shadow row's removals. So under
       Postgres, until `machines.fleet_at` says every live process runs migration 534
-      (`decision_gates.shadow_records_ready`), N reads the writer's head at the key before a
-      record write (`decision.record`, `decision.outcome`, a mined decision's version,
+      (`decision_gates.shadow_records_ready`), N reads the key's versions before a record
+      write (`decision.record`, `decision.outcome`, a mined decision's version,
       `requirement.record`, `hypothesis.record`, `experiment.record`;
-      `kind_records.require_shadow_records`) and refuses one whose head is stored in the
-      shadow with 503 `rollout_incomplete`, with nothing written. N's `decision.review`
+      `kind_records.require_shadow_records`) and refuses with 503 `rollout_incomplete`,
+      with nothing written, one whose shared version the caller is served is stored in the
+      shadow, which memory.set lands the row beside. A shadow version the caller's label
+      scope leaves out is not served, and the row lands in the namespace, so such a write
+      goes ahead as one over no version does. Until then N's record write keeps the record
+      by the writer's row under the namespace alone, as N-1's does
+      (`pg_records._NAMESPACE_WRITER_ROW`): a record whose row a labelled write moved into
+      the shadow between the read and the record write is retired, and `decision.record`
+      answers 409 as N-1's does. N's `decision.review`
       refuses a correction, its dry run included, or an accept of a decision stored in the
       shadow the same way, before it writes a version, a record, a pin of a source edge or a
       review record; the upgrade record a review stores first stays, as on every review

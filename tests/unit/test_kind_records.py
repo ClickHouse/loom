@@ -79,14 +79,56 @@ class _World:
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
         self.flags: list[tuple[bool, bool]] = []  # each record write's retire and raise
+        self.shadow_keeps: list[bool] = []  # each record write's `shadow_keeps`
         self.removals: list[str] = []  # the removals memory.set stores on the row
         self.restated = False  # memory.set stores no row: the head stays as it was
         self.record_removals: list[list[str]] = []  # each record write's removals
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
         # The name the writer's shared head is stored under, as Postgres holds it, and the
-        # names of each read of it (`kind_records.shared_writer_head`).
+        # names of each read of it (`kind_records.shared_writer_head`); in the shadow, the
+        # label set it carries, and the names each read of the key's versions targets
+        # (`labels.key_pair`).
         self.stored_in = "n"
+        self.label_set = SHOWN
         self.shared_head_reads: list[list[str]] = []
+        self.version_reads: list[str] = []
+
+
+SHADOW = "n~derived"
+SHOWN, HIDDEN = 7, 21  # the shadow's label sets the caller reads, and one it does not
+
+
+def _stored(head: SimpleNamespace, namespace: str, label_set: int) -> SimpleNamespace:
+    """`head` as the store reads it under `namespace`, in the shadow under `label_set`."""
+    shadow = namespace == SHADOW
+    return SimpleNamespace(
+        **vars(head)
+        | {
+            "org": "o",
+            "namespace": namespace,
+            "version": 1,
+            "label_set_id": label_set if shadow else 0,
+            "input_namespaces": ("r1#0",) if shadow else (),
+        }
+    )
+
+
+def _reads_shown_sets(monkeypatch: pytest.MonkeyPatch, loads: list[Any] | None = None) -> None:
+    """The caller's label scope of the namespace: the shadow's set SHOWN readable, and
+    HIDDEN loaded but not; each load appended to `loads`."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        if loads is not None:
+            loads.append(targets)
+        return LabelScope(
+            targets=targets,
+            shadows={SHADOW: (SHOWN,)},
+            loaded={SHADOW: frozenset({SHOWN, HIDDEN})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 def _row(
@@ -117,10 +159,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def kinds_open() -> bool:
         return True
 
-    async def held_writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
-        w.head_reads += [(rec["_identity"], sequential_reads_active()) for rec in recs.values()]
-        return {} if w.head is None else {key: w.head for key in recs}
-
     async def check_edges(org: str, writer: Any, wanted: Any, text: str, *, op: str) -> Any:
         return upstream_settle.DependsOnCheck()
 
@@ -146,12 +184,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         inp: Any,
         *,
         retire_unless_live: bool = False,
+        shadow_keeps: bool = True,
         raise_pending: bool = True,
         removals: Sequence[str] = (),
     ) -> Any:
         w.events.append("record")
         w.records.append(inp)
         w.flags.append((retire_unless_live, raise_pending))
+        w.shadow_keeps.append(shadow_keeps)
         w.record_removals.append(list(removals))
         fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
@@ -214,18 +254,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     async def rows_by_identity_keys(idents: list[Any], **_: Any) -> dict[Any, Any]:
+        # The writer's head under either name, whatever the caller may see.
         w.shared_head_reads.append([i[1] for i in idents])
-        return {
-            i: SimpleNamespace(
-                input_namespaces=(), version=1, model_dump=lambda ns=i[1]: {"namespace": ns}
-            )
-            for i in idents
-            if w.head is not None and i[1] == w.stored_in
-        }
+        w.head_reads.append((tuple(idents[0][2:5]), sequential_reads_active()))
+        if w.head is None:
+            return {}
+        return {i: _stored(w.head, i[1], w.label_set) for i in idents if i[1] == w.stored_in}
+
+    async def live_heads_of_key(identity: Any, key: str, **_: Any) -> list[Any]:
+        # The key's live versions under the target and its shadow, as `labels.key_pair`
+        # reads them before it splits them by the caller's label scope.
+        w.version_reads.append(identity.namespace)
+        return [] if w.head is None else [_stored(w.head, w.stored_in, w.label_set)]
+
+    import server.memory.store as memory_repo
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
-    monkeypatch.setattr(kind_records, "held_writer_heads", held_writer_heads)
     monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows_by_identity_keys)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
@@ -390,13 +436,16 @@ def test_under_postgres_a_record_over_a_shadow_head_waits_for_every_server(
     over a head a labelled write stored in the shadow writes its row or its record, or
     answers anything but 503 `rollout_incomplete`: an older build would serve that record
     to a reader the shadow row's removals leave out. A record over a head in the
-    namespace goes ahead, and once every server is ready the head is not read first."""
+    namespace goes ahead, its record kept by the namespace's row alone, as an older build
+    keeps it (`shadow_keeps`); once every server is ready the key's versions are not read
+    first, and a row in the shadow keeps the record."""
     from server.core import pg
     from server.memory.app import decision_gates
 
     send = {"requirement": _requirement, "hypothesis": _hypothesis, "experiment": _experiment}
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    world.head, world.stored_in = _row([], memory_type=kind), "n~derived"
+    _reads_shown_sets(monkeypatch)
+    world.head, world.stored_in = _row([], memory_type=kind), SHADOW
     with pytest.raises(OverloadedError) as held:
         send[kind]()
     assert (held.value.status_code, held.value.to_detail()["reason"]) == (
@@ -404,18 +453,75 @@ def test_under_postgres_a_record_over_a_shadow_head_waits_for_every_server(
         "rollout_incomplete",
     )
     assert world.events == [] and world.sets == [] and world.records == []
-    assert world.shared_head_reads == [["n", "n~derived"]]
+    assert world.version_reads == ["n"]
     world.stored_in = "n"
     send[kind]()
-    assert world.events[:2] == ["set", "record"]
+    assert world.events[:2] == ["set", "record"] and world.shadow_keeps == [False]
 
     async def ready() -> bool:
         return True
 
     monkeypatch.setattr(decision_gates, "shadow_records_ready", ready)
-    world.stored_in, world.events = "n~derived", []
+    world.stored_in, world.events = SHADOW, []
     send[kind]()
-    assert world.events[:2] == ["set", "record"] and len(world.shared_head_reads) == 2
+    assert world.events[:2] == ["set", "record"] and world.shadow_keeps == [False, True]
+    assert world.version_reads == ["n", "n"]
+
+
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+def test_under_postgres_a_hidden_shadow_head_answers_as_no_head_does(
+    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """While some live server judges a record by the namespace's row alone, a record op
+    waits on the version the caller is served at the key, which memory.set lands its row
+    beside: a version the caller's label scope leaves out is not served, and the row
+    lands in the namespace. Fails when a writer's head stored in the shadow under a label
+    set the caller does not read refuses the op, or changes its answer, its writes or the
+    statements it sends from a call over no head: a 503 would tell the caller of a row it
+    may not read."""
+    from server.core import pg
+
+    send = {"requirement": _requirement, "hypothesis": _hypothesis, "experiment": _experiment}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seen = []
+    for head in (_row([], memory_type=kind), None):
+        loads: list[Any] = []
+        _reads_shown_sets(monkeypatch, loads)
+        world.head, world.stored_in, world.label_set = head, SHADOW, HIDDEN
+        world.events, world.version_reads, world.shadow_keeps = [], [], []
+        out = send[kind]()
+        seen.append(
+            (
+                out.model_dump(),
+                world.events,
+                world.version_reads,
+                world.shadow_keeps,
+                loads,
+                [r.model_dump() for r in world.records[-1:]],
+            )
+        )
+    assert seen[0] == seen[1]
+    assert seen[0][2] == ["n"] and seen[0][3] == [False]
+
+
+def test_a_record_over_a_shadow_head_of_another_type_is_refused(world: _World) -> None:
+    """A labelled write stored the writer's row of the key in the derived shadow, of
+    another type. Fails when a record op reads the writer's head under the namespace alone,
+    so it finds none and retypes that row into a kind."""
+    world.head, world.stored_in = _row(["perf"], memory_type="semantic"), SHADOW
+    with pytest.raises(ValidationError):
+        _hypothesis()
+    assert world.events == [] and world.shared_head_reads == [["n", SHADOW]]
+
+
+def test_a_hypothesis_over_an_assessed_shadow_row_is_not_recomputed(world: _World) -> None:
+    """A labelled write stored the writer's live, assessed hypothesis in the derived
+    shadow, where it keeps the record live. Fails when a re-record that states no status
+    takes that row for none and recomputes the status over it."""
+    world.head = _row(["kind-status:supported", "kind-status-by:writer"])
+    world.stored_in = SHADOW
+    _hypothesis()
+    assert world.recomputed == [] and world.events == ["set", "record"]
 
 
 def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:

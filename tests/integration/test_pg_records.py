@@ -10,7 +10,9 @@ record read judges each head by its writer's memory row at the key and serves no
 its end, a kind's excepted, to a links read or a confirmation, while its record write's
 read finds an ended one; the probe of whether a namespace holds a decision counts its
 decision heads alone, of any writer; and a decision's record stays while its writer's
-shared row is live under the namespace or its derived shadow, and is read by that row."""
+shared row is live under the namespace or its derived shadow, and is read by that row,
+except in a write made while an older build may serve, which the namespace's row alone
+keeps."""
 
 from __future__ import annotations
 
@@ -581,6 +583,29 @@ async def test_a_decision_record_stays_while_its_writers_shared_row_is_live_unde
     )
     assert superseded is not None
     assert [h["rid"] for h in await pg.fetch(held, org)] == [moved]
+
+
+async def test_a_record_write_while_an_older_build_may_serve_is_kept_by_the_namespace_alone(
+    stores: str,
+) -> None:
+    """A kind's record write passes `shadow_keeps` False while some live server judges a
+    record by its writer's row under the namespace alone. Fails when that write's check
+    (`_NAMESPACE_WRITER_ROW`) finds a writer whose row stands in the derived shadow alone
+    live, or one whose row stands in the namespace not live; the check of every other
+    write (`_WRITER_ROW`) finds both live."""
+    org = unique_org("records")
+    await _writer_row(org, "decision:moved", naming.shadow_of(NS), ["r1#0"])
+    await _writer_row(org, "decision:held", NS, [])
+
+    async def live(statement: str, key: str) -> bool:
+        row = await pg.fetchrow(statement, org, NS, key, "agent-1", "u1", "-", "decision")
+        assert row is not None
+        return bool(row["live"])
+
+    assert await live(pg_records._WRITER_ROW, "decision:moved")
+    assert not await live(pg_records._NAMESPACE_WRITER_ROW, "decision:moved")
+    assert await live(pg_records._WRITER_ROW, "decision:held")
+    assert await live(pg_records._NAMESPACE_WRITER_ROW, "decision:held")
 
 
 async def test_a_decision_record_is_read_by_its_writers_newest_shared_row_under_either_name(

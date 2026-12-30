@@ -556,9 +556,9 @@ async def _write_decision(
         raise ValueError("a decision cannot carry a label that names a namespace")
     if is_shadow(namespace):
         raise ValueError("a decision is written under the namespace it is stored for")
-    # memory.set lands the row beside the writer's head: in the shadow, an older build
-    # would serve the record by the namespace's row alone.
-    await require_shadow_records(org, namespace, (agent, user_id, session_id), key)
+    # memory.set lands the row beside the version the caller is served: in the shadow, an
+    # older build would serve the record by the namespace's row alone.
+    shadow_keeps = await require_shadow_records(org, namespace, (agent, user_id, session_id), key)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
     if is_mirror_name(namespace):
@@ -603,7 +603,8 @@ async def _write_decision(
     else:
         # Pending: the row as Postgres holds it, ClickHouse not yet, under whichever name
         # it landed; None once deleted, and the record write then retires its record.
-        held = await shared_writer_head(org, namespace, (agent, user_id, session_id), key)
+        row = await shared_writer_head(org, namespace, (agent, user_id, session_id), key)
+        held = None if row is None else row.model_dump()
     await check_revised()
     with own_write_reads():
         rec_out = await write_record(
@@ -623,6 +624,7 @@ async def _write_decision(
             # Under Postgres the write retires the record when the writer's row was deleted
             # before it, and a failed send is the publish loop's: the edges still follow.
             retire_unless_live=True,
+            shadow_keeps=shadow_keeps,
             raise_pending=False,
             # The record is read as its row is: with the removals the row was stored with.
             removals=(held or {}).get("reach_removed") or (),

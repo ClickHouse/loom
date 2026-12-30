@@ -368,7 +368,7 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
 
     await reads()
     for sql, args in sent:
-        assert "AND NOT EXISTS (SELECT 1 FROM loom.memory_current m" in sql
+        assert f"AND NOT EXISTS (SELECT 1 FROM ({pg_records._WRITER_HEAD_COLUMNS} " in sql
         assert "(m.row->'reach_removed') ?|" in sql and [ENTRY] in args
     monkeypatch.setattr(label_scope, "_loader", None)
     sent.clear()
@@ -408,7 +408,7 @@ async def test_a_record_whose_writer_row_is_hidden_reads_as_headless(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The decision reads serve a record's writer's row beside it. Fails when a row the
-    scope hides is served, or when a record write no longer reads it."""
+    scope hides is served, or when the read before the scope's judgement leaves it out."""
 
     async def rows(idents: list[Any]) -> dict[Any, Any]:
         return {

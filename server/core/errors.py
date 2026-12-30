@@ -2589,7 +2589,7 @@ class OverloadedError(LoomServerError):
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
     `due` or `evidence`, a kind's record write under the Postgres memory authority over
-    a version a labelled write stored in the derived shadow (`decision.record`,
+    a version its caller is served in the derived shadow (`decision.record`,
     `decision.outcome`, a `decision.review` correction or accept, a mined decision's,
     `requirement.record`, `hypothesis.record`, `experiment.record`), a
     person erasure (`erasure.request`, scope `speaker`) whose
