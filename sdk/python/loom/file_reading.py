@@ -10,8 +10,10 @@ from collections.abc import Iterator, Mapping
 from itertools import groupby, product
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_links import _DIRECTION
 from loom.file_options import _items, _nodes, _text
 from loom.file_passage_terms import (
+    _CALLEE,
     _PLACEHOLDER,
     _QUALIFIED_NAME,
     _ROUTINES,
@@ -139,7 +141,9 @@ def _words(line: str) -> set[str]:
     return {word for word, _ in _tokens(line, {})}
 
 
-def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) -> _Links:
+def _related(
+    roots: dict[str, Node | None], matches: dict[str, list[set[str]]], question: str
+) -> tuple[_Links, set[tuple[str, int]]]:
     """Use a unique spelling to find lines to inspect. It cannot prove dispatch."""
     defs: dict[str, list[tuple[str, int]]] = defaultdict(list)
     calls: dict[str, list[tuple[str, int]]] = defaultdict(list)
@@ -172,7 +176,13 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
     for path, line, name in hints:
         if line < len(matches[path]):
             matches[path][line].add("call:" + name)
-    return links
+    # In a relationship question, keep selected calls to a bare name even
+    # when a common or ambiguous target did not influence the ranking.
+    names = _spellings(question)
+    if not _DIRECTION.search(question) and not any(s.lower() == "callers" for s in names):
+        return links, set()
+    named_calls = {site for name in names for site in calls.get(name, ())}
+    return links, named_calls
 
 
 def _windows(
@@ -617,9 +627,8 @@ def _references(question: str, filenames: set[str]) -> set[str]:
     names = {
         s for s in _spellings(question) if "_" in s or "$" in s or any(c.isupper() for c in s[1:])
     }
-    for name in _CALL.findall(question):
-        names.update(_spellings(name))
-    for name in _QUALIFIED_NAME.findall(question) + [s for _, s in _QUOTED.findall(question)]:
+    quoted = [s for _, s in _QUOTED.findall(question)]
+    for name in _CALL.findall(question) + _QUALIFIED_NAME.findall(question) + quoted:
         # A supplied filename is not a reference to its stem. Keep the last
         # component in case the same spelling also names a member in the code.
         if name.rsplit("/", 1)[-1] in filenames:
@@ -639,7 +648,7 @@ def _inline_argument(node: Node, names: set[str]) -> bool:
         if not parent or parent.type not in {"arguments", "argument_list"}:
             return False
         call = parent.parent
-        if not call or call.type not in {"call", "call_expression", "method_invocation"}:
+        if not call or call.type not in _CALLEE:
             return False
         parent = call.parent
         if parent and parent.type == "expression_statement":
@@ -742,6 +751,7 @@ def _compact(
     question: str,
     sizes: dict[str, list[int]],
     links: _Links,
+    named_calls: set[tuple[str, int]],
     original: dict[str, set[int]],
 ) -> dict[str, set[int]]:
     """Try a shorter read anchored in query words. Use calls to connect the matches."""
@@ -786,6 +796,8 @@ def _compact(
         ):
             return original
         dropped = original[p] - rows
+        if any((p, i) in named_calls for i in dropped):
+            return original
         # A comment, string or different use cannot replace an explicit reference.
         if explicit and any(explicit & _spellings(lines[p][i]) for i in dropped):
             return original
@@ -813,7 +825,7 @@ def _plan(
         p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
         for p, src in lines.items()
     }
-    links = _related(roots, matches) if len(roots) > 1 else {}
+    links, named_calls = _related(roots, matches, question) if len(roots) > 1 else ({}, set())
     chosen = _select(roots, lines, matches, question, sizes)
     if (
         chosen
@@ -824,7 +836,7 @@ def _plan(
         and len({p.rpartition(".")[2] for p in lines}) == 1
         and any(p != q for (p, _), edges in links.items() for q, _ in edges)
     ):
-        chosen = _compact(roots, lines, matches, question, sizes, links, chosen)
+        chosen = _compact(roots, lines, matches, question, sizes, links, named_calls, chosen)
     return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))
 
 

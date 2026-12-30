@@ -786,7 +786,9 @@ def test_a_pair_of_calls_can_replace_partial_matches_in_unrelated_reports(revers
     }
 
 
-@pytest.mark.parametrize("mention", ["tree.py", "`tree.py`", "src/tree.py", "'src/tree.py'"])
+@pytest.mark.parametrize(
+    "mention", ["tree.py", "`tree.py`", "src/tree.py", "'src/tree.py'", "tree.py (in this repo)"]
+)
 def test_a_filename_does_not_make_its_stem_an_explicit_reference(mention: str) -> None:
     files = _policy_files()
     files["src/tree.py"] = files.pop("tree.py")
@@ -795,15 +797,38 @@ def test_a_filename_does_not_make_its_stem_an_explicit_reference(mention: str) -
     assert found["store.py"] == set(range(1, 5))
 
 
-def test_an_explicit_call_can_have_the_same_spelling_as_a_filename() -> None:
+@pytest.mark.parametrize("name", ["tree.py", "tree.py()"])
+def test_an_explicit_call_can_have_the_same_spelling_as_a_filename(name: str) -> None:
     files = _policy_files()
     files["tree.py"] = (
         files["tree.py"]
         .replace("# show and save parent policy reports to storage", "tree.py(status)")
         .replace("    save(child)", "    # tree.py(status)\n    save(child)")
     )
-    found = _selected(files, _POLICY + " Where is tree.py called?")
+    found = _selected(files, _POLICY + f" Where is {name} called?")
     assert 16 in found["tree.py"]
+
+
+@pytest.mark.parametrize("callee", ["save", "storage.save"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which routines call save for a child in storage?",
+        "Which callers of save handle a child in storage?",
+        "Where is save used for a child in storage?",
+        "Which functions invoke save for a child in storage?",
+    ],
+)
+def test_a_bare_name_keeps_a_second_call_in_a_partial_routine(callee: str, question: str) -> None:
+    files = _policy_files()
+    files["tree.py"] = files["tree.py"].replace(
+        "# show and save parent policy reports to storage",
+        f"child = status.child\n    if child.expired:\n        {callee}(child)",
+    )
+    found = _selected(files, question)
+    assert {13, 15, 16, 17} <= found["tree.py"]
+    if callee == "save":
+        assert {7, 11} <= found["tree.py"]
 
 
 def test_a_match_only_in_the_report_keeps_the_wider_read() -> None:
@@ -903,6 +928,28 @@ def test_dropping_a_call_can_omit_its_inline_callback_but_keeps_definitions(
     )
     found = _selected(files, _POLICY)
     assert (15 in found["tree.py"]) == keep
+
+
+@pytest.mark.parametrize("extension", ["js", "ts"])
+@pytest.mark.parametrize("binding", ["", "const filter = "])
+def test_a_constructor_can_bind_or_discard_a_callback(extension: str, binding: str) -> None:
+    path = f"tasks.{extension}"
+    files = {
+        path: (
+            "function diagnose(job) {\n"
+            f"    {binding}new Filter(job => job);\n"
+            "    if (job.pending) enqueue(job);\n" + "    tick();\n" * 45 + "}\n\n"
+            "function retry(job) {\n"
+            "    if (job.failed) return;\n"
+            "    enqueue(job);\n}\n"
+        ),
+        f"queue.{extension}": (
+            "function enqueue(job) {\n    job.pending = false;\n    queue.add(job);\n}\n"
+        ),
+    }
+    found = _selected(files, "When does retry() enqueue a pending job?")
+    assert (2 in found[path]) == bool(binding)
+    assert {51, 52, 53, 54} <= found[path]
 
 
 @pytest.mark.parametrize("extra", [0, 23])
