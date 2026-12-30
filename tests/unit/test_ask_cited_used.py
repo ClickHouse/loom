@@ -195,16 +195,16 @@ def test_flag_defaults_on() -> None:
 @pytest.mark.parametrize(
     ("marked", "written"), [(False, ["contradicted", "used_cited"]), (True, [])]
 )
-async def test_an_ask_whose_knowledge_read_plans_a_mirror_credits_and_marks_no_row(
+async def test_an_ask_whose_knowledge_read_is_marked_writes_no_used_cited_or_contradicted_event(
     monkeypatch: pytest.MonkeyPatch,
     credit_spy: list[dict[str, Any]],
     marked: bool,
     written: list[str],
 ) -> None:
-    """Fails when a memory.ask whose knowledge read plans a mirrored source (`plan.marked`)
-    credits a row its answer cites (`used_cited`) or marks a row `contradicted`, though both
-    are the namespace's own rows, or when an ask whose plan reads no mirror stops writing
-    either."""
+    """Fails when a memory.ask whose knowledge read marks the request (`plan.marked`)
+    credits a row its answer cites (`used_cited`), marks a row `contradicted` or runs the
+    deferred consistency judge, though the rows are the namespace's own, or when an ask
+    whose knowledge read is not marked stops doing any of them."""
     import server.memory.app.ask as ask_pkg
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.api.models_search import _MemorySearchHit
@@ -225,6 +225,10 @@ async def test_an_ask_whose_knowledge_read_plans_a_mirror_credits_and_marks_no_r
     make_env(monkeypatch)
     plan = ReadPlan("o")
     plan.marked = marked
+    judged: list[str] = []
+
+    async def judge() -> None:
+        judged.append("m1")
 
     async def prepare(input: Any, question: str, **_: Any) -> Any:
         return source_context.PreparedKnowledge(None, plan)
@@ -236,6 +240,7 @@ async def test_an_ask_whose_knowledge_read_plans_a_mirror_credits_and_marks_no_r
             results=[found("m1", "met Samantha at the beach"), found("m2", "met in June")],
             consistency="contradicted",
             contradicted_key="m2",
+            deferred_consistency=judge,
         )
 
     monkeypatch.setattr(source_context, "prepare_knowledge", prepare)
@@ -243,3 +248,4 @@ async def test_an_ask_whose_knowledge_read_plans_a_mirror_credits_and_marks_no_r
     await ask_memory(agent="bot")
     await _drain()
     assert sorted(c["event_type"] for c in credit_spy) == written
+    assert judged == ([] if marked else ["m1"])

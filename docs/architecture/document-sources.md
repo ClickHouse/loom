@@ -4045,12 +4045,12 @@ the public fallback. No reranking provider receives the provisional pools.
     and `agent`;
   - what a marked request read in a mirror is credited no recall, so the usage signals
     (`recall_count`, `last_recalled_at`, the usage totals) leave it out, while the other
-    memory rows its searches served are credited as an unmarked search's are; a
-    `memory.ask` whose knowledge read plans a mirrored source writes no `used_cited`
-    credit and no `contradicted` event, for its namespace's own rows too, and runs no
-    deferred consistency verdict;
+    memory rows its searches served are credited as an unmarked search's are;
+  - a `memory.ask` whose knowledge read marks the request (its plan binds a mirrored
+    source, or could not be read) writes no `used_cited` credit and no `contradicted`
+    event, for its namespace's own rows too, and runs no deferred consistency judge;
   - a marked request's exposure rows name none of what it read in a mirror: they hold
-    the other keys it served, and one that served no other key files none. A
+    the other keys it served, and a request that served no other key files none. A
     `memory.list` page that folds per-item decisions in holds at most `limit` rows
     across the collection and its mirror, so which of the collection's rows its exposure
     row names, and the `acted` credits the usage fold derives from that row, depend on
@@ -4255,13 +4255,13 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-because a marked read's exposure rows name none of what it read in a mirror, and one
-that served no other key files none: a leaf keyed by `actor` under the same principal
-pin, and a leaf keyed by agent, user or session under the label the judged call's
-exposure rows carry and the label its ledger row is filed under. The compiler reads
-coarse participation and the ordinary aggregate in one statement. Protected unknown
-carries one fixed reason and no count or timestamp; every affected enforcing operation
-refuses, reads included. Shadow rules retain their non-enforcing behavior.
+because a marked read's exposure rows name none of what it read in a mirror, and a
+request that served no other key files none: a leaf keyed by `actor` under the same
+principal pin, and a leaf keyed by agent, user or session under the label the judged
+call's exposure rows carry and the label its ledger row is filed under. The compiler
+reads coarse participation and the ordinary aggregate in one statement. Protected
+unknown carries one fixed reason and no count or timestamp; every affected enforcing
+operation refuses, reads included. Shadow rules retain their non-enforcing behavior.
 `policy.check` uses the same protected-history decision. Ordinary trace-backend errors
 keep their existing read-availability policy.
 

@@ -1071,7 +1071,7 @@ async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
 
 
 @pytest.mark.parametrize(("own", "filed"), [(True, [["decision:own"]]), (False, [])])
-async def test_a_marked_lists_exposure_rows_name_none_of_what_it_read_in_the_mirror(
+async def test_a_marked_list_files_exposure_rows_without_the_decisions_it_folds_in(
     monkeypatch: pytest.MonkeyPatch, own: bool, filed: list[list[str]]
 ) -> None:
     """Fails when memory.list, marked as a read of a mirror once its check admits the
@@ -1085,7 +1085,6 @@ async def test_a_marked_lists_exposure_rows_name_none_of_what_it_read_in_the_mir
     written: list[dict[str, Any]] = []
     monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
     monkeypatch.setattr(exposure_ledger.EXPOSURES, "enqueue", written.extend)
-    monkeypatch.setattr(query, "_cap_viewer_list_limit", lambda i: i)
     _admitting(monkeypatch, {KEY}, marks=True)
     _folding_list(monkeypatch, own=own)
     with request_work.bind(request_work.RequestWork()):
