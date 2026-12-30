@@ -711,3 +711,51 @@ def test_a_token_file_must_hold_a_token(tmp_path: Path) -> None:
         merge._token(empty)
     empty.write_text(" tok \n")
     assert merge._token(empty) == "tok"
+
+
+def test_erasure_wait_reaches_only_the_source_export(tmp_path, monkeypatch):
+    env = tmp_path / "source.env"
+    env.touch()
+    args = ("--from-env", str(env), "--org", "acme")
+    waiting = merge.source_of(_parse(*args, "--wait-for-erasures", "30"))
+    assert waiting.state("") == merge.source_of(_parse(*args)).state("")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    merge.fetch(waiting, tmp_path / "bundle", None)
+    assert calls[0][calls[0].index("--wait-for-erasures") + 1] == "30"
+    with pytest.raises(merge.MergeRefused, match="--from-env"):
+        merge.source_of(_parse("--from-bundle", str(tmp_path), "--wait-for-erasures", "1"))
+    with pytest.raises(SystemExit):
+        _parse(*args, "--wait-for-erasures", "-1")
+
+
+@pytest.mark.asyncio
+async def test_export_waits_for_completion_then_rechecks_for_new_requests(monkeypatch):
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [{"id": "first", "state": "in_progress", "org": "acme", "scope_type": "user_id"}]
+
+    async def read(ch, orgs):
+        return rows
+
+    async def pause(delay):
+        assert 0 < delay <= 1
+        rows[0]["state"] = "completed"
+
+    monkeypatch.setattr(export, "_erasures", read)
+    monkeypatch.setattr(export, "asyncio", SimpleNamespace(sleep=pause))
+    with pytest.raises(TransferRefused, match="not completed"):
+        await export.refuse_unfinished_erasures(None, ["acme"])
+    seen = await export.refuse_unfinished_erasures(None, ["acme"], wait=10)
+    assert seen == {"first"}
+    rows.append({**rows[0], "id": "second"})
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen)
