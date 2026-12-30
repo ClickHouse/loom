@@ -981,7 +981,8 @@ match) and lists each one that is not already copied with a `status` and a `reas
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
 and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's proposals nobody has decided yet.
+the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
+do not read too.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not

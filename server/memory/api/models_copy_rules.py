@@ -46,7 +46,8 @@ class CopyRuleLastRun(BaseModel):
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals the destination held when the run ended.
+    # The rule's undecided proposals every reader of the destination reads that the run
+    # found, plus the proposals it wrote.
     pending: int
 
 
@@ -267,7 +268,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     applied: int = 0
     # Memories whose write failed; the next run tries them again.
     failed: int = 0
-    # The rule's undecided proposals the destination held when the call read it; a
+    # The rule's undecided proposals in the destination when the call read it: those the
+    # caller reads, or, where `source_counts` is `withheld`, those every reader reads; a
     # run's `applied` are not among them.
     pending: int = 0
     # What a service account's run was recorded as: `ran`, `waiting` (the rule held its

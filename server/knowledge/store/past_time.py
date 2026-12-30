@@ -423,16 +423,15 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace, or a derived shadow of it the request reads, holds a document
-    row of class `imported` the label condition admits, the class whose replaced versions
-    the retired-version purge deletes under every name; a row the request may not read
-    adds no gap. No `FINAL`: a row of that class a later write replaced counts until a
-    merge drops it, which only adds a gap."""
+    """Whether the request's label condition admits a document whose current row has class
+    `imported`, deleted or not, under the namespace or a derived shadow it reads: the class
+    whose replaced versions the retired-version purge deletes (`retired_purge._PURGEABLE`),
+    under whichever name the document is stored."""
     params: dict[str, Any] = {"org": org}
     names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
-        "SELECT 1 AS held FROM loom.documents WHERE org = {org:String} AND "
-        f"{names} AND source_class = 'imported' LIMIT 1",
+        f"SELECT 1 AS held FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
+        " AND source_class = 'imported' LIMIT 1",
         params=params,
     )
     return row is not None
