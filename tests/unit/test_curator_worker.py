@@ -412,6 +412,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(runs_store, "insert_runs", w.ledger.insert_runs)
     monkeypatch.setattr(runs_store, "pass_rows", w.ledger.pass_rows)
     monkeypatch.setattr(runs_store, "request_rows", w.ledger.request_rows)
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.proposal_policy import ProposalPolicy
+
+    monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=ProposalPolicy()))
     monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
     monkeypatch.setattr(settings, "restricted_serve", True)
@@ -826,13 +831,21 @@ async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread
 
 
 @pytest.mark.asyncio
-async def test_an_erasure_during_the_pass_stores_no_counts(world: _World) -> None:
+async def test_an_erasure_during_the_pass_stores_no_counts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A count taken while an erasure of the namespace ran can count facts the erasure
     has since deleted: the closing row must not keep it."""
+    from unittest.mock import AsyncMock
+
+    results = {"preview": 1, "matched": 2, "changed": 0, "skipped": 0, "incomplete": 0}
+    monkeypatch.setattr(worker.curator_maintenance, "maintain", AsyncMock(return_value=results))
     world.modes = {"erased": "findings", "kept": "findings"}
     world.erasing = {"erased"}
     await worker.run_pass()
     (erased,), (kept,) = world.ledger.passes("erased"), world.ledger.passes("kept")
+    assert "maintenance" not in erased["metadata"]
+    assert kept["metadata"]["maintenance"] == results
     assert (erased["status"], erased["metadata"]["outcome"]) == ("completed", "erasure")
     assert (erased["metadata"]["counts"], erased["metadata"]["unavailable"]) == ({}, {})
     # The counts are there to lose: the other namespace's pass kept its own.
