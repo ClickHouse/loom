@@ -74,16 +74,13 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         f"""
         import argparse
         import asyncio
-        from pathlib import Path
         from unittest import mock
 
         from server.cli import _ch, instance, instance_export
         from server.cli._proc import run_interruptible
         from server.cli.instance_bundle import BundleWriter
 
-        async def export(
-            ch, *, orgs, namespaces, out, with_memory_history, with_activity, with_mirrored_turns
-        ):
+        async def export(ch, *, out, **_):
             async with BundleWriter(out) as w:
                 with w.section("namespaces") as sink:
                     sink.write({{"password_hash": "$argon2id$x"}})
@@ -93,12 +90,11 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         def connected(run, **_):
             return run_interruptible(run(None))
 
-        args = argparse.Namespace(
-            orgs=["a"], namespaces=None, out=Path("{out}"), with_memory_history=False,
-            with_activity=False, with_mirrored_turns=False,
-        )
+        parser = argparse.ArgumentParser()
+        instance.register_instance_cli(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["instance", "export", "--org", "a", "--out", "{out}"])
         with mock.patch.object(_ch, "run_connected", connected), mock.patch.object(
-            instance_export, "export", export
+            instance_export, "export", autospec=True, side_effect=export
         ):
             instance._cmd_export(args)
         """
