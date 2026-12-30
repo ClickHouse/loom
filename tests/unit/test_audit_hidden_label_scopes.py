@@ -183,7 +183,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return namespace_labels.NONE_REQUESTED
 
     async def removals(org: str) -> Any:
-        return None
+        return namespace_labels._Removals(None)
 
     async def scope_of(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
