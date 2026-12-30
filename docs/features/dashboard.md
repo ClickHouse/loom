@@ -3281,10 +3281,12 @@ under, "Waiting for review" and what is suggested, a kind with its status or a l
 relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and
 links Loom suggested holds the pending suggestions (one on a session memory held for
 review only for a caller who sees every held row), and the rows only those whose memories
-the caller reads as they were when suggested. So where the count is above the rows of a
-kind the card read whole, or of one that **List all** lists short of its 100 rows, a line
-under the rows says "The count includes suggestions that name memories you cannot read or
-that changed since.", in the tab's words for what it does not show.
+the caller reads as they were when suggested. So where the card counts more of that kind
+than it lists, having read it whole or listed it with **List all** short of its 100 rows
+under a count of at most 500, the pending suggestions one list read examines, or where
+**List all** lists none of it, a line under the rows says "The count includes suggestions
+that name memories you cannot read or that changed since.", in the tab's words for what it
+does not show.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -3339,15 +3341,15 @@ A kind that holds more than the card read shows its first five rows over a line 
 operation serves. A kind that holds more than those reads "Showing the first 100 of 240.
 Settle these to list the rest." and has no button. Under Kinds and links Loom suggested
 the sentence ends "to list the rest, except suggestions that name memories you cannot
-read or that changed since.", and where **List all** lists fewer than 100 of them the
-line on what the count includes stands in its place. When the read fails, the rows on
-hand stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
-administrator's row under Draft suite cases is a regression suite whose draft cases
-wait: it names the suite, says how many of its draft cases wait and "Waiting for
-review", and opens [that suite's page](#regression-suites). For an answer that is
-missing a part, the card shows the "Part of this answer is missing:" notice of the
-Memories search above its sections, and "Nothing waits in what was read." when such an
-answer lists nothing.
+read or that changed since.", and where **List all** lists fewer than 100 of a count of
+at most 500, or none of a larger one, the line on what the count includes stands in its
+place. When the read fails, the rows on hand stay over "Showing 10 of 37. The rest could
+not be read." with **Retry**. An administrator's row under Draft suite cases is a
+regression suite whose draft cases wait: it names the suite, says how many of its draft
+cases wait and "Waiting for review", and opens [that suite's page](#regression-suites).
+For an answer that is missing a part, the card shows the "Part of this answer is
+missing:" notice of the Memories search above its sections, and "Nothing waits in what
+was read." when such an answer lists nothing.
 
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its

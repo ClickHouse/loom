@@ -1,10 +1,11 @@
 """The fleet marks a decision writer reads (`server.memory.app.decision_gates`): the lineage
 mark is the decision lineage migration, the people mark needs it and the person erasure's
-decision migration, the revision and removals marks are each their own migration, whose
-file the constant names, the maker backfill mark is the decision categories migration,
-the versions mark needs the people marks and the versions migration, and the links mark
-needs the versions mark and the lineage links migration, the files of both named by their
-constants. Every other unit test reads them unset (`conftest`)."""
+decision migration, the revision, removals and narrowing keys marks are each their own
+migration, whose file the constant names, the maker backfill mark is the decision
+categories migration, the versions mark needs the people marks and the versions
+migration, and the links mark needs the versions mark and the lineage links migration,
+the files of both named by their constants. Every other unit test reads them unset
+(`conftest`)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.memory.domain.decision_schema import (
     DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
 )
+from server.memory.domain.decision_scope import DECISION_NARROWING_KEYS_MIGRATION
 from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
 
 Gate = Callable[[], Awaitable[bool]]
@@ -32,6 +34,7 @@ Gate = Callable[[], Awaitable[bool]]
 OWN_MARKS = {
     "revision_ready": (2, DECISION_REVISION_MIGRATION, "decision_revision_gate"),
     "removals_ready": (6, DECISION_REMOVALS_MIGRATION, "decision_removals_gate"),
+    "narrowing_keys_ready": (7, DECISION_NARROWING_KEYS_MIGRATION, "decision_narrowing_keys_gate"),
 }
 
 
@@ -78,10 +81,12 @@ def test_each_mark_reads_its_migrations(
 def test_a_mark_of_its_own_reads_its_own_migration(
     _decision_marks_unset: tuple[Gate, ...], monkeypatch: pytest.MonkeyPatch, mark: str, ran: str
 ) -> None:
-    """Fails when the revision or removals mark holds on a fleet that runs the lineage
-    migration but not its own: a build there writes records that leave the key's revision
-    where it was, so a stamp beside it repeats or skips a revision, or that drop the
-    removals their row carries, so a reader the removals leave out reads the record."""
+    """Fails when the revision, removals or narrowing keys mark holds on a fleet that runs
+    the lineage migration but not its own: a build there writes records that leave the
+    key's revision where it was, so a stamp beside it repeats or skips a revision, or that
+    drop the removals their row carries, so a reader the removals leave out reads the
+    record, or reads a narrowing's move under its part's list origin key as a part's
+    copy."""
     place, migration, _ = OWN_MARKS[mark]
     running = (
         {migration} if ran == "own" else {DECISION_LINEAGE_MIGRATION, PERSON_DECISION_MIGRATION}

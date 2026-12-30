@@ -72,6 +72,21 @@ def logical(db: str) -> str:
     return {database(): SCHEMA, telemetry_database(): TELEMETRY}.get(db, db)
 
 
+def _spelled(name: str) -> str:
+    e = re.escape(name)
+    return f'(?:{e}|`{e}`|"{e}")'
+
+
+@functools.lru_cache(maxsize=256)
+def table_pattern(databases: tuple[str, ...], names: tuple[str, ...]) -> re.Pattern[str]:
+    """A whole qualified name `<database>.<name>` of a database of `databases` and a table
+    of `names`, each bare, between backticks or between double quotes, with spaces allowed
+    around the dot. Group `name` is the table's name as written."""
+    dbs = "|".join(_spelled(d) for d in dict.fromkeys(databases))
+    tables = "|".join(_spelled(n) for n in names)
+    return re.compile(rf'(?<![\w.`"])(?:{dbs})\s*\.\s*(?P<name>{tables})(?![\w`"])')
+
+
 def split_table(table: str) -> tuple[str, str]:
     """`loom.memory` → (database, name) as `system.tables` and `system.parts` name
     them; a bare name is a schema table."""
