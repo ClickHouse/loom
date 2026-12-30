@@ -12,8 +12,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
-    from loom.file_passage_terms import Document
+    from loom.file_passage_terms import Document, Routine
     from loom.file_passages import Match
+
+
+_MAX_RIVAL_SCORE = 0.8
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +315,26 @@ def _ambiguous_recipient(
     return False
 
 
+def _in_code(doc: Document, term: bytes) -> bool:
+    return any(doc.layout.code[i] == 1 for i in doc.positions.get(term, ()))
+
+
+def _other_action(routine: Routine, start: int, words: Set[bytes]) -> bool:
+    # Passing the subject alone does not identify what happens to it.
+    inputs: set[bytes] = set()
+    writes: set[bytes] = set()
+    for word, section, kind in routine.action_uses:
+        if word not in words or not start <= section <= start + 1:
+            continue
+        if kind == "call":
+            return True
+        if kind == "input":
+            inputs.add(word)
+        else:
+            writes.add(word)
+    return bool(inputs and writes and len(inputs | writes) >= 2)
+
+
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """Terms for the observation and actions, with postings to check a disputed call."""
@@ -319,6 +342,68 @@ class Evidence:
     docs: tuple[Document, ...]
     words: Set[bytes]
     observation: Set[bytes] = frozenset()
+    roles: tuple[tuple[bytes, bytes], ...] = ()
+
+    def _together(self, doc: Document, whole: Match, first: Set[bytes], second: Set[bytes]) -> bool:
+        """Require the observation and both actions in one active passage."""
+        joint = whole.code_terms
+        if not joint & self.observation or not doc.routines:
+            return False
+        # Even an exact action name can come from an import or declaration.
+        for word, role in self.roles:
+            if word not in first | second or role in self.words:
+                continue
+            if any(_in_code(d, word) for d in self.docs if d is not doc):
+                continue
+            other = joint & (second if word in first else first)
+            if any(
+                any(doc.active[i : i + 2])
+                and ((role, i) in routine.role_calls or (role, i + 1) in routine.role_calls)
+                and _other_action(routine, i, other)
+                for routine in doc.routines
+                for i in whole.supported
+            ):
+                return True
+        return False
+
+    def unlinked(
+        self,
+        lead: _File,
+        other: _File,
+        rivals: list[_Partner],
+        distinct: tuple[Set[bytes], Set[bytes]],
+    ) -> tuple[str, ...] | None:
+        """None keeps a pair when the report leader can explain a separate action."""
+        if (
+            not lead.whole.local
+            or min(other.first, other.second) < 1
+            or max(lead.first, lead.second) == 1
+        ):
+            return None
+        first = (other.left.code_terms & distinct[0]) - self.observation
+        second = (other.right.code_terms & distinct[1]) - self.observation
+        if not first or not second:
+            return None
+        docs = {d.path: d for d in self.docs}
+        if lead.whole.path not in docs or other.whole.path not in docs:
+            return None
+        # A weaker passage can still contribute a different action.
+        asked = (distinct[0] | distinct[1]) - self.observation
+        seen = {w for w in asked if _in_code(docs[lead.whole.path], w)}
+        if seen - (first | second) or (seen & first and seen & second):
+            return None
+        if (
+            not _MAX_RIVAL_SCORE < other.score < 1
+            or any(
+                p.file.score > _MAX_RIVAL_SCORE
+                or max(p.file.first, p.file.second) == 1
+                or self.supports_both(p.file, distinct)
+                for p in rivals
+            )
+            or not self._together(docs[other.whole.path], other.whole, first, second)
+        ):
+            return ()
+        return (other.whole.path,)
 
     def supports_both(self, lead: _File, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
         # A large caller can mention each action in a different, unrelated routine.
@@ -434,11 +519,15 @@ def _choose(
                 best, ranked[1:], links, recipient_action
             ):
                 return ()
+            if not linked and evidence:
+                single = evidence.unlinked(lead, best.file, ranked[1:], distinct)
+                if single is not None:
+                    return single
             return lead.whole.path, best.file.whole.path
     if (
         observed
         and not close
-        and all(p.file.score <= 0.8 for p in ranked)
+        and all(p.file.score <= _MAX_RIVAL_SCORE for p in ranked)
         and lead.whole.local >= 2
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
