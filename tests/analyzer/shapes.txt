@@ -3994,6 +3994,7 @@
 78358d75d3f9	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 78430a186c9b	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 7844ee6d5fce	SELECT memory_id, memory_key, memory_type, confidence, version, created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by, status, evidence_count, recall_count, last_recalled_at, t
+784af3cf68fc	SELECT DISTINCT label_set_id FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {shadow:String} AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL AND label_set_id != ? SETT
 785a0b726673	SELECT count() AS n FROM loom.conflict_allowlist WHERE org = {org:String} AND namespace = {ns:String}
 786daffb1c05	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 78703a3b4435	DELETE FROM loom.decision_rederivations WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key IN
