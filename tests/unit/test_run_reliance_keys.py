@@ -514,7 +514,9 @@ def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
     counts statements, logs or notes otherwise than the run had it never read them."""
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
-    _items_stored(monkeypatch, deleted={"docs://deleted"}, absent={"docs://gone", "gone-skill"})
+    _items_stored(
+        monkeypatch, deleted_docs={"docs://deleted"}, absent={"docs://gone", "gone-skill"}
+    )
     _counted_reads(fake)
     answers = []
     for items in ([DELETED_DOC, *GONE, SKILL_ITEM, CATCH_UP], [DELETED_DOC, SKILL_ITEM, CATCH_UP]):
@@ -529,19 +531,28 @@ def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
 
 
 @pytest.mark.parametrize("case", ["below-writer", "fenced"])
-def test_run_reliance_lists_no_skill_skill_get_answers_nothing_for(
+def test_run_reliance_lists_no_skill_a_read_of_its_revisions_finds_nothing_of(
     ledger, monkeypatch, caplog, case
 ) -> None:
-    """Fails when run.reliance lists a skill `skill.get` answers nothing for: to a caller
-    below writer, a skill archived after its publish, which serves nothing now; to any
-    caller, every skill of a namespace an unfinished erasure may be removing rows of
-    (`past_reads.fenced`); or when the run that read those answers, counts statements,
-    logs or notes otherwise than the run had it never read them. A writer is listed the
-    archived skill, as `skill.get` answers it one."""
+    """Fails when run.reliance lists a skill a read of its revisions answers nothing for:
+    to a caller below writer, a skill archived after its publish, which serves nothing
+    now; to any caller, every skill of a namespace an unfinished erasure may be removing
+    rows of (`past_reads.fenced`); or when the run that read those answers, counts
+    statements, logs or notes otherwise than the run had it never read them. Below
+    writer, the fence is read from the same oldest act in both, so the archived skill's
+    older acts move nothing. A writer is listed the archived skill, as a read of its
+    revisions answers it one."""
     fake, _, h = ledger
     caplog.set_level(logging.DEBUG)
     fenced = case == "fenced"
-    _items_stored(monkeypatch, withdrawn={"old-skill"}, fenced=fenced, writer=fenced)
+    fenced_from: list[Any] = []
+    _items_stored(
+        monkeypatch,
+        withdrawn={"old-skill"},
+        fenced=fenced,
+        writer=fenced,
+        fenced_from=fenced_from,
+    )
     _counted_reads(fake)
     never = [DOC, CATCH_UP] if fenced else [SKILL_ITEM, DOC, CATCH_UP]
     answers = []
@@ -556,6 +567,7 @@ def test_run_reliance_lists_no_skill_skill_get_answers_nothing_for(
         ("n", "dir:src", "returned"),
     ]
     if not fenced:
+        assert fenced_from == [T0.replace(tzinfo=UTC)] * 2
         _items_stored(monkeypatch, withdrawn={"old-skill"})
         _stored(fake, _report_row([], [], [], []), [WITHDRAWN, CATCH_UP])
         out, *_ = _answered(h, caplog, run_id="r1")

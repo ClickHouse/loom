@@ -3096,58 +3096,64 @@ row holds now, since nothing tells whether the rows removed were labelled. A del
 document stays listed, though `knowledge.get` of the present serves no deleted head: the run
 read it. The withholding of the copies of a source whose connection nobody verified within
 the bound (`copy_freshness`) is not applied: an address of a withheld copy tells of no row
-the scope hides. A skill is listed by the rule of `skill.get` (`skills.stored_names`): while
-an act is stored for it, the scope hides none of its acts (`skills.acts_of`) and, for a
-caller below writer, a revision is served now; no skill of a namespace is listed while an
-erasure that may be removing its rows is unfinished (`past_reads.fenced`). A catch-up
-position names the scope its reader asked for and no stored row, and code carries no label,
-so it is listed as recorded. The judgment notes no row it reads (`audit_label.unnoted`): a
-receipt names an item and the answer serves none of its rows, so the request's ledger row
-keeps its arguments whatever the list holds; with `include_content`, the read of a
-document's passages notes the heads it serves (`past_time.passages_as_served`). An item or a
-key not served answers as one the receipts and the report never named: its item, its report
-entry with the version beside it, its `misled` and `likely_used` marks and its
-`not_recorded` item are left out, and a request id whose every receipt under the call's
-`keys` and without them is of such an item answers `found: false`, as one that holds no
-receipt. With `keys`, only the report's entries of those keys are judged, as only their
-items are listed. The request takes each namespace's label scope first, on the request, then
-waits for Postgres once for every namespace and its shadow, as `run.list` does, within what
-is left of `run.reliance`'s judged latency budget, for every run it finds and every request
-id. The receipt read takes a memory item only in a namespace whose scope hides no row
-(`receipted_items`' `memory_in`), so a memory item of any other namespace holds no place in
-the read's bound or the answer's cut, and once the wait failed it takes no memory item,
-document or skill (its `kinds`). It takes up to 5,000 items (`STORED_KEYS_JUDGED_MAX`); the
-cut of 500 items follows the judgment, so the items listed and `truncated` follow the items
-the caller is served alone. The judgment makes one read of each kind of item in each
-namespace with keys of that kind, side by side, eight at a time, within what is left of the
-budget, at least 100 ms. A memory read is the judgment of `run.get`; a document read is one
-ClickHouse statement for each name the scope reads, the namespace and each derived shadow,
-and under the Postgres authority also a read of Postgres's heads and the confirming reads of
-a head still owed above ClickHouse's row; a skill read is one statement for the acts of
-every skill named and one of the erasure ledger, which runs whatever the acts held, after
-the caller's writer check on the request's gate. The receipt reads and the judgment are
-private work, since the bytes they read include those of the items left out, and whether the
-read of a kind runs follows the receipts alone. When the wait fails, the judgment runs past
-its time, its key read answers more rows than its keys' ceiling, or the receipts and the
-report name more than 5,000 keys, no memory item, document, skill or report key is listed,
-`degraded` names `stored_keys_unread` and the answer's coverage names the gap
-`access_unchecked` of the receipts, so it is never complete; the catch-up positions are
-still listed. A receipt read that answers more than 5,000 items is read again without memory
-items, documents and skills, so the catch-up positions listed and `truncated` do not follow
-how many of those there were. Whether those items answer unread follows the wait, the count
-of items and keys, the rows stored at those keys and the namespace's rows, never which of
-them are hidden. The bounds count, before the judgment, the items and keys the read takes:
-the memory items of every namespace whose scope hides no row, and the documents, skills and
-catch-up positions of every namespace, hidden ones included; both count two kinds of memory
-key the judgment then leaves out, a key no row holds now and a per-item decision's key whose
-live row is in the mirror. By varying `namespaces` and `keys` near 5,000 items or keys, a
-caller can roughly count a run's keys of those two kinds and its documents and skills hidden
-from it, and a run past a bound answers those items unread. That residual is accepted, as
-`run.list`'s is. A caller whose scope may hide a row is handed no memory item there, so no
-memory item of it counts. The receipt read stays under the caller-shaped ceilings, which
-count every receipt of the run, those of hidden items included, so whether it is refused
-with 422 follows the run's receipts as a whole. With `include_content` each listed
-revision's text is read through its history's own label check.
+the scope hides. A skill is listed by the rule of a read of its revisions
+(`skills.stored_names`, as `skills.revisions_as_served` reads them): while an act is stored
+for it, the scope hides none of its acts (`skills.acts_of`) and, for a caller below writer,
+a revision is served now. A skill whose every revision was deleted stays listed to a writer,
+as a deleted document does. No skill of a namespace is listed while an erasure that may be
+removing its rows is unfinished, or finished since 60 seconds before the oldest act of a
+skill kept (`past_reads.fenced`); the acts of a skill left out do not move that start. A
+catch-up position names the scope its reader asked for and no stored row, and code carries
+no label, so it is listed as recorded. The judgment notes no row it reads
+(`audit_label.unnoted`): a receipt names an item and the answer serves none of its rows, so
+the request's ledger row keeps its arguments whatever the list holds; with
+`include_content`, the read of a document's passages notes the heads it serves
+(`past_time.passages_as_served`). An item or a key not served answers as one the receipts
+and the report never named: its item, its report entry with the version beside it, its
+`misled` and `likely_used` marks and its `not_recorded` item are left out, and a request id
+whose every receipt under the call's `keys` and without them is of such an item answers
+`found: false`, as one that holds no receipt. With `keys`, only the report's entries of
+those keys are judged, as only their items are listed. The request takes each namespace's
+label scope first, on the request, then waits for Postgres once for every namespace and its
+shadow, as `run.list` does, within what is left of `run.reliance`'s judged latency budget,
+for every run it finds and every request id. The receipt read takes a memory item only in a
+namespace whose scope hides no row (`receipted_items`' `memory_in`), so a memory item of any
+other namespace holds no place in the read's bound or the answer's cut, and once the wait
+failed it takes no memory item, document or skill (its `kinds`). It takes up to 5,000 items
+(`STORED_KEYS_JUDGED_MAX`); the cut of 500 items follows the judgment, so the items listed
+and `truncated` follow the items the caller is served alone. The judgment makes one read of
+each kind of item in each namespace with keys of that kind, side by side, eight at a time,
+within what is left of the budget, at least 100 ms. A memory read is the judgment of
+`run.get`; a document read is one ClickHouse statement for each name the scope reads, the
+namespace and each derived shadow, and under the Postgres authority also a read of
+Postgres's heads, a read of the purge records of a head still owed above ClickHouse's row
+(`document_removals.purges`), and one confirming read, with sequential consistency, of the
+heads owed, purged or published with no ClickHouse row at their version; a skill read is one
+statement for each slice of the names a parameter holds (`query_all_sliced`) and one of the
+erasure ledger, which runs whatever the acts held, after the caller's writer check on the
+request's gate. The receipt reads and the judgment are private work, since the bytes they
+read include those of the items left out, and whether the read of a kind runs follows the
+receipts alone. When the wait fails, the judgment runs past its time, its key read answers
+more rows than its keys' ceiling, or the receipts and the report name more than 5,000 keys,
+no memory item, document, skill or report key is listed, `degraded` names
+`stored_keys_unread` and the answer's coverage names the gap `access_unchecked` of the
+receipts, so it is never complete; the catch-up positions are still listed. A receipt read
+that answers more than 5,000 items is read again without memory items, documents and skills,
+so the catch-up positions listed and `truncated` do not follow how many of those there were.
+Whether those items answer unread follows the wait, the count of items and keys, the rows
+stored at those keys and the namespace's rows, never which of them are hidden. The bounds
+count, before the judgment, the items and keys the read takes: the memory items of every
+namespace whose scope hides no row, and the documents, skills and catch-up positions of
+every namespace, hidden ones included; both count two kinds of memory key the judgment then
+leaves out, a key no row holds now and a per-item decision's key whose live row is in the
+mirror. By varying `namespaces` and `keys` near 5,000 items or keys, a caller can roughly
+count a run's keys of those two kinds and its documents and skills hidden from it, and a run
+past a bound answers those items unread. That residual is accepted, as `run.list`'s is. A
+caller whose scope may hide a row is handed no memory item there, so no memory item of it
+counts. The receipt read stays under the caller-shaped ceilings, which count every receipt
+of the run, those of hidden items included, so whether it is refused with 422 follows the
+run's receipts as a whole. With `include_content` each listed revision's text is read
+through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes

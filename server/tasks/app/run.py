@@ -2886,9 +2886,11 @@ async def _served_receipts(
     `STORED_KEYS_JUDGED_MAX` items and the cut follows the judgment, so an item left out
     holds no place in it. After a failed wait for Postgres (not `published`), past that
     bound, and when the judgment answers unread, no item of a judged kind and no stored
-    key is listed, and they answer unread (`degraded` names `stored_keys_unread`): the
-    items are read without them, so the other items listed and `truncated` follow none
-    of them. The reads are private work: the bytes they read include those of the items
+    key is listed, and they answer unread (`degraded` names `stored_keys_unread`), so the
+    other items listed and `truncated` follow none of them: after a failed wait the one
+    read takes catch-up positions alone, a read past the bound of items is followed by
+    one that does, and when the judgment answers unread its read is kept less those
+    items. The reads are private work: the bytes they read include those of the items
     left out."""
     ns = input.namespace
     read = partial(

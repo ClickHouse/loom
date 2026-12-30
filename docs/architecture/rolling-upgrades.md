@@ -29285,12 +29285,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       caller** (no migration, no setting, no wire field). N judges each document and skill a
       run's receipts name by the rule a read of it takes: a document while a head, a deleted
       one included, under the namespace or a derived shadow the caller reads is one its
-      label scope admits (`source_claims.served_heads`), and a skill by the rule of
-      `skill.get` (`skills.stored_names`): an act stored, none hidden by the scope, for a
-      caller below writer a revision served now, and no unfinished erasure that may be
-      removing the namespace's rows. One left out answers as one the receipts never named.
-      N's receipt read takes up to 5,000 items whenever its wait for Postgres passed, and no
-      document or skill after a failed wait or past that bound, when `degraded` names
+      label scope admits (`source_claims.served_heads`), and a skill by the rule of a read
+      of its revisions (`skills.stored_names`): an act stored, none hidden by the scope, for
+      a caller below writer a revision served now, and no erasure that may be removing the
+      namespace's rows unfinished or finished since 60 seconds before the oldest act of a
+      skill kept. One left out answers as one the receipts never named. N's receipt read
+      takes up to 5,000 items whenever its wait for Postgres passed, and no document or
+      skill after a failed wait or past that bound, when `degraded` names
       `stored_keys_unread` and the coverage's gap of the receipts `access_unchecked`. N-1
       lists every document and skill the receipts name, so while both builds serve, a reader
       can be listed on N-1 a document or a skill that N leaves out, until N-1 stops serving.

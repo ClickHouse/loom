@@ -1090,17 +1090,22 @@ class SkillAsServed(NamedTuple):
 
 
 async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the namespace's skills a read of one finds for the caller, by the rule
-    of `skill.get` and of a read of a skill's revisions (`revisions_as_served`): each with
-    an act stored, none of which the request's label scope hides (`repo.acts_of`), and for
-    a caller below writer a revision served now; none while an erasure that may be
-    removing the namespace's rows is unfinished (`past_reads.fenced`). A skill that is
-    hidden, never saved, or withdrawn from a reader below writer answers alike.
+    """Of `names`, the namespace's skills a read of one finds for the caller, by the
+    rule of a read of a skill's revisions (`revisions_as_served`): each with an act
+    stored, none of which the request's label scope hides (`repo.acts_of`), and for a
+    caller below writer a revision served now; none while an erasure that may be
+    removing the namespace's rows is unfinished, or finished since 60 seconds before the
+    oldest act of a skill kept (`past_reads.fenced`,
+    `ledger_reads.LEDGER_CLOCK_MARGIN_S`). A skill that is hidden, never saved, or
+    withdrawn from a reader below writer answers alike, its acts outside the fence's
+    start too. A writer is answered a skill whose every revision was deleted, as a read
+    of its revisions answers it. Its one caller is run.reliance, whose package may not
+    import the skills store.
 
-    One statement reads the acts of every skill named, sequentially as a read of a skill
-    is, and one the erasure ledger after it, from the oldest act read. The ledger is read
-    whatever the acts held, so whether it runs follows `names` alone, never which skills
-    the scope hides."""
+    The acts of every skill named are read sequentially, as a read of a skill is, in one
+    statement for each slice of the names a parameter holds (`query_all_sliced`), and the
+    erasure ledger once after them. The ledger is read whatever the acts held, so whether
+    it runs follows `names` alone, never which skills the scope hides."""
     if not names:
         return set()
     readable, writable, _ = await reach(org, [namespace])
@@ -1110,7 +1115,7 @@ async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[
         acts = await repo.acts_of(org, namespace, sorted(names))
     writer = bool(writable)
     found = {name for name, rows in acts.items() if writer or fold(rows).served}
-    at = [as_aware_utc(row["at"]) for rows in acts.values() for row in rows]
+    at = [as_aware_utc(row["at"]) for name in found for row in acts[name]]
     # After the rows were read: an erasure registered meanwhile is seen.
     if await past_reads.fenced(org, namespace, min(at, default=utc_now())):
         return set()

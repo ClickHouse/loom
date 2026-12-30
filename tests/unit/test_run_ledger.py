@@ -125,22 +125,24 @@ def _items_stored(
     monkeypatch: pytest.MonkeyPatch,
     hidden: AbstractSet[str] = frozenset(),
     *,
-    deleted: AbstractSet[str] = frozenset(),
+    deleted_docs: AbstractSet[str] = frozenset(),
     absent: AbstractSet[str] = frozenset(),
     withdrawn: AbstractSet[str] = frozenset(),
     fenced: bool = False,
     writer: bool = True,
+    fenced_from: list[Any] | None = None,
 ) -> list[str]:
     """Each document address and skill name a read of `run.reliance`'s receipts judges is
-    stored, one head or one skill under the namespace it is named in, but those of
-    `absent`, which no row holds: the documents' head read (`documents.head_reach`) and
-    the skills' act read (`skills.acts_of`, whose rule leaves out a skill with an act the
-    request's label scope hides), each a save and a publish of revision 1. The rows of
-    `hidden` carry the removal entry `REMOVED`; a document of `deleted` has a deleted head,
-    which the read answers only when asked for deleted heads; a skill of `withdrawn` was
-    archived after its publish, so it serves nothing now. The caller reads every
-    namespace and writes to each when `writer` (`skills.reach`), and the erasure ledger's
-    fence (`past_reads.fenced`) answers `fenced`. Each read counts one statement on the
+    stored under the namespace it is named in, but those of `absent`, which no row holds:
+    a document as one head of version 1 (`documents.head_reach`), and a skill as a save
+    and a publish of revision 1 (`skills.acts_of`, whose rule leaves out a skill with an
+    act the request's label scope hides). The rows of `hidden` carry the removal entry
+    `REMOVED`; a document of `deleted_docs` has a deleted head, which the read answers
+    only when asked for deleted heads; a skill of `withdrawn` was archived after its
+    publish, so it serves nothing now, and its acts are an hour older than the others'.
+    The caller reads every namespace and writes to each when `writer` (`skills.reach`),
+    and the erasure ledger's fence (`past_reads.fenced`) answers `fenced`, the oldest act
+    time it is read from appended to `fenced_from`. Each read counts one statement on the
     request, as the client counts each statement's summary. The name of each read made is
     kept."""
     from server.core import label_scope, request_work
@@ -159,9 +161,6 @@ def _items_stored(
         removed = [REMOVED] if key in hidden else []
         return {"namespace": namespace, "label_set_id": 0, "reach_removed": removed}
 
-    # The read's own `deleted` asks for deleted heads.
-    deleted_heads = deleted
-
     async def head_reach(
         org: str, namespace: str, source_uris: Any, *, deleted: bool = False, **_: Any
     ) -> Any:
@@ -172,7 +171,7 @@ def _items_stored(
             uri: {
                 "source_uri": uri,
                 "version": 1,
-                "superseded_at": T0 if uri in deleted_heads else None,
+                "superseded_at": T0 if uri in deleted_docs else None,
                 "revision": 1,
             }
             | row(namespace, uri)
@@ -183,8 +182,9 @@ def _items_stored(
 
     def acts(namespace: str, name: str) -> list[dict[str, Any]]:
         done = [("save", 1), ("publish", 2), *([("archive", 3)] if name in withdrawn else [])]
+        at = T0 - timedelta(hours=1) if name in withdrawn else T0
         return [
-            {"name": name, "seq": seq, "act": act, "revision": 1, "content_sha256": "h", "at": T0}
+            {"name": name, "seq": seq, "act": act, "revision": 1, "content_sha256": "h", "at": at}
             | row(namespace, name)
             for act, seq in done
         ]
@@ -200,6 +200,8 @@ def _items_stored(
 
     async def fence(org: str, namespace: str, oldest: Any) -> bool:
         note("fenced")
+        if fenced_from is not None:
+            fenced_from.append(oldest)
         return fenced
 
     async def reach(org: str, namespaces: Any, **_: Any) -> Any:
