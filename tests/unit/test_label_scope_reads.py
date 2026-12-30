@@ -103,11 +103,14 @@ _BACKGROUND = (
     "called only by a background job, which serves no caller: the loader gives it the plain filter"
 )
 _USAGE_LEDGER = (
-    "picks the row a usage ledger write credits for keys already served, for the usage "
-    "fold's acted credit, which a worker writes, and for a request with no caller (auth "
-    "off): neither has a reader to hide a row from. A request with a caller picks under its "
-    "own condition (`usage._newest_admitted_ids`, `pg_memory._newest_admitted_heads`). It "
-    "returns ids, never row content"
+    "picks the row a usage ledger write credits for keys already served. A request with no "
+    "caller (auth off) has no reader to hide a row from. The usage fold's acted credit, a "
+    "worker's write, holds no caller to load the condition of the run it credits: that "
+    "run's keys are in the namespace its read addressed, a target, since no token names a "
+    "shadow, so the credit never lands on a labelled copy, and no total counts the acted "
+    "kind (`memory_usage_totals_mv` maps evidence, recall, used and harm alone). A request "
+    "with a caller picks under its own condition (`usage._newest_admitted_ids`, "
+    "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
 _SERVED_HEADS = (
     "reads the heads of rows a serving read already admitted, to check the revision that "

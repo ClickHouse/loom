@@ -492,10 +492,15 @@ async def newest_key_ids(
     inside the rows that reader's labels admit, as its point lookup renders them
     (`loom.memory`), so a read of a copy another reader may not see never lands on one that
     reader sees: the served reads and the usage credits of a request with a caller pass it.
-    None for the usage fold's acted credit, which a worker writes, and for a request with no
-    caller (auth off): neither has a reader to hide a row from, so the pick is among every
-    live row. Under Postgres, from the authority's heads by key; ClickHouse sorts
-    `loom.memory` by key last, so its read scans the namespace."""
+    None for a request with no caller (auth off), which has no reader to hide a row from,
+    and for the usage fold's acted credit, a worker's write that holds no caller to load
+    the condition of the run it credits. That run's keys are in the namespace its read
+    addressed, a target, since no token names a shadow, so the credit never lands on a
+    labelled copy; and no total counts the acted kind (`memory_usage_totals_mv` maps
+    evidence, recall, used and harm alone), which only memory.search's `acted_count` reads,
+    over the rows its own reader's labels admit. Either picks among every live row. Under
+    Postgres, from the authority's heads by key; ClickHouse sorts `loom.memory` by key
+    last, so its read scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
@@ -503,25 +508,21 @@ async def newest_key_ids(
         return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
     ch = ch or _default_client()
     if label is None:
-        rows = await _newest_ids(ch, org, pairs, scope)
-    else:
-        rows = await _newest_admitted_ids(ch, org, pairs, scope, label)
-    # the same key in another namespace is not what was read
-    return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+        return await _newest_ids(ch, org, pairs, scope)
+    return await _newest_admitted_ids(ch, org, pairs, scope, label)
 
 
 async def _newest_ids(
     ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` with no label condition, for the usage fold's acted credit and a
-    request with no caller (auth off): the newest live row of each key in the names
-    asked."""
+    request with no caller (auth off): the newest live row of each pair asked."""
     params: dict[str, Any] = {
         "org": org,
         "namespaces": sorted({ns for ns, _k in pairs}),
         "keys": sorted({k for _ns, k in pairs}),
     }
-    return await ch.query_all(
+    rows = await ch.query_all(
         """
         SELECT argMax(toString(memory_id), updated_at) AS memory_id, namespace, memory_key
         FROM loom.memory FINAL
@@ -535,6 +536,8 @@ async def _newest_ids(
         """,
         params=params,
     )
+    # the same key in another namespace asked is not what was read
+    return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
 
 
 async def _newest_admitted_ids(

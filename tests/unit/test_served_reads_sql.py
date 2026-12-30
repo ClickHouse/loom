@@ -456,8 +456,9 @@ def test_the_owner_report_counts_the_usage_of_the_copies_its_labels_admit(
 ) -> None:
     """Fails when memory.owner_report joins the usage totals to the owner's rows by id
     alone: the hidden kept copy that shares the target row's id, and another org's totals
-    of that id, would lend the target row their recalls, uses and harms, and a reader of
-    both copies would count each total under both names."""
+    of that id (a restore of that org's snapshot keeps its ids), would lend the target row
+    their recalls, uses and harms, and a reader of both copies would count each total under
+    both names."""
     from server.auth.context import labelled_scope
     from server.memory.app import owner_report
 
