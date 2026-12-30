@@ -251,9 +251,9 @@ No memory text is in the answer. The counts cover only memories the caller reads
 The audit row records `rule_id`, `revision`, `conditions_sha256`, `from_namespace`, `dry_run`, the counts, `pending`, `reasons` and `truncated`:
 
 - The row of a preview, of the owner's run and of a requested run counts the destination as its caller was answered. An outcome a copy the caller does not read decided is `refused` with `collision`, as in the answer, so the row names no such copy and no such copy withholds it from its caller's own `audit.list`. Its count of copies that stopped matching is the caller's, as the answer's is.
-- A scheduled run has no caller. Its row counts what every copy decided, and its count of copies that stopped matching is the one every reader of the destination reads.
+- A scheduled run has no caller. Its row counts what every copy decided, and its count of copies that stopped matching covers the stopped copies under the destination's own name ([the rule's copies](#the-rules-copies)).
 - Either row's `pending` counts the undecided proposals every reader of the destination reads, not the caller's count the answer gives.
-- The row carries the label of each labelled copy whose state it counts, and of each proposal written. It counts the state of a copy that decided an outcome other than a collision, which says nothing of a copy, the copy a write judged the key again beside or found locked included, and of each stopped copy it counts. `audit.list` serves the row only to a reader whose label scope admits every label, as it serves any audit row of a labelled row ([labels](labels.md#audit-rows-of-labelled-rows)), and serves it whole.
+- The row carries the label of each labelled copy whose state it counts, and of each proposal written. The copies whose state it counts are each copy that decided an outcome other than a collision (a collision says nothing of a copy), including the copy a write judged the key again beside or found locked, and each stopped copy the row counts. `audit.list` serves the row only to a reader whose label scope admits every label, as it serves any audit row of a labelled row ([labels](labels.md#audit-rows-of-labelled-rows)).
 
 A preview's row holds no key, id or hash of a memory. A run's row lists each proposal written in `applied_rows`, by the source's key, the copy's id and the content hash copied.
 

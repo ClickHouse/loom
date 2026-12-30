@@ -1162,6 +1162,42 @@ async def test_a_callers_audit_row_counts_the_undecided_proposals_every_reader_r
     assert (out.pending, subject["pending"], audit_label.FIELD in subject) == (2, 1, False)
 
 
+@pytest.mark.parametrize("counted", [False, True], ids=["alone", "beside_a_counted_copy"])
+async def test_a_runs_audit_row_carries_the_label_of_a_proposal_it_wrote(
+    writes: Any, monkeypatch: pytest.MonkeyPatch, counted: bool
+) -> None:
+    """The run writes `a`'s copy under label set 8, and the write notes it for the
+    request's audit rows, as `build_memory_version_row` does. The run's row names that
+    copy in `applied_rows` and carries its label: alone, through the request's notes
+    (`audit_label.stored_subject`), and beside the label of a counted copy of set 7 the
+    caller reads, through `_labelled_subject`. Fails when a run's row names a labelled
+    proposal it wrote without its label."""
+    from server.core import request_work
+
+    request_work.begin()
+    copy = {"org": ORG, "memory_id": "copy-of-a", "memory_key": "a", "content_sha256": H1}
+
+    async def labelled_write(row: Any, **_: Any) -> Proposed:
+        audit_label.note({**copy, **SET_8, "reach_removed": []})
+        return Proposed(Outcome("applied", "", "copy-of-a"))
+
+    monkeypatch.setattr(copy_rules, "copy_one", labelled_write)
+    writes.read = [_memory("a"), *([_memory("b")] if counted else [])]
+    set_7 = {"namespace": shadow_of(TEAM), "label_set_id": 7}
+    writes.held = (
+        [_held_copy("b", status="proposed", tombstoned_at=None, **set_7)] if counted else []
+    )
+    out = await real()
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
+        out.model_dump(mode="json"),
+    )
+    assert [row["target_memory_id"] for row in subject["applied_rows"]] == ["copy-of-a"]
+    stored = audit_label.stored_subject(ORG, TEAM, subject)
+    read = [{**set_7, "input_namespaces": [], "reach_removed": []}] if counted else []
+    assert stored[audit_label.FIELD] == [*read, {**SET_8, "reach_removed": []}]
+
+
 async def test_a_runs_audit_row_carries_the_label_of_a_stopped_copy_it_counts(
     writes: Any,
 ) -> None:
