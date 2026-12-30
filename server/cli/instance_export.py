@@ -13,6 +13,7 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
@@ -138,6 +139,7 @@ async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
         WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
+        settings=decision_settings(),
     )
     return rows
 
@@ -146,18 +148,24 @@ def _listed(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
 
 
-async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> set[str]:
+async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str], *, wait: int = 0) -> set[str]:
     """An export reads rows an unfinished erasure may still delete, and the target would
     keep them: finish or settle every erasure of the selected orgs first. Returns the ids
     of all their erasures, for `refuse_new_erasures`."""
-    rows = await _erasures(ch, orgs)
-    if unfinished := [r for r in rows if r["state"] != "completed"]:
+    until = time.monotonic() + wait
+    while True:
+        rows = await _erasures(ch, orgs)
+        unfinished = [r for r in rows if r["state"] != "completed"]
+        if not unfinished:
+            return {r["id"] for r in rows}
+        if (left := until - time.monotonic()) > 0:
+            await asyncio.sleep(min(1.0, left))
+            continue
         raise TransferRefused(
             f"erasures that have not completed reach the selected orgs: {_listed(unfinished)}. "
             "Export once each completes "
             "(loom erasure-re-verify lists the failed ones; --resume runs them again)."
         )
-    return {r["id"] for r in rows}
 
 
 async def refuse_new_erasures(ch: Any, orgs: Sequence[str], seen: set[str]) -> None:
@@ -1525,6 +1533,7 @@ async def export(
     with_memory_history: bool = False,
     with_activity: bool = False,
     with_mirrored_turns: bool = False,
+    wait_for_erasures: int = 0,
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
@@ -1546,6 +1555,7 @@ async def export(
             with_memory_history=with_memory_history,
             with_activity=with_activity or with_mirrored_turns,
             with_mirrored_turns=with_mirrored_turns,
+            wait_for_erasures=wait_for_erasures,
         )
 
 
@@ -1558,10 +1568,11 @@ async def _export(
     with_memory_history: bool = False,
     with_activity: bool = False,
     with_mirrored_turns: bool = False,
+    wait_for_erasures: int = 0,
 ) -> dict[str, Any]:
     from server.core import pg
 
-    erasures = await refuse_unfinished_erasures(ch, orgs)
+    erasures = await refuse_unfinished_erasures(ch, orgs, wait=wait_for_erasures)
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"

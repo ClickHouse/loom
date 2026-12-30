@@ -56,7 +56,7 @@ describe("MailTargetPicker", () => {
     render(<Picker targets={[HELP, SALES]} seen={seen} />);
     const user = userEvent.setup();
     expect(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.own })).toBeChecked();
-    expect(screen.getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
+    expect(screen.getByText("This place's other readers do not see a thread uploaded as your own")).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.forMailbox }));
     expect(seen.at(-1)).toEqual(HELP);
     expect(screen.getAllByText("help@example.com (help-mail)").length).toBeGreaterThan(0);

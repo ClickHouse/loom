@@ -303,7 +303,7 @@ def _tables_of(text: str, named: dict[str, str]) -> set[str]:
     return found & TABLES
 
 
-def _callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
+def callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
     """The functions `fn` calls: a module's own, or one nested in `fn` or in a function
     that encloses it. A call never names a method, or a function nested in another
     one, which a builtin, a parameter or a local of the same name would otherwise
@@ -364,12 +364,12 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
         for fn in m.functions:
             by_key.setdefault((m.name, fn.name), []).append(fn)
     functions = [fn for m in index.values() for fn in m.functions]
-    callees = {id(fn): _callees(fn, by_key) for fn in functions}
+    called = {id(fn): callees(fn, by_key) for fn in functions}
     changed = True
     while changed:
         changed = False
         for fn in functions:
-            for g in callees[id(fn)]:
+            for g in called[id(fn)]:
                 if g.key in builders and not g.tables <= fn.tables:
                     fn.tables |= g.tables
                     changed = True
@@ -382,7 +382,7 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
                 or (fn.parent is not None and fn.parent.guarded)
                 or any(
                     g.guarded and not g.tables
-                    for g in callees[id(fn)]
+                    for g in called[id(fn)]
                     if (g.module, g.name) not in ROW_FILTERS
                 )
             ):

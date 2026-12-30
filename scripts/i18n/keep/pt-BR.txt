@@ -1,0 +1,1 @@
+ClickHouse Loom: a camada de contexto para agentes de código. Memória, índice de código e documentação ligados em um único servidor ClickHouse self-hosted, usado por Claude Code, Codex e Cursor. Se o código citado numa memória muda, essa memória é marcada.
