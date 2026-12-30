@@ -330,7 +330,9 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    embedder = get_embedder() if args.embed else None
+    # A full `--embed` indexes here and fills embeddings in the parent afterwards, so a
+    # worker parses only. A repair embeds each re-read chunk as it writes it.
+    embedder = get_embedder() if args.embed and not _defer_embeddings(args) else None
     _share_cpus(embedder, started)  # not `--workers`: a run starts no more than it has batches
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
 
@@ -544,7 +546,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
         + ")"
     )
-    if embedder is not None:
+    defer = _defer_embeddings(args)
+    if embedder is not None and defer:
+        print(f"embeddings for {embedder.model_name} follow once this index is searchable")
+        embedder = None
+    elif embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
         label = served_model_label(settings.embedding_model)
@@ -666,11 +672,40 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if suffix:
         print(f"twin backfill complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
+    return await _finish_embeddings(
+        args, repo, org, ns, head, counters, paths=len(paths), defer=defer
+    )
+
+
+async def _finish_embeddings(
+    args: argparse.Namespace,
+    repo: Any,
+    org: str,
+    ns: str,
+    head: str,
+    counters: dict[str, int],
+    *,
+    paths: int,
+    defer: bool,
+) -> int:
+    """The index phase has published. A deferred `--embed` says the tree is searchable,
+    fills the stubs on this process's CPU share, and settles the stage from that
+    coverage. A run without `--embed` names the command that fills them later."""
     print(f"backfill index phase complete at {head[:12]}: {counters}")
-    _note(phase="index", head=head[:12], total_paths=len(paths), **counters)
-    if not args.embed:
-        print(embed_line(args))
-    return backfill_index_exit_code(counters["files"], counters["errors"])
+    _note(phase="index", head=head[:12], total_paths=paths, **counters)
+    code = backfill_index_exit_code(counters["files"], counters["errors"])
+    if not defer:
+        if not args.embed:
+            print(embed_line(args))
+        return code
+    print(f"searchable at {head[:12]} before embeddings")
+    rc = await _backfill_embed(repo, org, ns, args)
+    if rc != 0:
+        return rc
+    from server.code.app.index.bootstrap import settle_embedding_stage
+
+    await settle_embedding_stage(repo, org, ns)
+    return code
 
 
 def prefix_coverage_note(all_paths: list[str], prefixes: tuple[str, ...], *, top: int = 6) -> str:
@@ -851,6 +886,19 @@ def _fake_embedder_refusal(
             "Or pass --allow-fake-embedder for a dev run."
         )
     return refused + " or pass --allow-fake-embedder for a dev run."
+
+
+def _defer_embeddings(args: argparse.Namespace) -> bool:
+    """A full index with `--embed` writes the structural index first, which lexical
+    search already serves, then fills embeddings in the same run. A repair embeds
+    inline: every re-read chunk is new. A twin label (`--embedding-model-suffix`)
+    embeds inline too, under the label it is building."""
+    return (
+        bool(getattr(args, "embed", False))
+        and getattr(args, "phase", "index") == "index"
+        and not _is_repair(args)
+        and not str(getattr(args, "embedding_model_suffix", "") or "")
+    )
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
@@ -1460,6 +1508,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     from server.settings import settings
 
     embedder = get_embedder()
+    _share_cpus(embedder, 1)  # the same one-thread streams an inline local embed uses
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()

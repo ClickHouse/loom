@@ -531,8 +531,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
-- `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
-  embeds each file. It is resumable: re-run it after an interruption.
+- `backfill` parses, chunks, and extracts symbols and edges. A full `--embed` is
+  searchable when the index phase ends, and the same run then fills embeddings. A
+  repair (`--paths-file`, `--languages`, `--contract-facets`) embeds each re-read file
+  as it is written. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
@@ -550,29 +552,29 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `cloning` to the worker. A configured entry stays in `embedding` after a run that ends
   once the watermark is written, and after a run without `--embed` followed by
   `--phase embed`, because no worker pass finishes it and `--phase embed` writes no
-  stage; the rerun settles it from the vector coverage.
+  stage; the rerun settles it from the vector coverage. A full `--embed` settles the
+  stage from the coverage after its own fill.
   A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
   the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`
   that the commit has.
-- With a local embedding model, `--embed` embeds one text per inference, each inference
-  on one thread. The command's own process embeds only when the run starts no worker,
-  and then runs as many inferences side by side as the CPUs it may use (its affinity,
-  lowered by a CPU quota). In a run with workers, each worker runs that count divided by
-  the workers started, at least one. The files in flight (`--concurrency`) feed those
-  streams, so a file of many chunks is embedded across all
-  of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
-  model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+- A full `--embed` indexes with no embedder, so its workers are the parse count, and
+  the command's own process fills the stubs afterwards. With a local model, that fill
+  and `--phase embed` embed one text per inference, each inference on one thread, as
+  many side by side as the CPUs the process may use (its affinity, lowered by a CPU
+  quota). `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the model
+  once (about 250 MB for `bge-small`) and about 20 MB more per stream.
   `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
   activations, so it embeds batches within its token budget, one inference at a time on
-  the process's share of the CPUs, and logs why at the start. Each worker process holds
-  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
-  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
-  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
-  below counts arctic's copies and streams.
-  `--phase embed` and a hosted model embed as before: one batched call at a time for
-  each file or page.
+  the process's share of the CPUs, and logs why at the start. A repair with `--embed`
+  still embeds inline: the command's own process embeds only when that run starts no
+  worker, and each worker runs that count divided by the workers started, at least one.
+  Each worker process holds its own copy of the model: `local:qwen3-0.6b` about 1.7 GB
+  in a bare process and up to 0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB
+  in a worker on Arm and up to 3.1 GB while 8 streams embed long chunks, about 106 MB a
+  stream. The sized count below counts arctic's copies and streams. A hosted model sends
+  one batched call at a time for each page.
 - One process parses and extracts at about one core. `--workers N` runs the index
   phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as

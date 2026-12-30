@@ -55114,7 +55114,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "embed inline during index",
+           "help": "fill embeddings in the same run; a full index is searchable before they land, and a repair embeds inline",
            "metavar": null
           },
           {
