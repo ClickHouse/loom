@@ -644,6 +644,11 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
     )
 
 
+def _label_columns(row: object) -> dict[str, Any]:
+    """`row`'s label set and removals, the columns a search document copies from its row."""
+    return label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+
+
 async def handle_memory_dedup_collapse(
     input: MemoryDedupCollapseInput,
 ) -> MemoryDedupCollapseOutput:
@@ -679,20 +684,20 @@ async def handle_memory_dedup_collapse(
     live = [p for p in pairs if p.duplicate_of in canonical_key]
     # A row's mirror rows are stored under its own name, and a kept version in the derived
     # shadow shares the identity of the target's row: each pair's are read under its name.
+    # A document copies the label columns of the version it was built from, and one of
+    # another version (another model's, of an earlier text) can carry a set the request
+    # does not read: only those that carry the label columns of the row read are restamped.
     stale: list[dict[str, Any]] = []
     for ns in sorted({p.namespace for p in live}):
         here = [p for p in live if p.namespace == ns]
-        identities = {(p.agent, p.user_id, p.session_id, p.memory_key) for p in here}
+        read = {(p.agent, p.user_id, p.session_id, p.memory_key): _label_columns(p) for p in here}
         mirror = await memory_repo.embedding_mirror_for_keys(
             input.org, ns, [p.memory_key for p in here]
         )
-        stale += [
-            r
-            for r in mirror
-            if (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-            in identities
-            and str(r.get("status") or "") != "duplicate"
-        ]
+        for r in mirror:
+            ident = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+            if read.get(ident) == _label_columns(r) and str(r.get("status") or "") != "duplicate":
+                stale.append(r)
     restamped = 0
     if not input.dry_run and stale:
         restamped = await memory_repo.restamp_embedding_rows(

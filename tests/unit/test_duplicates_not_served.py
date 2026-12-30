@@ -970,13 +970,16 @@ async def test_collapse_counts_pairs_orphans_and_stale_mirror_rows_and_writes_on
 
 _SHADOW = "n~derived"
 _READ_SET, _HIDDEN_SET = 7, 9
-_CANON_ID, _SHARED_ID, _BOTH_ID = (f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3))
+_CANON_ID, _SHARED_ID, _BOTH_ID, _TWICE_ID = (
+    f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3, 4)
+)
+_DUP = {"duplicate_of": _CANON_ID}
 
 
-def _stored(table: str, ns: str, key: str, status: str, **cols: Any) -> str:
-    """One row of `table` under identity ('a', '-', '-') at version 1."""
+def _stored(table: str, ns: str, key: str, status: str, agent: str = "a", **cols: Any) -> str:
+    """One row of `table` under identity (`agent`, '-', '-') at version 1."""
     names = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "status"]
-    values = ["o", ns, "a", "-", "-", key, status]
+    values = ["o", ns, agent, "-", "-", key, status]
     for name, value in cols.items():
         names.append(name)
         values.append(value)
@@ -984,67 +987,45 @@ def _stored(table: str, ns: str, key: str, status: str, **cols: Any) -> str:
     return f"INSERT INTO loom.{table} ({', '.join(names)}, version) VALUES ({rendered}, 1)"
 
 
-@pytest.mark.asyncio
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_collapse_restamps_each_duplicates_mirror_under_the_name_that_stores_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A labelled duplicate is stored in the derived shadow, and a kept version there shares
-    the identity and id of the shared row of the target. The pass restamps each duplicate's
-    search document under the name that stores the duplicate: the kept duplicate's in the
-    shadow, never the active shared row's at the same identity, and both when the shared row
-    is a duplicate too. A shadow row the caller cannot read is no pair, so no count or
-    restamp names it."""
+def _memory(ns: str, key: str, status: str, **cols: Any) -> str:
+    return _stored("memory", ns, key, status, memory_type="semantic", **cols)
+
+
+def _document(ns: str, key: str, label: int = 0, model: str = "m", agent: str = "a") -> str:
+    return _stored(
+        "memory_embeddings", ns, key, "active", agent, label_set_id=label, embedding_model=model
+    )
+
+
+async def _collapse(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[Any, Any, list[tuple[str, str, str, str]]]:
+    """`memory.dedup_collapse` of 'n' over `rows` and the canonical every duplicate names,
+    dry and then not, under a label scope that reads `_READ_SET` in the shadow: both
+    answers and each restamped document's (namespace, agent, key, model), sorted."""
     from server.core import label_scope, pg
     from server.core.label_scope import LabelScope
     from server.memory import store as memory_repo
     from server.memory.app.dedup import handle_memory_dedup_collapse
     from tests.unit.clickhouse_local import ddl_less_vector_codec
 
-    def memory(ns: str, key: str, status: str, **cols: Any) -> str:
-        return _stored("memory", ns, key, status, memory_type="semantic", **cols)
-
-    def mirror(ns: str, key: str, label: int = 0) -> str:
-        return _stored(
-            "memory_embeddings", ns, key, "active", label_set_id=label, embedding_model="m"
-        )
-
-    dup = {"duplicate_of": _CANON_ID}
     ch = LocalCH(
         ddl("memory"),
         ddl_less_vector_codec("memory_embeddings"),
-        memory("n", "canon", "active", memory_id=_CANON_ID),
-        mirror("n", "canon"),
-        # The shared row and its kept version, a duplicate the caller reads.
-        memory("n", "k", "active", memory_id=_SHARED_ID),
-        mirror("n", "k"),
-        memory(_SHADOW, "k", "duplicate", memory_id=_SHARED_ID, label_set_id=_READ_SET, **dup),
-        mirror(_SHADOW, "k", _READ_SET),
-        # A shared row and its kept version, both duplicates the caller reads.
-        memory("n", "both", "duplicate", memory_id=_BOTH_ID, **dup),
-        mirror("n", "both"),
-        memory(_SHADOW, "both", "duplicate", memory_id=_BOTH_ID, label_set_id=_READ_SET, **dup),
-        mirror(_SHADOW, "both", _READ_SET),
-        # A labelled duplicate whose key the target does not hold.
-        memory(_SHADOW, "labelled", "duplicate", label_set_id=_READ_SET, **dup),
-        mirror(_SHADOW, "labelled", _READ_SET),
-        # A duplicate of the target, beside a kept version the caller cannot read.
-        memory("n", "plain", "duplicate", **dup),
-        mirror("n", "plain"),
-        memory(_SHADOW, "plain", "active", label_set_id=_HIDDEN_SET),
-        mirror(_SHADOW, "plain", _HIDDEN_SET),
-        # A duplicate the caller cannot read.
-        memory(_SHADOW, "hidden", "duplicate", label_set_id=_HIDDEN_SET, **dup),
-        mirror(_SHADOW, "hidden", _HIDDEN_SET),
+        _memory("n", "canon", "active", memory_id=_CANON_ID),
+        _document("n", "canon"),
+        *rows,
     )
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={_SHADOW: (_READ_SET,)})
 
-    restamped: list[tuple[str, str]] = []
+    restamped: list[tuple[str, str, str, str]] = []
 
     async def restamp(rows: list[dict], *, status: str, version: int, ch: Any = None) -> int:
-        restamped.extend((r["namespace"], r["memory_key"]) for r in rows)
+        restamped.extend(
+            (r["namespace"], r["agent"], r["memory_key"], r["embedding_model"]) for r in rows
+        )
         return len(rows)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -1058,17 +1039,97 @@ async def test_collapse_restamps_each_duplicates_mirror_under_the_name_that_stor
     out = await handle_memory_dedup_collapse(
         MemoryDedupCollapseInput(org="o", namespace="n", dry_run=False)
     )
-    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, sorted(restamped)) == (
+    return dry, out, sorted(restamped)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_collapse_restamps_each_duplicates_mirror_under_the_name_that_stores_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled duplicate is stored in the derived shadow, and a kept version there shares
+    the identity and id of the shared row of the target. The pass restamps each duplicate's
+    search document under the name that stores the duplicate: the kept duplicate's in the
+    shadow, never the active shared row's at the same identity, and both when the shared row
+    is a duplicate too. A shadow row the caller cannot read is no pair, so no count or
+    restamp names it."""
+    dry, out, restamped = await _collapse(
+        monkeypatch,
+        # The shared row and its kept version, a duplicate the caller reads.
+        _memory("n", "k", "active", memory_id=_SHARED_ID),
+        _document("n", "k"),
+        _memory(_SHADOW, "k", "duplicate", memory_id=_SHARED_ID, label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "k", _READ_SET),
+        # A shared row and its kept version, both duplicates the caller reads.
+        _memory("n", "both", "duplicate", memory_id=_BOTH_ID, **_DUP),
+        _document("n", "both"),
+        _memory(_SHADOW, "both", "duplicate", memory_id=_BOTH_ID, label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "both", _READ_SET),
+        # A labelled duplicate whose key the target does not hold.
+        _memory(_SHADOW, "labelled", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "labelled", _READ_SET),
+        # A duplicate of the target, beside a kept version the caller cannot read.
+        _memory("n", "plain", "duplicate", **_DUP),
+        _document("n", "plain"),
+        _memory(_SHADOW, "plain", "active", label_set_id=_HIDDEN_SET),
+        _document(_SHADOW, "plain", _HIDDEN_SET),
+        # A duplicate the caller cannot read.
+        _memory(_SHADOW, "hidden", "duplicate", label_set_id=_HIDDEN_SET, **_DUP),
+        _document(_SHADOW, "hidden", _HIDDEN_SET),
+    )
+    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, restamped) == (
         5,
         5,
         0,
         5,
         [
-            ("n", "both"),
-            ("n", "plain"),
-            (_SHADOW, "both"),
-            (_SHADOW, "k"),
-            (_SHADOW, "labelled"),
+            ("n", "a", "both", "m"),
+            ("n", "a", "plain", "m"),
+            (_SHADOW, "a", "both", "m"),
+            (_SHADOW, "a", "k", "m"),
+            (_SHADOW, "a", "labelled", "m"),
+        ],
+    )
+    assert out.restamped == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_collapse_restamps_every_stored_duplicate_and_only_documents_of_the_row_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two keys of one name that hold one id (a namespace restored into itself under another
+    agent) are two duplicates, and each one's document is restamped. A key keeps a document
+    per embedding model, and a rewrite replaces only its own model's: another model's
+    document of an earlier version keeps that version's label set. One under a set the
+    caller does not read is neither counted nor restamped; one under the set of the row
+    read is."""
+    dry, out, restamped = await _collapse(
+        monkeypatch,
+        _memory("n", "twice", "duplicate", agent="a", memory_id=_TWICE_ID, **_DUP),
+        _document("n", "twice", agent="a"),
+        _memory("n", "twice", "duplicate", agent="b", memory_id=_TWICE_ID, **_DUP),
+        _document("n", "twice", agent="b"),
+        # Rewritten under the read set; the old model's document is of the hidden version.
+        _memory(_SHADOW, "k", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "k", _READ_SET),
+        _document(_SHADOW, "k", _HIDDEN_SET, model="old"),
+        # The old model's document of a version under the read set.
+        _memory(_SHADOW, "other", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "other", _READ_SET),
+        _document(_SHADOW, "other", _READ_SET, model="old"),
+    )
+    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, restamped) == (
+        4,
+        4,
+        0,
+        5,
+        [
+            ("n", "a", "twice", "m"),
+            ("n", "b", "twice", "m"),
+            (_SHADOW, "a", "k", "m"),
+            (_SHADOW, "a", "other", "m"),
+            (_SHADOW, "a", "other", "old"),
         ],
     )
     assert out.restamped == 5

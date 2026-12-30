@@ -793,10 +793,13 @@ no shadow row, so a pair stored there answers as missing. A kind's row tombstone
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
 `memory.dedup_collapse` takes the duplicates the caller may read, those of the derived
-shadow included, and reads and restamps each one's search documents under the name that
-stores it. A kept version in the shadow shares the identity of the target's row, so only
-that name tells their documents apart, and a kept version and the target's row that are
-both duplicates are two pairs.
+shadow included, each stored row a pair of its own, and reads and restamps each one's
+search documents under the name that stores it. A kept version in the shadow shares the
+identity of the target's row, so only that name tells their documents apart. A key keeps
+a document per embedding model and a rewrite replaces only its own model's, so another
+model's document can be of an earlier version under a label set the caller does not read:
+the pass restamps only the documents that carry the label set and removals of the row it
+read.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
