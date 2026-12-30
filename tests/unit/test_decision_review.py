@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -27,7 +28,7 @@ from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import ReviewRecord, upgrade_review_id
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, history, pg_memory
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
@@ -1190,6 +1191,61 @@ async def test_the_status_of_a_version_is_read_as_the_caller_s_label_scope_reads
     )
     statuses = [await dr.status_at_version(head, v) for v in (200, 150, 100, 300)]
     assert statuses == ["active", "rejected", "", ""]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_status_of_a_version_is_read_at_the_row_s_own_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The namespace and its derived shadow hold the same key, id and version 150 with
+    different statuses, as a person's kept version keeps the shared row's id at the same
+    key under the other name (`shadow_decision`, on clickhouse-local): each row's read
+    answers its own. Fails when the statement matches the key and id under every name the
+    label condition reads, which answers one row's status for both."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    ident = {"org": "o", "agent": head.agent, "user_id": "-", "session_id": "-"}
+    ident |= {"memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA, "version": 150}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**ident, **content, "namespace": head.namespace, "label_set_id": 7},
+            {**ident, **content, "namespace": "ns", "label_set_id": 0, "status": "rejected"},
+        ],
+    )
+    other = head.model_copy(update={"namespace": "ns", "label_set_id": 0})
+    assert [await dr.status_at_version(r, 150) for r in (head, other)] == ["active", "rejected"]
+
+
+async def test_under_postgres_a_version_s_status_is_read_from_the_journal_under_the_label_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal's revision of a shadow-stored decision at a version, read by the row's
+    own key, id and version under the label condition of the namespace's scope over the
+    payload's row, answers its status; none answers None. Fails when the journal read
+    takes no label condition, or names the key or the version otherwise."""
+    shadow = shadow_of("ns")
+    scope = LabelScope(targets=("ns",), shadows={shadow: (7,)}, loaded={shadow: frozenset({7, 8})})
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    found: list[dict[str, Any] | None] = [{"status": "rejected"}, None]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        sent.append((sql, args))
+        return found.pop(0)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory.pg, "fetchrow", fetchrow)
+    key = ("o", shadow, "a", "-", "-", "k")
+    assert [await pg_memory.status_at_version(key, MID, 200) for _ in "ab"] == ["rejected", None]
+    sql, args = sent[0]
+    assert "(namespace, agent, user_id, session_id, memory_key) = ($2, $3, $4, $5, $6)" in sql
+    assert "memory_id = $7 AND version = $8" in sql
+    assert args[:8] == ("o", shadow, "a", "-", "-", "k", UUID(MID), 200)
+    # The shadow's rows only under the set the caller reads, from the payload's row.
+    assert "(payload->'row')->>'label_set_id'" in sql and [7] in args[8:]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

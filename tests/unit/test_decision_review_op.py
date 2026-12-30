@@ -15,7 +15,7 @@ import pytest
 
 from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
-from server.core import label_scope, naming, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -35,7 +35,8 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import upgrade_review_id
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, history, pg_memory
+from server.memory.store.rows import identity_key
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -964,6 +965,55 @@ async def test_a_withdraw_of_a_mark_on_an_active_decision_reopens_nothing(op: _O
     assert again.review_id == out.review_id and len(op.world.records) == 2
     sent = DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action="withdraw")
     assert "reopened" not in dr.review_audit_subject(sent, again.model_dump())
+
+
+async def test_under_postgres_a_withdraw_sent_again_reads_its_unpublished_version_in_the_journal(
+    op: _Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ben's mark holds the decision rejected at version 100, and his withdraw reopens it.
+    Under the Postgres memory authority version 100 is committed but its publication to
+    ClickHouse's history is still owed: the same withdraw sent again reads that version's
+    status in the journal and answers that it reopened the decision, as the first did.
+    Fails when the repeat reads ClickHouse's history alone, which does not hold the version
+    yet and answers no reopen."""
+    op.world.add("reject", BEN, 1)
+    op.world.heads[MID] = op.head.model_copy(update={"status": "rejected"})
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        op.world.heads[mid] = op.world.heads[mid].model_copy(
+            update={"status": "active", "version": 101}
+        )
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    first = await _review(BEN, "withdraw")
+    assert (first.changed, first.status, first.reopened) == (True, "active", True)
+    journal: list[tuple[Any, str, int]] = []
+    unpublished: list[dict[str, Any]] = []
+
+    async def status_at_version(key: Any, memory_id: str, version: int) -> str | None:
+        journal.append((key, memory_id, version))
+        return "rejected" if version == 100 else None
+
+    class _History:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> None:
+            unpublished.append(params)  # ClickHouse holds no version 100 yet
+
+    async def read(row: MemoryRow, version: int) -> str:
+        # The authority answers for this read alone: the op's other reads are faked.
+        with monkeypatch.context() as authority:
+            authority.setattr(pg, "enabled", lambda: True)
+            return await history.status_at_version(row, version, ch=_History())
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
+
+    monkeypatch.setattr(dr, "status_at_version", read)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory, "status_at_version", status_at_version)
+    again = await _review(BEN, "withdraw")
+    assert (again.changed, again.status, again.reopened) == (False, "active", True)
+    assert journal == [(identity_key(op.head), MID, 100)] and unpublished == []
 
 
 async def test_a_repeat_of_a_withdraw_an_older_build_stored_answers_that_it_reopened(

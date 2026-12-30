@@ -2763,22 +2763,22 @@ admin's takes another person's, the standing mark among the records the answer f
 mark the admin cannot read is never its target. A withdraw reopens the decision only where
 no other mark stands among every record (`decision_review._reopens_now`), so a newer mark
 the caller cannot read stays and keeps it `rejected`. A withdraw sent again answers whether
-it reopened the decision from the version its record was made on, read in the history
-under the caller's label scope (`decision_review._reopened_by`). Those reads also take the
-next record's `at`, whether a confirmation stands to clear
-(`review_state.stands_at`, which decides the `cleared` record and `memory.verify`'s answer
-to a revoke), and the count of the decision's records a review is refused
-`review_history_full` past. The trust read answers by id, so `conflicts.list` reads a page
-that lists a person's kept version beside the shared row, which keeps that row's id, in one
-call per name, side by side within the page's one budget. A row read without the head's
-columns, as a `conflicts.list` row is, has its records read beside its head, with its own
-version, and again with its head's only when the head is another version. `conflicts.list`
-fetches each row's value by its name, id and version: each takes its own value, review
-records, attestation and confirmation. Search reads its guidance, review and taken-up checks
-and its date window this way too, and a fresh search drops a hit whose head it cannot read,
-as it drops one whose head is gone. The other readers of those heads read them under the
-condition as well: the marker check of `memory.instructions_sync` and the decisions a links
-read resolves as ends.
+it reopened the decision from the version its record was made on, read in the history under
+the caller's label scope, or under the Postgres memory authority in the journal while its
+publication is owed (`decision_review._reopened_by`). Those reads also take the next
+record's `at`, whether a confirmation stands to clear (`review_state.stands_at`, which
+decides the `cleared` record and `memory.verify`'s answer to a revoke), and the count of the
+decision's records a review is refused `review_history_full` past. The trust read answers by
+id, so `conflicts.list` reads a page that lists a person's kept version beside the shared
+row, which keeps that row's id, in one call per name, side by side within the page's one
+budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
+read beside its head, with its own version, and again with its head's only when the head is
+another version. `conflicts.list` fetches each row's value by its name, id and version: each
+takes its own value, review records, attestation and confirmation. Search reads its
+guidance, review and taken-up checks and its date window this way too, and a fresh search
+drops a hit whose head it cannot read, as it drops one whose head is gone. The other readers
+of those heads read them under the condition as well: the marker check of
+`memory.instructions_sync` and the decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

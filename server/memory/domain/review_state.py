@@ -168,8 +168,8 @@ class ReviewRecord:
     note: str = ""
     withdraws: str = ""
     # The version of the decision's row the record was made on; 0 for one a build before
-    # migration 534 stored, or one not read back from the table. Where a record is stored
-    # is no part of what it says, so records compare without it.
+    # migration 534 stored, or one not read back from the table. An adopted upgrade record
+    # names no version, so records compare without it.
     reviewed_version: int = field(default=0, compare=False)
 
 

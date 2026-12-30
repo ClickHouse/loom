@@ -4746,6 +4746,29 @@ async def status_before(
     return None if r is None else (int(r["version"]), r["status"], bool(r["whole"]))
 
 
+async def status_at_version(key: IdentityKey, memory_id: str, version: int) -> str | None:
+    """The status of the journal's revision of `key` holding `memory_id` at `version`, as
+    the request's label scope reads it (that of the name's target, over the payload's row,
+    `label_scope.where_pg`); None where the journal holds no such revision the scope admits,
+    as for one below its namespace's floor, which ClickHouse's history holds."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    if pg.unstorable([org, namespace]):
+        return None
+    args: list[Any] = [org, namespace, agent, user_id, session_id, memory_key]
+    args += [UUID(memory_id), version]
+    admitted = await label_scope.where_pg(
+        args, org=org, targets=[target_of(namespace)], row=_PAYLOAD_ROW
+    )
+    r = await pg.fetchrow(
+        f"SELECT coalesce({_PAYLOAD_ROW}->>'status', 'active') AS status "
+        "FROM loom.memory_journal WHERE org = $1 "
+        "AND (namespace, agent, user_id, session_id, memory_key) = ($2, $3, $4, $5, $6) "
+        f"AND memory_id = $7 AND version = $8 AND {admitted} LIMIT 1",
+        *args,
+    )
+    return None if r is None else str(r["status"])
+
+
 async def revisions_at(
     org: str, namespace: str, read: Sequence[MemoryRow]
 ) -> dict[tuple[str, int], MemoryRow]:

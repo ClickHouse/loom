@@ -739,13 +739,22 @@ async def _status_before(
 
 async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
     """The status `row`'s key held at `version` of its memory, a version the request's label
-    scope reads: the scope of the name's target (`label_scope.where_stored`), whose
-    condition names the namespaces read, the name `row` is stored under among them. Empty
-    for a version the history does not hold or the scope leaves out. The key is matched
-    with the memory id, as `status_before` matches it."""
-    org, namespace, agent, user_id, session_id, memory_key = identity_key(row)
+    scope reads (that of the name's target, `label_scope.where_stored`), matched on the
+    row's own key and id: a person's kept version keeps the shared row's id at the same
+    key under the other name of the namespace. Empty for a version the history does not
+    hold or the scope leaves out. Under Postgres the journal answers first
+    (`pg_memory.status_at_version`), since ClickHouse's history may still lack a revision
+    whose publication is owed, and ClickHouse's history for a version below the journal's
+    floor."""
+    key = identity_key(row)
+    org, namespace, agent, user_id, session_id, memory_key = key
+    if pg.enabled():
+        journal = await pg_memory.status_at_version(key, str(row.memory_id), int(version))
+        if journal is not None:
+            return journal
     params: dict[str, Any] = {
         "org": org,
+        "ns": namespace,
         "a": agent,
         "u": user_id,
         "s": session_id,
@@ -757,10 +766,10 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
     found = await (ch or _default_client()).query_one(
         f"""
         SELECT status FROM loom.memory_versions
-        WHERE org = {{org:String}} AND {in_label} AND agent = {{a:String}}
-          AND user_id = {{u:String}} AND session_id = {{s:String}}
-          AND memory_key = {{k:String}} AND memory_id = {{id:UUID}}
-          AND version = {{version:UInt64}}
+        WHERE org = {{org:String}} AND {in_label}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              = ({{ns:String}}, {{a:String}}, {{u:String}}, {{s:String}}, {{k:String}})
+          AND memory_id = {{id:UUID}} AND version = {{version:UInt64}}
         LIMIT 1
         """,
         params=params,

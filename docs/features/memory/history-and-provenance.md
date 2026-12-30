@@ -1007,8 +1007,11 @@ details before trying again.
   wrong, or one no record says who rejected; its record holds `fields: ["as_admin"]` and
   the answer `as_admin: true`. An admin's withdraw takes back a mark the admin reads, and
   no withdraw reopens a decision while a mark the caller cannot read stands, which keeps
-  it `rejected`. The same withdraw sent again answers as it did the first time,
-  `reopened` included, and its audit row records the same.
+  it `rejected`. The same withdraw sent again answers as it did the first time, `reopened`
+  included, and its audit row records the same: it reads whether the version its record
+  was made on was `rejected`, under the Postgres memory authority in the journal while
+  that version's publication is owed. A version its history no longer holds, or one the
+  caller's labels no longer let them read, answers no reopen.
 
 A mark or a reopen moves only the edges that name no privacy cause: an edge an erasure or
 a retention keep stamped stays as it is, and the cascade still removes the decision.

@@ -29016,13 +29016,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or as a repeat of the caller's newest withdraw (`changed: false`), with nothing written:
       the mark stays, and N offers its withdraw again. N answers a withdraw sent again as it
       answered it first, `reopened` where the version its record names was `rejected` in the
-      history (`decision_review._reopened_by`); a record N-1 stored names version 0, and N
-      answers its repeat as a reopen, since N-1 offers the withdraw of a mark on a rejected
-      decision alone. A mark N-1 recorded on such a decision leaves it `rejected`, since N-1
-      wrote its status and N's write path reads every record: on N it reads `rejected` with no
-      `marked_wrong`, its marker's withdraw finds no mark of theirs, and no withdraw on N
-      reopens it, since an admin's takes no mark the admin cannot read; the marker's withdraw
-      through N-1 does while N-1 serves. A decision move N-1 runs copies the records whole
+      history, or under the Postgres memory authority in the journal while its publication is
+      owed (`decision_review._reopened_by`); a version the history no longer holds for the
+      caller answers no reopen; a record N-1 stored names version 0, and N answers its repeat
+      as a reopen, since N-1 offers the withdraw of a mark on a rejected decision alone. A
+      mark N-1 recorded on such a decision leaves it `rejected`, since N-1 wrote its status
+      and N's write path reads every record: on N it reads `rejected` with no `marked_wrong`,
+      its marker's withdraw finds no mark of theirs, and no withdraw on N reopens it, since an
+      admin's takes no mark the admin cannot read; the marker's withdraw through N-1 does
+      while N-1 serves. A decision move N-1 runs copies the records whole
       (`INSERT ... SELECT *`), the column included. After a rollback the column stays and N-1
       writes and reads beside it; once N serves again, the records N-1 wrote meanwhile fold on
       no shadow-stored decision until reviewed again. N-1 folds every withdraw, so a record
