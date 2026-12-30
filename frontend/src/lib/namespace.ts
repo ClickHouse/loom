@@ -157,7 +157,7 @@ export function landableClaims(claims: readonly string[], mine: readonly MyNames
 /** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
-  return extra.length > 0 ? sameAnswer(rows, [...rows, ...extra]) : rows;
+  return extra.length ? sameAnswer(rows, [...rows, ...extra]) : rows;
 }
 
 /** `copy`, made from list_mine's `rows`, with what list_mine put beside them on the array
@@ -169,10 +169,11 @@ export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceE
     "token_roles_read",
     "denied",
     "grantOnly",
+    "standard",
     "reachUnread",
     "listUnread",
   ] as const) {
-    Object.assign(copy, { [key]: (rows as MineRows)[key] });
+    Reflect.set(copy, key, (rows as MineRows)[key]);
   }
   return copy;
 }

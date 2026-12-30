@@ -301,6 +301,60 @@ describe("tokenChangedElsewhere", () => {
     }
   });
 
+  it.each([
+    ["VIEWER", "renew", "standard", "admin"],
+    ["WRITER", "renew", "standard", "admin"],
+    ["VIEWER", "offline", "standard", "admin"],
+    ["WRITER", "retry", "standard", "admin"],
+    ["VIEWER", "renew", "restricted", "viewer"],
+    ["WRITER", "retry", "restricted", "writer"],
+    ["VIEWER", "renew", undefined, "viewer"],
+  ] as const)(
+    "checks the renewed wildcard role with a direct grant (%s, %s, %s)",
+    async (claim, path, classification, expected) => {
+      const saved = useStore.getState();
+      const account = { authenticated: true, subject: "ada", org: "dev" };
+      const prior = { ...account, roles: ["USER"], ns_roles: { team: "viewer" } };
+      const next = { ...account, roles: [claim], namespaces: ["*", "team"], reads_org: true };
+      const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(next);
+      const get = vi
+        .mocked(getNamespace)
+        .mockResolvedValue({ active: true, kind: "memory", classification } as NonNullable<
+          Awaited<ReturnType<typeof getNamespace>>
+        >);
+      const mine = vi
+        .mocked(listMine)
+        .mockImplementation(async () => Object.assign([row("team", "admin")], { token_roles_read: true }));
+      try {
+        invalidateShared();
+        useStore.setState({
+          identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+          whoami: path === "retry" ? next : prior,
+          sessionExpired: false,
+          deniedNamespace: null,
+          reachRefused: path === "retry" ? "team" : null,
+          reachedNamespaces: [],
+          orgNamespaces: [],
+          myNamespaces: [{ ...row("team", "admin"), token_role: "viewer" }],
+        });
+        if (path === "offline") mine.mockRejectedValueOnce(new Error("offline"));
+        if (path !== "retry") await tokenChangedElsewhere("same-person", null);
+        if (path === "offline") expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe("none");
+        if (path !== "renew") await recoverMemberships("dev");
+        expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe(expected);
+        invalidateShared();
+        await recoverMemberships("dev");
+        expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe(expected);
+      } finally {
+        invalidateShared();
+        verify.mockReset();
+        mine.mockReset();
+        get.mockReset();
+        useStore.setState(saved);
+      }
+    },
+  );
+
   it.each(["named", "linked"] as const)(
     "uses the confirmed standard namespace and its current list (%s)",
     async (mode) => {

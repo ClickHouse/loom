@@ -1,8 +1,8 @@
-import type { MyNamespaceEntry } from "../api";
+import type { MineRows, MyNamespaceEntry } from "../api";
 import { hasOwnReach, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
 import { keepRoleLimits } from "./namespaceRole";
-import { claimCoversMemory, reachRow } from "./ownReach";
+import { reachRow, standardMemoryAccess } from "./ownReach";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -71,7 +71,10 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
         if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
       }
     }
-    if (confirmed && claimCoversMemory(org, whoami, confirmed)) standard.add(confirmed.namespace);
+    const previous: MineRows | null = now.myNamespaces;
+    if (previous?.listUnread && previous.standard && previous.standard !== reachRefused)
+      standard.add(previous.standard);
+    if (confirmed && standardMemoryAccess(org, whoami, confirmed)) standard.add(confirmed.namespace);
     keepRoleLimits(org, whoami, checked, confirmed?.namespace, standard);
     // A missing or refused row returns null. A failed check can be retried.
     if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;

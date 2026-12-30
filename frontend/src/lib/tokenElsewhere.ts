@@ -101,14 +101,14 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   const linked = pageNamespace();
   let reached: MyNamespaceEntry | null = null;
   let denied = false;
-  let covered = false;
+  let standard: "claim" | "grant" | undefined;
   if (linked && readsOrg(now)) {
     try {
       const reach = await import("./ownReach");
       if (!pending()) return;
       if (storedToken() !== token) return restart();
       reached = await reach.reachRow(org, linked);
-      covered = !!reached && reach.claimCoversMemory(org, now, reached);
+      if (reached) standard = reach.standardMemoryAccess(org, now, reached);
     } catch {
       if (!pending()) return;
       return storedToken() === token ? retryLater() : restart();
@@ -126,13 +126,14 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // A successful read of a restricted namespace confirms access, not an
   // org-wide admin role. Keep actions unavailable until its own grant arrives.
   if (reached?.restricted) limited.add(linked);
-  else if (covered) limited.delete(linked);
+  else if (standard === "claim") limited.delete(linked);
   if (limited.size) {
     s().setMyNamespaces(
       Object.assign([], {
         denied: limited,
         listUnread: !denied,
         token_roles_read: false,
+        standard: standard === "grant" ? linked : undefined,
         reachUnread: reached?.restricted ? linked : undefined,
       }),
     );
@@ -154,7 +155,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       const request = sharedMine(org);
       const rows = await request;
       if (current() && currentMine(org, request) && s().myNamespaces === pendingRows) {
-        keepRoleLimits(org, now, rows);
+        keepRoleLimits(org, now, rows, undefined, standard === "grant" ? new Set([linked]) : undefined);
         s().setMyNamespaces(rows);
       }
     } catch {
