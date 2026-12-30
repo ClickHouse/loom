@@ -731,11 +731,12 @@ def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the
 # archive gate of a skill fetch (an archive another replica acknowledged stops the fetch
 # serving), the retirement of a memory's links to the turns a capture stored beside it and
-# the evidence reads of those links, which must see every retirement acknowledged before
-# the version they judge them by, and the order of a namespace's vector index resets and
-# the state read of a write an erasure overtook. Under the Postgres authority that state
-# is Postgres's: the one sequential read of its ClickHouse table left is the boot's copy,
-# before any process serves, which waits for the replica it reads.
+# the evidence reads of those links, which must see the memory's newest version and every
+# retirement acknowledged before it, under either authority, and the order of a
+# namespace's vector index resets and the state read of a write an erasure overtook. Under
+# the Postgres authority that state is Postgres's: the one sequential read of its
+# ClickHouse table left is the boot's copy, before any process serves, which waits for the
+# replica it reads.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -747,17 +748,18 @@ _SEQUENTIAL_TABLES = (
     "skills",
     "skill_reviews",
     "memory_change_requests",
+    "memory",
     "memory_belief_sources",
     "chunk_vector_state",
     "audit_log",
 )
 _POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
-# Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
-# its first pass's read of the queue's tail, and its read of its cursors, rescan entries
-# and first-pass marker, each of which must see every row acknowledged before it; and the
-# conversation reads of a message's saved state and tombstone after a write.
+# Under the Postgres authority also the code-link worker's: its rescans of loom.memory
+# (named above), its first pass's read of the queue's tail, and its read of its cursors,
+# rescan entries and first-pass marker, each of which must see every row acknowledged
+# before it; and the conversation reads of a message's saved state and tombstone after a
+# write.
 _SEQUENTIAL_TABLES_PG = (
-    "memory",
     "memory_code_link_queue",
     "code_index_state",
     "conversation_states",

@@ -32,10 +32,9 @@ from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.app.search.named_memories import fill_terms, links_of, rows_term
-from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
-from server.memory.domain.search_types import RowKey
+from server.memory.domain.search_types import RowKey, record_row_key, row_key_of
 from server.memory.store import operator_edges
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
@@ -120,10 +119,6 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
     return scope
 
 
-# The live links of a memory, in the statement that reads the newest version of the row's
-# identity and key under the name it is stored in (`named_memories.links_of`): a link is
-# kept only while that version holds the link's memory id and the request's label
-# condition admits it.
 _LINKS_SQL = """
     SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type,
            argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end,
@@ -146,9 +141,10 @@ async def _belief_links(
     written again after its tombstone as gone). Keyed on the key, which another user's row
     can share, so the read keeps the links of `memory_id` alone, under the namespace the
     row is in (a labelled row's derived shadow) and under its target, where a consolidation
-    links a summary's sources. The statement judges them by the newest version of the
-    row's identity and key there under the request's label condition and read scope, as
-    the deep pass judges a hit's row, at sequential consistency with the decision settings
+    links a summary's sources. A link is kept only while the newest version of the row's
+    identity and key there holds `memory_id` and the request's label condition and read
+    scope admit it, read in the same statement (`named_memories.links_of`), as the deep
+    pass judges a hit's row, at sequential consistency with the decision settings
     (`apart_turns.retire_links`; docs/architecture/labels.md)."""
     params: dict[str, Any] = {
         "org": input.org,
@@ -165,15 +161,6 @@ async def _belief_links(
     with sequential_reads(), decision_reads():
         links: list[dict[str, Any]] = await ch.query_all(sql, params)
     return links
-
-
-def _stored_row(row: Any, stored_in: str, memory_key: str) -> RowKey:
-    """`row`, the head a read resolved or its wildcard hit, as it is stored in
-    `stored_in` under `memory_key`."""
-    agent, user_id, session_id = (
-        str(label_rules.column(row, axis, "") or "") for axis in ("agent", "user_id", "session_id")
-    )
-    return RowKey(stored_in, agent, user_id, session_id, memory_key)
 
 
 # Its own function, so handle_memory_evidence stays under the function-length gate.
@@ -290,8 +277,9 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     row = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
     ch = _get_client()
     memory_id = str(getattr(row, "memory_id", "") or "") if row is not None else ""
-    stored_in = str(getattr(row, "namespace", "") or input.namespace)
-    # The row a decision's trust fields are read from: the key's head, or its wildcard hit.
+    # The row served, as it is stored (a derived shadow's included), and the row a decision's
+    # trust fields are read from: the key's head, or its wildcard hit.
+    served = record_row_key(row) if row is not None else None
     trust_row: Any = row
     value: Any = row.value if row is not None else None
     sensitivity = row.sensitivity if row is not None else ""
@@ -301,12 +289,11 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
-            stored_in = str(hit.get("stored_in") or input.namespace)
+            served = row_key_of(input.namespace, hit)
             sensitivity = str(hit.get("sensitivity") or "")
             source_class = str(hit.get("source_class") or "")
-    if row is None and not memory_id:
+    if served is None:
         return MemoryEvidenceOutput(found=False)
-    served = _stored_row(trust_row, stored_in, input.memory_key)
     links = await _belief_links(ch, input, memory_id, served, scope)
     n_links = len(links)
     counts = {"cited": 0, "lexical": 0, "window": 0, "derived": 0}
@@ -324,7 +311,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     page = scoped[: int(input.limit)]
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
-    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope, stored_in)
+    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope, served.namespace)
     ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:

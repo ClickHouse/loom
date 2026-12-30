@@ -44,7 +44,7 @@ import pytest
 from server.core import ch as ch_module
 from server.core import jobs, label_scope
 from server.core.errors import PreconditionFailedError
-from server.core.label_scope import ItemRef, LabelScope
+from server.core.label_scope import ItemRef, LabelScope, RequestedRow
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -70,8 +70,8 @@ from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.domain.search_types import RowKey
 from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
-from server.memory.store.reads import memory_rows_by_identity_keys
-from server.memory.store.rows import build_memory_version_row
+from server.memory.store.reads import get_by_key, memory_rows_by_identity_keys
+from server.memory.store.rows import Identity, build_memory_version_row
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, run
 from tests.unit.memory_rows import memory_head
@@ -1835,4 +1835,26 @@ async def test_a_head_read_behind_a_revision_under_a_narrower_label_serves_none_
     ):
         await ch.execute(statement)
     _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == {"linked": [], "deep": [], "passage": []}
+
+
+@needs_ch
+async def test_a_publication_request_holder_is_served_none_of_the_turns_its_version_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader who holds no label set of the shadow and an open publication request of the
+    fact's version under the captured label reads that version's head, and is served none
+    of the turns its links name: the links are judged with no requested version
+    (`named_memories.fill_terms`). Fails when `memory.evidence` judges them by that head
+    alone: it serves the turn read under `legal`."""
+    ch = _world(tmp_path, monkeypatch)
+    request = RequestedRow(FACT, CAPTURED, "b" * 64, NS)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, requested={SHADOW: (request,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    alice = Identity(org="o", namespace=NS, agent="a", user_id="alice", session_id="-")
+    head = await get_by_key(alice, "fact", scope=WHOLE_NAMESPACE, ch=ch, fresh=True)
+    assert head is not None and (head.memory_id, head.namespace) == (FACT, SHADOW)
     assert await _served(monkeypatch, ch) == {"linked": [], "deep": [], "passage": []}
