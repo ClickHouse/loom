@@ -2225,7 +2225,8 @@ run would do, and a count of zero has no line:
 - How many memories would be proposed to the namespace's reviewers, or that there is
   nothing new to propose.
 - How many the namespace already holds an unchanged copy of.
-- How many wait because the rule holds 25 undecided proposals at most.
+- How many wait because the rule holds 25 undecided proposals at most, a limit that
+  counts proposals some readers do not see, and how many undecided ones the viewer sees.
 - How many are held back, with the count for each reason.
 
 Under the counts the dialog says that everyone who can read the namespace can read a
