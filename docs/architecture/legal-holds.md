@@ -319,11 +319,11 @@ that key for the next sweeps, which stamp it after the release; a hold that name
 by then leaves the whole page for the first sweep after the release. One covered before a
 Slack turn's purge of older versions leaves the turn's queue; a retired moved day one covers
 stays queued for its whole purge and takes none of that call's 100 places, and the call
-sends the 100 oldest queued days that no hold covers at the read. A hold placed after a
-batch's read is seen by the next batch: the window is one chunk of at most 50 rewrites, one
-thread's write, one purge call, one page of stamps, or the stamps of the edges citing the
-addresses a sweep kept. A thread rewritten in a chunk's window is not purged below its new
-head, since the purge call that follows reads the holds again.
+sends the 100 oldest of the days asked that no hold covers at the read. A hold placed after
+a batch's read is seen by the next batch: the window is one chunk of at most 50 rewrites,
+one thread's write, one purge call, one page of stamps, or the stamps of the edges citing
+the addresses a sweep kept. A thread rewritten in a chunk's window is not purged below its
+new head, since the purge call that follows reads the holds again.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
