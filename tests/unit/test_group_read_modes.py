@@ -29,8 +29,8 @@ from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
 from server.code.app import grep as grep_mod
-from server.code.app import groups, repos, result_lessons
 from server.code.app import presence as cp
+from server.code.app import repos, result_lessons
 from server.code.app import search_fanout as fo
 from server.code.app.search import handler as h
 from server.code.app.symbol import symbol as hy
@@ -100,14 +100,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
             if ns in indexed
         }
 
-    async def scope_refusal(
-        message: str, required_role: Any, org: str, *namespaces: str
-    ) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(store, "groups_of_org", groups_of_org)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
 
 
 @pytest.fixture

@@ -70,7 +70,7 @@ const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were 
 export type PublicSwitch = "on" | "off" | "unread";
 
 /** Whether the org's public grants are on (`org.public_grants`), read when `read` holds: the
- *  caller is an org or platform admin, the role the read takes. Null while the read is out and
+ *  caller is an org admin, the role the read takes. Null while the read is out and
  *  when it is not sent. The Share dialog offers a public grant only when `on`, as the server
  *  serves none and refuses a new one while the switch is off, and says a grant is off only
  *  when `off`. */
@@ -95,11 +95,11 @@ export function usePublicGrantsSwitch(org: string, read: boolean): PublicSwitch 
 /** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
  *  dry run of what it opens, confirmed with the dry run's hash, offered while the org's public
  *  grants are on (`usePublicGrantsSwitch`). `allowed`: the caller is a collection admin who is
- *  also an org admin, or a platform admin; anyone else sees the control disabled with who may
- *  use it. `cut`: the members list holds only the first grants read, so a grant to the public
- *  may be among the rest; the control is disabled, saying so. `reread`: a dry run or a confirm
- *  answered or was refused, so the members are read again. A restricted collection is refused
- *  by the server, in its words, and a server a release behind as not applied. */
+ *  also an org admin; anyone else sees the control disabled with who may use it. `cut`: the
+ *  members list holds only the first grants read, so a grant to the public may be among the
+ *  rest; the control is disabled, saying so. `reread`: a dry run or a confirm answered or was
+ *  refused, so the members are read again. A restricted collection is refused by the server,
+ *  in its words, and a server a release behind as not applied. */
 export function PublicGrant({
   org,
   namespace,

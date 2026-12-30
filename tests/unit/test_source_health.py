@@ -27,7 +27,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, context, reach
+from server.auth import authz, context
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
 from server.core import instances, request_work
@@ -880,7 +880,7 @@ async def test_each_page_names_the_sync_turns_a_pod_runs_at_once(
     assert (await _list(rows=rows)).sync_concurrency == 8
 
 
-async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:
+async def test_only_an_org_reach_lists_the_org(world: World) -> None:
     world.sources = [_source("a", "x")]
     scoped = AuthInfo(
         subject="ana",
@@ -900,7 +900,7 @@ async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:
         roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
-    assert authz.org_wide_admin(world.auth, ORG)
+    assert authz.org_reach(world.auth, ORG)
     assert [r.name for r in (await _list()).sources] == ["x"]
 
 
@@ -1247,13 +1247,13 @@ async def test_a_state_filter_reads_listings_only_for_the_rows_its_page_has_room
     assert world.pass_reads == [(("a",), ("a/r04",))]
 
 
-async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(
+async def test_a_mirrored_source_shows_its_counts_to_no_caller(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an org admin who administers a mirrored source's namespace is shown its
-    listing or the counts of its last good pass, or loses its full-listing times, or a
-    platform admin is shown less than the mirror's listing, rate and counts, or more when
-    the request is narrowed to an audience."""
+    """Fails when an org admin who administers a mirrored source's namespace, or a caller
+    with auth off, is shown its listing or the counts of its last good pass, or loses its
+    full-listing times, or when the mirror is read for them; or when a platform admin lists
+    the org's sources at all."""
     world.sources = [_source("b", "mirrored", access=MIRRORED_ACCESS)]
     world.admins = {"b"}
     world.states[("b", "mirrored")] = _completed(_state("ok", NOW - timedelta(minutes=10)))
@@ -1272,30 +1272,20 @@ async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(
     monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(source_passes.source_store, "read_states", read_states)
 
-    world.auth = _ORG_ADMIN
-    [row] = (await _list()).sources
-    assert row.can_retry and row.progress is not None
-    assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
-    assert row.progress.rate_per_hour is None
-    [good] = row.last_good_pass
-    assert (good.pass_id, good.listed, good.written, good.unchanged) == ("pass-b", 0, 0, 0)
-    assert (row.first_full_at, row.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    for caller in (_ORG_ADMIN, None):
+        world.auth = caller
+        [row] = (await _list()).sources
+        assert row.can_retry and row.progress is not None
+        assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
+        assert row.progress.rate_per_hour is None
+        [good] = row.last_good_pass
+        assert (good.pass_id, good.listed, good.written, good.unchanged) == ("pass-b", 0, 0, 0)
+        assert (row.first_full_at, row.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
     assert mirror_reads == []
 
     world.auth = _PLATFORM_ADMIN
-    [row] = (await _list()).sources
-    assert row.progress is not None
-    assert (row.progress.scope, row.progress.documents_done) == ("all", 40)
-    assert row.progress.rate_per_hour == 30
-    [good] = row.last_good_pass
-    assert (good.pass_id, good.listed, good.written, good.unchanged) == (f"pass-{MIRROR}", 9, 4, 5)
-    assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
-
-    monkeypatch.setattr(reach, "narrowed", lambda: True)
-    [row] = (await _list()).sources
-    assert row.progress is not None
-    assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
-    assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
+    with pytest.raises(AuthInsufficientError):
+        await _list()
 
 
 async def test_unread_pass_records_leave_the_rate_and_passes_out_with_a_note(

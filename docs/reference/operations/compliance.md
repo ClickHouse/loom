@@ -19,7 +19,7 @@ Plans one org's evidence pack and writes no file; POST /v1/compliance/pack strea
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `since` | `AwareDatetime` | required | Window start, inclusive. |
 | `until` | `AwareDatetime` | required | Window end, exclusive; clamped to now. |
-| `sections` | `list[Literal['audit', 'reads_summary', 'erasures', 'grants', 'bots', 'credentials', 'governance', 'residency', 'canaries']]` | *(computed)* | The sections to export; default every section. |
+| `sections` | `list[Literal['audit', 'reads_summary', 'erasures', 'grants', 'bots', 'credentials', 'governance', 'residency']]` | *(computed)* | The sections to export; default every section. |
 | `read_rows` | `bool` | `False` | Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. |
 
 | Output field | Type | Meaning |
@@ -27,7 +27,7 @@ Plans one org's evidence pack and writes no file; POST /v1/compliance/pack strea
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `since` | `datetime` | The window as the pack covers it: since inclusive, until exclusive, clamped to now. |
 | `until` | `datetime` |  |
-| `role` | `str` | `org_admin` or `platform_admin`: the reads the pack holds are this role's. |
+| `role` | `str` | `org_admin`: the reads the pack holds are an org admin's. |
 | `scope` | `str` |  |
 | `scope_statement` | `str` | The role's fixed sentence of what its reads leave out, as the manifest states it. |
 | `sections` | `list[SectionEstimate]` | Each file of the pack in its order, with its estimated size. |

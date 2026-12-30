@@ -209,7 +209,8 @@ async def test_a_mirror_receipt_names_its_stores_to_a_platform_admin_only(
         assert (await handle_erasure_status(status)).copies_reached == []
     finally:
         current_auth_var.reset(token)
-    platform = (Role.PLATFORM_ADMIN,)
+    # The platform role adds the mirror counts to a member's read; it reads no saga alone.
+    platform = (*roles, Role.PLATFORM_ADMIN)
     token = _as(
         AuthInfo(subject="ops", org=org, namespaces=("*",), roles=platform, is_service_account=True)
     )

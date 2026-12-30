@@ -7,15 +7,17 @@ caller (an org admin removal there, a row whose subject is an end user of that o
 each row of a bot registered there or of one of its agents, so `limit` counts listed
 rows; it lists every other row, an `sa:` subject that is no registered bot's among them.
 `tenant_quota.list` lists the limits of each named org that admits the caller.
+`vector_search.report` lists the scopes of each org that admits the caller.
 `workers.status` lists under `code_doc_anchors.repositories` the repositories of the
 orgs that admit the caller, its cap counting listed rows, and serves the text a pass
 wrote only where every org of the namespace directory, and on a cell every org the cell
 holds, admits the caller. `ratelimit.set` sets a namespace's limit, which applies to that
 name in every org, only for such a caller. With no org to ask the caller is admitted. A
-decision that cannot be read in one org answers 503 for `bots.list`,
-`revocations`, `tenant_quota.list` and the namespace limit, and leaves `repositories` and the pass text out
-of a `workers.status` that still answers. A read that names no org keeps the rows of a
-suspended org that admits the caller. With auth off nothing is left out."""
+decision that cannot be read in one org answers 503 for `bots.list`, `revocations`,
+`tenant_quota.list`, `vector_search.report` and the namespace limit, and leaves
+`repositories` and the pass text out of a `workers.status` that still answers. A read that
+names no org keeps the rows of a suspended org that admits the caller. With auth off
+nothing is left out."""
 
 from __future__ import annotations
 
@@ -83,7 +85,7 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
         return [_bot(name, org) for name, org in _BOTS]
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset(), readable=None)
+        return OrgWideView(hidden=frozenset(), readable=frozenset())
 
     async def use_in_view(org: str, bots: Any, **_: Any) -> dict[str, Any]:
         return {}
@@ -201,6 +203,76 @@ def test_the_quota_listing_answers_503_when_one_orgs_decision_cannot_be_read(
     answer = _quota_orgs(monkeypatch, ["acme", "globex"])
     assert answer.status_code == 503, answer.text
     assert "orgs" not in answer.json()
+
+
+# ---- vector_search.report --------------------------------------------------------
+
+# A scope the threshold watch reported, as the report lists it, but its org and namespace.
+_SCOPE: dict[str, Any] = {
+    "vector_class": "memory",
+    "scope": "shared",
+    "scope_kind": "memory",
+    "configured": "codes_first",
+    "serving": "codes_first",
+    "threshold_state": "report",
+    "not_helping": False,
+    "share": 0.92,
+    "binding": "vector_rows",
+    "scan_cpu_share": 0.31,
+    "scope_vectors": 984_400,
+    "projected_p95_ms": 230.0,
+    "cpu_ms_per_search": 460.0,
+    "rate_source": "ledger",
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+
+
+def _reported(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The report's rows: `support` in acme and globex, and acme's restricted `payroll`,
+    which the caller cannot read; the orgs each restricted check was asked of."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+    from server.knowledge.app import vector_search_report as report
+
+    asked: list[list[str]] = []
+
+    async def rows(org: str | None, cls: str | None, **_: Any) -> list[VectorSearchReportEntry]:
+        assert (org, cls) == (None, None)
+        scopes = (("acme", "support"), ("acme", "payroll"), ("globex", "support"))
+        return [
+            VectorSearchReportEntry.model_validate({**_SCOPE, "org": o, "namespace": ns})
+            for o, ns in scopes
+        ]
+
+    async def summary() -> dict[str, Any]:
+        return {"last_pass_at": None, "report_share": 0.8}
+
+    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+        asked.append(sorted(orgs))
+        return [("acme", "payroll")]
+
+    monkeypatch.setattr(report, "rows", rows)
+    monkeypatch.setattr(report, "watch_summary", summary)
+    monkeypatch.setattr(admin_routes, "hidden_namespaces", hidden)
+    return asked
+
+
+def test_the_vector_search_report_keeps_to_the_orgs_that_admit_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare platform-admin token reads every org's report on the platform route, less an
+    org that refuses it and each restricted namespace hidden from it; a decision that cannot
+    be read in one org answers 503."""
+    asked = _refusing(monkeypatch, "globex")
+    restricted = _reported(monkeypatch)
+    answer = _client().post("/v1/admin/vector_search.report", json={}, headers=_as_admin())
+    assert answer.status_code == 200, answer.text
+    assert [(e["org"], e["namespace"]) for e in answer.json()["entries"]] == [("acme", "support")]
+    assert asked == [None, "acme", "globex"] and restricted == [["acme"]]
+    _refusing(monkeypatch, unreadable="globex")
+    answer = _client().post("/v1/admin/vector_search.report", json={}, headers=_as_admin())
+    assert answer.status_code == 503, answer.text
+    assert "entries" not in answer.json()
 
 
 # ---- revocations -----------------------------------------------------------------
