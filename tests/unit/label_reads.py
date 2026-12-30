@@ -18,10 +18,10 @@ keyword; a field given by a name or by position, or a parameter annotated otherw
 of each statement builder it calls (a function `analyse` is told builds a statement around
 the condition its caller hands it), so a caller that hands a builder the plain namespace
 term is a read without the condition. A function is guarded when it calls a `label_scope`
-condition (`where`, `where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`,
-`pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled org scope
-(`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a guarded
-function that reads no labelled table itself (a condition builder, in its module or
+condition (`where`, `where_stored`, `where_pg`, `terms`, `fill`, `filled`,
+`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a labelled
+org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
+guarded function that reads no labelled table itself (a condition builder, in its module or
 imported), or is nested in a guarded function. A `fill` or `filled` whose statements, as
 far as the function's own strings and the module strings they name show them, hold the
 `/*key*/` place and no `/*label*/` or `/*newest_label*/` one renders the names alone, as
@@ -67,6 +67,7 @@ _FILLS = frozenset({"fill", "filled"})
 _CONDITIONS = _FILLS | frozenset(
     {
         "where",
+        "where_stored",
         "where_pg",
         "terms",
         "namespaces_sql",
