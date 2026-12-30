@@ -2120,6 +2120,31 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
     _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "update,guard,expected",
+    [
+        ("if enabled is None: enabled = order.other or True", "enabled is not None", ()),
+        ("if enabled is None: enabled = order.other or 'on'", "enabled is not None", ()),
+        (
+            "if enabled is not None: pass\n    else: enabled = order.other or True",
+            "enabled is not None",
+            (),
+        ),
+        ("if enabled is False: enabled = order.other or True", "enabled is not False", ()),
+        ("if not enabled: enabled = order.other or True", "enabled", ()),
+        ("if enabled: enabled = order.other and False", "not enabled", ()),
+        ("if enabled is None: enabled = order.other or None", "enabled is not None", _PAIR),
+        ("if order.reversed: enabled = order.other or True", "enabled is not None", _PAIR),
+    ],
+)
+def test_a_conditional_replacement_keeps_only_values_that_skipped_the_write(
+    point: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"enabled = order.active\n    {update}\n    if {guard}: raise RuntimeError\n    "
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_two_unresolved_bindings_can_have_different_numbers_of_choices() -> None:
     setup = (
         "first = 0\n    second = False\n    "

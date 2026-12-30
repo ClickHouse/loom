@@ -591,22 +591,30 @@ def _branch_value(
             return choices[0]
         return _Runtime(tuple(choices), selector.source)
 
+    def retained(value: _Runtime, index: int, selected: bool) -> bool:
+        return (
+            not selector
+            or value.source != selector.source
+            or bool(selector.choices[index]) is selected
+        )
+
     if _unrestricted(left) or _unrestricted(right):
         other = right if _unrestricted(left) else left
         if not (isinstance(other, _Runtime) or _same_value(other, entry)):
             return test
 
         # The two branches can share inputs without returning the same literals.
-        def branch(value: object) -> tuple[object, tuple[object, ...]]:
+        def branch(value: object, selected: bool) -> tuple[object, tuple[object, ...]]:
             if isinstance(value, _Runtime):
                 inputs = value.choices or _IDENTITY_INPUTS
                 # Without a source, only aliases of this binding share its positions.
                 source = value.source if value.source is not None else id(value)
-                return (source, len(inputs)), inputs
+                kept = tuple(i for i in range(len(inputs)) if retained(value, i, selected))
+                return (source, len(inputs), kept), tuple(inputs[i] for i in kept)
             return None, (value,)
 
-        first, before = branch(left)
-        second, after = branch(right)
+        first, before = branch(left, True)
+        second, after = branch(right, False)
         if len(before) + len(after) > _MAX_INPUT_COMBINATIONS:
             return test
         return _Runtime(before + after, joined.setdefault((first, second), object()))
@@ -621,9 +629,7 @@ def _branch_value(
         indexes = tuple(
             outcomes.setdefault((type(item), item), len(outcomes))
             for i, item in enumerate(value.choices)
-            if not selector
-            or value.source != selector.source
-            or bool(selector.choices[i]) is branch
+            if retained(value, i, branch)
         )
         return value.source, indexes
 
