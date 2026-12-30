@@ -4377,7 +4377,8 @@ class _ArchiveSide:
         list, the message bound, the opt-out reaction, retention, the source's rules, the
         authors it excludes and its bot thread rule, then the messages the namespace's
         keep-out entries remove and the secret screen on the text the write would store.
-        Nothing is written and nothing recorded in the gate's state."""
+        Nothing is written and nothing recorded in the gate's state. It reads the legal
+        holds by address for a thread its cut-off would leave a part of (`_cut`)."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
@@ -4412,15 +4413,15 @@ class _ArchiveSide:
 
     async def _thread(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
         """A thread, decided by its root: the opt-out reaction on it keeps the thread out;
-        a thread written past retention loses its older messages, and then those of the
-        authors the source excludes, as a live write does; after the source's rules, one no
-        person wrote in is kept out under the bot thread rule (`_bot_thread`)."""
+        a thread written past retention loses its messages before the cut-off `_cut`
+        answers, and then those of the authors the source excludes, as a live write does;
+        after the source's rules, one no person wrote in is kept out under the bot thread
+        rule (`_bot_thread`)."""
         t, root = self.t, item.messages[0]
         if t.optout and root.get("ts") == item.thread_ts:
             if t.optout in slack_domain.reaction_names(root):
                 return Judged("opted_out")
-        rewrites = t.gate.controls.rewrites_threads(t.src.kind)
-        cutoff = t.cutoff() if rewrites and not t.held.covers(t.src.name, item.uri) else None
+        cutoff = await self._cut(item)
         kept = tuple(_within(item.messages, cutoff))
         dropped: dict[SkipReason, int] = {}
         if lost := len(item.messages) - len(kept):
@@ -4448,7 +4449,21 @@ class _ArchiveSide:
             return Judged(_gate_reason(reason), dropped=dropped)
         if await self._bot_thread(cid, item, kept, people):
             return Judged("bot_thread", dropped=dropped)
-        return Judged(None, kept=kept, dropped=dropped)
+        return Judged(None, kept=kept, dropped=dropped, cutoff=cutoff)
+
+    async def _cut(self, item: ArchiveItem) -> datetime | None:
+        """The one retention cut-off a thread is judged, counted and written by: the turn's
+        own, by its own held set and with no read, where it leaves the thread whole or
+        leaves nothing of it; where it would leave a part, the cut-off a thread's write
+        takes, from one read of the holds by address here (`_rewrite_cutoff`): None while
+        a hold keeps the thread as it is. HoldsUnreadable when that read fails."""
+        t = self.t
+        rewrites = t.gate.controls.rewrites_threads(t.src.kind)
+        cutoff = t.cutoff() if rewrites and not t.held.covers(t.src.name, item.uri) else None
+        left = len(_within(item.messages, cutoff))
+        if 0 < left < len(item.messages):
+            return await _rewrite_cutoff(t, item.uri)
+        return cutoff
 
     def _day(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
         """A channel-day: retention and a document rule judge it whole, the opt-out
@@ -4652,14 +4667,14 @@ class _ArchiveSide:
         self, cid: str, item: ArchiveItem, judged: Judged
     ) -> tuple[dict[str, Any], Rendered | None, int, str]:
         """The item as live sync composes it: its listing item, its render, its reply
-        count and its listing key. A thread renders its messages from retention's cut on,
-        its root's writer its author, as a thread's write does; a channel-day renders the
-        messages the judge kept. Under a keep-out entry every name the document shows is
-        read, as the judge read them, and one that cannot be read pauses the leg."""
+        count and its listing key. A thread renders its messages from the cut-off its
+        judgement took (`judged.cutoff`), with no read of the legal holds, its root's
+        writer its author, as a thread's write does; a channel-day renders the messages
+        the judge kept. Under a keep-out entry every name the document shows is read, as
+        the judge read them, and one that cannot be read pauses the leg."""
         t, strict = self.t, await discussion_writes.keeps_out(self.src)
         f = self._listing_item(cid, item, judged.kept)
         if item.kind == "thread":
-            cutoff = await _rewrite_cutoff(t, item.uri)
             with _paused_unread():
                 rendered = await _render(
                     t,
@@ -4667,7 +4682,7 @@ class _ArchiveSide:
                     item.messages,
                     "slack_thread",
                     item.thread_ts,
-                    cutoff=cutoff,
+                    cutoff=judged.cutoff,
                     strict=strict,
                 )
             return f, rendered, _reply_count(item.messages), ""

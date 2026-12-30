@@ -629,12 +629,15 @@ class Judged:
     out of it either way. `kept_out` counts the messages the namespace's keep-out entries
     remove inside the write, which stores each as the placeholder: they stay in `kept`, so
     the address is written and held, and are never counted written. The secret screen
-    runs after the entries, so an item it refuses keeps its `kept_out`."""
+    runs after the entries, so an item it refuses keeps its `kept_out`. `cutoff` is the
+    retention cut-off a thread's `kept` and `dropped` were taken by, which its write
+    renders from; None for a channel-day and for a thread no cut applies to."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()
     dropped: dict[SkipReason, int] = field(default_factory=dict)
     kept_out: int = 0
+    cutoff: datetime | None = None
 
     @property
     def written(self) -> int:

@@ -6,22 +6,27 @@ turns private or is deleted after the import has its imported copies removed, at
 `CHANNEL_REMOVALS_PER_TURN` a turn, while a member-access source's private channel is
 imported read by its members; an excluded address, a participant rule and the opt-out
 reaction keep out what they keep out of a live write, each counted under its reason;
-retention keeps out what it would remove, by the last message; a bot's message is
-written marked as a bot's, and the answer app's posts are not written."""
+retention keeps out what it would remove, by the last message, and a thread its cut-off
+would leave a part of is judged, counted and written by one read of the legal holds by
+address; a bot's message is written marked as a bot's, and the answer app's posts are not
+written."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.knowledge.app import source_exclusions, source_sync_slack
+from server.core.datetimes import iso_utc_ms
+from server.knowledge.app import document_state, source_exclusions, source_sync_slack
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.slack_archive import ArchiveCounts
 from server.knowledge.domain.source_exclusions import Exclusion
-from server.knowledge.domain.sources import KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import KnowledgeSource, home, mirror_uri
 from tests.unit import test_slack_private_options as private_options
 from tests.unit.slack_fake import TEAM
 from tests.unit.test_knowledge_source_slack import (
@@ -41,6 +46,7 @@ from tests.unit.test_knowledge_source_sync_slack import (
     DAY,
     _answer,
     _Docs,
+    _holds_now,
     _msg,
     _stored_entry,
     _thread,
@@ -273,6 +279,118 @@ def test_nothing_past_retention_is_written(
     text = _text(docs, _thread_at(alive))
     assert "reply 0" in text and "the plan" not in text
     assert _thread_at(gone) not in docs.written()
+
+
+STARTED = timedelta(days=40, hours=2)  # how long before now `_cut_thread`'s thread started
+
+
+def _cut_thread(world: _World) -> tuple[KnowledgeSource, str]:
+    """A source that keeps 30 days, with one thread of three messages the cut-off would
+    leave a part of: it started before the cut-off and its last reply is inside retention.
+    The source and the thread's address."""
+    src = _added(world, links=ALL[:1], backfill_days=7)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - STARTED
+    replies = [start + timedelta(hours=1), world.now[0] - timedelta(days=10)]
+    return src, _thread_at(_thread(world, DESIGN, start, replies))
+
+
+def _turns(docs: _Docs, uri: str) -> int:
+    """The messages the one write at `uri` stored."""
+    (item,) = [item for _, item, _ in docs.items if item.meta.address == uri]
+    return len(item.turn_map.turns)
+
+
+@pytest.mark.parametrize("target", ["source", "address", "head_tag"])
+def test_a_thread_a_hold_covers_at_an_import_s_read_is_counted_and_written_whole(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """The judge's read of the holds by address finds a hold on the source, on the thread's
+    address, or on another source whose tag a retired head at the address carries: no
+    message of the thread counts `retention`, and the write stores every one."""
+    src, uri = _cut_thread(world)
+    if target == "head_tag":
+        world.held = HeldSet({"plans": (3,)}, {})
+        docs.heads[uri] = document_state.HeadFacts(
+            0, True, None, "-", "11111111-1111-4111-8111-111111111111", 1, {}, ("source:plans",)
+        )
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    found = {
+        "source": HeldSet({src.name: (3,)}, {}),
+        "address": HeldSet({}, {uri: (3,)}),
+        "head_tag": world.held,
+    }[target]
+    asked = _holds_now(monkeypatch, found)
+    _turn(world, src, monkeypatch)
+
+    counts = leg.run_counts(job)
+    assert leg.row(job).state == "done" and _turns(docs, uri) == 3
+    assert (counts.skipped, counts.messages, counts.documents) == ({}, 3, 1)
+    assert counts.oldest_at == iso_utc_ms(world.now[0] - STARTED)
+    assert asked == [(src.org, home(src)[0])]  # the judge's read; the write reads none
+
+
+def test_an_import_reads_the_holds_once_for_a_thread_its_cut_off_leaves_a_part_of(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread wholly before the cut-off and one that started at or after it cost no read
+    of the holds: the judge reads by address for the one thread the cut-off would leave a
+    part of, once in the preview's walk and once in the import's."""
+    src, uri = _cut_thread(world)
+    now = world.now[0]
+    gone = _thread(world, DESIGN, now - timedelta(days=45), [now - timedelta(days=40)])
+    recent = _thread(world, DESIGN, now - timedelta(days=20), [now - timedelta(days=19)])
+    asked = _holds_now(monkeypatch, world.held)
+    job = _run(world, leg, src, monkeypatch)
+
+    assert asked == [(src.org, home(src)[0])] * 2
+    assert sorted(_imported_addresses(docs, job)) == sorted([uri, _thread_at(recent)])
+    # The thread before the cut-off whole, and the two older messages of the one cut.
+    assert leg.run_counts(job).skipped == {"retention": 4}
+    assert _thread_at(gone) not in docs.written()
+
+
+@pytest.mark.parametrize("walk", ["preview", "import"])
+def test_holds_unread_at_an_import_s_read_plan_and_write_nothing_of_the_thread(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch, walk: str
+) -> None:
+    """Holds that cannot be read where the judge reads them fail the job's turn: nothing of
+    the thread is counted, planned or written, the live turn goes on, and the next turn
+    judges the thread again."""
+    src, uri = _cut_thread(world)
+    job = leg.job(world, src)
+    if walk == "import":
+        _turn(world, src, monkeypatch)
+        leg.confirm(job)
+    _holds_now(monkeypatch, HoldsUnreadable("the holds did not answer"))
+    assert _turn(world, src, monkeypatch).status == "ok"  # the live turn goes on
+    row = leg.row(job)
+    assert row.state == ("previewing" if walk == "preview" else "running")
+    assert json.loads(row.checkpoint)["failures"] == 1
+    assert ArchiveCounts.from_json(row.counts) == ArchiveCounts() and docs.items == []
+
+    _holds_now(monkeypatch, world.held)
+    _turn(world, src, monkeypatch)
+    row = leg.row(job)
+    assert row.state == ("previewed" if walk == "preview" else "done")
+    counts = ArchiveCounts.from_json(row.counts)
+    assert (counts.skipped, counts.messages, counts.documents) == ({"retention": 2}, 3, 1)
+    assert docs.written() == ([] if walk == "preview" else [uri])
+    assert walk == "preview" or _turns(docs, uri) == 1
+
+
+def test_a_preview_and_its_import_count_a_thread_a_hold_covers_at_their_reads_alike(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, uri = _cut_thread(world)
+    asked = _holds_now(monkeypatch, HeldSet({src.name: (3,)}, {}))
+    job = _run(world, leg, src, monkeypatch)
+
+    counts = leg.run_counts(job)
+    assert (counts.skipped, counts.messages, counts.documents) == ({}, 3, 1)
+    assert _turns(docs, uri) == 3 and len(asked) == 2  # one read in each walk
 
 
 # ---- bots --------------------------------------------------------------------------------
