@@ -40,6 +40,7 @@ from server.transport.reply_budget import (
     HTTP_MEASURE,
     LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
+    Fitted,
     InvalidConnectionParam,
     Measure,
     connection_reply_chars,
@@ -287,8 +288,10 @@ async def test_fitting_many_items_measures_the_whole_reply_a_fixed_number_of_tim
     handle: str, steps_back: bool
 ):
     """Besides the measure that finds the reply over: the skeleton, the result, and one
-    per step back (each parks the tail again), which a continuation no longer than its
-    placeholder never takes."""
+    per try of the step back (each parks the tail again), which a continuation no longer
+    than its placeholder never takes, and one longer takes in a number that grows with
+    the logarithm of the items it takes back. The reply sent is the longest the fit
+    measured within the budget."""
     parked: list[int] = []
 
     async def park(dropped: list[Any], kept: int) -> NextCall:
@@ -302,7 +305,9 @@ async def test_fitting_many_items_measures_the_whole_reply_a_fixed_number_of_tim
     steps = len(parked) - 1
     assert (steps > 0) is steps_back
     assert len(calls) == 1 + 2 + steps
-    assert calls[-1] <= 40_000
+    back = parked[0] - len(fitted.payload["results"])
+    assert steps <= 2 * back.bit_length() + 1
+    assert HTTP_MEASURE.whole(fitted.payload) == max(c for c in calls[1:] if c <= 40_000)
 
 
 async def test_fitting_a_long_range_measures_the_whole_reply_a_fixed_number_of_times():
@@ -1721,8 +1726,9 @@ async def test_a_cut_of_live_items_alone_names_no_stored_page():
 
 async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     """A stored page longer than its placeholder steps the cut back, parking the stored
-    items again at each step; the live handle is stored once, for the cut the fit settles
-    on, since every step measured the live placeholder, which is at least as long."""
+    items again at each try, one of them for the cut the fit settles on; the live handle
+    is stored once, for that cut, since every try measured the live placeholder, which is
+    at least as long."""
     parkers = _Parkers(_NEXT_LIVE)
     long_page = NextCall(op="search.query", arguments={"page": "p" * 600})
 
@@ -1737,7 +1743,7 @@ async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     )
     assert len({kept for _, kept in parkers.stored}) > 1, "the cut stepped back"
     kept = len(fitted.payload["results"])
-    assert parkers.stored[-1][1] == kept < 8
+    assert kept < 8 and kept in {count for _, count in parkers.stored}
     assert parkers.live == [(["l0", "l1", "l2"], 0)]
     assert fitted.payload["cut"]["next_live"] == {
         "op": "live.query",
@@ -1986,6 +1992,102 @@ def test_live_paths_come_last_in_every_op_shape():
     }
     for name, paths in live.items():
         assert shapes[name].paths[-len(paths) :] == paths, name
+
+
+@pytest.mark.parametrize("floor", [0, 1])
+def test_a_step_back_finds_the_most_that_fit_in_a_logarithm_of_tries(floor: int) -> None:
+    """Once the count its estimate gave does not fit, the fit finds the most items that do
+    in a number of tries that grows with the logarithm of what the estimate was over by.
+    Fails when a step back takes one item at a time, and when it stops short of the most
+    that fit."""
+    for top in (1, 2, 3, 9, 100, 5000):
+        for most in sorted({floor, 1, 2, top // 3, top - 3, top - 2, top - 1, top}):
+            if not floor <= most <= top:
+                continue
+            search, tries, found = reply_budgets._StepBack(floor), 0, None
+            count: int | None = top
+            while count is not None:
+                tries += 1
+                fits = count <= most
+                found = count if fits else found
+                count = search.tried(count, fits)
+            assert found == most, (top, most)
+            assert tries <= 2 * (top - most).bit_length() + 2, (top, most, tries)
+
+
+def test_a_step_back_that_finds_no_count_ends_on_its_floor() -> None:
+    search, tried = reply_budgets._StepBack(1), []
+    count: int | None = 40
+    while count is not None:
+        tried.append(count)
+        count = search.tried(count, False)
+    assert tried == [40, 39, 38, 36, 32, 24, 8, 1]
+
+
+async def test_a_list_counted_short_of_what_the_reply_sends_is_cut_in_a_few_whole_measures() -> (
+    None
+):
+    """The strings of a list that take their class from the record that holds the list are
+    counted unfenced and sent fenced, so the count of each runs short of what the reply
+    sends of it by the fence's markers. The fit measures the whole reply a number of times
+    that grows with the logarithm of the list and keeps the most items that fit. Fails
+    when the fit steps back one item for each whole measure of the reply."""
+    tags = [f"t{i:04d}" for i in range(2000)]
+    row = {"memory_key": "deploy_rule", "source_class": "imported", "tags": tags}
+    fenced, _ = prompt_fence.fence_untrusted(row, "0a1b2c3d")
+    assert fenced["tags"][0] != tags[0]
+    calls: list[int] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        calls.append(_fenced_chars(payload))
+        return calls[-1]
+
+    measure = dataclasses.replace(FENCED_MEASURE, whole=whole)
+    assert measure.entries("tags", tags[:1]) == MCP_MEASURE.entries("tags", tags[:1])
+    budget = 12_000
+    fitted = await _fit(row, budget, DEFAULT_SHAPE, measure=measure, op="audit.list")
+    kept = len(fitted.payload["tags"])
+    assert 0 < kept < 2000 and fitted.payload["cut"]["dropped"] == 2000 - kept
+    assert _fenced_chars(fitted.payload) <= budget
+    more = {**fitted.payload, "tags": tags[: kept + 1]}
+    assert _fenced_chars(more) > budget
+    # The uncut reply, the reply of no item, and the tries of the step back.
+    assert len(calls) <= 2 + 2 * (2000).bit_length() + 2
+
+
+def test_spare_items_counted_short_are_put_back_in_a_few_whole_measures() -> None:
+    """The items an answer holds beside its own (`ReplyShape.spare`) are put back while
+    they fit. Where the reply sends each of them longer than its count, the most that fit
+    are found in a number of whole measures that grows with the logarithm of the list.
+    Fails when one item is taken back for each whole measure of the reply."""
+    lessons = [
+        {"path": "a.py", "memory_key": f"m{i:04d}", "namespace": "team", "excerpt": "z" * 20}
+        for i in range(1500)
+    ]
+    own = {"matches": _hits(2)}
+    calls: list[int] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        # Each lesson is sent 60 characters longer than it is counted.
+        calls.append(reply_chars(payload) + 60 * len(payload.get("lessons", [])))
+        return calls[-1]
+
+    measure = Measure(whole=whole, ascii=True)
+    shape = shape_of(OPERATIONS_BY_NAME["code.grep"])
+    assert shape is not None and shape.spare_left_out == "lessons_left_out"
+    chars = whole(own) + 20_000
+    calls.clear()
+    spare = {"lessons": lessons, "lessons_left_out": 0}
+    fitted = reply_budgets._with_spare(Fitted(own), spare, shape, "code.grep", chars, measure)
+    held = len(fitted.payload["lessons"])
+    assert 0 < held < 1500 and fitted.payload["lessons_left_out"] == 1500 - held
+    assert fitted.kept == {"lessons": (0, held, 1500)}
+    assert whole(fitted.payload) <= chars
+    more = {**fitted.payload, "lessons": lessons[: held + 1], "lessons_left_out": 1499 - held}
+    assert whole(more) > chars
+    # The reply of every lesson, the reply of none, and the tries of the step back; the
+    # two measures above are this case's own.
+    assert len(calls) - 2 <= 2 + 2 * (1500).bit_length() + 2
 
 
 def test_the_text_block_measure_counts_the_lines_mcp_writes_before_the_json() -> None:

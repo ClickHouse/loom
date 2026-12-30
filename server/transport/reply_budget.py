@@ -414,7 +414,7 @@ class Measure:
             else:
                 table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
                 head, forms = {name: table[name] for name in head}, table["rows"]
-        sizes = [self._longer(*sent) for sent in zip(plain, forms, strict=True)]
+        sizes = [self._longer(item, held) for item, held in zip(plain, forms, strict=True)]
         if sizes and head is not None:
             sizes[0] += self._longer(plain_head, head)
         return sizes
@@ -499,6 +499,43 @@ class _Offset:
     def items_at(self) -> int:
         """The position of the first item the page holds: past the text."""
         return self.at + len(self.resumed.text)
+
+
+class _StepBack:
+    """The counts of items to try, in turn, for the most a reply keeps within its budget
+    once the count its estimate gave did not fit: one fewer, two fewer, four fewer and on
+    by doubling, down to `floor`, then the middle of the gap between the most that fit and
+    the least that did not. The tries grow with the logarithm of what the estimate was over
+    by, so a count that ran short of what the reply sends of each item costs a few whole
+    measures of the reply, never one for each item it was over by."""
+
+    def __init__(self, floor: int) -> None:
+        self._floor = floor
+        self._fits: int | None = None
+        self._over: int | None = None
+        self._top, self._back = 0, 1
+
+    def tried(self, count: int, fits: bool) -> int | None:
+        """The count to try after `count`, which fits or does not; None when there is
+        none: the first count tried fits, or the most that fit is found, or `floor` does
+        not fit."""
+        if fits:
+            if self._over is None:
+                return None
+            self._fits = count
+        else:
+            if self._over is None:
+                self._top = count
+            self._over = count
+            if count <= self._floor:
+                return None
+        assert self._over is not None
+        if self._fits is None:
+            fewer = max(self._floor, self._top - self._back)
+            self._back *= 2
+            return fewer
+        middle = (self._fits + self._over) // 2
+        return middle if middle > self._fits else None
 
 
 @dataclass(kw_only=True)
@@ -1028,10 +1065,18 @@ async def _fit_items(fit: _Fit) -> Fitted:
             break
         k += 1
     room, clip = fit.chars - head, None
-    if k == 0 and flat and head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars:
+    if (
+        k == 0
+        and flat
+        and (
+            fit.measure.also_unfenced
+            or head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars
+        )
+    ):
         # The first item's size counted the head of a table of every item (`Measure.form`),
-        # with columns that only later items carry: a table of it alone may fit, and
-        # `whole` decides.
+        # with columns that only later items carry, or the longer of its two forms beside
+        # a reply whose other block is the longer one (`Measure.also_unfenced`): the reply
+        # of it alone may fit, and `whole` decides.
         k = 1
     if k == 0 and flat:
         # The first item does not fit whole: it is clipped, or a page that holds lead text
@@ -1044,17 +1089,27 @@ async def _fit_items(fit: _Fit) -> Fitted:
                 raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
             return alone
         k = 1
+    search = _StepBack(1)
+    most: tuple[int, dict[str, Any], Cut] | None = None
     while True:
         items = [clip[0], *flat[1:]] if clip is not None else flat
         payload, cut = await _cut_items(fit, lists, is_live, items, k, clip[1] if clip else None)
         size = fit.measure.whole(payload)
-        if size <= fit.chars:
+        if clip is None and k >= 1:
+            # The filled continuation or counts outgrew the placeholder, or the count of an
+            # item ran short of what the reply sends of it: fewer items (`_StepBack`), and
+            # the tail parked again from there. A blob another step parked is left to expire.
+            fewer = search.tried(k, size <= fit.chars)
+            if size <= fit.chars:
+                most = (k, payload, cut)
+            if fewer is not None:
+                k = fewer
+                continue
+            if most is not None:
+                k, payload, cut = most
+                break
+        elif size <= fit.chars:
             break
-        if k > 1:
-            # The filled continuation or counts outgrew the placeholder: one item fewer, and
-            # the tail parked again from there. A blob an earlier step parked is left to expire.
-            k -= 1
-            continue
         # The one item left still does not fit: it is clipped shorter by the excess, or the
         # page serves its lead text alone, or the reply of no item that would be left is
         # refused for this one's size.
@@ -1567,9 +1622,15 @@ def _with_spare(
 
     n, payload = 0, fitted.payload
     if (room := chars - measure.whole(holding(0))) >= 0:
-        n = bisect_right(list(accumulate(measure.entries(path, items))), room)
-        while measure.whole(payload := holding(n)) > chars:
-            n -= 1
+        # The reply that holds none of the list fits, so the search ends on a count that does.
+        search = _StepBack(0)
+        fewer: int | None = bisect_right(list(accumulate(measure.entries(path, items))), room)
+        while fewer is not None:
+            held = holding(fewer)
+            fits = measure.whole(held) <= chars
+            if fits:
+                n, payload = fewer, held
+            fewer = search.tried(fewer, fits)
     kept = {**fitted.kept, path: (0, n, len(items))}
     return dataclasses.replace(fitted, payload=payload, kept=kept)
 

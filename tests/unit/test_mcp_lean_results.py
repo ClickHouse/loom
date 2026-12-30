@@ -499,10 +499,12 @@ def _served(
     *,
     toolset: str | None = None,
     schema_profile: str | None = None,
+    fenced_structured: bool = False,
 ) -> dict[str, Any]:
     """The `tools/call` result an admitted call of `op_name` answers with for `result`,
     its post-handler rows not written, on a connection to `?toolset=` and
-    `?schema_profile=` (the deployment's defaults with None)."""
+    `?schema_profile=` (the deployment's defaults with None), of a client that is sent
+    the structured content fenced when `fenced_structured`."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, post_rows
 
@@ -526,6 +528,7 @@ def _served(
         target,
         toolset=toolset,
         schema_profile=schema_profile,
+        fenced_structured=fenced_structured,
     )
     if op_name == "search.query":
         dumped = SimpleNamespace(model_dump=lambda: copy.deepcopy(result))
@@ -1942,9 +1945,9 @@ def test_a_budget_of_the_reply_that_holds_one_fenced_name_serves_that_name(
 ) -> None:
     """A cut `namespace.taxonomy` reply that holds its first entity name alone is served
     under a budget of what it sends and refused under one character less, for a client
-    that is sent the structured content unfenced, whichever block of the reply is the
-    longer one. Fails when a CJK name is counted with the text block's markers beside its
-    escapes, which neither block holds: the reply is then refused though it fits."""
+    that is sent the structured content unfenced, whichever block holds the name longer.
+    Fails when a CJK name is counted with the text block's markers beside its escapes,
+    which neither block holds: the reply is then refused though it fits."""
     from server.core.errors import ReplyBudgetTooSmallError
     from server.core.read_envelope import ReplyBudget, bind_budget
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -1964,6 +1967,68 @@ def test_a_budget_of_the_reply_that_holds_one_fenced_name_serves_that_name(
     assert served(budget) == one
     with pytest.raises(ReplyBudgetTooSmallError):
         served(budget - 1)
+
+
+def test_a_first_name_that_fits_is_served_beside_a_list_the_other_block_holds_longer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For a client that is sent the structured content unfenced, tags of CJK text make
+    that content the longer block of a `namespace.taxonomy` reply, and its entity names of
+    ASCII text are longer in the text block. The count of the first name beside the reply
+    of no name then passes what the reply of that name sends, so the measured reply
+    decides: it is served under a budget of what it sends and refused under one character
+    less. Fails when the count alone refuses the reply of a first name that fits."""
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    model = OPERATIONS_BY_NAME["namespace.taxonomy"].output_model
+    names, answer = _taxonomy(_ASCII_NAME, 200)
+    answer["tags"] = [{"value": f"{_CJK_NAME * 3}{i:04d}", "count": 3} for i in range(30)]
+
+    def served(budget: int) -> dict[str, Any]:
+        with bind_budget(ReplyBudget(budget, "call", fences_copied_text=True)):
+            return _taxonomy_reply(monkeypatch, answer)["structuredContent"]
+
+    whole = _taxonomy_reply(monkeypatch, answer)
+    some = served(_sent_chars(model, whole["structuredContent"]) // 2)
+    assert 1 <= len(some["entities"]) < 200 and some["tags"] == answer["tags"]
+    one = _holding(some, names, 1)
+    assert len(lean_results.tool_text(model, one)) < reply_chars(one)
+    budget = _sent_chars(model, one)
+    assert served(budget) == one
+    with pytest.raises(ReplyBudgetTooSmallError):
+        served(budget - 1)
+
+
+@pytest.mark.parametrize("fenced_structured", [True, False])
+def test_the_fit_counts_an_item_unfenced_too_only_for_a_client_sent_it_unfenced(
+    monkeypatch: pytest.MonkeyPatch, fenced_structured: bool
+) -> None:
+    """The fit of an op's reply counts an item fenced for every client, as the text block
+    holds it. It counts the item unfenced as well (`Measure.also_unfenced`) only for a
+    client that is sent the structured content unfenced: both blocks of a reply to a
+    client that is sent it fenced hold the item fenced. Fails when the second count is
+    taken for every client, or for none."""
+    handed: list[Any] = []
+    fit_answer = mcp_outcome.fit_answer
+
+    async def fitted(*args: Any, **kwargs: Any) -> Any:
+        handed.append(kwargs["measure"])
+        return await fit_answer(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_outcome, "fit_answer", fitted)
+    _, answer = _taxonomy(_CJK_NAME, 4)
+    arguments = {"org": "acme", "namespace": "team", "top_n_entities": 500}
+    _served(
+        monkeypatch,
+        "namespace.taxonomy",
+        arguments,
+        copy.deepcopy(answer),
+        fenced_structured=fenced_structured,
+    )
+    (measure,) = handed
+    assert measure.fenced and measure.also_unfenced is (not fenced_structured)
 
 
 @pytest.mark.parametrize("shape", [{"format": "table"}, {"fields": ["content"]}])
