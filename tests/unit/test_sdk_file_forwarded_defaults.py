@@ -1,0 +1,363 @@
+"""A wrapper and the method selected by its forwarded default must explain both questions."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock, patch
+
+import pytest
+from loom import file_local_calls
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+from tests.unit.test_sdk_file_local_calls import _catalog as _omitted
+
+_SOURCE = """from .parcel import Parcel
+
+def ship_by_manifest(order, *, verify=True) -> Parcel:
+    return ship_order(order, verify=verify)
+
+def ship_order(order, verify=False) -> Parcel:
+    parcel = Parcel(order)
+    if verify:
+        parcel.inspect(order, check_labels=True, limit=order.limit)
+    return parcel
+"""
+_RECEIVER = """class Container:
+    def inspect(self, item, weight):
+        pass
+
+class Parcel:
+    def inspect(self, order, check_labels=False, limit=None):
+        if order.ready:
+            self.validate(order, limit, check_labels)
+
+    def validate(self, order, limit, check_labels):
+        if not check_labels or limit is None:
+            return
+        if len(order.labels) > 1:
+            raise ValueError()
+"""
+_REPORT = (
+    "A shipment accepts a label via a manifest but returns the entire order directly. "
+    "Which default controls this behavior? Why do several labels fail?"
+)
+_PAIR = ("shop/dispatch.py", "shop/parcel.py")
+
+
+def _verify(
+    source: str = _SOURCE,
+    receiver: str = _RECEIVER,
+    query: str = _REPORT,
+    expected: tuple[str, ...] = (),
+    **extra: str,
+) -> None:
+    files = {_PAIR[0]: source, _PAIR[1]: receiver, **extra}
+    _check(files, query, expected, links=())
+
+
+def test_a_default_can_control_a_check_on_another_object() -> None:
+    _verify(expected=_PAIR)
+
+
+def test_a_negated_guard_can_enable_the_wrapper_behavior() -> None:
+    source = _SOURCE.replace("verify=True", "skip=False").replace("verify=False", "skip=True")
+    source = source.replace("verify=verify", "skip=skip").replace("if verify:", "if not skip:")
+    _verify(source=source, expected=_PAIR)
+
+
+def test_a_factory_can_return_a_type_exported_by_its_package() -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace(".parcel", ".models").replace(
+        "= Parcel(", "= shop.parcel_class("
+    )
+    files = {
+        _PAIR[0]: source,
+        "shop/models/parcel.py": _RECEIVER,
+        "shop/models/__init__.py": "from .parcel import Parcel\n",
+        "shop/config.py": "from .models import Parcel\nclass Shop:\n    parcel_class = Parcel\n",
+    }
+    _check(files, _REPORT, (_PAIR[0], "shop/models/parcel.py"), links=())
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("verify=True", "verify=False"),
+        ("verify=True", "verify=1"),
+        ("verify=verify", "verify=True"),
+        ("verify=verify", "verify=not verify"),
+        ("verify=verify", "**options"),
+        ("verify=verify", "verify=verify, extra=42"),
+        ("return ship_order", "verify = True\n    return ship_order"),
+        ("return ship_order", "ship_order = callback\n    return ship_order"),
+        ("return ship_order", "return None\n    return ship_order"),
+        ("if verify:", "if not verify:"),
+        ("if verify:", "if verify: raise ValueError()\n    if verify:"),
+        (
+            "if verify:",
+            "parcel.inspect(order, check_labels=True, limit=order.limit)\n    if verify:",
+        ),
+        ("return ship_order", "if verify: raise ValueError()\n    return ship_order"),
+        ("if verify:", "if debug:"),
+        ("if verify:", "if verify and debug:"),
+        ("if verify:", "parcel = other\n    if verify:"),
+        ("parcel.inspect", "other.inspect"),
+        ("limit=order.limit", "size=order.limit"),
+        ("check_labels=True", "check_labels=False"),
+        ("return parcel", "return other"),
+        ("Parcel(order)", "Container(order)"),
+        ("from .parcel", "from .external"),
+        ("def ship_order", "@decorate\ndef ship_order"),
+    ],
+)
+def test_reject_uncertain_forwarding_and_dispatch(before: str, after: str) -> None:
+    _verify(source=_SOURCE.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("item, weight", "order, check_labels, limit"),
+        ("self.validate(order", "another.validate(order"),
+        ("self.validate(order, limit, check_labels)", "self.validate(order, limit, False)"),
+        ("self.validate(order, limit, check_labels)", "self.validate(order, check_labels, limit)"),
+        ("len(order.labels)", "len(order.items)"),
+        ("len(order.labels)", "len(other.labels)"),
+        ("len(order.labels)", "len(order.labels) and len(order.items)"),
+        ("> 1", "> 2"),
+        ("raise ValueError()", "return True"),
+        ("if len", "return\n        if len"),
+        ("if len", "len = size\n        if len"),
+        ("def inspect", "@override\n    def inspect"),
+        ("def validate", "@override\n    def validate"),
+        ("if order.ready:", "if False:"),
+    ],
+)
+def test_verify_the_matching_signature_and_rejection(before: str, after: str) -> None:
+    _verify(receiver=_RECEIVER.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("manifest", "depot"),
+        ("label via", "sticker via"),
+        ("entire order", "entire bag"),
+        ("several labels", "several stamps"),
+        ("several labels", "one label"),
+        ("several labels", "empty labels"),
+        ("fail?", "work?"),
+        ("via a manifest", "via ExternalService"),
+        ("Which default", "Under tests, which default"),
+        ("Which default", "Which other default"),
+        ("Which default", "Which policy"),
+        ("accepts", "never accepts"),
+        ("returns the entire order", "accepts the label on the order"),
+        ("several labels", "several ſeparate labels"),
+        ("several labels", "several unrelated labels in tests"),
+    ],
+)
+def test_the_observation_and_both_requests_must_match(before: str, after: str) -> None:
+    _verify(query=_REPORT.replace(before, after))
+
+
+def test_a_duplicate_type_or_function_is_ambiguous() -> None:
+    for source in ("def ship_order(): pass", "class Parcel: pass", _SOURCE):
+        _verify(**{"shop/competing.py": source + "\n"})
+
+
+def test_an_empty_collection_needs_a_different_predicate() -> None:
+    source = (
+        _SOURCE.replace("ship_by_manifest", "save_via_queue")
+        .replace("ship_order", "save_record")
+        .replace("labels", "tags")
+    )
+    receiver = _RECEIVER.replace("labels", "tags").replace("> 1", "== 0")
+    query = (
+        "A writer supports a tag through a queue but saves the whole record directly. "
+        "What default setting accounts for this? Why are empty tags rejected?"
+    )
+    _verify(source, receiver, query, _PAIR)
+    _verify(source, receiver, query.replace("empty", "multiple"))
+
+
+def test_a_parameter_can_be_updated_after_the_decision() -> None:
+    receiver = _RECEIVER + "        limit = recalculate(order)\n"
+    _verify(receiver=receiver, expected=_PAIR)
+    receiver = _RECEIVER.replace("if len", "limit = recalculate(order)\n        if len")
+    _verify(receiver=receiver)
+
+
+def test_another_changed_default_is_ambiguous() -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, clean=False")
+        .replace("verify=False", "verify=False, clean=True")
+        .replace("verify=verify", "verify=verify, clean=clean")
+    )
+    _verify(source=source)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("order.ready", "other.ready"),
+        ("if not check_labels", "if check_labels"),
+        ("not check_labels", "ignore"),
+        ("if len", "if True or len"),
+        ("labels) > 1:", "labels) > 1 or True:"),
+        ("raise ValueError()", "raise ValueError()\n        yield order"),
+        ("item, weight", "*args, **kwargs"),
+        ("item, weight", "order, **kwargs"),
+        ("limit=None", "limit=None, *, required"),
+    ],
+)
+def test_an_incompatible_receiver_cannot_explain_the_check(before: str, after: str) -> None:
+    _verify(receiver=_RECEIVER.replace(before, after))
+
+
+def test_a_patch_in_a_sibling_can_replace_the_method() -> None:
+    _verify(**{"shop/patch.py": "from .parcel import Parcel\nParcel.inspect = replacement\n"})
+
+
+def test_query_limits_apply_to_cold_and_warm_lookups() -> None:
+    files = dict(zip(_PAIR, (_SOURCE, _RECEIVER), strict=True))
+    catalog = _catalog(files, links=())
+    full = _REPORT.replace("shipment", "x" * (256 - len(_REPORT) + len("shipment")))
+    long = full.replace("A ", "A x", 1)
+    assert len(full) == 256
+    reader = Mock(return_value=files)
+    deferred = catalog.defer_sources(reader, expected_commit=_REV)
+    eager = catalog.with_sources(files, expected_commit=_REV)
+    assert deferred and eager
+    assert not catalog.source_paths_for(long, expected_commit=_REV)
+    assert not deferred.shortlist(long, expected_commit=_REV)
+    reader.assert_not_called()
+    for index in eager, deferred:
+        assert index.shortlist(full, expected_commit=_REV) == _PAIR
+        assert not index.shortlist(long, expected_commit=_REV)
+    reader.assert_called_once_with(_REV, tuple(files))
+
+
+def test_a_report_can_describe_a_filter_without_naming_either_file() -> None:
+    source = (
+        _SOURCE.replace("ship_by_manifest", "load_from_dashboard")
+        .replace("ship_order", "load_dataset")
+        .replace("labels", "filters")
+    )
+    receiver = _RECEIVER.replace("labels", "filters")
+    question = (
+        "A report respects a filter through the dashboard but returns the full dataset directly. "
+        "Which default controls this behavior? Why do multiple filters fail?"
+    )
+    _verify(source, receiver, question, _PAIR)
+
+
+def test_each_async_call_must_be_awaited() -> None:
+    source = (
+        _SOURCE.replace("def ship_", "async def ship_")
+        .replace("return ship_order", "return await ship_order")
+        .replace("parcel.inspect", "await parcel.inspect")
+    )
+    receiver = _RECEIVER.replace("def ", "async def ").replace(
+        "self.validate", "await self.validate"
+    )
+    _verify(source, receiver, expected=_PAIR)
+    _verify(source.replace("await ship_order", "ship_order"), receiver)
+    _verify(source.replace("await parcel", "parcel"), receiver)
+    _verify(source, receiver.replace("await self", "self"))
+
+
+def test_a_conflicting_indexed_method_keeps_the_choice_open() -> None:
+    files = dict(zip(_PAIR, (_SOURCE, _RECEIVER), strict=True))
+    _check(files, _REPORT, _PAIR, links=((0, 1, 1, 3),))
+    _check(files, _REPORT, (), links=((0, 1, 1, 1),))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "helpers.ship_by_manifest = replacement",
+        "del helpers.ship_order",
+        "Parcel.inſpect = replacement",
+        "setattr(Parcel, 'vali' 'date', replacement)",
+        "delattr(Parcel, field)",
+        "Parcel.__class__ = Replacement",
+        "data = Parcel.__dict__",
+        "vars(Parcel).update(values)",
+        "globals()[key] = replacement",
+        "locals().pop(key)",
+        "sys.modules[name] = other",
+    ],
+)
+def test_an_undeclared_sibling_can_patch_any_step(change: str) -> None:
+    _verify(**{"shop/patch.py": change + "\n"})
+
+
+@pytest.mark.parametrize(
+    "base,expected",
+    [
+        ("def __init__(self): self.weight = 0", _PAIR),
+        ("def __init__(self): self.inspect = replacement", ()),
+        ("def __init__(self): self.validate = replacement", ()),
+        ("def __getattribute__(self, name): return replacement", ()),
+    ],
+)
+def test_check_inherited_writes_through_an_import_alias(
+    base: str, expected: tuple[str, ...]
+) -> None:
+    receiver = "from freight.base import Box as Crate\n" + _RECEIVER.replace(
+        "class Parcel:", "class Parcel(Crate):"
+    )
+    _verify(
+        receiver=receiver, expected=expected, **{"freight/base.py": f"class Box:\n    {base}\n"}
+    )
+
+
+def test_writes_on_a_different_receiver_do_not_hide_the_method() -> None:
+    other = "class Preview:\n    def __init__(self): self.validate = replacement\n"
+    _verify(expected=_PAIR, **{"shop/preview.py": other})
+
+
+def test_only_a_complete_chain_needs_a_package_check() -> None:
+    with patch.object(file_local_calls, "method_scope", side_effect=AssertionError):
+        _verify(receiver=_RECEIVER.replace("> 1", "> 2"))
+
+
+def test_unrelated_attributes_need_no_receiver_walk() -> None:
+    files = {
+        _PAIR[0]: _SOURCE,
+        _PAIR[1]: _RECEIVER.replace("        pass", "        self.weight = weight"),
+        "shop/notes.py": "class Note:\n    def __init__(self): self.text = 'pending'\n",
+    }
+    catalog = _catalog(files, links=())
+    with (
+        patch.object(file_local_calls, "_instances", side_effect=AssertionError),
+        patch.object(file_local_calls, "_mutations", wraps=file_local_calls._mutations) as writes,
+    ):
+        eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager and eager.shortlist(_REPORT, expected_commit=_REV) == _PAIR
+    assert writes.call_count == 2
+
+
+@pytest.mark.parametrize("change,expected", [("", _PAIR), ("del Parcel.validate", ())])
+def test_reuse_package_checks_when_links_are_omitted(
+    change: str, expected: tuple[str, ...]
+) -> None:
+    files = {
+        _PAIR[0]: _SOURCE,
+        _PAIR[1]: _RECEIVER,
+        "shop/__init__.py": "",
+        "shop/boot.py": change + "\n",
+    }
+    catalog = _omitted(files)
+    with patch.object(
+        file_local_calls, "method_scope", wraps=file_local_calls.method_scope
+    ) as scan:
+        eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager and eager.shortlist(_REPORT, expected_commit=_REV) == expected
+    scan.assert_called_once()
+
+
+def test_a_location_must_describe_the_reported_input() -> None:
+    source = _SOURCE.replace("ship_by_manifest", "ship_by_folder")
+    report = _REPORT.replace("manifest", "folder").replace("fail?", "fail in the folder case?")
+    _verify(source=source, query=report, expected=_PAIR)
+    _verify(source=source, query=report.replace("a folder", "a manifest"))

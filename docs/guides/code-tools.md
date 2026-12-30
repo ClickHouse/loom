@@ -1188,6 +1188,16 @@ whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
 
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments. Inspect any runtime override of
+the returned class separately.
+
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
 values before scaling the input to grams?”

@@ -1,0 +1,532 @@
+"""Trace a changed wrapper default to a check on the returned object."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from itertools import islice
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom import file_local_calls
+from loom.file_links import Link
+from loom.file_lookups import _assigned
+from loom.file_passages import _eligible, questions
+from loom.file_selection import _locations
+from loom.file_subjects import _module_path, _scope, named_import
+from loom.file_validators import _bindings, _name, _package
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog, _Declaration
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_Terms = Callable[[str], Iterator[bytes]]
+
+
+class Site(NamedTuple):
+    paths: tuple[str, str]
+    wrapper: bytes
+    direct: bytes
+    subject: bytes
+    empty: bool
+
+
+_DEFAULT = re.compile(
+    r"(?:which|what) default (?:setting |value )?(?:explains|controls|causes|accounts for) "
+    r"(?:this|that|the)(?: (?:difference|behavior|change|contrast))?",
+    re.I,
+)
+_FAILURE = re.compile(
+    r"why (?:do|are) (two|multiple|several|empty) (?:[a-z]+ )?([a-z]+) "
+    r"(?:fail|rejected|raise an? error)(?: (?:even )?in the ([a-z]+) case)?",
+    re.I,
+)
+
+
+def paths(query: str, sites: tuple[Site, ...] | None, terms: _Terms) -> tuple[str, ...] | None:
+    if (
+        sites is None
+        or len(query) > 256
+        or "default" not in query.lower()
+        or not (parts := questions(query))
+    ):
+        return None
+    report, first, second = parts
+    if not _DEFAULT.fullmatch(first) or not (failure := _FAILURE.fullmatch(second)):
+        return None
+    sides = re.split(r"\b(?:but|whereas|yet)\b", report, flags=re.I)
+    if (
+        not query.isascii()
+        or len(sides) != 2
+        or not re.fullmatch(r"[A-Z]?[a-z ,]+", report)
+        or not re.search(r"\b(?:accept|allow|check|honou?r|respect|use|support|keep)s?\b", sides[0])
+        or not re.search(r"\bdirect(?:ly)?\b", sides[1])
+        or re.search(
+            r"\b(?:and|or|only|except|instead|never|other|ignore|rejects?|fails?|skips?)\b",
+            report,
+            re.I,
+        )
+    ):
+        return ()
+    left, right = (set(terms(side)) for side in sides)
+    subject = set(terms(failure[2])) & (left - right)
+    origin = set(terms(failure[3])) if failure[3] else left
+    choices = [
+        site.paths
+        for site in sites
+        if site.wrapper in left - right
+        and site.direct in right - left
+        and site.subject in subject
+        and site.empty == (failure[1].lower() == "empty")
+        and site.wrapper in origin
+    ]
+    return _locations(query, choices[0]) if len(choices) == 1 else ()
+
+
+def _defaults(fn: _Function) -> dict[str, object]:
+    args = fn.args
+    pairs = zip(reversed(args.args), reversed(args.defaults), strict=False)
+    named = zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    return {a.arg: d.value if isinstance(d, ast.Constant) else d for a, d in (*pairs, *named) if d}
+
+
+def _call(value: ast.expr | None) -> ast.Call | None:
+    if isinstance(value, ast.Await):
+        value = value.value
+    return value if isinstance(value, ast.Call) else None
+
+
+def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
+    """Bind only explicit arguments. A variadic overload cannot establish uniqueness."""
+    call = _call(value)
+    args = fn.args
+    if (
+        not call
+        or isinstance(value, ast.Await) != isinstance(fn, ast.AsyncFunctionDef)
+        or fn.decorator_list
+        or args.vararg
+        or args.kwarg
+        or args.posonlyargs
+        or not all(isinstance(a, ast.Name) for a in call.args)
+        or any(
+            not isinstance(k.value, (ast.Name, ast.Attribute, ast.Constant)) for k in call.keywords
+        )
+    ):
+        return {}
+    positional = [a.arg for a in args.args]
+    if isinstance(call.func, ast.Attribute) and (not positional or positional.pop(0) != "self"):
+        return {}
+    names = set(positional) | {a.arg for a in args.kwonlyargs}
+    bound = dict(zip(positional, call.args, strict=False))
+    bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
+    if len(bound) != len(call.args) + len(call.keywords):
+        return {}
+    if not bound.keys() <= names <= bound.keys() | _defaults(fn).keys():
+        return {}
+    return bound
+
+
+def _unobstructed(fn: _Function, flag: str, *names: str) -> bool:
+    # The default can take an earlier branch before it reaches the guarded call.
+    writes = _bindings(fn)
+    return (
+        not fn.decorator_list
+        and not fn.args.posonlyargs
+        and all(writes[n] == 1 for n in (flag, *names))
+        and sum(_name(n) == flag for n in ast.walk(fn)) == 1
+        and not any(
+            isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom, ast.Return))
+            for step in fn.body[:-1]
+            for n in ast.walk(step)
+        )
+        and not any(isinstance(step, ast.Raise) for step in fn.body[:-1])
+    )
+
+
+def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr] | None:
+    match wrapper.body[-1], direct.body[-2:]:
+        case ast.Return(forward), [
+            ast.If(test, [ast.Expr(invocation)], []),
+            ast.Return(ast.Name(receiver)),
+        ]:
+            pass
+        case _:
+            return None
+    enabled = isinstance(test, ast.Name)
+    flag = (
+        _name(test.operand)
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+        else _name(test)
+    )
+    passed = _bind(direct, forward)
+    left, right = _defaults(wrapper), _defaults(direct)
+    changes = {
+        k
+        for k in left.keys() & right.keys() & passed.keys()
+        if isinstance(left[k], bool) and left[k] is not right[k]
+    }
+    if (
+        changes != {flag}
+        or left.get(flag) is not enabled
+        or right.get(flag) is not (not enabled)
+        or _name(passed.get(flag)) != flag
+        or not _unobstructed(wrapper, flag)
+        or _bindings(wrapper)[direct.name]
+        or not _unobstructed(direct, flag, receiver)
+        or not (call := _call(invocation))
+        or not isinstance(call.func, ast.Attribute)
+        or _name(call.func.value) != receiver
+        or len(call.keywords) < 2
+        or sum(
+            isinstance(node, ast.Attribute) and node.attr == call.func.attr
+            for node in ast.walk(direct)
+        )
+        != 1
+    ):
+        return None
+    for step in direct.body[:-2]:
+        name, expr = _assigned(step)
+        if name == receiver and isinstance(expr, ast.Call):
+            return expr, invocation
+    return None
+
+
+def _unique(scope: ast.Module | ast.ClassDef, *names: str) -> bool:
+    bound = _bindings(scope, namespace_only=True)
+    return (
+        not bound["*"]
+        and all(bound[n] == 1 for n in names)
+        and _scope(scope).redirected.isdisjoint(names)
+    )
+
+
+def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) -> bool:
+    tree, name = trees[path], owner.name
+    if not _unique(tree, name):
+        return False
+    if named_import(tree, path, owner.path, name, trees.keys()):
+        return True
+    # A package may re-export the class from a sibling.
+    init = _package(owner.path)
+    return (
+        init in trees
+        and _unique(trees[init], name)
+        and named_import(trees[init], init, owner.path, name, trees.keys())
+        and any(
+            isinstance(node, ast.ImportFrom)
+            and node.level == 1
+            and node.module
+            and path.rpartition("/")[0] + "/" + node.module.replace(".", "/") + "/__init__.py"
+            == init
+            and any(a.name == name and not a.asname for a in node.names)
+            for node in tree.body
+        )
+    )
+
+
+def _constructed(
+    trees: Mapping[str, ast.Module], path: str, owner: _Declaration, constructor: ast.Call
+) -> bool:
+    if isinstance(constructor.func, ast.Name):
+        return constructor.func.id == owner.name
+    if not isinstance(constructor.func, ast.Attribute) or not _name(constructor.func.value):
+        return False
+    if not _unique(trees[path], _name(constructor.func.value)):
+        return False
+    # A configurable factory needs an unambiguous class default as well as the annotation.
+    attr = constructor.func.attr
+    assignments = [
+        (path, cls, value)
+        for path, tree in trees.items()
+        for cls in tree.body
+        if isinstance(cls, ast.ClassDef)
+        for step in cls.body
+        for name, value in [_assigned(step)]
+        if name == attr
+    ]
+    if len(assignments) != 1:
+        return False
+    path, cls, value = assignments[0]
+    return (
+        _eligible(path)
+        and _name(value) == owner.name
+        and _unique(cls, attr)
+        and _imports(trees, path, owner)
+    )
+
+
+def _rejection(fn: _Function, inputs: set[str], keywords: set[str]) -> tuple[str, bool] | None:
+    """A check must reject the collection supplied to the guarded call."""
+    if _bindings(fn)["len"] or not inputs:
+        return None
+    objects = set(inputs)
+    checked: set[str] = set()
+    for step in fn.body:
+        match step:
+            case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), _)) if (
+                source in inputs and alias not in objects | keywords
+            ):
+                objects.add(alias)
+                continue
+            case ast.If(condition, [ast.Return() | ast.Raise() as action], []):
+                pass
+            case _:
+                return None
+        tests = (
+            condition.values
+            if isinstance(condition, ast.BoolOp) and isinstance(condition.op, ast.Or)
+            else [condition]
+        )
+        rejected: tuple[str, bool] | None = None
+        for test in tests:
+            match test:
+                case ast.UnaryOp(ast.Not(), ast.Name(key)) | ast.Compare(
+                    ast.Name(key), [ast.Is()], [ast.Constant(None)]
+                ):
+                    if isinstance(action, ast.Return):
+                        checked.add(key)
+                case ast.Compare(ast.Name(), [ast.Eq()], [ast.Constant(0)]) | ast.UnaryOp(
+                    ast.Not(), ast.Call(ast.Attribute(ast.Name("self"), _))
+                ):
+                    continue
+                case ast.Compare(
+                    ast.Attribute(ast.Name(obj), _), [ast.NotEq()], [ast.Constant()]
+                ) if obj in objects:
+                    continue
+                case ast.Compare(
+                    ast.Call(ast.Name("len"), [ast.Attribute(ast.Name(obj), field)], []),
+                    [op],
+                    [ast.Constant(count)],
+                ) if (
+                    obj in objects
+                    and type(count) is int
+                    and isinstance(action, ast.Raise)
+                    and keywords <= checked
+                    and rejected is None
+                ):
+                    if (isinstance(op, ast.Gt) and count == 1) or (
+                        isinstance(op, ast.GtE) and count == 2
+                    ):
+                        rejected = field, False
+                    elif isinstance(op, ast.Eq) and count == 0:
+                        rejected = field, True
+                    else:
+                        return None
+                case _:
+                    return None
+        if rejected:
+            return rejected
+    return None
+
+
+def _declared(row: _Declaration, node: _Function | ast.ClassDef, owner: str = "") -> bool:
+    prefix = owner or row.path[:-3].replace("/", ".")
+    return (
+        row.qualified == prefix + "::" + node.name
+        and row.tier == "treesitter"
+        and (row.start, row.end) == (node.lineno, node.end_lineno)
+    )
+
+
+def _resolve(
+    catalog: FileCatalog,
+    trees: Mapping[str, ast.Module],
+    value: ast.expr | None,
+    receiver: str = "",
+) -> tuple[_Declaration, ast.ClassDef, _Function, dict[str, ast.expr]] | None:
+    call = _call(value)
+    if (
+        not call
+        or not isinstance(call.func, ast.Attribute)
+        or (receiver and _name(call.func.value) != receiver)
+    ):
+        return None
+    name = call.func.attr
+    rows = catalog._owners.get(name, ())
+    if not 1 <= len(rows) <= 16:
+        return None
+    matches = []
+    seen = 0
+    for path in {r.path for r in rows}:
+        for cls in trees[path].body:
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            prefix = path[:-3].replace("/", ".") + "::" + cls.name
+            for fn in cls.body:
+                if not isinstance(fn, _Function) or fn.name != name:
+                    continue
+                seen += 1
+                if fn.args.kwarg or fn.decorator_list or fn.args.vararg or fn.args.posonlyargs:
+                    return None
+                found = [r for r in rows if r.path == path and _declared(r, fn, prefix)]
+                if len(found) != 1 or found[0].kind not in ("method", "function"):
+                    return None
+                if bound := _bind(fn, value):
+                    matches.append((found[0], cls, fn, bound))
+    if seen != len(rows) or len(matches) != 1:
+        return None
+    _, owner, selected, _ = matches[0]
+    # Calling a generator does not run its checks.
+    if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(selected)):
+        return None
+    return matches[0] if _unique(owner, name) else None
+
+
+def _delegate(
+    catalog: FileCatalog,
+    trees: Mapping[str, ast.Module],
+    method: _Function,
+    params: set[str],
+    keys: set[str],
+) -> tuple[_Declaration, str, bool] | None:
+    body = method.body
+    if isinstance(body[0], ast.If):
+        test = body[0].test
+        subject = test.left if isinstance(test, ast.Compare) else test
+        if not isinstance(subject, ast.Attribute) or _name(subject.value) not in params - keys:
+            return None
+        body = body[0].body
+    for step in body:
+        name, value = _assigned(step)
+        if isinstance(step, (ast.Expr, ast.Return)):
+            value = step.value
+        match value:
+            case ast.Call(ast.Name(), [ast.Name(arg)], []) if name == arg and name in keys:
+                continue
+        resolved = _resolve(catalog, trees, value, "self")
+        if not resolved:
+            return None
+        row, cls, fn, bound = resolved
+        if (
+            method not in cls.body
+            or set(bound) != params
+            or any(k != _name(v) for k, v in bound.items())
+        ):
+            return None
+        rejection = _rejection(fn, params - keys, keys)
+        return (row, *rejection) if rejection else None
+    return None
+
+
+def _routes(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+) -> Iterator[tuple[_Declaration, _Declaration, _Declaration, ast.Call, ast.expr]]:
+    functions = {
+        row.name: row
+        for rows in catalog._owners.values()
+        if len(rows) == 1
+        for row in rows
+        if file_local_calls._top_level(row)
+        and re.fullmatch(r"[a-z]+(?:_[a-z]+)+", row.name)
+        and _eligible(row.path)
+    }
+    families = Counter((r.path, r.name.partition("_")[0]) for r in functions.values())
+    paths = {path for (path, _), count in families.items() if count > 1}
+    if len(paths) > 64:
+        return
+    for path in paths:
+        tree = file_local_calls.source_tree(path, sources, trees)
+        nodes = {n.name: n for n in tree.body if isinstance(n, _Function)}
+        for wrapper in nodes.values():
+            outer = functions.get(wrapper.name)
+            if not outer or outer.path != path or not isinstance(wrapper.body[-1], ast.Return):
+                continue
+            call = _call(wrapper.body[-1].value)
+            if not call or not (inner := functions.get(_name(call.func))) or inner.path != path:
+                continue
+            direct = nodes.get(inner.name)
+            if not direct or outer.name.partition("_")[0] != inner.name.partition("_")[0]:
+                continue
+            target = _name(wrapper.returns)
+            owners = catalog._owners.get(target, ())
+            if (
+                len(owners) == 1
+                and owners[0].kind == "class"
+                and owners[0].path != path
+                and _eligible(owners[0].path)
+                and _name(direct.returns) == target
+                and _declared(outer, wrapper)
+                and _declared(inner, direct)
+                and (route := _guard(wrapper, direct))
+                and _unique(tree, outer.name, inner.name)
+                and not _bindings(direct)[target]
+            ):
+                yield outer, inner, owners[0], *route
+
+
+def sites(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    terms: _Terms,
+    scope: file_local_calls.MethodScope | None,
+) -> tuple[Site, ...] | None:
+    if not sources or catalog.path_prefix:
+        return None
+    if sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024:
+        return ()
+    try:
+        routes = list(islice(_routes(catalog, sources, trees), 17))
+        if not 1 <= len(routes) <= 16 or sum(map(len, sources.values())) > 1024 * 1024:
+            return ()
+        for path in sources:
+            file_local_calls.source_tree(path, sources, trees)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return ()
+    pending = []
+    paths = set(sources)
+    for outer, inner, owner, constructor, value in routes:
+        call = _call(value)
+        if not call or not (resolved := _resolve(catalog, trees, value)):
+            continue
+        row, cls, method, bound = resolved
+        keys = {k.arg for k in call.keywords if k.arg}
+        if (
+            row.path != owner.path
+            or not _declared(owner, cls)
+            or not _module_path(outer.path, paths)
+            or not _module_path(owner.path, paths)
+            or any(
+                edge.kind == "calls"
+                and edge.caller == inner
+                and edge.target.name == row.name
+                and edge.target != row
+                for edge in catalog._links
+            )
+            or not _unique(trees[owner.path], cls.name)
+            or _bindings(trees[owner.path])["len"]
+            or not _imports(trees, outer.path, owner)
+            or not _constructed(trees, outer.path, owner, constructor)
+            or not (rejection := _delegate(catalog, trees, method, set(bound), keys))
+        ):
+            continue
+        delegate, subject, empty = rejection
+        words = tuple(terms(subject))
+        if len(words) == 1 and any(
+            kw.arg
+            and words[0] in terms(kw.arg)
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value is True
+            for kw in call.keywords
+        ):
+            wrapper, direct = (tuple(terms(row.name))[-1] for row in (outer, inner))
+            if len({wrapper, direct, words[0]}) == 3:
+                site = Site((outer.path, owner.path), wrapper, direct, words[0], empty)
+                pending.append((site, (outer, inner, row, delegate)))
+    if not pending:
+        return ()
+    # Only check for replacements once the whole chain is known.
+    if scope is None:
+        watched = frozenset(row.name for _, chain in pending for row in chain)
+        scope = file_local_calls.method_scope(sources, trees, watched=watched)
+        if scope is None:
+            return ()
+    return tuple(
+        site
+        for site, (outer, inner, row, delegate) in pending
+        if not scope.hidden(row)
+        and not scope.hidden(delegate)
+        and not scope.replaced(Link(outer, inner, "calls"))
+        and not scope.replaced(Link(inner, row, "calls"))
+    )
