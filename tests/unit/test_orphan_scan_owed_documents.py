@@ -117,7 +117,7 @@ async def test_the_owed_read_joins_the_batch_to_the_deliveries_in_one_statement(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         calls.append((sql, args))
-        return [_key("owed")]
+        return [{**_key("owed"), "own": True}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
     keys = [("o", "n", "a", "u", "s", k) for k in ("owed", "lost", NUL)]

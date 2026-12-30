@@ -1052,7 +1052,11 @@ LEFT JOIN loom.memory_deliveries d
 # delivery, or that of a revision below it of the same memory and content, whose document
 # is built onto the head (`newer_copy`). A parked delivery is sent by nobody.
 _KEYS_OWED_DOCUMENT = f"""
-SELECT DISTINCT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
+SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key,
+       j.version = c.version AS own,
+       CASE WHEN j.version < c.version THEN c.row END AS head,
+       CASE WHEN j.version < c.version THEN j.payload->'row' END AS revision,
+       CASE WHEN j.version < c.version THEN {key_sql("c")} END AS content_key
 {_EXACT_KEYS}
 JOIN loom.memory_journal j
   ON j.org = c.org AND j.memory_id = c.memory_id AND j.namespace = c.namespace
@@ -3886,7 +3890,16 @@ async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
     if not keys:
         return set()
     rows = await pg.fetch(_KEYS_OWED_DOCUMENT, *_key_arrays(keys))
-    return {identity_key(r) for r in rows}
+    return {
+        identity_key(r)
+        for r in rows
+        if r["own"]
+        or (
+            r["revision"] is not None
+            and open_row(r["head"], r["content_key"]).get("applies_when", [])
+            == open_row(r["revision"], r["content_key"]).get("applies_when", [])
+        )
+    }
 
 
 async def head_by_id(
@@ -6035,19 +6048,28 @@ async def revisions_since(
 # For each revision ($3..$6: memory id, version, the lowest version that may serve it,
 # content hash), the newest stage row of its memory from that version through its own with
 # its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
-# of the revision whose search document it reuses. One backward probe of the primary key
-# each.
-_SERVING_STAGE = """
-SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding
+# of the revision whose search document it reuses. Only the journal holds an older
+# stage's sealed cues. Without that revision the published path must measure the row.
+_SERVING_STAGE = f"""
+SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding,
+       s.version = k.version AS own, prior.revision, prior.content_key
 FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::text[])
     WITH ORDINALITY AS k(memory_id, version, lowest, content_sha256, i)
 CROSS JOIN LATERAL (
-    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding
+    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding, v.version
     FROM loom.memory_vector_stage v
     WHERE v.org = $1 AND v.namespace = $2 AND v.memory_id = k.memory_id
     AND v.version BETWEEN k.lowest AND k.version AND v.content_sha256 = k.content_sha256
     ORDER BY v.version DESC LIMIT 1
 ) s
+LEFT JOIN LATERAL (
+    SELECT j.payload->'row' AS revision, {key_sql("j")} AS content_key
+    FROM loom.memory_journal j
+    WHERE s.version < k.version AND j.org = $1 AND j.namespace = $2
+      AND j.memory_id = k.memory_id AND j.version = s.version
+      AND j.content_sha256 = k.content_sha256
+    ORDER BY j.committed_at DESC LIMIT 1
+) prior ON true
 """
 
 
@@ -6077,6 +6099,13 @@ async def staged_vectors(
     for s in records:
         i = int(s["i"]) - 1
         r = revisions[i]
+        if not s["own"] and (
+            s["revision"] is None
+            or s["content_key"] is None
+            or open_row(s["revision"], s["content_key"]).get("applies_when", [])
+            != r.get("applies_when", [])
+        ):
+            continue
         writer = (r["agent"], r["user_id"], r["session_id"])
         staged_as = (s["agent"], s["user_id"], s["session_id"])
         if staged_as == writer and s["embedding_model"] == model and s["embedding"]:

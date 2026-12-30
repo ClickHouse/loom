@@ -271,6 +271,20 @@ pod-lived cache, and the next upgrade makes new claims, which clone again. No da
 a claim holds only what a pod derives again from the remotes and ClickHouse
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 9).
 
+## Memory search cues
+
+Wait until all workers that embed memory have upgraded and their in-flight writes
+have drained before sending `applies_when`. An older worker can copy the cues from
+a stub while embedding only the answer. The stored cues then match the memory, so
+the orphan scan cannot detect the stale vector.
+
+If writers sent cues during the rollout, read each affected live memory with
+`memory.get` after the drain. Call `memory.update_by_id` with its ID and
+`char_limit`, and pass its current content hash as `if_match_sha256`. Omit `value`
+to keep the answer. This writes a revision and refreshes the vector with the stored
+cues. If the precondition fails, read the memory again before retrying.
+`loom reembed` skips vectors already on the configured model.
+
 ## The stub index on memory_embeddings
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for

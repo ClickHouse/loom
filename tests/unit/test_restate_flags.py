@@ -249,6 +249,8 @@ def test_retired_text_is_empty_when_nothing_searchable_is_retired() -> None:
     old = _row(S, "staging_deploy_day", OLD)
     text = embedding_texts("semantic", OLD, _stored(OLD), "staging_deploy_day")[1]
     assert restates.retired_text(old, _stored(NEW)) == text  # what memory.set embedded
+    cued = old.model_copy(update={"applies_when": ["release window"]})
+    assert restates.retired_text(cued, _stored(NEW)) == "release window\n" + text
     assert restates.retired_text(old, _stored(OLD)) == ""  # the same value replaces nothing
     assert restates.retired_text(old.model_copy(update={"sensitivity": "high"}), "x") == ""
     assert restates.retired_text(old.model_copy(update={"memory_type": "episodic"}), "x") == ""

@@ -105,7 +105,7 @@ _EMBEDDED_ROW = {
 class _CH:
     def __init__(self, emb_rows: list[dict[str, Any]], *, fail: tuple[str, ...] = ()) -> None:
         self.heads = {}
-        self.emb_rows = emb_rows
+        self.emb_rows = [dict(row) for row in emb_rows]
         self.fail = fail
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.query_one_result: dict[str, Any] | None = None
@@ -235,6 +235,34 @@ def _deleted_row(memory_type: str, value: Any) -> MemoryRow:
         content_sha256=sha256_value(value),
         tombstoned_at=_NOW - timedelta(days=2),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["answer", "cues", "neither"])
+async def test_restore_only_reuses_the_vector_of_the_same_answer_and_cues(
+    monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    existing = _deleted_row("semantic", "Zoe").model_copy(update={"applies_when": ["offline"]})
+    ch = _CH(
+        [
+            {
+                **_EMBEDDED_ROW,
+                "content_sha256": sha256_value("Ada")
+                if changed == "answer"
+                else existing.content_sha256,
+                "applies_when": ["stranded"] if changed == "cues" else ["offline"],
+            }
+        ]
+    )
+    _wire(monkeypatch, existing, ch)
+    assert (await restore_mod.handle_memory_restore(_restore_input())).restored
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert emb["applies_when"] == ["offline"]
+    if changed == "neither":
+        assert (emb["embedding_dim"], emb["embedding"]) == (3, _EMBEDDED_ROW["embedding"])
+    else:
+        assert (emb["embedding_dim"], emb["embedding"]) == (0, [])
+        assert emb["content_excerpt"] == f'"Zoe" (#{_KEY})'
 
 
 @pytest.mark.asyncio

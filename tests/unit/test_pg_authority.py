@@ -11232,7 +11232,7 @@ async def test_staged_vectors_serve_only_their_writers_vectors_of_the_embedders_
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append(args)
         return [
-            {**f, "i": i, "embedding": b"" if i == 4 else vector}
+            {**f, "i": i, "own": True, "embedding": b"" if i == 4 else vector}
             for i, f in enumerate(found, start=1)
         ]
 
