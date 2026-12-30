@@ -559,6 +559,7 @@ async def test_holds_unread_before_a_purges_delete_keep_every_version(world: Wor
         "document. The held value is purged. Try again in a minute."
     )
     assert detail["retry_after_s"] == HoldsUnreadableError().to_detail()["retry_after_s"]
+    assert set(detail) == {"code", "message", "retry_after_s"}
     assert world.events("holds") == [("acme", "docs", [URI], "delete", True)] * 2
     ((decision,),) = world.events("insert")
     assert decision["state"] == "purged" and len(world.events("upsert")) == 1
@@ -630,7 +631,12 @@ async def test_a_purge_reads_the_holds_before_its_decision_and_again_after_its_r
     with pytest.raises(LegalHoldError) as caught:
         await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
 
-    assert caught.value.to_detail()["code"] == "LEGAL_HOLD"
+    assert caught.value.to_detail() == {
+        "code": "LEGAL_HOLD",
+        "message": "on hold",
+        "namespace": "docs",
+        "held": [URI],
+    }
     order = [k for k, _ in world.log if k in ("holds", "insert", "retire")]
     assert order == ["holds", "insert", "retire", "holds"]
     # The write keeps its tags, so it asks about no address: both reads are the purge's.

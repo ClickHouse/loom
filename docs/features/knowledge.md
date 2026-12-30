@@ -10843,16 +10843,17 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   write that deletes the versions of the value's row that hold it sealed, as any write
   that drops a placeholder deletes a held value's row, then deletes every version of the
   document below that rewrite (its chunks, postings, parses, turns and originals) and
-  what is left of the older versions of the value's row. The purge is a removal the
-  governance journal records first. A later copy of the same value in the same document
-  is masked. A purge of a document a legal hold covers is refused before its confirm,
-  with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503 `HOLDS_UNREADABLE` when
-  the holds cannot be read; nothing is written. The purge reads the holds again after it
-  rewrote the head and before it deletes the document's versions: it answers the same
-  codes there, the decision and the rewritten head stand, no version of the document is
-  deleted, and the same call sent again after the release, or once the holds can be
-  read, deletes them. A hold placed between the two reads keeps those versions and no
-  sealed copy. A release makes neither read, since it deletes nothing.
+  what is left of the older versions of the value's row. The deletes that follow the
+  rewrite are a removal the governance journal records first. A later copy of the same
+  value in the same document is masked. A purge of a document a legal hold covers is
+  refused before its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and
+  503 `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge
+  reads the holds again after it rewrote the head and before it deletes the document's
+  versions: it answers the same codes there, the decision and the rewritten head stand,
+  no version of the document is deleted, and the same call sent again after the release,
+  or once the holds can be read, deletes them. A hold placed between the two reads keeps
+  those versions and no sealed copy. A release makes neither read, since it deletes
+  nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
