@@ -49,8 +49,8 @@ def _no_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """The memory writer with no ClickHouse client: its stores are stood in for, and a row
     holds no link to retire."""
 
-    async def no_links(*a: Any, **kw: Any) -> int:
-        return 0
+    async def no_links(*a: Any, **kw: Any) -> None:
+        return None
 
     monkeypatch.setattr(declassify_places, "get_client", lambda: object())
     monkeypatch.setattr(apart_turns, "retire_links", no_links)

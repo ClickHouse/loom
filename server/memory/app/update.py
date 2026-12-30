@@ -1281,12 +1281,13 @@ async def _land_revision(
     fleet reads such a key (`_commits_key`). Once it lands, the open publication requests of
     a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
     asked about the version this replaced. A revision that drops the head's kept entry, a
-    share's (`share.prepare`), first retires the head's links to the turns stored beside it
-    in the shadow (`labels.retire_kept_links`); a retirement that fails raises with nothing
-    written."""
+    share's (`share.prepare`), retires the head's links to the turns stored beside it in
+    the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
+    raises with nothing written, and again once it landed, for a capture's link written
+    between the two."""
     from server.memory.app import publish_requests
 
-    await labels.retire_kept_links(existing, memory_row)
+    await labels.retire_kept_links(memory_row, existing)
     pending = None
     if pg.enabled():
         pending = await _land_committed(
@@ -1303,6 +1304,7 @@ async def _land_revision(
             record=record,
         )
     await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    await labels.retire_kept_links(memory_row, existing)
     return pending
 
 

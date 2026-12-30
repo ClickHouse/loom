@@ -199,18 +199,29 @@ async def _link_apart(
     """The links of the rows stored apart for their label, `(memory_key, memory_id,
     user_id, version)`, keyed under the target's derived shadow (`labels.store_namespace`),
     as a user erasure, its census and search key a row's links by the namespace the row is
-    in. A failed write is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that
-    shadow and under each user the rows are stored under, naming their ids and the version
-    of each the write stored: a retry links those rows alone, not another user's row of the
-    same key, and only while each stands at that version, since the turns were stored under
-    its label and a later version may admit other readers (a declassification's); that
-    user's erasure finds the record."""
+    in. Once written, each row is read again and the links of a row no longer at the
+    version the write stored are retired (`evidence.unlink_moved`): the turns were stored
+    under that version's label, and a later version may admit other readers (a
+    declassification's). A failed write or recheck is recorded for the repair loop
+    (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
+    under, naming their ids and the version of each the write stored: a retry links those
+    rows alone, not another user's row of the same key, and only while each stands at that
+    version; that user's erasure finds the record."""
+    from server.memory.app.evidence import unlink_moved
+
     if not apart_links:
         return 0
     shadow = shadow_of(input.namespace)
+    # The version each row was stored at: the newest, for a key the call wrote twice.
+    stored: dict[str, tuple[str, int]] = {}
+    for key, memory_id, _, version in apart_links:
+        if memory_id not in stored or version > stored[memory_id][1]:
+            stored[memory_id] = (key, version)
     try:
         pairs = [(key, memory_id) for key, memory_id, _, _ in apart_links]
-        return await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
+        linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
+        await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
+        return linked
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
         by_user: dict[str, list[tuple[str, str, int]]] = {}

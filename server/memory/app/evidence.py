@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import get_client
+from server.core.ch import decision_reads, get_client
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text as _sha256_text
+from server.memory.store import apart_turns
+from server.memory.store.reads import heads_by_ids_for_write
 
 
 @dataclass(frozen=True)
@@ -145,3 +148,31 @@ async def link_belief_sources(
         rows,
         settings=batched_insert_settings(),
     )
+
+
+async def unlink_moved(
+    org: str,
+    shadow: str,
+    linked: Mapping[str, tuple[str, int]],
+    evidence_ids: Collection[str],
+    *,
+    ch: Any | None = None,
+) -> None:
+    """After links of rows stored apart in `shadow` are written to `evidence_ids`: read
+    each row's head again, from the authority (`heads_by_ids_for_write`, strong, with the
+    decision settings), and retire the links just written of each row no longer at the
+    version it was linked at (`linked`: memory id to its key and that version), a row gone
+    too (`apart_turns.retire_links` over `evidence_ids`). A writer that stores such a row
+    under a label admitting more readers retires its links before its insert and again
+    after it, so a link written between those two is caught by one side: this read sees
+    the new version, or the writer's second retirement sees the link."""
+    if not linked:
+        return
+    with decision_reads():
+        heads = await heads_by_ids_for_write(org, shadow, sorted(linked), ch=ch, strong=True)
+    for memory_id, (memory_key, version) in sorted(linked.items()):
+        head = heads.get(memory_id)
+        if head is None or int(head.version) != version:
+            await apart_turns.retire_links(
+                org, shadow, memory_key, memory_id, only=evidence_ids, ch=ch
+            )

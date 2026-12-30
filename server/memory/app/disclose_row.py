@@ -13,11 +13,10 @@ recorded, closes its open requests to the target. A labelled row is
 rewritten in place without its items (`declassify.drop_items`); a kept row is copied into
 the target as a write of its key over memory.set's path, which stores the copy's label
 without the items or the kept entry once it is settled over the version it revises, and
-retires no kept row, so the kept row stays as it was, less its links to the turns stored
-beside it in the shadow, which are retired before the copy is written; a copy the target
-already states in another row stores nothing and is refused (409 `already_stated`). The
-call publishes the row as it is: a change to the row beside the disclosure is refused, and
-`dry_run` previews a disclosure, or a share (`share.asks_share`), never a revision.
+retires no kept row, so the kept row stays as it was; a copy the target already states in
+another row stores nothing and is refused (409 `already_stated`). The call publishes the row
+as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
+disclosure, or a share (`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ from typing import Any, Final
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
 from server.core import label_scope, naming, request_work
-from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.identity.app.policy_gate import gate_row
@@ -48,7 +46,6 @@ from server.memory.domain.provenance import (
     is_declarable,
 )
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
-from server.memory.store import apart_turns
 from server.memory.store.rows import MemoryRow, serves_unread_text
 from server.operations.base import Role
 
@@ -226,15 +223,11 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     already, which stores nothing, so there is nothing to record.
 
     A kept row whose label also names namespaces is copied into the target's shadow, under
-    the kept row's own name: there the copy is that row's next version, which would read
-    the row's links. So the row's links to the turns its capture stored beside it in the
-    shadow are retired first, wherever the copy goes, as a declassification retires them
-    (`apart_turns.retire_links`): those turns were read under the kept label, which the
-    copy's readers need not hold. A failed retirement raises before the copy is written."""
-    if naming.is_shadow(row.namespace):
-        await apart_turns.retire_links(
-            row.org, row.namespace, row.memory_key, str(row.memory_id), ch=get_client()
-        )
+    the kept row's own name: there the copy is that row's next version, and memory.set
+    retires the row's links to the turns its capture stored beside it right before the copy
+    is stored (`labels.retire_kept_links`), since the copy drops the kept entry those turns
+    were read under. A copy into the target reads no link of the shadow, and one refused
+    stores nothing, so the kept row keeps its links."""
     held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,

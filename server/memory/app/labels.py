@@ -1769,20 +1769,28 @@ def is_kept(label: LabelSet | None) -> bool:
     return label is not None and label_scope.holds_kept(label.entries)
 
 
-async def retire_kept_links(served: Any, row: Mapping[str, Any]) -> None:
-    """Retire the links of `served`, the version a write revises, to the turns its capture
-    stored beside it in the derived shadow (`apart_turns.retire_links`) when `row`, the
-    version written over it, drops a kept entry `served` holds (`rules.drops_kept`): those
-    turns were read under the kept label, and the row keeps the version's id, so its
-    readers would open them through the row. Called right before the row is written: a
-    retirement that fails raises, and the row is not written."""
-    shadow = str(rules.column(served, "namespace") or "") if served is not None else ""
-    if not naming.is_shadow(shadow) or not rules.drops_kept(served, row):
+async def retire_kept_links(row: Mapping[str, Any], *over: Any) -> None:
+    """Retire the links `row`, a version a write stores in the derived shadow, would read
+    under its key and id (`apart_turns.retire_links`) when a version it is written over
+    there under that id holds a kept entry `row` drops (`rules.drops_kept`). `over`: the
+    version the write is served and the head under the name it lands in, a deleted one
+    too, whose label columns its tombstone carries. The turns those links name were read
+    under the kept label, and a read judges them by the label of the version whose link it
+    follows. A row stored in the target reads no link of the shadow, so a kept version it
+    leaves live keeps its links. Called right before the row is written, where a
+    retirement that fails raises with the row unwritten, and again once it is in, for a
+    capture's link written between the two (`evidence.unlink_moved`)."""
+    shadow = str(row.get("namespace") or "")
+    memory_id = str(row.get("memory_id") or "")
+    if not naming.is_shadow(shadow) or not any(
+        version is not None
+        and str(rules.column(version, "namespace")) == shadow
+        and str(rules.column(version, "memory_id")) == memory_id
+        and rules.drops_kept(version, row)
+        for version in over
+    ):
         return
-    org, key = rules.column(served, "org"), rules.column(served, "memory_key")
-    await apart_turns.retire_links(
-        str(org), shadow, str(key), str(rules.column(served, "memory_id"))
-    )
+    await apart_turns.retire_links(str(row["org"]), shadow, str(row["memory_key"]), memory_id)
 
 
 async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: str) -> str | None:

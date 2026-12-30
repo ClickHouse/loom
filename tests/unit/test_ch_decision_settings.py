@@ -306,10 +306,12 @@ from server.memory.app import (
     labels,
     link_ends,
     person_identity,
+    projection_failures,
     records,
     run_reads,
     speaker_decisions,
 )
+from server.memory.app import evidence as memory_evidence
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
@@ -3324,6 +3326,32 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 1
 
 
+async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
+    """The repair's read of whether the rows a capture stored apart still stand at the
+    versions it stored, before it links them: no head read, so the failure stays open."""
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="acme",
+        namespace="team~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["00000000-0000-4000-8000-00000000000b"],
+            "memory_ids": ["00000000-0000-4000-8000-00000000000a"],
+            "versions": {"00000000-0000-4000-8000-00000000000a": 7},
+        },
+    )
+    with pytest.raises(ValueError, match="no live memories"):
+        await projection_failures._retry_apart_links(
+            failure, ["00000000-0000-4000-8000-00000000000b"], ch=client
+        )
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3342,6 +3370,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "k",
         "00000000-0000-4000-8000-00000000000a",
         ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether the rows a failed capture link stored apart stand at the versions it stored.
+    "stored apart link repair": _stored_apart_link_repair,
+    # Whether a row stored apart still stands at the version a capture or repair linked.
+    "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
+        "acme",
+        "team~derived",
+        {"00000000-0000-4000-8000-00000000000a": ("k", 7)},
+        ["00000000-0000-4000-8000-00000000000b"],
+        ch=c,
     ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.

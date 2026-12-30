@@ -34,7 +34,7 @@ from server.memory.app.write import _set_build_memory_row
 from server.memory.app.write_notes import Noted
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
-from server.memory.store import search_document_row
+from server.memory.store import apart_turns, search_document_row
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
@@ -761,7 +761,9 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
 
     def write(label: LabelSet | None, **kw: Any) -> Any:
         body = _body(label, **kw)
-        return SimpleNamespace(input=body, label=label, pair=None, existing=None, memory_row={})
+        return SimpleNamespace(
+            input=body, label=label, pair=None, existing=None, head=None, memory_row={}
+        )
 
     await memory_write._store_label_state(write(LABELLED, dry_run=True))
     await memory_write._store_label_state(write(None))
@@ -830,6 +832,47 @@ async def test_a_labelled_set_stores_its_label_state_before_its_row(
     assert "memory" in events
     assert ("memory_embeddings" in events) is (memory_type == "semantic")
     assert _shadow_head(store)["label_set_id"] == LABELLED.label_set_id
+
+
+async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_its_row(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key holds a shared version in `c` and Alice's kept version in the shadow under the
+    same id, which she deleted. Her labelled write, served the shared version, lands in the
+    shadow on the deleted head under that id without the kept entry, so memory.set retires
+    the id's links to the turns stored beside the kept version (`labels.retire_kept_links`)
+    right before its row and again once it is in. Fails when only the version the write is
+    served is checked, which is in `c`."""
+    store, events = stored
+    await memory_write.handle_memory_set(_body(None, user_id="alice", classify=False))
+    shared = store.head(memory_key="k", namespace="c")
+    assert shared is not None
+    memory_id = str(shared["memory_id"])
+    kept = {
+        **shared,
+        "namespace": "c~derived",
+        "version": int(shared["version"]) + 1,
+        "input_namespaces": ["r1#0", label_scope.kept_entry("alice")],
+        "label_set_id": OTHER.label_set_id,
+        "tombstoned_at": NOW,
+    }
+    store.insert("loom.memory", [kept])
+    events.clear()
+    retired: list[tuple[str, ...]] = []
+
+    async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
+        events.append("retire")
+        retired.append((org, shadow, key, mid))
+
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
+    await memory_write.handle_memory_set(
+        _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+    )
+    row = _shadow_head(store)
+    assert (str(row["memory_id"]), row["tombstoned_at"]) == (memory_id, None)
+    assert "user:alice#kept" not in row["input_namespaces"]
+    assert retired == [("acme", "c~derived", "k", memory_id)] * 2
+    assert events[0] == "retire" and events[-1] == "retire" and "memory" in events[1:-1]
 
 
 async def test_a_set_refused_before_its_row_stores_no_label_state(

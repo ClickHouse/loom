@@ -2991,15 +2991,20 @@ requested outcome are settled once, and the id of an item set they share is read
 
 A settled label holds at most one kept entry, the outcome's own: every kept entry the
 label held is dropped first, so a kept entry a revision carries over from the version it
-replaces stays only when the revision is kept again. A revision that drops a kept entry of
-the version it is served first retires that version's links to the turns its capture
-stored beside it in the shadow (`labels.retire_kept_links`, right before the row in
-memory.set's `_store_label_state` and in a revision by id's `_land_revision`): those
-turns were read under the kept label, and the revision keeps the version's id, so its
-readers would open them as [declassify](#declassify) describes. A retirement that fails
-refuses the write with nothing stored. A kept row is its person's, as every
-row whose label carries a person's entry is: a write that names another `user_id` is
-refused 422 `person_entry_user` ([person entries](#person-entries)).
+replaces stays only when the revision is kept again. A row stored in the shadow that drops
+a kept entry of a version it is written over there under its id, the version it is served
+or the head it lands on, a deleted one too, retires that id's links to the turns a capture
+stored beside it in the shadow (`labels.retire_kept_links`): those turns were read under
+the kept label, and the row keeps the id, so its readers would open them as
+[declassify](#declassify) describes. It retires them right before the row (memory.set's
+`_store_label_state`, a revision by id's `_land_revision`), where a retirement that fails
+refuses the write with nothing stored, and again once the row is in
+(`write._after_stored`, `_land_revision`), for a capture's link written between the two. A
+deleted head keeps its label columns (`build_memory_version_row`), so a write served a
+version under the other name that lands on a kept version deleted under the same id is
+judged by that version's kept entry. A kept row is its person's, as every row whose label
+carries a person's entry is: a write that names another `user_id` is refused 422
+`person_entry_user` ([person entries](#person-entries)).
 
 A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
 copy as an item, and a row it cites carries the items its label set holds, so the write is
@@ -3093,16 +3098,26 @@ erasure (`user_key_pairs`), its census and search's evidence count key its links
 is no source of the session digest and, for a typed record, no `memory_records` row. A
 failed link is recorded for the projection repair under that shadow and under the user the
 fact is stored under, naming its memory id and the version the call stored, so the retry
-links that row alone and the user's erasure finds the record (`extract.evidence._link_apart`).
-The retry links the row only at that version (`projection_failures._retry_belief_sources`):
-the turns were stored under its label, and a later version, such as a declassification's,
-may admit readers that label did not. A row past that version is given up
-(`version_changed`), and so is a failure that names no version (`version_unrecorded`); a
-read that finds the row behind it, as ClickHouse trails the Postgres authority, leaves the
-failure open. The link the call writes as it stores a fact is not checked so: a
-declassification, a disclosure or a revision that drops the kept entry of that version
-and lands between the fact's write and its link retires no link the call has not written
-yet, and the link then names the turns under the later version.
+links that row alone and the user's erasure finds the record
+(`extract.evidence._link_apart`). The retry reads the row's head from the authority
+(`heads_by_ids_for_write`, strong, under the decision settings) and links the row only at
+that version (`projection_failures._retry_apart_links`): the turns were stored under its
+label, and a later version, such as a declassification's, may admit readers that label did
+not. A row past that version is given up (`version_changed`), with the failure's links
+retired in case an earlier attempt wrote them, and so is a failure that names no version
+(`version_unrecorded`); a read that finds the row behind it leaves the failure open.
+
+Once its links are in, the call and the retry each read the row again the same way and
+retire their own links of a row no longer at the version they linked
+(`evidence.unlink_moved`). A write that stores the row under a label admitting more
+readers retires its links before its insert and again after it, and every link insert is
+waited, so of a link and a write that race, the one that lands second sees the other: the
+writer's second retirement finds a link the capture's recheck read too early to judge, and
+the recheck finds a version the writer's retirements came too early to see. A recheck that
+fails is recorded for the repair as a failed link is. The recheck compares versions, so
+any later version written before it, an after-answer verdict's among them, retires the
+capture's links too: the row loses that evidence, and no reader is served a turn under a
+label it was not read under.
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
 It stores them apart only once every live process runs migration 507
@@ -3130,9 +3145,9 @@ stores the fact and its link in the shadow and its turns in the target. A link o
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
 its reader is served, never through a fact of the namespace that links it. Each of these
-reads judges such a turn by the label of the fact's version whose link it follows, so the
-declassify writer retires a fact's links to the turns stored beside it before it stores
-the fact under a narrower label ([declassify](#declassify)). Every other
+reads judges such a turn by the label of the fact's version whose link it follows, so a
+write that stores the fact under a label admitting more readers retires its links to the
+turns stored beside it ([declassify](#declassify), [outcomes](#outcomes)). Every other
 read that serves a session's turns reads the target alone, the session read that tells
 whether a session holds evidence turns among them (`session_lexical.session_source`), so
 such a turn never shows. Who may delete a session
@@ -3954,17 +3969,17 @@ sends one. Its checks run in order, and each refusal names no item and stores no
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
 reader of the target whom each item's list admits. The kept row's links to the turns its
-capture stored beside it in the shadow are retired before the shared row is written, as
-for any revision that drops a kept entry, so those readers are not served the turns read
-under the kept label. It becomes the key's one current
-version under its identity, so the versions under the other name are superseded, and
-readers the lists do not admit read no version of the key there. The answer counts those
-readers in `withheld_from_readers`, only for a caller every item's list admits, or answers
-`withheld` with the labelled message when they cannot be counted. The shared version is
-stored before the other name's versions are retired, so a share cut off between the two
-leaves both live; the same share sent again finds the row shared already (items and no
-kept entry), runs the protection check, retires what the other name still holds, and
-writes the row again under its own label.
+capture stored beside it in the shadow are retired before the shared row is written and
+again once it is in, as for any revision that drops a kept entry ([outcomes](#outcomes)),
+so those readers are not served the turns read under the kept label. It becomes the key's
+one current version under its identity, so the versions under the other name are
+superseded, and readers the lists do not admit read no version of the key there. The
+answer counts those readers in `withheld_from_readers`, only for a caller every item's
+list admits, or answers `withheld` with the labelled message when they cannot be counted.
+The shared version is stored before the other name's versions are retired, so a share cut
+off between the two leaves both live; the same share sent again finds the row shared
+already (items and no kept entry), runs the protection check, retires what the other name
+still holds, and writes the row again under its own label.
 
 A share sent with `dry_run: true` runs the same checks, refused as the share would be,
 stores no label set and no row, and answers `updated: false`, `dry_run: true` and the
@@ -4126,21 +4141,23 @@ writer: under the target's shadow while the label still names a namespace or car
 items, under the target once it holds neither, with the version under the other name
 retired, so the key keeps one current version. A memory row that stays keeps its vectors
 and chunks, relabelled; one that moves is queued for embedding, as a copy is. A
-declassification discloses a memory row, never the turns a capture stored beside it in
-the shadow: before the row's new version is stored, its links in the shadow to turns
-stored there are tombstoned (`apart_turns.retire_links`). Those turns were read under the
-label being narrowed, and `memory.evidence`, the deep pass and source passages judge a
-turn by the label of the memory version whose link they follow, which would be the row's
-new version, or a later version of its id stored in the shadow again under another label,
-such as a write that reads another namespace revising the row once it moved. A link to a
-turn of the target stays, and a person erasure still finds the turns through the retired
-links. A retirement that fails stops the confirm with the row unwritten; a row whose write
-is then refused because its head moved keeps no link to those turns. A disclosure of a
-labelled row, rewritten by the same writer, retires them too, and so do the copy of a
-kept row ([disclosure](#disclosure)) and any revision that drops a kept entry, a share's
-included ([outcomes](#outcomes), [kept versions and sharing](#kept-versions-and-sharing)).
-The repair of a capture's failed link links only the version the capture stored, so it
-never links a turn to the row's declassified version. A document
+declassification discloses a memory row, never the turns a capture stored beside it in the
+shadow: before the row's new version is stored, and again once it is in, its links in the
+shadow to turns stored there are tombstoned (`apart_turns.retire_links`). Those turns were
+read under the label being narrowed, and `memory.evidence`, the deep pass and source
+passages judge a turn by the label of the memory version whose link they follow, which
+would be the row's new version, or a later version of its id stored in the shadow again
+under another label, such as a write that reads another namespace revising the row once it
+moved. A link to a turn of the target stays, and a person erasure still finds the turns
+through the retired links. A retirement that fails stops the confirm with the row
+unwritten; a row whose write is then refused because its head moved keeps no link to those
+turns. A disclosure of a labelled row, rewritten by the same writer, retires them too, and
+so does any row stored in the shadow that drops a kept entry of a version it is written
+over there, a share and a kept row's copy into the shadow included ([outcomes](#outcomes),
+[kept versions and sharing](#kept-versions-and-sharing)). A capture that links the row, or
+the repair of its failed link, reads the row again once its links are in and retires them
+when the row is no longer at the version it linked, so a link written while the confirm
+rewrites the row does not outlive it ([outcomes](#outcomes)). A document
 that stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
@@ -4346,14 +4363,13 @@ The confirm then writes:
   target's webhooks are sent `memory.revised` when the key's version there is live or is
   the deletion the row's revision left unannounced, else `memory.written`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor
-  its kept entry, read by every reader of the target; the kept row stays as it was, less
-  its links to the turns stored beside it in the shadow. A kept row whose label also names
-  namespaces is copied into the target's shadow under its own name, where the copy is its
-  next version and would read the row's links. So before the copy is written, wherever it
-  goes, the row's links in the shadow to turns stored there are retired as a
-  declassification retires them ([declassify](#declassify)): those turns were read under
-  the kept label. A retirement that fails stops the confirm with no copy written. The copy
-  declares the row's class where that
+  its kept entry, read by every reader of the target; the kept row stays as it was. A kept
+  row whose label also names namespaces is copied into the target's shadow under its own
+  name, where the copy is its next version and would read the row's links, so memory.set
+  retires the row's links to the turns stored beside it around the copy's write, as for
+  any row that drops a kept entry ([outcomes](#outcomes)). A copy into the target reads no
+  link of the shadow and a refused copy stores nothing, so the kept row keeps its
+  evidence. The copy declares the row's class where that
   is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
   text its publisher did not state stays marked. The copy of an `extracted` or `observed`
   row carries a trace prefix that implies the class and names nothing; any other copy

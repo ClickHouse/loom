@@ -492,10 +492,11 @@ async def _store_label_state(w: _SetWrite) -> None:
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
     is refused here as its commit would refuse it, and so is one that repeats a version its
-    request is not served (`early_admission.refuse_hidden_text`). A row that drops the kept
-    entry of the version it revises first retires that version's links to the turns stored
-    beside it in the shadow (`labels.retire_kept_links`); a retirement that fails refuses
-    the write with nothing stored. A dry run stores none."""
+    request is not served (`early_admission.refuse_hidden_text`). A row stored in the
+    shadow that drops the kept entry of a version it is written over there under its id,
+    the one it is served or the head it lands on, a deleted one too, first retires the
+    links it would read to the turns stored beside them (`labels.retire_kept_links`); a
+    retirement that fails refuses the write with nothing stored. A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
@@ -503,7 +504,7 @@ async def _store_label_state(w: _SetWrite) -> None:
         if w.label is not None and labels.carries_label(w.label):
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await early_admission.refuse_hidden_text(w.memory_row, w.pair)
-    await labels.retire_kept_links(w.existing, w.memory_row)
+    await labels.retire_kept_links(w.memory_row, w.existing, w.head)
     if w.label is not None:
         # A rename's carried label counts no per-item outcome: no read of the move settled it.
         record = labels.record_carried if input._label_carried else labels.record_write

@@ -6,7 +6,8 @@ version. A row that moved since the selection is left as it is. A memory row who
 holds a newer live version under the other name, which that version's write failed to
 supersede, is superseded now and not rewritten, so no later dry run selects it again. A
 declassification discloses a memory row, never the turns a capture stored beside it in
-the shadow: its links to them are retired before its new version is stored."""
+the shadow: its links to them are retired before its new version is stored and again
+once it is in."""
 
 from __future__ import annotations
 
@@ -74,8 +75,11 @@ async def _memory(
     those turns were read under the label being narrowed, and a read judges a turn by the
     label of the memory version whose link it follows, this one or a later version of the
     same id stored in the shadow again under another label. A retirement that fails stops
-    the row unwritten; a write refused after it leaves the row with no links to them.
-    Returns the announcement of a row moved to the target (`Moved`), else None."""
+    the row unwritten; a write refused after it leaves the row with no links to them. Once
+    the row is in, they are retired again: a capture that linked the row between the two
+    retirements and read its version before the insert keeps its link otherwise
+    (`evidence.unlink_moved`). Returns the announcement of a row moved to the target
+    (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -109,19 +113,26 @@ async def _memory(
     except AdmissionContendedError:
         return None
     landed()
+    moved: Moved | None = None
     if store_in != namespace:
         await labels.supersede_other_name([current], "governance.declassify")
         await queue_written([new], ch=ch)
-        return (_event_over(head), new) if store_in == target else None
-    await labels.relabel_in_place(
-        current,
-        version=version,
-        label_set_id=label.label_set_id,
-        reach_removed=label.reach_removed,
-        ch=ch,
-        op="declassify",
-    )
-    return None
+        moved = (_event_over(head), new) if store_in == target else None
+    else:
+        await labels.relabel_in_place(
+            current,
+            version=version,
+            label_set_id=label.label_set_id,
+            reach_removed=label.reach_removed,
+            ch=ch,
+            op="declassify",
+        )
+    if naming.is_shadow(namespace):
+        # Again once the row is in: a capture's link written between the first retirement
+        # and the insert names the turns under the new version, and the capture's own
+        # recheck may have read the version before it.
+        await apart_turns.retire_links(org, namespace, key, row.id, ch=ch)
+    return moved
 
 
 def _event_over(head: MemoryRow | None) -> EventType:

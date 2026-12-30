@@ -22,7 +22,7 @@ whether it is gone, so each is sequential.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 
@@ -154,23 +154,34 @@ async def linked(
 
 
 async def retire_links(
-    org: str, shadow: str, memory_key: str, memory_id: str, *, ch: _CHClient | None = None
-) -> int:
+    org: str,
+    shadow: str,
+    memory_key: str,
+    memory_id: str,
+    *,
+    only: Collection[str] | None = None,
+    ch: _CHClient | None = None,
+) -> None:
     """Tombstone the live links of the memory `memory_id`, stored in `shadow` under
     `memory_key`, that name a turn stored in `shadow`: the turns a capture stored apart
     beside the row, under the label the row had then. A read judges such a turn by the
-    label of the memory version whose link it follows, so a declassification retires them
-    before it stores the row's version under a label that admits more readers
-    (`declassify_places`). A link to a turn of the target, which every reader of the shadow
-    reads, stays, and so does a consolidation's link to a source memory, which names no
-    turn. Each tombstone is written above its link's latest version, in a waited insert; a
-    person erasure still finds the turns through them (`linked` reads every version). The
-    reads decide what readers are served, so they read with sequential consistency and the
-    decision settings. Returns the links retired."""
+    label of the memory version whose link it follows, so a write that stores the row's id
+    under a label that admits more readers retires them, before its insert and again after
+    it (`declassify_places`, `labels.retire_kept_links`), and a capture or repair that
+    links the row retires its own links again when the row moved past the version it
+    linked (`evidence.unlink_moved`, those links' evidence ids in `only`). A link to a
+    turn of the target, which every reader of the shadow reads, stays, and so does a
+    consolidation's link to a source memory, which names no turn. Each tombstone is
+    written above its link's latest version, in a waited insert; a person erasure still
+    finds the turns through them (`linked` reads every version). The reads decide what
+    readers are served, so they read with sequential consistency and the decision
+    settings."""
     client = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": shadow, "key": memory_key, "mid": memory_id}
     with sequential_reads(), decision_reads():
         links = await client.query_all(_LIVE_LINKS, params)
+        if only is not None:
+            links = [r for r in links if str(r["eid"]) in only]
         eids = sorted({str(r["eid"]) for r in links})
         found = await query_all_sliced(client, _STORED_TURNS, {**params, "eids": eids}, "eids")
     stored = {str(r["eid"]) for r in found}
@@ -195,7 +206,6 @@ async def retire_links(
     ]
     if rows:
         await client.insert("loom.memory_belief_sources", rows, settings=batched_insert_settings())
-    return len(rows)
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:

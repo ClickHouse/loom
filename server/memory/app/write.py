@@ -1518,9 +1518,12 @@ async def _after_stored(w: _SetWrite) -> None:
     leaves two live versions, which reads resolve by the served one, never a key with
     neither. Then the status of the hypotheses this row's evidence or retype changes, judged
     over the version the caller is served, which the row's fields come from (over a hidden
-    one it is a new row): a retry finds the row as the head."""
+    one it is a new row): a retry finds the row as the head. Last, the links the row reads
+    to turns stored beside a kept version it dropped are retired again, for a capture's
+    link written since the retirement before the insert (`labels.retire_kept_links`)."""
     await _supersede_other_name(w)
     await kind_status.after_set([w.memory_row], [w.existing])
+    await labels.retire_kept_links(w.memory_row, w.existing, w.head)
 
 
 async def _review_outcome(w: _SetWrite, ch: Any) -> str:

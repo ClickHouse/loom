@@ -11,6 +11,7 @@ the fact is stored under; an unattributed call's turns stay in the target."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -164,8 +165,13 @@ async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in
     async def link(**kw: Any) -> None:
         linked.append(kw)
 
+    async def standing(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        """The row stored apart, read again once linked: still at the version stored."""
+        return {i: SimpleNamespace(memory_key="kept", memory_id=i, version=1) for i in ids}
+
     monkeypatch.setattr(ev, "get_client", Written)
     monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr(evidence, "heads_by_ids_for_write", standing)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
     n = await ev._link_written_memories_to_evidence(
         call, ["served"], ["e1"], apart_links=[("kept", "m2", "x", 1)]
@@ -231,9 +237,10 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the repair of a failed link of rows stored apart links every live row of
-    their keys in the derived shadow, or any row when the failure names no id: another
-    user's row of the same key there would take this call's evidence. A
-    `memory_belief_sources` failure links every live row of its keys, at any version."""
+    their keys in the derived shadow, or any row when the failure names no id or version:
+    another user's row of the same key there would take this call's evidence. The ids are
+    read from the authority, before the link and again after it. A `memory_belief_sources`
+    failure links every live row of its keys."""
     import dataclasses
 
     from server.memory.app import evidence
@@ -243,9 +250,16 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
             assert (params["ns"], params["keys"]) == (shadow_of("n"), ["k1"])
             return [
-                {"memory_key": "k1", "memory_id": "m2", "version": 3},
-                {"memory_key": "k1", "memory_id": "m9", "version": 3},
+                {"memory_key": "k1", "memory_id": "m2"},
+                {"memory_key": "k1", "memory_id": "m9"},
             ]
+
+    asked: list[list[str]] = []
+
+    async def heads(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        assert (org, ns, kw["strong"]) == ("o", shadow_of("n"), True)
+        asked.append(list(ids))
+        return {i: SimpleNamespace(memory_key="k1", memory_id=i, version=3) for i in ids}
 
     linked: list[list[tuple[str, str]]] = []
 
@@ -253,6 +267,8 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         linked.append(kw["memory_links"])
 
     monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
+    monkeypatch.setattr(evidence, "heads_by_ids_for_write", heads)
     monkeypatch.setattr(
         "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
     )
@@ -277,8 +293,13 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
     by_keys = dataclasses.replace(no_ids, projection="memory_belief_sources")
     retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids, by_keys)]
-    assert [r.resolved for r in retried] == [True, False, True]
+    assert [(r.resolved, r.reason) for r in retried] == [
+        (True, ""),
+        (False, "version_unrecorded"),
+        (True, ""),
+    ]
     assert linked == [[("k1", "m2")], [("k1", "m2"), ("k1", "m9")]]
+    assert asked == [["m2"], ["m2"]]
 
 
 @pytest.mark.parametrize("apart", [False, True])
