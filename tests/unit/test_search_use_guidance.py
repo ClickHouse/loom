@@ -989,7 +989,8 @@ def _folded_chunk_hit() -> _MemorySearchHit:
         chunk_sha256="b" * 64,
     )
     row = SetChunkRow((agent, user, session), 42, (), "asserted", False, "a" * 64, "semantic")
-    (folded,) = fold_set_chunks([chunk], {ChunkId(agent, user, key, 0, "b" * 64): row})
+    named = {ChunkId(agent, user, key, 0, "b" * 64, "n~derived"): row}
+    (folded,) = fold_set_chunks([chunk], named)
     assert (folded.source, folded.memory_key, folded.identity) == ("fact", key, row.identity)
     wire = _MemorySearchHit(
         memory_key=key,
