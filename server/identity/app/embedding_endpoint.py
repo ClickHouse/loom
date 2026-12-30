@@ -35,7 +35,6 @@ from server.settings.catalog import url_host
 _PRIVATE = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
-_LOOPBACK = ipaddress.ip_network("127.0.0.0/8")
 
 
 def _require_reach(org: str) -> None:
@@ -111,8 +110,9 @@ def _url_refusal(base_url: str, row: dict[str, Any]) -> str:
 
 
 def _is_loopback(spelled: str) -> bool:
-    net = ipaddress.ip_network(spelled, strict=False)
-    return net.version == 4 and net.subnet_of(_LOOPBACK)  # type: ignore[arg-type]
+    """Whether the range `spelled` is loopback alone, as the transport tells an address:
+    inside 127.0.0.0/8, or ::1."""
+    return ipaddress.ip_network(spelled, strict=False).is_loopback
 
 
 def _spaces_out(raw: str) -> list[VerifiedSpace]:

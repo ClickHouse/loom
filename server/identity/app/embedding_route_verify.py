@@ -2,11 +2,11 @@
 docs/architecture/embedding-routes.md).
 
 Short and long canaries go on the query path (`embed`) and the document path
-(`embed_many`), then a full request of long canaries; each vector from the endpoint must
-reach `embedding_route_min_cosine` against the deployment's, which each process keeps by
-space. A long canary changes subject about halfway to the deployment's input limit, so the
-deployment's cut keeps both subjects and an endpoint that embeds less of it answers a
-vector of the first subject alone.
+(`embed_many`), then a full batch of long canaries, as many as one request to the route
+carries; each vector from the endpoint must reach `embedding_route_min_cosine` against the
+deployment's, which each process keeps by space. A long canary changes subject about
+halfway to the deployment's input limit, so the deployment's cut keeps both subjects and
+an endpoint that embeds less of it answers a vector of the first subject alone.
 """
 
 from __future__ import annotations
@@ -84,6 +84,18 @@ async def _deployment_vectors(
     return _references[key]
 
 
+def _batch_inputs(embedder: Embedder) -> int:
+    """The most inputs one request to a route carries for `embedder`: what a reply at its
+    width holds (`route_inputs`), within a compatible deployment embedder's own bound on a
+    request, which `routed.send` keeps too."""
+    from server.embedding.compatible import CompatibleEmbedder
+
+    most = route_inputs(embedder.dim)
+    if isinstance(embedder, CompatibleEmbedder):
+        return min(most, embedder.REQUEST_INPUTS)
+    return most
+
+
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = math.sqrt(sum(x * x for x in a))
@@ -97,7 +109,7 @@ async def verify(route: Route, embedder: Embedder, space: str) -> str:
     the endpoint's text."""
     query_long, document_long = await _canaries(embedder)
     expected = await _deployment_vectors(embedder, space, query_long, document_long)
-    full = [document_long] * route_inputs(embedder.dim)
+    full = [document_long] * _batch_inputs(embedder)
     try:
         with customer.for_org(route.org), embedding_route.verifying(route):
             got = await _vectors(embedder, query_long, document_long)
@@ -112,7 +124,7 @@ async def verify(route: Route, embedder: Embedder, space: str) -> str:
     for vec in batch:
         if (cosine := _cosine(vec, expected["document_long"])) < least:
             return (
-                f"a full request of {len(full)} long canaries reached cosine {cosine:.3f} "
+                f"a full batch of {len(full)} long canaries reached cosine {cosine:.3f} "
                 f"(below {least})"
             )
     return ""

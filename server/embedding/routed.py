@@ -183,7 +183,12 @@ async def _post(embedder: Routable, route: Route, texts: list[str]) -> list[list
             base_url=route.base_url,
             key=route.key,
             concurrency=route.concurrency,
-            admitted=Admission(route.admitted_host, route.admitted_private, route.admitted_ranges),
+            admitted=Admission(
+                route.admitted_host,
+                route.admitted_private,
+                route.admitted_ranges,
+                loopback=settings.embedding_route_allow_loopback_http,
+            ),
             model=embedder.route_model(),
             dimensions=embedder.route_dimensions(),
             dim=embedder.dim,

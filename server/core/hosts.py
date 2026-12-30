@@ -555,8 +555,8 @@ async def vet_host_addresses(
     h = (host or "").strip()
     if not h:
         return "host is required", ()
-    admitted = admission is not None and h == admission.host
-    refused = "" if admitted else egress_check(h, live_org=live_org)
+    admitted = admission if admission is not None and h == admission.host else None
+    refused = "" if admitted is not None else egress_check(h, live_org=live_org)
     if refused:
         return refused, ()
     try:
@@ -572,10 +572,10 @@ async def vet_host_addresses(
         return "", ()
     for a in addrs:
         try:
-            if admitted and admission is not None and admission.private:
+            if admitted is not None and admitted.private:
                 if _never(a):
                     return f"{h} resolves to a link-local or metadata address", ()
-                if why := admission.refusal(a):
+                if why := admitted.refusal(a):
                     return f"{h} {why}", ()
                 continue
             never = private_listed and _never(a)

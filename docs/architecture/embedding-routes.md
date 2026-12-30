@@ -68,12 +68,12 @@ them names its namespace; a request's call that names none is held with fallback
 
 A save verifies the endpoint against the deployment's own vectors before it stores the
 route (`server/identity/app/embedding_route_verify.py`). Loom sends a short and a long
-canary on the query path and on the document path, then a full request of the route's
-batch size of long canaries. Every vector must reach `LOOM_EMBEDDING_ROUTE_MIN_COSINE`
-against the deployment embedder's vector of the same text. The long canaries are cut to
-the deployment's input limit, so a deployment model with no stated limit cannot be
-verified and the save is refused. The canaries are sent with the org's key, uncached and
-with no fallback.
+canary on the query path and on the document path, then a full batch of long canaries, as
+many as one request to the route carries. Every vector must reach
+`LOOM_EMBEDDING_ROUTE_MIN_COSINE` against the deployment embedder's vector of the same
+text. The long canaries are cut to the deployment's input limit, so a deployment model
+with no stated limit cannot be verified and the save is refused. The canaries are sent
+with the org's key, uncached and with no fallback.
 
 A route records the embedding spaces it passed for (`Route.spaces`). The deployment's
 current space must pass. A queued provider change's target space is verified too and kept
@@ -107,14 +107,16 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   ranges overlap. Loopback is admitted only under
   `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, and plain http
   only to a loopback address of such a host.
-- The vetted address is pinned for 60 seconds; the request names the host for TLS.
+- The vetted address is pinned for 60 seconds, then kept while the host still resolves to
+  it; the request names the host for TLS.
 - No redirect, no compressed answer, an answer of at most the bytes its vectors need, and
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
 - A process sends a route at most the route's `concurrency` calls at once, which an org
   admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`; a change takes effect at its
-  next call. The bound is per process: the endpoint sees up to that many calls from each
-  web and worker process. A verification's requests use a client of their own.
+  next call, and calls in flight finish on their client. The bound is per process: the
+  endpoint sees up to that many calls from each web and worker process. A verification's
+  requests use a client of their own.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key
@@ -130,8 +132,9 @@ for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`; then one call tries it again. A 429, 
 with `Retry-After` in seconds or as a date, is the org's compute asking to wait: it holds
 the call for that long and does not count against the breaker. A process stores the last
 failure in Loom's own words (a status, a kind), never the endpoint's text, at most once a
-minute, and clears it when the route answers again; the read's state is `failing` while
-one is stored.
+minute. An answer clears it: at once in the process that stored it, and in any other at
+most once a minute while its copy of the routes shows one. The read's state is `failing`
+while one is stored.
 
 With fallback on, what the route did not embed goes to the deployment's embedder in the
 same call. With fallback off (the default), nothing is sent there:
@@ -197,7 +200,7 @@ bounds.
 - `server/llm/embedding_route.py`: the copy (`routes`, `route_of`), the scope (`in_scope`,
   `storing`), the choice (`choose`, `held`, `holds_writes`) and the breaker.
 - `server/embedding/routed.py`: the send point (`call`, `send`, `cached_many`).
-- `server/clients/embedding_route.py`: the vetted, pinned transport (`vet`, `post`).
+- `server/clients/embedding_route.py`: the vetted, pinned transport (`post`).
 - `server/identity/app/embedding_endpoint.py`: the ops and the platform admin's change
   (`handle_org_set_embedding_endpoint`, `admin_set`).
 - `server/identity/app/embedding_route_verify.py`: verification (`verify`).

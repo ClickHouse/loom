@@ -246,6 +246,7 @@ def test_a_platform_admin_admits_a_private_host_with_its_ranges_alone(table, org
         ({"private": False, "ranges": ["10.0.0.0/8"]}, "only a private host"),
         ({"private": True, "ranges": ["8.8.8.0/24"]}, "not inside an RFC 1918"),
         ({"private": True, "ranges": ["127.0.0.1/32"]}, "loopback"),
+        ({"private": True, "ranges": ["::1/128"]}, "loopback"),
         ({"private": True, "ranges": ["169.254.0.0/16"]}, "not inside an RFC 1918"),
     ],
 )
@@ -264,8 +265,8 @@ def test_an_admission_overlapping_another_orgs_range_is_refused(table, org_admin
 
 def test_a_loopback_admission_needs_the_development_setting(table, org_admin, settings_override):
     settings_override(embedding_route_allow_loopback_http=True)
-    _admin(action="admit", host="127.0.0.1", private=True, ranges=["127.0.0.1/32"])
-    assert table.rows["acme", "served"]["admitted_ranges"] == ["127.0.0.1/32"]
+    _admin(action="admit", host="127.0.0.1", private=True, ranges=["127.0.0.1/32", "::1/128"])
+    assert table.rows["acme", "served"]["admitted_ranges"] == ["127.0.0.1/32", "::1/128"]
 
 
 def test_a_platform_admin_holds_releases_and_clears_a_route(table, verify, org_admin) -> None:

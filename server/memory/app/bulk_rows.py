@@ -1478,39 +1478,37 @@ async def _embed_by_store(
     its own `embedding_route.storing`: the target, under its entries' label removals, and
     its derived shadow for labelled entries. A replaced text is stored where the entry
     revising it is, an entity text in the target."""
-    texts: list[str] = []
-    apart: list[bool] = []
+    values: list[tuple[str, bool]] = []  # (text, stored in the shadow)
+    keys: list[tuple[str, bool]] = []
     removals: list[str] = []
-    by_key: dict[str, bool] = {}
-    for idx, embed_text, _, _ in state.pending:
+    in_shadow: dict[str, bool] = {}  # memory key -> its row is stored in the shadow
+    for idx, embed_text, _, key_text in state.pending:
         label = state.entry_metas[idx][0]._label
         shadow = label is not None and label.stored_apart
         if label is not None and not shadow:
             removals += label.reach_removed
-        by_key[str(state.memory_rows[idx]["memory_key"])] = shadow
-        texts.append(embed_text)
-        apart.append(shadow)
-    for (*_, key_text), shadow in zip(state.pending, list(apart), strict=True):
+        in_shadow[str(state.memory_rows[idx]["memory_key"])] = shadow
+        values.append((embed_text, shadow))
         if key_text:
-            texts.append(key_text)
-            apart.append(shadow)
-    texts += entity_texts
-    apart += [False] * len(entity_texts)
-    for key, text in retired:
-        texts.append(text)
-        apart.append(by_key.get(key, False))
+            keys.append((key_text, shadow))
+    texts = [
+        *values,
+        *keys,
+        *((text, False) for text in entity_texts),
+        *((text, in_shadow.get(key, False)) for key, text in retired),
+    ]
     vectors: list[list[float]] = [[] for _ in texts]
     calls = (
         (False, Stored(input.org, input.namespace, tuple(dict.fromkeys(removals)))),
         (True, Stored(input.org, naming.shadow_of(input.namespace))),
     )
     for side, stored in calls:
-        at = [i for i, shadow in enumerate(apart) if shadow is side]
+        at = [i for i, (_, shadow) in enumerate(texts) if shadow is side]
         if not at:
             continue
         with embedding_route.storing(*stored):
             got = await embedder.embed_many(
-                await fit_inputs(embedder, [texts[i] for i in at], path="memory")
+                await fit_inputs(embedder, [texts[i][0] for i in at], path="memory")
             )
         for i, vector in zip(at, got, strict=True):
             vectors[i] = list(vector)

@@ -66,6 +66,8 @@ class Route:
     admitted_host: str
     admitted_private: bool
     admitted_ranges: tuple[str, ...]
+    # A last error is stored (`failed`), which an answer clears (`answered`).
+    error_stored: bool = False
     role: Role = ROLE
 
     def cache_model(self, space: str) -> str:
@@ -111,6 +113,7 @@ def _route_of(row: dict[str, Any]) -> Route:
         admitted_host=str(row["admitted_host"] or ""),
         admitted_private=bool(row["admitted_private"]),
         admitted_ranges=tuple(str(r) for r in row["admitted_ranges"] or ()),
+        error_stored=bool(row["last_error"]),
     )
 
 
@@ -352,6 +355,7 @@ class _Breaker:
     logged_at: float = field(default=-_ERROR_EVERY_S)
     # This process stored a last error the route has not answered since.
     kept: bool = False
+    cleared_at: float = field(default=-_ERROR_EVERY_S)
 
 
 _breakers: dict[tuple[str, int], _Breaker] = {}
@@ -386,15 +390,18 @@ def _admits(route: Route) -> bool:
 
 
 def answered(route: Route) -> None:
-    """The route answered a call: its breaker closes, and a last error this process stored
-    is cleared."""
+    """The route answered a call: its breaker closes, and its stored last error is
+    cleared: at once when this process stored it, else at most once a minute while the
+    routes' copy shows one (another process's, or one stored before a restart)."""
     if (answering := _answering.get()) is not None:
         answering.append(route)
     held = _breaker(route)
     held.failures = 0
     held.open_until = 0.0
-    if held.kept:
+    now = time.monotonic()
+    if held.kept or (route.error_stored and now - held.cleared_at >= _ERROR_EVERY_S):
         held.kept = False
+        held.cleared_at = now
         detached_task(_keep_error(route, ""), name="route-last-error")
 
 
@@ -427,6 +434,8 @@ async def _keep_error(route: Route, why: str) -> None:
             row = await embedding_routes.get(route.org, route.role)
             if row is None or int(row["generation"]) != route.generation or not row["base_url"]:
                 return
+            if row["last_error"] == why:
+                return  # another process's answer cleared it, or its failure kept the same
             await embedding_routes.write({**row, "last_error": why, "updated_at": naive_utc_now()})
     except Exception as e:  # noqa: BLE001 — a lost note leaves the log line, never a call
         log.warning("embedding routes: the last error was not kept (%s)", type(e).__name__)

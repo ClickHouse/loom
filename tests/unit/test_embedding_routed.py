@@ -13,6 +13,7 @@ import pytest
 
 from server.clients import embedding_route as transport
 from server.core.errors import EmbeddingRouteHeld
+from server.core.hosts import Admission
 from server.embedding import routed
 from server.embedding.fake import FakeNGramEmbedder
 from server.llm import embedding_route
@@ -93,6 +94,28 @@ def test_a_routed_document_call_takes_the_routes_vectors_once_and_caches_them(en
     assert (call.org, call.generation, call.key) == ("acme", 1, "k")
     assert _many(embedder, ["one", "two"]) == [ROUTED, ROUTED]
     assert len(endpoint.calls) == 1  # the route's own cache model held them
+
+
+def test_the_calls_admission_allows_loopback_only_under_the_development_setting(
+    endpoint, settings_override
+) -> None:
+    admitted = ("gpu.acme.internal", True, ("127.0.0.1/32",))
+    routes_read_now(
+        {
+            "acme": _route(
+                admitted_host=admitted[0],
+                admitted_private=admitted[1],
+                admitted_ranges=admitted[2],
+            )
+        }
+    )
+    _many(_embedder(), ["one"])
+    settings_override(embedding_route_allow_loopback_http=True)
+    _many(_embedder(), ["two"])
+    assert [call.admitted for call, _ in endpoint.calls] == [
+        Admission(*admitted),
+        Admission(*admitted, loopback=True),
+    ]
 
 
 def test_a_new_generation_reads_none_of_the_last_ones_cached_vectors(endpoint) -> None:

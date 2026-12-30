@@ -1,5 +1,5 @@
 """Verifying an org's route (`server.identity.app.embedding_route_verify`): short and long
-canaries on the query and document paths and a full request of long canaries go to the
+canaries on the query and document paths and a full batch of long canaries go to the
 endpoint, and each vector must reach `embedding_route_min_cosine` against the deployment's."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import pytest
 from server.clients import embedding_route as transport
 from server.core.token_counter import fit_text
 from server.embedding import routed
+from server.embedding.compatible import CompatibleEmbedder
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.app import embedding_route_verify as verification
 from server.llm.embedding_route import Route
@@ -74,8 +75,18 @@ def _verify(endpoint: _Endpoint) -> str:
 def test_an_endpoint_serving_the_deployments_model_passes(endpoint) -> None:
     assert _verify(endpoint) == ""
     sizes = sorted(len(r) for r in endpoint.requests)
-    # Two query canaries alone, the two document canaries, then a full request.
+    # Two query canaries alone, the two document canaries, then a full batch.
     assert sizes == [1, 1, 2, transport.route_inputs(384)]
+
+
+def test_the_full_batch_is_what_one_request_to_the_route_carries() -> None:
+    compatible = CompatibleEmbedder(
+        model="embed-model", dim=768, base_url="https://embed.example/v1", api_key=""
+    )
+    # A compatible deployment's own bound on a request is below the reply bound's 128.
+    assert transport.route_inputs(768) == 128
+    assert verification._batch_inputs(compatible) == CompatibleEmbedder.REQUEST_INPUTS == 32
+    assert verification._batch_inputs(FakeNGramEmbedder(dim=768, space=SPACE)) == 128
 
 
 def test_an_endpoint_that_truncates_the_long_canary_fails(endpoint) -> None:

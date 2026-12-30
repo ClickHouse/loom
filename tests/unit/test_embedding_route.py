@@ -6,16 +6,18 @@ is held, and an unread copy holds stored text alone."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+import contextlib
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
 
 from server.auth import directory as directory_mod
-from server.auth import namespace_labels
+from server.auth import grant_claims, namespace_labels
+from server.core import embedding_routes
 from server.core.errors import EmbeddingRouteHeld
 from server.llm import customer, embedding_route, endpoint_posture
-from server.llm.embedding_route import Route
+from server.llm.embedding_route import ROLE, Route
 from server.observability import genai
 from tests.unit.switch_state import routes_read_now, routes_unread
 
@@ -316,6 +318,73 @@ def test_an_answer_clears_the_last_error_this_process_kept(directory, monkeypatc
 
     asyncio.run(calls())
     assert kept == ["answered HTTP 500", ""]
+
+
+def test_an_answer_clears_an_error_another_process_stored_at_most_once_a_minute(
+    directory, monkeypatch
+) -> None:
+    kept: list[str] = []
+
+    async def keep(route: Route, why: str) -> None:
+        kept.append(why)
+
+    monkeypatch.setattr(embedding_route, "_keep_error", keep)
+    # The copy shows an error this process did not store: another process's, or its own
+    # from before a restart.
+    route = _route(error_stored=True)
+
+    async def calls() -> None:
+        for _ in range(5):
+            embedding_route.answered(route)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(calls())
+    assert kept == [""]
+    embedding_route._breaker(route).cleared_at -= 60  # a minute passed, the copy unchanged
+    asyncio.run(calls())
+    assert kept == ["", ""]
+
+
+def test_the_copy_says_whether_a_last_error_is_stored() -> None:
+    row = {
+        **embedding_routes.empty("acme", ROLE),
+        "base_url": "https://embed.acme.example/v1",
+        "concurrency": 4,
+        "generation": 1,
+    }
+    assert embedding_route._route_of(row).error_stored is False
+    failing = {**row, "last_error": "answered HTTP 500"}
+    assert embedding_route._route_of(failing).error_stored is True
+
+
+def test_a_last_error_is_written_only_when_it_changes_the_row(monkeypatch) -> None:
+    row = {
+        **embedding_routes.empty("acme", ROLE),
+        "base_url": "https://embed.acme.example/v1",
+        "generation": 1,
+        "last_error": "answered HTTP 500",
+    }
+    written: list[str] = []
+
+    async def get(org: str, role: str) -> dict[str, Any]:
+        return dict(row)
+
+    async def write(new: dict[str, Any]) -> None:
+        written.append(new["last_error"])
+        row.update(new)
+
+    @contextlib.asynccontextmanager
+    async def change(org: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(embedding_routes, "get", get)
+    monkeypatch.setattr(embedding_routes, "write", write)
+    monkeypatch.setattr(grant_claims, "embedding_route_change", change)
+    route = _route()
+    asyncio.run(embedding_route._keep_error(route, "answered HTTP 500"))  # already stored
+    asyncio.run(embedding_route._keep_error(route, ""))
+    asyncio.run(embedding_route._keep_error(route, ""))  # another process cleared it first
+    assert written == [""]
 
 
 def test_a_new_generation_starts_with_a_closed_breaker(directory) -> None:

@@ -204,13 +204,13 @@ def test_anything_but_the_vectors_asked_for_fails_in_looms_words(
     assert "rogue" not in failed.why  # never the endpoint's own text
 
 
-def test_plain_http_is_refused_unless_a_loopback_admission_allows_it(
-    monkeypatch, settings_override
-) -> None:
+def test_plain_http_is_refused_unless_a_loopback_admission_allows_it(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint)
     with pytest.raises(RouteFailure, match="not https"):
         _post(_call(base_url="http://embed.acme.example/v1"), ["a"])  # a public host
+    with pytest.raises(RouteFailure, match="not https"):
+        _post(_call(base_url="ftp://embed.acme.example/v1"), ["a"])
     _install(monkeypatch, endpoint, ["127.0.0.1"])
     with pytest.raises(RouteFailure, match="private or local address"):
         _post(_call(base_url="http://127.0.0.1:9999/v1"), ["a"])
@@ -218,19 +218,16 @@ def test_plain_http_is_refused_unless_a_loopback_admission_allows_it(
     with pytest.raises(RouteFailure, match="loopback"):
         _post(_call(base_url="http://127.0.0.1:9999/v1", admitted=admitted), ["a"])
     assert endpoint.requests == []
-    settings_override(embedding_route_allow_loopback_http=True)
+    admitted = Admission("127.0.0.1", True, ("127.0.0.1/32",), loopback=True)
     vectors, _ = _post(_call(base_url="http://127.0.0.1:9999/v1", admitted=admitted), ["a"])
     assert len(vectors) == 1
     assert str(endpoint.requests[0].url) == "http://127.0.0.1:9999/v1/embeddings"
 
 
-def test_plain_http_to_an_admitted_private_host_off_loopback_is_refused(
-    monkeypatch, settings_override
-) -> None:
-    settings_override(embedding_route_allow_loopback_http=True)
+def test_plain_http_to_an_admitted_private_host_off_loopback_is_refused(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint, ["10.1.2.3"])
-    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",))
+    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",), loopback=True)
     with pytest.raises(RouteFailure, match="not https"):
         _post(_call(base_url="http://embed.acme.example/v1", admitted=admitted), ["a"])
     assert endpoint.requests == []
@@ -296,6 +293,69 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
     _post(_call(), ["a"])
     assert endpoint.requests[2].url.host == "93.184.216.35"
+
+
+def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypatch) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["93.184.216.34", "93.184.216.35"])
+    _post(_call(), ["a"])
+
+    async def reordered(host: str) -> list[str]:
+        return ["93.184.216.35", "93.184.216.34"]  # round-robin DNS: a new order
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", reordered)
+    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)  # its time passed
+    _post(_call(), ["a"])
+    assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
+    assert [key[2] for key in transport._clients] == ["93.184.216.34"]  # the one client
+
+
+class _Gated(httpx.AsyncBaseTransport):
+    """Holds each request until `go` is set. A request it still holds when it is closed
+    fails, as a closed client's pool cuts off the requests on its connections."""
+
+    def __init__(self, go: asyncio.Event) -> None:
+        self.go = go
+        self.closed = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await self.go.wait()
+        if self.closed:
+            raise httpx.ReadError("closed under the request")
+        return _Endpoint().vectors(request)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> None:
+    go = asyncio.Event()
+    made: list[_Gated] = []
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        made.append(_Gated(go))
+        return httpx.AsyncClient(transport=made[-1])
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
+    monkeypatch.setattr(transport.hosts, "egress_client", client)
+
+    async def calls() -> None:
+        first = asyncio.create_task(transport.post(_call(concurrency=2), ["a"]))
+        await asyncio.sleep(0.01)
+        # A raised concurrency takes a new client; the first call stays on its own.
+        second = asyncio.create_task(transport.post(_call(concurrency=3), ["a"]))
+        await asyncio.sleep(0.01)
+        assert len(made) == 2 and not made[0].closed
+        go.set()
+        await asyncio.gather(first, second)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(calls())
+    assert made[0].closed and not made[1].closed
+    assert [key[3] for key in transport._clients] == [3]
 
 
 def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) -> None:

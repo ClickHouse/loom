@@ -17,7 +17,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -69,25 +69,13 @@ def endpoint_url(base_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/") + "/embeddings", "", ""))
 
 
-async def vet(host: str, admitted: Admission) -> tuple[str, str]:
-    """(refusal, address): the first address `host` resolves to, every one of which the
-    route may reach under the org's admission. A refusal names no address."""
-    admission = Admission(
-        admitted.host,
-        admitted.private,
-        admitted.ranges,
-        loopback=settings.embedding_route_allow_loopback_http,
-    )
-    refusal, addresses = await hosts.vet_host_addresses(
-        host, name_address=False, admission=admission
-    )
-    return refusal, addresses[0] if addresses else ""
-
-
 @dataclass
 class _Held:
     client: httpx.AsyncClient
     loop: asyncio.AbstractEventLoop
+    # Requests on the client that have not ended: a retired client closes after the last.
+    calls: int = 0
+    retired: bool = False
 
 
 # (org, host) -> (address, vetted until): the address each route host was pinned to.
@@ -98,19 +86,6 @@ _clients: OrderedDict[tuple[str, str, str, int], _Held] = OrderedDict()
 _slots: dict[tuple[str, int, int, int], asyncio.Semaphore] = {}
 
 
-async def _address(org: str, host: str, admitted: Admission) -> str:
-    key = (org, host)
-    found = _vetted.get(key)
-    if found is not None and found[1] > time.monotonic():
-        return found[0]
-    refusal, address = await vet(host, admitted)
-    if refusal:
-        _vetted.pop(key, None)
-        raise RouteFailure(refusal)
-    _vetted[key] = (address, time.monotonic() + _VET_S)
-    return address
-
-
 def _new_client(connections: int) -> httpx.AsyncClient:
     return hosts.egress_client(
         follow_redirects=False,
@@ -119,21 +94,27 @@ def _new_client(connections: int) -> httpx.AsyncClient:
     )
 
 
-def _client(org: str, host: str, address: str, connections: int) -> httpx.AsyncClient:
+def _client(org: str, host: str, address: str, connections: int) -> _Held:
     loop = asyncio.get_running_loop()
     key = (org, host, address, connections)
     held = _clients.get(key)
     if held is not None and held.loop is loop:
         _clients.move_to_end(key)
-        return held.client
-    client = _new_client(connections)
-    _clients[key] = _Held(client, loop)
+        return held
+    held = _clients[key] = _Held(_new_client(connections), loop)
     # The org's clients at another address or width: its host moved, or its route changed.
     for old in [k for k in _clients if k[:2] == (org, host) and k != key]:
-        _close(_clients.pop(old))
+        _retire(_clients.pop(old))
     while len(_clients) > _MAX_CLIENTS:
-        _close(_clients.popitem(last=False)[1])
-    return client
+        _retire(_clients.popitem(last=False)[1])
+    return held
+
+
+def _retire(held: _Held) -> None:
+    """Close `held` once no request is on it: closing a client cuts off its requests."""
+    held.retired = True
+    if not held.calls:
+        _close(held)
 
 
 def _close(held: _Held) -> None:
@@ -181,15 +162,15 @@ def _bracketed(host: str) -> str:
 
 def _plain_http_refusal(scheme: str, host: str, address: str, admitted: Admission) -> str:
     """Why a call may not go to `address` with `scheme`; '' when it may: https, or plain
-    http to a loopback address of a private host admitted for the org while
-    `embedding_route_allow_loopback_http` is on."""
+    http to a loopback address of a private host admitted for the org with loopback
+    (`embedding_route_allow_loopback_http`)."""
     if scheme == "https":
         return ""
     loopback = ipaddress.ip_address(address).is_loopback
     if (
         scheme == "http"
         and loopback
-        and settings.embedding_route_allow_loopback_http
+        and admitted.loopback
         and admitted.private
         and host == admitted.host
     ):
@@ -197,24 +178,54 @@ def _plain_http_refusal(scheme: str, host: str, address: str, admitted: Admissio
     return "the endpoint is not https"
 
 
-async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
-    """The vectors of `texts`, in order, and the tokens the answer says it counted (0 for
-    none). Raises RouteFailure."""
-    url = endpoint_url(call.base_url)
-    parts = urlsplit(url)
+class _Target(NamedTuple):
+    """Where a call's requests go: `url` on the vetted `address`, the endpoint's `host` in
+    the Host header (`host_header`) and as the name TLS checks (`extensions`)."""
+
+    url: str
+    host: str
+    address: str
+    host_header: str
+    extensions: dict[str, str]
+
+
+async def _target(call: Call) -> _Target:
+    """The call's endpoint at an address vetted against the org's admission
+    (`hosts.vet_host_addresses`), looked up again at most every `_VET_S`. A host that
+    still resolves to its pinned address keeps it: round-robin DNS answers in a new order,
+    and a new address would move the route to a new client."""
+    parts = urlsplit(endpoint_url(call.base_url))
     host = (parts.hostname or "").lower()
-    if parts.scheme not in ("https", "http"):
-        raise RouteFailure("the endpoint is not https")
-    address = await _address(call.org, host, call.admitted)
+    key = (call.org, host)
+    pinned = _vetted.get(key)
+    if pinned is not None and pinned[1] > time.monotonic():
+        address = pinned[0]
+    else:
+        refusal, addresses = await hosts.vet_host_addresses(
+            host, name_address=False, admission=call.admitted
+        )
+        if refusal:
+            _vetted.pop(key, None)
+            raise RouteFailure(refusal)
+        address = pinned[0] if pinned is not None and pinned[0] in addresses else addresses[0]
+        _vetted[key] = (address, time.monotonic() + _VET_S)
     if why := _plain_http_refusal(parts.scheme, host, address, call.admitted):
         raise RouteFailure(why)
     port = f":{parts.port}" if parts.port else ""
-    pinned = urlunsplit((parts.scheme, _bracketed(address) + port, parts.path, "", ""))
+    url = urlunsplit((parts.scheme, _bracketed(address) + port, parts.path, "", ""))
+    # The name TLS checks; it also tells the egress hook the address was vetted.
+    return _Target(url, host, address, _bracketed(host) + port, {"sni_hostname": host})
+
+
+async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
+    """The vectors of `texts`, in order, and the tokens the answer says it counted (0 for
+    none). Raises RouteFailure."""
+    target = await _target(call)
     payload: dict[str, Any] = {"model": call.model, "input": texts, "encoding_format": "float"}
     if call.dimensions:
         payload["dimensions"] = call.dimensions
     headers = {
-        "Host": _bracketed(host) + port,
+        "Host": target.host_header,
         "Accept-Encoding": "identity",
         "Content-Type": "application/json",
     }
@@ -222,27 +233,32 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
         headers["Authorization"] = f"Bearer {call.key}"
     if not call.pooled:
         async with _new_client(call.concurrency) as client:
-            body = await _timed(client, pinned, payload, headers, host, call, texts)
+            body = await _timed(client, target, payload, headers, call, len(texts))
         return _vectors(body, call, len(texts))
-    client = _client(call.org, host, address, call.concurrency)
-    async with _slot(call.org, call.generation, call.concurrency):
-        body = await _timed(client, pinned, payload, headers, host, call, texts)
+    held = _client(call.org, target.host, target.address, call.concurrency)
+    held.calls += 1
+    try:
+        async with _slot(call.org, call.generation, call.concurrency):
+            body = await _timed(held.client, target, payload, headers, call, len(texts))
+    finally:
+        held.calls -= 1
+        if held.retired and not held.calls:
+            _close(held)
     return _vectors(body, call, len(texts))
 
 
 async def _timed(
     client: httpx.AsyncClient,
-    url: str,
+    target: _Target,
     payload: dict[str, Any],
     headers: dict[str, str],
-    host: str,
     call: Call,
-    texts: list[str],
+    count: int,
 ) -> bytes:
     """`_send` under the call's timeout, a transport error a RouteFailure."""
     try:
         async with asyncio.timeout(call.timeout_s):
-            return await _send(client, url, payload, headers, host, call, texts)
+            return await _send(client, target, payload, headers, call, count)
     except TimeoutError:
         raise RouteFailure(f"no answer within {call.timeout_s:g} s") from None
     except httpx.TransportError as e:
@@ -251,23 +267,20 @@ async def _timed(
 
 async def _send(
     client: httpx.AsyncClient,
-    url: str,
+    target: _Target,
     payload: dict[str, Any],
     headers: dict[str, str],
-    host: str,
     call: Call,
-    texts: list[str],
+    count: int,
 ) -> bytes:
-    # The name TLS checks; it also tells the egress hook the address was vetted (`vet`).
-    extensions = {"sni_hostname": host}
     timeout = httpx.Timeout(call.timeout_s, connect=settings.embedding_route_connect_timeout_s)
     async with client.stream(
         "POST",
-        url,
+        target.url,
         content=json.dumps(payload).encode(),
         headers=headers,
         timeout=timeout,
-        extensions=extensions,
+        extensions=target.extensions,
     ) as resp:
         status = resp.status_code
         if status in (429, 503) and (wait := _retry_after(resp)) is not None:
@@ -278,7 +291,7 @@ async def _send(
             raise RouteFailure(f"answered HTTP {status}")
         if resp.headers.get("content-encoding", "identity").strip().lower() != "identity":
             raise RouteFailure("answered compressed, which is refused")
-        cap = reply_cap(len(texts), call.dim)
+        cap = reply_cap(count, call.dim)
         answer = bytearray()
         async for chunk in resp.aiter_bytes():  # identity: the bytes as sent
             answer += chunk
