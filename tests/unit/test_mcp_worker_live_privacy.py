@@ -19,11 +19,11 @@ def test_the_ops_that_retain_no_payload() -> None:
     # addresses; a worker account's listing answers ids and titles of a private source;
     # an instance transfer's parts carry whole orgs' rows, and an absorb is sent the
     # source's passwords and root secret; an org's create, and an update that reissues
-    # it, answer its owner claim, a secret; an owner change names a person's address; an
-    # org's sign-in connection is set with its client secret; an org's SCIM token is
-    # answered once; an access explanation's arguments name a person's address and an
-    # item; a live query answers an upstream system's rows, read under the caller's access
-    # now.
+    # it, answer its owner claim, a secret; an org's delete answers its receipt, a secret;
+    # an owner change names a person's address; an org's sign-in connection is set with its
+    # client secret; an org's SCIM token is answered once; an access explanation's
+    # arguments name a person's address and an item; a live query answers an upstream
+    # system's rows, read under the caller's access now.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker_resources",
@@ -36,6 +36,7 @@ def test_the_ops_that_retain_no_payload() -> None:
         "instance.absorb",
         "org.create",
         "org.update",
+        "org.delete",
         "org.owner.set",
         "org.scim.issue",
         "org.sso.set",
