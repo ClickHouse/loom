@@ -85,7 +85,7 @@ describe("ErrorBoundary", () => {
   it("reads health with no token when the stored one names someone other than the page's person", async () => {
     const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
-    setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
+    await setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
     try {
       Object.defineProperty(navigator, "clipboard", {
         value: { writeText: vi.fn(async () => undefined) },
