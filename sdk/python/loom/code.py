@@ -124,31 +124,51 @@ def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
     return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
 
 
-# Require an actor and an action on an object, or a concrete operation in passive voice.
+# A long subject can describe a location without asking about an operation.
+# Require a transitive verb and object, or a concrete operation in passive voice.
 _BEHAVIOR = re.compile(
     r"(?i:(?:how|why|when|where|what) (?:do|does|did)) "
     r"(?!(?:i|we|you|one|anyone|someone)\b)(?:(?:an?|the|my|our|its) )?+"
-    r"(?:[a-z][a-z'-]* ){2,}[a-z0-9][a-z0-9'-]*"
+    r"(?P<actor>[a-z][a-z'-]*(?: [a-z][a-z'-]*)*?) "
+    r"(?:accept|add|apply|build|calculate|call|catch|check|choose|compute|convert|create|"
+    r"decide|decode|define|delete|detect|determine|encode|filter|find|format|generate|"
+    r"handle|implement|load|merge|normalize|open|parse|pass|process|raise|read|reject|"
+    r"remove|request|resolve|return|round|save|select|send|set|skip|sort|store|switch|"
+    r"transform|trigger|update|use|validate|write) "
+    r"(?:[a-z][a-z'-]* )*[a-z0-9][a-z0-9'-]*"
     r"|(?i:(?:how|why|when|where) (?:is|are|was|were)) (?:[a-z][a-z'-]* )+"
     r"(?:added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
     r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
     r"sorted|stored|updated|validated|written)"
 )
-_LOCATION_PREDICATE = re.compile(
-    r"\b(?:live|reside|belong|sit|exist|stored|saved)(?: (?:in|on|under|within) .+)?$", re.I
+_LOCATION_NOUN = re.compile(
+    r"\b(?:files?|filenames?|path(?:name)?s?|director(?:y|ies)|folders?|locations?|"
+    r"repos?|repositor(?:y|ies)|modules?|packages?|roots?)\b",
+    re.I,
 )
+_LOCATION_SUBJECT = re.compile(
+    rf"{_LOCATION_NOUN.pattern}(?:$| (?:to|for|of|from|at|under|in|that|which)\b)", re.I
+)
+_LOCATION_PREDICATE = re.compile(r"\b(?:live|reside|belong|sit|exist|stored|saved)\b", re.I)
 _FOLLOW_UP = re.compile(rf"\b(?:and|then|also|plus) (?:please )?{_COMMAND.pattern}", re.I)
 _PRESENT = {"did": "does", "was": "is", "were": "are"}
 
 
 def _operation(question: str) -> bool:
+    match = _BEHAVIOR.fullmatch(question)
+    if not match:
+        return False
+    # A path can be an input to a resolver, or modify a noun like "file parser".
+    # A question about the path itself keeps the repository search.
+    if (actor := match["actor"]) and _LOCATION_SUBJECT.search(actor):
+        return False
     # "Where is the file stored?" asks for a location. "How is the file
     # stored?" asks about the operation.
     if question.lower().startswith("where ") and (
         _LOCATION_PREDICATE.search(question) or _DEFINITION.search(question)
     ):
         return False
-    return bool(_BEHAVIOR.fullmatch(question))
+    return True
 
 
 def _asks_about_behavior(query: str) -> bool:
@@ -187,7 +207,13 @@ def _asks_about_behavior(query: str) -> bool:
     # A question about the outcome can accompany an action. A request
     # for the location of another name cannot.
     return bool(operations) and all(
-        q in operations or re.fullmatch(r"(?i:which|what|why) (?:[a-z][a-z'-]* )+[a-z][a-z'-]*", q)
+        q in operations
+        or (
+            not _LOCATION_NOUN.search(q)
+            and not _LOCATION_PREDICATE.search(q)
+            and not _DEFINITION.search(q)
+            and re.fullmatch(r"(?i:which|what|why) (?:[a-z][a-z'-]* )+[a-z][a-z'-]*", q)
+        )
         for q in questions
     )
 
