@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
-from server.core import ch_names, pg, pg_mirrors
+from server.core import ch_names, pg, pg_mirrors, shard_replaced_tables
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.insights.domain import usage_cost
@@ -251,10 +251,14 @@ async def write(
 async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's bytes in the schema's tables: per table, its rows by org times the
     table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED. A security
-    mirror is counted as it stands, with no barrier: a stale row holds as many bytes."""
+    mirror is counted as it stands, with no barrier: a stale row holds as many bytes. A
+    table content shards replace (`shard_replaced_tables.guarded`) is left out: its rows
+    are metered on the shards."""
     db = ch_names.database()
     held: dict[str, float] = {}
-    tables = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    guarded = shard_replaced_tables.guarded()
+    rows = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    tables = [t for t in rows if f"{ch_names.SCHEMA}.{t['table']}" not in guarded]
     with pg_mirrors.source_read():
         for t in tables:
             per_row = int(t["bytes"]) / int(t["rows"])
