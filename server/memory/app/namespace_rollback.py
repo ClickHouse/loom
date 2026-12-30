@@ -840,15 +840,15 @@ async def _write(
     A head moved since the batch read it refuses the commit: under Postgres with
     `HeadChangedError`, or `SourceDeletedError` for a live row over a head deleted since;
     on ClickHouse with `HeadChangedError` under `exact`, and without it, as the batches of
-    a name the caller reads whole write, with `SourceDeletedError` for such a live row alone
+    a name the caller reads whole write, with `SourceDeletedError` for such a live row
     (`store.insert_versions_over_heads`). `exact` is set for a batch of a name whose rows
     the caller may not read whole (`leaves_out`), whose head written since may carry a
     label or a removal the caller does not read: its `HeadChangedError` before any of it
     landed raises `_Moved`, and so does a refusal of its admission (a required suite, the
     review rule) when a head of its keys moved since the batch read it, since the admission
     judged that head (`_moved_since`). `protection_gate.rejudged` runs the batch again from
-    its read on `_Moved` and on `SourceDeletedError`; a write policy changed since answers
-    its 503 at once."""
+    its read on `_Moved` and on `SourceDeletedError`. Under Postgres a change of the
+    organisation's blacklist or grants while the batch is written answers its 503 at once."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]

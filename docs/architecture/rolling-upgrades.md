@@ -29176,35 +29176,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1123. **`namespace.rollback` sets a key of the derived shadow back to its version then only
-      over the head its plan read** (no migration, no setting, no wire field; no stored row
-      changes shape). On N the call leaves as it is a key of the shadow whose head was
-      written since the plan read it, whatever that head's label, counts it under
-      `skipped_already_gone` and names it in neither `sample` nor `held`; in the call and in
-      the task that writes the keys whose head the caller does not read alike, no required
-      suite, blacklist pattern or deletion check before the first write judges the key by
-      that head. N's suite hold reads the shadow as private work, so a dry run's
-      `Server-Timing` and ledger figures leave those reads out. A head of the shadow written
-      between N's read of a batch and its write makes N read the batch again and leave that
-      key, on either authority, when the commit refuses the batch over it or its admission,
-      which judged it, refuses the batch; N answers 503 `ADMISSION_CONTENDED` once a
-      batch's heads keep changing past `LOOM_PG_ADMISSION_ROUNDS` reads, and at once for a
-      write policy changed while the batch is written, as N-1 does. N-1 writes over such a
-      head on ClickHouse and answers 503 under the Postgres authority. On either authority
-      its admission can refuse by that head, and a delete under a live version makes it
-      read the batch again, after which the call writes over the delete and the task leaves
-      the key. N-1's call writes the version then over whichever head it finds as it
-      writes and counts the key under `reinstate`, names the key by that head's label, and
-      N-1's checks judge the key by that head, so a suite can hold the rollback, and a
-      blacklist pattern or a deletion refuse it, for a key whose new head the caller does
-      not read, and N-1's task can count such a key under `left`. While
-      both builds serve, a rollback raced by such a write can answer other counts, names
-      and refusals by the replica that served it and write other rows: N-1 writes the
-      version then over the newer head, which N leaves. The rows of either build are rows
-      of the other's shape. No operator step is needed and a rollback needs none; a
-      rollback refused with that 503 is sent again.
-      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version gate
-      does not check this rule.
+1123. **`namespace.rollback` sets a key of the derived shadow back to its version then
+      only over the head its plan read** (no migration, no setting, no wire field; no
+      stored row changes shape). On N the call leaves as it is a key of the shadow whose
+      head was written since the plan read it, whatever that head's label, counts it under
+      `skipped_already_gone` and names it in neither `sample` nor `held`; in the call and
+      in the task that writes the keys whose head the caller does not read alike, no
+      required suite, blacklist pattern or deletion check before the first write judges
+      the key by that head. N's suite hold reads the shadow as private work, so a dry
+      run's `Server-Timing` and ledger figures leave those reads out. A head of the shadow
+      written between N's read of a batch and its write makes N read the batch again and
+      leave that key, on either authority, when the commit refuses the batch over it or
+      its admission, which judged it, refuses the batch; N answers 503
+      `ADMISSION_CONTENDED` once a batch's heads keep changing past
+      `LOOM_PG_ADMISSION_ROUNDS` reads, and at once, as N-1 does, under the Postgres
+      authority, when the organisation's blacklist or grants change while a batch is
+      written. N-1 writes over such a head on ClickHouse and answers 503 under the
+      Postgres authority. On either authority its admission can refuse by that head, and a
+      delete under a live version makes it read the batch again, after which the call
+      writes over the delete and the task leaves the key. N-1's call writes the version
+      then over whichever head it finds as it writes and counts the key under `reinstate`,
+      names the key by that head's label, and N-1's checks judge the key by that head, so
+      a suite can hold the rollback, and a blacklist pattern or a deletion refuse it, for
+      a key whose new head the caller does not read, and N-1's task can count such a key
+      under `left`. While both builds serve, a rollback raced by such a write can answer
+      other counts, names and refusals by the replica that served it and write other rows:
+      N-1 writes the version then over the newer head, which N leaves. The rows of either
+      build are rows of the other's shape. No operator step is needed and a rollback needs
+      none; a rollback refused with that 503 is sent again.
+      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 1124. **`namespace.rollback` reads the namespace's own rows a removal hides from its caller
       as it reads the derived shadow's** (no migration, no setting, no wire field; no stored

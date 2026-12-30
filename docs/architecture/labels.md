@@ -2444,17 +2444,17 @@ does not read, notes no label of one, and no required suite, blacklist pattern o
 check before its first write judges a key by such a head. Nor do `sample` and `held` name
 such a key, whatever its label (`namespace_rollback.readable`). A head written between the
 apply's read of a batch and its write is left the same way, on ClickHouse as under the
-Postgres authority: the commit refuses the batch over it (`pg_memory.HeadChangedError`,
-or `SourceDeletedError` for a delete under a live version the batch sets back), and a
-refusal of the batch's admission, a required suite's or the review rule's, which judged
-that head, counts as one when a head of the batch moved since its read
-(`namespace_rollback._write`), so the batch reads its heads again and leaves that key
-(`namespace_rollback._Moved`). A batch refused past `LOOM_PG_ADMISSION_ROUNDS` reads
-(`protection_gate.rejudged`), or over a write policy changed while it is written, ends
-the call with 503 `ADMISSION_CONTENDED`. The version
-then of a key that goes out of the caller's reads is not written back over its head. The
-key's head would then be one the caller does not read, and a hidden head drops its key
-from the caller's history, its reads at a past time and the change feed
+Postgres authority: the commit refuses the batch over it (`pg_memory.HeadChangedError`, or
+`SourceDeletedError` for a delete under a live version the batch sets back), and a refusal
+of the batch's admission, a required suite's or the review rule's, which judged that head,
+counts as one when a head of the batch moved since its read (`namespace_rollback._write`),
+so the batch reads its heads again and leaves that key (`namespace_rollback._Moved`). A
+batch refused past `LOOM_PG_ADMISSION_ROUNDS` reads (`protection_gate.rejudged`), or,
+under the Postgres authority, when the organisation's blacklist or grants change while a
+batch is written, ends the call with 503 `ADMISSION_CONTENDED`. The version then of a key
+that goes out of the caller's reads is not written back over its head. The key's head
+would then be one the caller does not read, and a hidden head drops its key from the
+caller's history, its reads at a past time and the change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head
