@@ -1443,3 +1443,73 @@ def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
             "return ship_order", f"condition = order.{field}\n    return ship_order"
         )
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "setup,expected",
+    [
+        ("cap = 0", ()),
+        ("cap: int = 0", ()),
+        ("cap = 1", _PAIR),
+        ("limit = 0\n    cap = limit", ()),
+        ("cap = 1\n    cap = 0", ()),
+        ("cap = 0\n    cap = 1", _PAIR),
+        ("cap = 0\n    cap = order.active", _PAIR),
+        ("cap = 1\n    if order.active: cap = 0", ()),
+        ("cap = 1 - 1", ()),
+        ("cap = int(0)", ()),
+        ("cap = 0\n    cap = int(cap)", ()),
+    ],
+)
+def test_a_wrapper_local_can_select_an_exit_in_the_direct_function(
+    setup: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("return ship_order", f"{setup}\n    return ship_order")
+        .replace("verify=verify)", "verify=verify, threshold=cap)")
+        .replace("verify=False", "verify=False, threshold=1")
+        .replace("if verify:", "if threshold == 0: raise RuntimeError\n    if verify:")
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "default,setup,argument",
+    [("", "cap = 0\n    ", "cap"), (", cap=0", "", "cap"), ("", "", "0")],
+)
+def test_a_later_assignment_cannot_hide_the_forwarded_exit_value(
+    default: str, setup: str, argument: str
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", f"verify=True{default}")
+        .replace("return ship_order", f"{setup}return ship_order")
+        .replace("verify=verify)", f"verify=verify, threshold={argument})")
+        .replace("verify=False", "verify=False, threshold=1")
+        .replace(
+            "if verify:", "if threshold == 0: raise RuntimeError\n    threshold = 1\n    if verify:"
+        )
+    )
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize(
+    "guard,expected",
+    [
+        ("if value is not None: raise RuntimeError", ()),
+        ("amount = value\n    if amount is not None: raise RuntimeError", ()),
+        ("if order.active: raise RuntimeError", _PAIR),
+    ],
+)
+def test_a_required_keyword_cannot_also_select_an_earlier_exit(
+    wrapper: bool, guard: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "cap, verify=True")
+        .replace("verify=verify)", "verify=verify, limit=cap)")
+        .replace("verify=False", "verify=False, limit=None")
+        .replace("limit=order.limit", "limit=limit")
+    )
+    point, name = ("return ship_order", "cap") if wrapper else ("if verify:", "limit")
+    source = source.replace(point, guard.replace("value", name) + "\n    " + point)
+    _check_bindings(source, expected=expected)

@@ -171,6 +171,8 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
 class _ExitReads(NamedTuple):
     fields: set[str]
     names: set[str]
+    known: dict[str, object]
+    assignments: list[tuple[str, ast.expr]]
 
     def include(self, value: ast.expr) -> None:
         for node in ast.walk(value):
@@ -178,6 +180,12 @@ class _ExitReads(NamedTuple):
                 self.fields.add(node.attr)
             elif isinstance(node, ast.Name):
                 self.names.add(node.id)
+
+    def trace(self) -> None:
+        # Assignments are in reverse order. A later exit can refer to a local alias.
+        for name, value in self.assignments:
+            if name in self.names:
+                self.include(value)
 
 
 def _blocked(
@@ -199,7 +207,12 @@ def _blocked(
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif all(node.id in known for node in ast.walk(value) if isinstance(node, ast.Name)):
+            elif all(
+                node.id in known
+                for node in ast.walk(value)
+                if isinstance(node, ast.Name)
+                and not (isinstance(value, ast.Call) and node is value.func)
+            ):
                 # Keep an unsupported constant expression undecided, distinct from a live input.
                 known[name] = value
             else:
@@ -244,8 +257,6 @@ def _setup(
     receiver: str = "",
     constructor: ast.Call | None = None,
     method: str = "",
-    *,
-    controls: tuple[ast.expr, ...] = (),
 ) -> _ExitReads | None:
     """Accept local setup and conditional result configuration before the call."""
     # Bound the control flow analysis even if several wrappers share this body.
@@ -257,9 +268,7 @@ def _setup(
         methods += isinstance(node, ast.Attribute) and node.attr == method
     flags = {key for key, value in values.items() if isinstance(value, bool)}
     known = {k: v for k, v in values.items() if writes[k] == 1 and not isinstance(v, ast.expr)}
-    earlier = _ExitReads(set(), set())
-    for control in controls:
-        earlier.include(control)
+    earlier = _ExitReads(set(), set(), known, [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
         fn.decorator_list
@@ -271,7 +280,6 @@ def _setup(
         or _blocked(body, known, earlier)
     ):
         return None
-    # Walk backwards so each assignment to an exit condition exposes its own inputs.
     pending = list(body)
     top_level = set(body)
     while pending:
@@ -284,8 +292,8 @@ def _setup(
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
                 if not isinstance(target, (ast.Name, ast.Attribute)):
                     return None
-                if isinstance(target, ast.Name) and target.id in earlier.names and value:
-                    earlier.include(value)
+                if isinstance(target, ast.Name) and value:
+                    earlier.assignments.append((target.id, value))
                 while isinstance(target, ast.Attribute):
                     earlier.fields.add(target.attr)
                     target = target.value
@@ -390,6 +398,7 @@ def _keyword_literals(
     call: ast.Call,
     outer: Counter[str],
     inner: Counter[str],
+    exits: set[str],
 ) -> tuple[dict[str, ast.Constant], set[str]] | None:
     """Carry explicit values and defaults through unchanged parameters."""
     names = {k.arg: k.value.id for k in call.keywords if k.arg and isinstance(k.value, ast.Name)}
@@ -446,6 +455,8 @@ def _keyword_literals(
             if supplied.id == obj or supplied.id not in params or outer[supplied.id] != 1:
                 return None
             if supplied.id not in left:
+                if supplied.id in exits:
+                    return None
                 continue
             supplied = left[supplied.id]
         elif supplied is None:
@@ -454,6 +465,31 @@ def _keyword_literals(
             return None
         literals[key] = supplied
     return literals, fields
+
+
+def _forwarded_values(
+    passed: Mapping[str, ast.expr],
+    known: Mapping[str, object],
+    defaults: Mapping[str, object],
+    flag: str,
+) -> dict[str, object] | None:
+    """Use the values that reach the wrapper's return, including assigned literals."""
+    effective = dict(defaults)
+    for key, argument in passed.items():
+        actual = (
+            argument.value
+            if isinstance(argument, ast.Constant)
+            else known.get(_name(argument), argument)
+        )
+        if (
+            key != flag
+            and key in defaults
+            and (isinstance(actual, bool) or isinstance(defaults[key], bool))
+            and actual is not defaults[key]
+        ):
+            return None
+        effective[key] = actual
+    return effective
 
 
 def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _Arguments] | None:
@@ -476,24 +512,8 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
         {k: v.value if isinstance(v, ast.Constant) else v for k, v in _defaults(fn).items()}
         for fn in (wrapper, direct)
     )
-    changes = set()
-    effective = dict(right)
-    for key, argument in passed.items():
-        actual = (
-            argument.value
-            if isinstance(argument, ast.Constant)
-            else left.get(_name(argument), argument)
-        )
-        effective[key] = actual
-        if (
-            key in right
-            and (isinstance(actual, bool) or isinstance(right[key], bool))
-            and actual is not right[key]
-        ):
-            changes.add(key)
     if (
-        changes != {flag}
-        or left.get(flag) is not enabled
+        left.get(flag) is not enabled
         or right.get(flag) is not (not enabled)
         or _name(passed.get(flag)) != flag
     ):
@@ -526,16 +546,31 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
                 return None
             members: set[str] = set()
+            before = _setup(wrapper, outer, left, flag, source or obj, members)
+            if before is None:
+                return None
+            effective = _forwarded_values(passed, before.known, right, flag)
+            if effective is None:
+                return None
             setup = _setup(
                 direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
             )
             if setup is None:
                 return None
-            controls = tuple(passed[key] for key in setup.names & passed.keys())
-            before = _setup(wrapper, outer, left, flag, source or obj, members, controls=controls)
-            if before is None:
-                return None
-            arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
+            setup.trace()
+            for key in setup.names & passed.keys():
+                argument = passed[key]
+                # A rebound parameter was excluded from the direct function's entry facts.
+                # Its exit could still depend on a changed value from the wrapper.
+                if isinstance(before.known.get(_name(argument)), ast.expr) or (
+                    inner[key] != 1
+                    and not isinstance(effective[key], ast.expr)
+                    and effective[key] != right.get(key, argument)
+                ):
+                    return None
+                before.include(argument)
+            before.trace()
+            arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner, before.names)
             if arguments:
                 # An attribute or a local can alias the collection itself. Only
                 # pass a required argument directly to an input-taking constructor.
