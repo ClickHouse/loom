@@ -574,7 +574,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     written_at: str = ""
     # Caller-supplied pointer to the primary cited source (file/doc/URL).
     source_resource_id: str = ""
-    # Authored "derived_from"/etc. edges (memory.link) touching this memory.
+    # The newest 50 authored links (memory.link) into or out of this key that the caller is
+    # served: none to a key whose rows its label scope hides, nor, for a token bound below
+    # the namespace, to a key with no live row in its read scope.
     links: list[MemoryProvenanceLink] = Field(default_factory=list)
     # The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`,
     # a copy rule's run). Later writes to the key keep it, so it is the key's history,

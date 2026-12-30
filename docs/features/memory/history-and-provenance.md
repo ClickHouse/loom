@@ -589,7 +589,9 @@ is the writer of the version it removed, not who removed it.
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
 - the newest 50 authored links (`memory.link`) touching the key, both ways, leaving out a
-  link whose other end is a key the caller is not served, as `memory.backlinks` does;
+  link whose other end is a key the caller is not served, as `memory.backlinks` does, and,
+  for a token narrowed to one user or one session, a link whose other end has no live row
+  in its read scope;
 - for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
   `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
   `copied_from_key`, the source's key while it is live there. Later writes to the key keep

@@ -367,3 +367,46 @@ async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
     # One past its limit, then on from the last link it read, twice as many, until it holds
     # one past its limit or the links end.
     assert ch.reads == [(None, 3), (("2026-09-12 08:00:00", "k", "plan", "supports", "u"), 6)]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+        WHOLE_NAMESPACE,
+    ],
+)
+async def test_a_narrowed_caller_sees_a_link_only_beside_a_key_it_reads_a_row_of(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch, scope: ReadFilters
+) -> None:
+    """Fails when a token narrowed to one user or one session is served a link to a key
+    only another user holds: the label judge (`link_ends.unserved_ends`) reads every
+    writer's rows, so it would serve that key's name with the link's explanation and
+    evidence. One read of the live rows in the read scope judges every end the label judge
+    kept; a request that reads the whole namespace sends none."""
+    rows = [_link("theirs", 13), _link("mine", 12, out=False), _link("secret", 11)]
+    holders = {"mine": "u1", "theirs": "u2", "secret": "u1"}
+    asked: list[tuple[list[str], ReadFilters]] = []
+
+    async def unserved_ends(_org: str, _ns: str, keys: Any) -> set[str]:
+        return {k for k in keys if k == "secret"}
+
+    async def kind_heads(_org: str, _ns: str, keys: list[str], *, scope: ReadFilters) -> Any:
+        asked.append((keys, scope))
+        return [
+            SimpleNamespace(memory_key=k)
+            for k in keys
+            if not scope.narrowed or holders[k] == scope.user_id
+        ]
+
+    monkeypatch.setattr(evidence_reads, "unserved_ends", unserved_ends)
+    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads, raising=False)
+    out = await provenance(_Linked(rows), "", scope)
+    listed = [(link.direction, link.memory_key) for link in out.links]
+    if scope.narrowed:
+        assert listed == [("in", "mine")]
+        assert asked == [(["mine", "theirs"], scope)]
+    else:
+        assert listed == [("out", "theirs"), ("in", "mine")]
+        assert asked == []

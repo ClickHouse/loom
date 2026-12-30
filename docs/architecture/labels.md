@@ -938,6 +938,10 @@ Each list of links of `memory.backlinks`, newest first, reads on the same way
 so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways
 (`operator_edges.touching_rows`). A link is stored under the namespace its call names, so
 these reads find a labelled row's links under its target, and judge each by its other end.
+`memory.provenance` answers a request bound below the namespace, which the other two
+refuse. The label checks that follow judge a key by every writer's rows, so for such a
+request it also leaves out a link whose other end has no live row in the request's read
+scope, all ends in one read (`reads.kind_heads`), as `memory.chain` keeps the keys of a hop.
 A link with an end at a key the caller reads no row of is left out, and a chunk's links
 name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
 its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does

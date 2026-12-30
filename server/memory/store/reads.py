@@ -2620,11 +2620,12 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. The request's read scope is not tested: both callers,
-    memory.export_evidence and memory.backlinks, refuse a request bound below the
-    namespace, as the transports do first. Each row is judged under the rows the request
-    serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
-    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    authority, as memory.keys does. The request's read scope is not tested:
+    memory.export_evidence and memory.backlinks refuse a request bound below the
+    namespace, as the transports do first, and memory.provenance keeps for one only the
+    link ends with a live row in its read scope (`kind_heads`). Each row is judged under
+    the rows the request serves (`per_item_scope.rows_served`), by its writer too, so
+    `own` admits the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)

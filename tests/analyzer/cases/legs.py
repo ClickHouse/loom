@@ -1055,6 +1055,10 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
             await operator_edges.key_links(
                 ORG, NS, "k1", direction=direction, limit=10, after=after, ch=ch
             )
+    # memory.provenance's author rows of the links touching a key: a first page, and one
+    # past a cursor
+    for row_at in (None, ("2026-01-01 00:00:00", "k1", "k2", "supports", "u")):
+        await operator_edges.touching_rows(ORG, NS, "k1", limit=10, after=row_at, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)

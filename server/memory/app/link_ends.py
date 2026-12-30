@@ -1,8 +1,8 @@
 """Which ends of the typed links in `loom.operator_edges` a request is served.
 
 The link table is read by namespace name alone, and a link names a key at each end, so a
-read that serves links (`memory.export_evidence`, `memory.backlinks`) serves one only
-beside the items at both its ends.
+read that serves links (`memory.export_evidence`, `memory.backlinks`, `memory.provenance`)
+serves one only beside the items at both its ends.
 """
 
 from __future__ import annotations

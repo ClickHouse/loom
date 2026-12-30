@@ -33,7 +33,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store import operator_edges
-from server.memory.store.reads import WILDCARD_KEY_ORDER
+from server.memory.store.reads import WILDCARD_KEY_ORDER, kind_heads
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -393,12 +393,17 @@ def _link_row_at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
     )
 
 
-async def _served_links(org: str, namespace: str, key: str) -> list[dict[str, Any]]:
+async def _served_links(
+    org: str, namespace: str, key: str, scope: ReadFilters
+) -> list[dict[str, Any]]:
     """The newest `PROVENANCE_LINKS` authored links (`memory.link`) touching `key`, both
     ways, that the request is served. The link table is read by namespace name alone, so a
-    link is listed only beside the item at its other end (`link_ends.unserved_ends`), as
-    `memory.backlinks` lists one, and the list reads on past the links it leaves out
-    (`filled_pages.filled`): its length says nothing of them."""
+    link is listed only beside the item at its other end: not at a key the request's label
+    scope hides (`link_ends.unserved_ends`), as `memory.backlinks` lists one, and, for a
+    request bound below the namespace, which `memory.backlinks` refuses, only at a key with
+    a live row in its read `scope` (`reads.kind_heads`), as `memory.chain` keeps the keys
+    of a hop, since the label judge reads every writer's rows. The list reads on past the
+    links it leaves out (`filled_pages.filled`): its length says nothing of them."""
     from server.core.ch import get_client
 
     ch = get_client()
@@ -409,7 +414,12 @@ async def _served_links(org: str, namespace: str, key: str) -> list[dict[str, An
         )
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        unserved = await unserved_ends(org, namespace, {_other_end(r, key) for r in rows})
+        ends = {_other_end(r, key) for r in rows}
+        unserved = await unserved_ends(org, namespace, ends)
+        if scope.narrowed:
+            # One read of every end the label judge kept.
+            heads = await kind_heads(org, namespace, sorted(ends - unserved), scope=scope)
+            unserved |= ends - {h.memory_key for h in heads}
         return [r for r in rows if _other_end(r, key) not in unserved]
 
     listed, _ = await filled(
@@ -454,7 +464,7 @@ async def handle_memory_provenance(
     (thread_exists, thread_title), copy, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         _copy_source(input.org, copied_from, copied_id, scope),
-        _served_links(input.org, input.namespace, input.memory_key),
+        _served_links(input.org, input.namespace, input.memory_key, scope),
     )
     copy_named, copied_key = copy
     links = [
