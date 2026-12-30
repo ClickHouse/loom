@@ -152,6 +152,9 @@ def test_unrelated_platform_actions_or_scope_do_not_pick_a_pair(query: str) -> N
         ('println("Enter', 'return\n        println("Enter'),
         ("if RetryInterval", "RetryInterval := 2\n    if RetryInterval"),
         ("if RetryInterval", "return\n    if RetryInterval"),
+        ("if RetryInterval", 'panic("abort")\n    if RetryInterval'),
+        ("if RetryInterval", '(panic)("abort")\n    if RetryInterval'),
+        ("if RetryInterval", 'func() { panic("abort") }()\n    if RetryInterval'),
     ],
 )
 def test_require_a_verified_condition_and_an_effect_in_the_other_branch(old: str, new: str) -> None:
@@ -216,8 +219,25 @@ def test_a_condition_inside_an_unused_callback_is_not_a_read_by_its_owner() -> N
     assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
 
 
-def test_a_disabled_branch_does_not_support_a_read() -> None:
-    reader = _READER.replace("    if RetryInterval", "    if false {\n    if RetryInterval") + "}\n"
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "if false {",
+        "if ok := false; ok {",
+        "if ok := ready(); ok {",
+        'if ready() {\n        log()\n        panic("abort")',
+    ],
+)
+def test_a_disabled_or_unverified_branch_does_not_support_a_read(opening: str) -> None:
+    reader = _READER.replace("    if RetryInterval", f"    {opening}\n    if RetryInterval") + "}\n"
+    assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("exit_call", ["os.Exit(1)", "runtime.Goexit()", 'log.Fatal("abort")'])
+def test_a_terminating_call_does_not_lead_to_a_setting_read(exit_call: str) -> None:
+    package = exit_call.partition(".")[0]
+    reader = _READER.replace('import "time"', f'import "time"\nimport "{package}"')
+    reader = reader.replace("if RetryInterval", f"{exit_call}\n    if RetryInterval")
     assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
 
 

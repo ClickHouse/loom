@@ -16,6 +16,7 @@ from loom.file_options import (
     _items,
     _nodes,
     _rebound,
+    _stays_live,
     _text,
     go_loader,
     go_variants,
@@ -99,15 +100,39 @@ def _comment(node: Node, name: str) -> str:
     return " ".join(reversed(rows)) if rows and rows[-1].startswith(name + " ") else ""
 
 
-def _call(statement: Node) -> list[Node]:
+def _call(statement: Node) -> Node | None:
     children = _items(statement)
     if (
         statement.type != "expression_statement"
         or len(children) != 1
         or children[0].type != "call_expression"
     ):
-        return []
-    return _items(children[0].child_by_field_name("arguments"))
+        return None
+    return children[0]
+
+
+def _arguments(statement: Node) -> list[Node]:
+    call = _call(statement)
+    return _items(call.child_by_field_name("arguments")) if call else []
+
+
+def _opening_call(statement: Node) -> bool:
+    if not (call := _call(statement)) or not _stays_live([statement]):
+        return False
+    target = call.child_by_field_name("function")
+    if not target or target.type not in ("identifier", "selector_expression"):
+        return False
+    # A package alias can change the qualifier of a terminating call.
+    return _child(target, "field") not in (
+        "Exit",
+        "Goexit",
+        "Fatal",
+        "Fatalf",
+        "Fatalln",
+        "Panic",
+        "Panicf",
+        "Panicln",
+    )
 
 
 def _conditions(fn: Node) -> Iterator[Node]:
@@ -115,8 +140,8 @@ def _conditions(fn: Node) -> Iterator[Node]:
     # into callbacks or jump past a return or another control transfer.
     body = _body(fn)
     while body:
-        branch = next((s for s in body if s.type != "expression_statement"), None)
-        if not branch or branch.type != "if_statement":
+        branch = next((s for s in body if not _opening_call(s)), None)
+        if not branch or branch.type != "if_statement" or branch.child_by_field_name("initializer"):
             return
         yield branch
         test = branch.child_by_field_name("condition")
@@ -129,7 +154,6 @@ def _alternative(branch: Node, name: str) -> str:
     test = branch.child_by_field_name("condition")
     if (
         not test
-        or branch.child_by_field_name("initializer")
         or test.type != "binary_expression"
         or _child(test, "left") != name
         or _child(test, "right") != "0"
@@ -139,12 +163,12 @@ def _alternative(branch: Node, name: str) -> str:
     positive, zero = _body(branch, "consequence"), _body(branch, "alternative")
     if _child(test, "operator") == "==":
         positive, zero = zero, positive
-    if not zero or len(positive) != 1 or not any(_text(i) == name for i in _call(positive[0])):
+    if not zero or len(positive) != 1 or not any(_text(i) == name for i in _arguments(positive[0])):
         return ""
     # The message must be reached on entry to the zero branch.
     return " ".join(
         _text(i)
-        for i in _call(zero[0])
+        for i in _arguments(zero[0])
         if i.type in ("interpreted_string_literal", "raw_string_literal")
     )
 
