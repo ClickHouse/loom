@@ -532,7 +532,7 @@ _STRUCTURAL_KIND_TOKENS: dict[str, str] = {
 
 
 _FILE_MENTION_RE = re.compile(
-    r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
+    r"(?:^|[\s\"'`(])([\w./-]*/[\w.-]+\.\w+|[\w.-]+\."
     r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|"
     r"java|kt|kts|scala|sc|cs|swift|php|md|xml|yaml|yml|json|lock|lockb|sum))"
     r"(?::\d+)?(?=\.?(?:$|[\s\"'`),;:?!]))",
@@ -553,7 +553,7 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
 
 
 def query_names_file(query: str) -> bool:
-    """True when the query carries a file name or path with a code extension
+    """A qualified path with any extension, or a file name with a known extension
     ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
     return bool(_FILE_MENTION_RE.search(query))
 
