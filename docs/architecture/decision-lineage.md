@@ -1444,7 +1444,16 @@ key holds a stamp beside such a build. Nothing serializes two writes at one key,
 plus one, so two records share a revision and the key's revision rises by one for both.
 Its readers stay right: the second write still moves the newest record version, which the
 key's state fingerprint holds, and a document's decision mark is decided by the claims
-and outcome digests (`decision_marks.classify`), not by the revision.
+and outcome digests (`decision_marks.classify`), not by the revision. A value the write
+keeps from a stored record that its field refuses, such as a `confidence` that is no
+finite number, is left out before the version is written (`decisions.restated`): a value
+of the record an outcome, a correction or an accept replaces, of the one a narrowing
+copies (`copy_version`) and of the current record a version a source states takes its
+scope from, as the current version or as a history one. The version stores that field
+`absent` and the record it supersedes keeps the value, so the write answers no refusal for
+a field its caller did not send; a value the write sets itself is judged as a record
+write's. A history version's record is checked before the version said before it is
+closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or
@@ -1492,11 +1501,16 @@ memory authority the key's held head and the pending `record.publish` rows of th
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
 leaves, is left for its caller to read again; a record made active on a key that holds no
-head becomes its head. `decision_sources.stamp_versions` empties the quotes that support
-only some versions (a quote naming no version supports its edge's versions, or the key's
-active record on an edge that names none) and, on an edge left with no quote or supporting
-no other version, the speaker and its person keys; an edge the stamp would not change is not
-rewritten.
+head becomes its head. In either form a value a change brings is judged as a write's, and
+one the stored record already holds that its field refuses is carried, not refused: a field
+row that holds it is written again as stored, and with no field row the value is written
+`absent` and null in the record's JSON, so one such value never leaves a key's records
+unwritten. The JSON a record write or a rewrite stores holds an infinity or a NaN as its
+text, which keeps it text ClickHouse's JSON functions read.
+`decision_sources.stamp_versions` empties the quotes that support only some versions (a
+quote naming no version supports its edge's versions, or the key's active record on an edge
+that names none) and, on an edge left with no quote or supporting no other version, the
+speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only

@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
+
+from fastapi import HTTPException
 
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.files import detect_value_files
+from server.memory.domain.record_values import coerce_record_value, same_value
 from server.memory.domain.triples_follow_rows import named_in
 
 MAX_ALTERNATIVES = 10
@@ -115,6 +118,35 @@ def record_fields(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         else:
             fields[name] = {"value": val, "state": "value"}
     return fields
+
+
+def restated(payload: Mapping[str, Any], stored: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`payload`, the record of a version written over the stored record `stored` it was
+    read from (None for none), as the version restates it: a value it keeps from `stored`
+    that its field refuses is left out (None, which the record stores `absent`). A record
+    write refuses such a value for what its caller sends; one read back from a stored
+    record is the record's, and a version restates only what its fields take. A value the
+    payload sets itself stays, for the write to judge."""
+    out = dict(payload)
+    if not stored:
+        return out
+    for spec in SCHEMA_FIELDS:
+        name = spec["name"]
+        value = out.get(name)
+        if name not in stored or not same_value(value, stored[name]):
+            continue
+        if not isinstance(value, (str, int, float)) or value == "":
+            continue
+        try:
+            coerce_record_value(
+                value,
+                str(spec["type"]),
+                field_name=name,
+                enum_values=list(spec.get("enum_values") or []),
+            )
+        except HTTPException:
+            out[name] = None
+    return out
 
 
 _TEXT_FIELDS = ("category", "scenario", "outcome", "reasoning")
