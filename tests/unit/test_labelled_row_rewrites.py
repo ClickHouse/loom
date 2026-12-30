@@ -1,15 +1,17 @@
 """A write that rewrites a stored labelled row treats it as memory.set treats a row it
 stores in the target's derived shadow. memory.move names the target and carries the
-source's label, its item set included, so the new key lands in the shadow, never
-unlabelled or under the shadow's own shadow; over a version at the new key whose label
-carries items, the row stays kept for its person, or labelled, as its source was, whoever
-moves it, or the move is refused; and the move reads the old key's edges under the target
-that holds them, removing them only when no other row of the old key rests on them, a row
-its caller cannot read included. The pin of memory.user_corrections.accept names the
-target and stores a new version of the shadow row itself; and a revision of a shadow row
-by memory.update_by_id retires no row of its key by same-key supersession and flags none
-by the restate probe, as memory.set's row stored there does neither: the plain filter of
-the shadow's name would read every row stored there, whatever its label set.
+source's label columns, its item set and run included, so the new key lands in the
+shadow, never unlabelled or under the shadow's own shadow; over a version at the new key
+whose label carries items, the row stays kept for its person, labelled, or withheld for
+its writer, as its source was, whoever moves it, or the move is refused, and a move counts
+no per-item outcome; and the move reads the old key's edges under the target that holds
+them, removing them only when no other row of the old key rests on them, a row its caller
+cannot read included, under either authority. The pin of
+memory.user_corrections.accept names the target and stores a new version of the shadow
+row itself; and a revision of a shadow row by memory.update_by_id retires no row of its
+key by same-key supersession and flags none by the restate probe, as memory.set's row
+stored there does neither: the plain filter of the shadow's name would read every row
+stored there, whatever its label set.
 
 The rows live in the in-process loom.memory (`tests.unit.memory_store`), read back after
 each call, under a label scope that serves every label set of the shadow named here but
@@ -25,12 +27,14 @@ import pytest
 
 from server.auth import aliases, namespace_labels
 from server.auth import context as auth_context
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.core import diagnostics, label_scope, naming, request_work
-from server.core.errors import ValidationError
+from server.core import diagnostics, label_scope, naming, pg, request_work
+from server.core.errors import PerItemLabelOverLimitError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Rows
 from server.identity.app import readers
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as mr
 from server.memory.api.models_crud import MemorySetInput, MemoryUpdateByIdInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
@@ -41,7 +45,8 @@ from server.memory.app.key_supersession import same_key_victims
 from server.memory.app.upstream import KeysRead
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.upstream import Version
-from server.memory.store import operator_edges, upstream_reads
+from server.memory.store import operator_edges, pg_memory, upstream_reads
+from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.memory_store import MemoryStore, wire_memory_store
@@ -53,11 +58,13 @@ X = "x"
 DECLASSIFIED = ("hr#3:declassified",)
 LABELLED = LabelSet(("r1#0",), DECLASSIFIED, "bot", "agent")
 HIDDEN = LabelSet(("r2#0",), (), "bot", "agent")
-# A label of removals alone: a row of it is stored in the target itself.
+# Labels of removals alone and of a run alone: a row of either is stored in the target.
 REMOVED = LabelSet((), DECLASSIFIED, "bot", "agent")
-# x's kept label, and a bot's label withheld for its writer identity.
+RUN = "run-7"
+RUN_ONLY = LabelSet((), (), "bot", "agent", derived_from_run=RUN)
+# x's kept label, and the label of a bot's row withheld for its writer identity.
 KEPT = LabelSet(("r1#0", label_scope.kept_entry(X)), (), "person", "person")
-WITHHELD = LabelSet(("r1#0", label_scope.kept_entry("bot:helper")), (), "bot", "agent")
+WITHHELD = LabelSet(("r1#0", label_scope.kept_entry("bot:sa:helper")), (), "bot", "agent")
 # Mirrored documents: a row whose label carries one is served only to the readers the
 # document's access list admits.
 ITEM, ITEM_B = ItemRef("acl-a", "doc://handbook"), ItemRef("acl-a", "doc://runbook")
@@ -80,12 +87,11 @@ SETS = {
         LABELLED,
         ITEMS,
         ITEMS_B,
-        _with_items(LABELLED, ITEM),
-        _with_items(LABELLED, ITEM, ITEM_B),
-        _with_items(KEPT, ITEM),
-        _with_items(KEPT, ITEM_B),
-        _with_items(KEPT, ITEM, ITEM_B),
-        _with_items(WITHHELD, ITEM),
+        *(
+            _with_items(label, *items)
+            for label in (LABELLED, KEPT, WITHHELD)
+            for items in ((ITEM,), (ITEM_B,), (ITEM, ITEM_B))
+        ),
     )
 }
 KEPT_SETS = frozenset(i for i, s in SETS.items() if labels.is_kept(s))
@@ -121,18 +127,55 @@ MOVER = AuthInfo(
     token_id="jti-m",
     session_id="sid-m",
 )
+# The bot whose writer identity `WITHHELD` keeps its rows for (`bot:sa:helper`).
+BOT = AuthInfo(
+    subject="sa:helper",
+    org=ORG,
+    namespaces=(NS,),
+    roles=(Role.WRITER,),
+    is_service_account=True,
+    token_id="jti-b",
+    bot_flags=BotFlags(),
+)
+
+
+@dataclasses.dataclass
+class Recorded:
+    """What writes stored of their labels and counted: each label set stored with its
+    row (`labels._record_entries`), each item set (`labels._insert_items`), and each
+    per-item outcome counted (`loom.write.derived_from_mirror`)."""
+
+    labels: list[LabelSet] = dataclasses.field(default_factory=list)
+    item_sets: list[tuple[int, tuple[ItemRef, ...]]] = dataclasses.field(default_factory=list)
+    counted: list[tuple[str, str]] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
+def recorded(monkeypatch: pytest.MonkeyPatch) -> Recorded:
+    out = Recorded()
+
+    async def entries(org: str, target: str, label: LabelSet, **_: Any) -> None:
+        out.labels.append(label)
+
+    async def item_set(org: str, set_id: int, items: Any) -> None:
+        out.item_sets.append((set_id, tuple(items)))
+
+    def count(outcome: str, writer_kind: str) -> None:
+        out.counted.append((outcome, writer_kind))
+
+    monkeypatch.setattr(labels, "_record_entries", entries)
+    monkeypatch.setattr(labels, "_insert_items", item_set)
+    monkeypatch.setattr(metrics, "count_write_derived_from_mirror", count)
+    return out
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
     """loom.memory in process, under a scope that serves the label sets of `SETS`, not
     `HIDDEN`'s, with every item's list admitting the caller and the target's readers not
     all named."""
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
-
-    async def stored(*_a: Any, **_kw: Any) -> None:
-        return None
 
     async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
         held = SETS.get(label_set)
@@ -172,7 +215,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
         return None
 
     read = store.get_by_key
-    monkeypatch.setattr(labels, "record_write", stored)
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(mr, "get_by_key", get_by_key)
@@ -185,16 +227,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     return store
 
 
-@pytest.fixture
-def recorded(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> list[LabelSet]:
-    """The labels a write stores, in order (`labels.record_write`)."""
-    out: list[LabelSet] = []
-
-    async def record(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-        out.append(label)
-
-    monkeypatch.setattr(labels, "record_write", record)
-    return out
+def _signed_in(monkeypatch: pytest.MonkeyPatch, auth: AuthInfo) -> None:
+    """The request runs with auth on, as `auth`."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: auth)
 
 
 async def _set(
@@ -257,14 +293,18 @@ def _versions(store: MemoryStore, keys: list[str], keep: Any) -> dict[str, list[
     return versions
 
 
-@pytest.mark.parametrize("label", [LABELLED, ITEMS], ids=["entries", "items"])
+@pytest.mark.parametrize(
+    "label",
+    [LABELLED, ITEMS, dataclasses.replace(LABELLED, derived_from_run=RUN)],
+    ids=["entries", "items", "run"],
+)
 async def test_a_move_of_a_labelled_row_stores_the_new_key_with_its_label(
     store: MemoryStore, label: LabelSet
 ) -> None:
     """Fails when the new key lands unlabelled (its label set 0, which no scope admits, in
     the shadow, while the source is retired), without the item set its source's label set
-    carries or outside the shadow, or differs from its source in a column `MOVE_CHANGES`
-    does not name."""
+    carries or the run it cites, or outside the shadow, or differs from its source in a
+    column `MOVE_CHANGES` does not name."""
     await _set("Deploys freeze on Friday.", key=OLD, label=label)
     (source,) = _live(store, OLD).values()
     assert source["namespace"] == SHADOW
@@ -275,6 +315,7 @@ async def test_a_move_of_a_labelled_row_stores_the_new_key_with_its_label(
     assert dest[SHADOW]["memory_id"] == out.memory_id
     assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
     assert dest[SHADOW]["label_set_id"] == label.label_set_id
+    assert dest[SHADOW]["derived_from_run"] == label.derived_from_run
     assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
     redirect = _live(store, OLD)[SHADOW]
     assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
@@ -282,16 +323,21 @@ async def test_a_move_of_a_labelled_row_stores_the_new_key_with_its_label(
 
 async def test_a_move_onto_a_labelled_row_revises_it_in_the_shadow(store: MemoryStore) -> None:
     """Fails when the move stores the new key under the shadow's own shadow and tombstones
-    the row the writer held at the new key in its place."""
+    the row the writer held at the new key in its place, or when the revision differs from
+    the moved row in a column a move does not change: it is the held row's next version,
+    with the held row's first write time."""
     held = await _set("Deploys freeze on Thursday.", key=NEW, label=LABELLED)
+    first = _live(store, NEW)[SHADOW]
     await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
     out = await mv.handle_memory_move(_move())
     assert _names(store) == {SHADOW}
     dest = _live(store, NEW)
     assert list(dest) == [SHADOW]
     assert (dest[SHADOW]["memory_id"], out.memory_id) == (held, held)
-    assert dest[SHADOW]["value"] == '"Deploys freeze on Friday."'
-    assert dest[SHADOW]["label_set_id"] == LABELLED.label_set_id
+    assert dest[SHADOW]["created_at"] == first["created_at"]
+    assert dest[SHADOW]["version"] > first["version"]
+    assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
     assert not [r for r in store.history(held) if r["tombstoned_at"] is not None]
 
 
@@ -305,36 +351,43 @@ async def test_a_move_of_an_unlabelled_row_stays_in_the_target(store: MemoryStor
     assert _changed(source, dest[NS]) == MOVE_CHANGES
 
 
-async def test_a_move_of_a_row_of_removals_alone_keeps_them_in_the_target(
-    store: MemoryStore,
+@pytest.mark.parametrize("label", [REMOVED, RUN_ONLY], ids=["removals", "run"])
+async def test_a_move_of_a_target_rows_label_columns_keeps_them_in_the_target(
+    store: MemoryStore, label: LabelSet
 ) -> None:
     """Fails when the move drops the removals of a row that names no namespace (its new
-    key would be served to readers a removal left out), stores it in the shadow, or
-    differs from its source in a column `MOVE_CHANGES` does not name."""
-    await _set("Deploys freeze on Friday.", key=OLD, label=REMOVED)
+    key would be served to readers a removal left out) or the run it cites, stores it in
+    the shadow, or differs from its source in a column `MOVE_CHANGES` does not name."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=label)
     (source,) = _live(store, OLD).values()
-    assert (source["namespace"], source["reach_removed"]) == (NS, list(DECLASSIFIED))
+    assert source["namespace"] == NS
+    assert (source["reach_removed"], source["derived_from_run"]) == (
+        list(label.reach_removed),
+        label.derived_from_run,
+    )
     await mv.handle_memory_move(_move())
     dest = _live(store, NEW)
     assert list(dest) == [NS]
-    assert (dest[NS]["reach_removed"], dest[NS]["label_set_id"]) == (list(DECLASSIFIED), 0)
+    assert {c: dest[NS][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
     assert _changed(source, dest[NS]) == MOVE_CHANGES
 
 
 async def test_a_kept_rows_move_onto_a_version_with_items_stays_kept_for_its_person(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: list[LabelSet]
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
 ) -> None:
     """Fails when x's kept row, moved onto x's kept version at the new key whose label
     carries another item, is settled again for the caller: with no person read it would be
-    stored labelled, its kept entry dropped, and served to every reader of its namespaces.
-    The row keeps x's kept entry and user, and its label carries both versions' items."""
+    stored labelled, its kept entry dropped, and served to every reader of its namespaces;
+    or when the move counts a per-item outcome no read of its own settled. The row keeps
+    x's kept entry and user, and its label carries both versions' items, whose set is
+    stored."""
     monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
     held = await _set(
         "Deploys freeze on Thursday.", key=NEW, label=_with_items(KEPT, ITEM_B), user_id=X
     )
     await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(KEPT, ITEM), user_id=X)
     (source,) = _live(store, OLD).values()
-    recorded.clear()
+    recorded.labels.clear()
     out = await mv.handle_memory_move(_move(user_id=X))
     dest = _live(store, NEW)
     assert list(dest) == [SHADOW]
@@ -343,58 +396,101 @@ async def test_a_kept_rows_move_onto_a_version_with_items_stays_kept_for_its_per
     assert dest[SHADOW]["user_id"] == X
     assert dest[SHADOW]["input_namespaces"] == list(KEPT.entries)
     assert dest[SHADOW]["label_set_id"] == stored.label_set_id
-    ((entries, items, item_set),) = [(r.entries, r.items, r.item_set_id) for r in recorded]
+    ((entries, items, item_set),) = [(r.entries, r.items, r.item_set_id) for r in recorded.labels]
     assert (entries, items, item_set) == (KEPT.entries, stored.items, stored.item_set_id)
+    assert recorded.item_sets[-1] == (stored.item_set_id, stored.items)
+    assert recorded.counted == []
     assert _changed(source, dest[SHADOW]) == MOVE_CHANGES | {"label_set_id"}
 
 
 @pytest.mark.parametrize(
-    ("source", "stored"),
+    ("source", "stored", "changes"),
     [
-        (_with_items(LABELLED, ITEM), _with_items(LABELLED, ITEM, ITEM_B)),
-        (REMOVED, dataclasses.replace(ITEMS_B, reach_removed=DECLASSIFIED)),
+        (
+            _with_items(LABELLED, ITEM),
+            _with_items(LABELLED, ITEM, ITEM_B),
+            {"label_set_id"},
+        ),
+        (
+            REMOVED,
+            dataclasses.replace(ITEMS_B, reach_removed=DECLASSIFIED),
+            {"namespace", "input_namespaces", "label_set_id"},
+        ),
     ],
     ids=["labelled", "removals"],
 )
 async def test_a_labelled_rows_move_onto_a_version_with_items_stays_labelled(
     store: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
-    recorded: list[LabelSet],
+    recorded: Recorded,
     source: LabelSet,
     stored: LabelSet,
+    changes: set[str],
 ) -> None:
     """Fails when a labelled row, or one of removals alone, moved onto the writer's
     labelled version at the new key whose label carries an item, is settled again for the
     person who moves it: whose target's readers are not all admitted by the item's list, it
     would be kept for that person and filed under their user, kept from every reader the
-    row served. The row stays labelled under its user, its label carrying both versions'
-    items and its removals."""
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    monkeypatch.setattr(auth_context, "current_auth", lambda: MOVER)
+    row served; or when the move counts a per-item outcome. The row stays labelled under
+    its user, its label carrying both versions' items and its removals, and differs from
+    the moved row only in the held row's identity and times and in that label."""
+    _signed_in(monkeypatch, MOVER)
     held = await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS_B)
+    first = _live(store, NEW)[SHADOW]
     await _set("Deploys freeze on Friday.", key=OLD, label=source)
     (row,) = _live(store, OLD).values()
-    recorded.clear()
+    recorded.labels.clear()
     out = await mv.handle_memory_move(_move())
     dest = _live(store, NEW)
     assert list(dest) == [SHADOW]
     assert (out.memory_id, dest[SHADOW]["memory_id"]) == (held, held)
+    assert dest[SHADOW]["created_at"] == first["created_at"]
     assert dest[SHADOW]["user_id"] == "-"
     assert dest[SHADOW]["input_namespaces"] == list(stored.entries)
     assert dest[SHADOW]["reach_removed"] == list(DECLASSIFIED)
     assert dest[SHADOW]["label_set_id"] == stored.label_set_id
-    ((entries, items, item_set),) = [(r.entries, r.items, r.item_set_id) for r in recorded]
+    ((entries, items, item_set),) = [(r.entries, r.items, r.item_set_id) for r in recorded.labels]
     assert (entries, items, item_set) == (stored.entries, stored.items, stored.item_set_id)
-    assert not labels.is_kept(recorded[0])
+    assert not labels.is_kept(recorded.labels[0])
+    assert recorded.counted == []
+    assert _changed(row, dest[SHADOW]) == MOVE_CHANGES | changes
+
+
+async def test_a_withheld_rows_move_by_its_writer_past_the_item_limit_stays_withheld(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when the bot that holds a row withheld for its writer identity cannot move it
+    onto its own withheld version at the new key, whose items with the row's are past
+    `write_label_max_items`: withheld again for the same identity, it reaches no other
+    reader. The row keeps the bot's kept entry, its user and both versions' items, and
+    the move counts no outcome."""
+    _signed_in(monkeypatch, BOT)
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    held = await _set("Deploys freeze on Thursday.", key=NEW, label=_with_items(WITHHELD, ITEM_B))
+    await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(WITHHELD, ITEM))
+    (source,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    out = await mv.handle_memory_move(_move())
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    stored = _with_items(WITHHELD, ITEM, ITEM_B)
+    assert (out.memory_id, dest[SHADOW]["memory_id"]) == (held, held)
+    assert dest[SHADOW]["user_id"] == "-"
+    assert dest[SHADOW]["input_namespaces"] == list(WITHHELD.entries)
+    assert dest[SHADOW]["label_set_id"] == stored.label_set_id
+    ((entries, items),) = [(r.entries, r.items) for r in recorded.labels]
+    assert (entries, items) == (WITHHELD.entries, stored.items)
+    assert recorded.counted == []
+    assert _changed(source, dest[SHADOW]) == MOVE_CHANGES | {"label_set_id"}
 
 
 async def test_a_withheld_rows_move_onto_a_version_with_items_is_refused(
-    store: MemoryStore,
+    store: MemoryStore, recorded: Recorded
 ) -> None:
-    """Fails when a row withheld for its writer identity, moved onto a version at the new
-    key whose label carries an item, is stored labelled for every reader of its namespaces
-    (no outcome withholds it again for that identity), rather than refused with nothing
-    stored."""
+    """Fails when a row withheld for its writer identity, moved by another caller onto a
+    version at the new key whose label carries an item, is stored labelled for every
+    reader of its namespaces (no outcome withholds it again for that identity), rather
+    than refused with nothing stored and no outcome counted."""
     await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS_B)
     await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(WITHHELD, ITEM))
     before = list(store.versions)
@@ -402,18 +498,40 @@ async def test_a_withheld_rows_move_onto_a_version_with_items_is_refused(
         await mv.handle_memory_move(_move())
     assert refused.value.message == labels.CARRIED_OUTCOME_TEXT
     assert store.versions == before
+    assert recorded.counted == []
+
+
+async def test_a_kept_rows_move_past_the_kept_limit_is_refused_uncounted(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when x's kept row, moved onto x's kept version at the new key whose items
+    with the row's are past `kept_label_max_items`, is stored, or its refusal is counted
+    as a per-item outcome no read of the move settled."""
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    monkeypatch.setattr(settings, "kept_label_max_items", 1)
+    await _set("Deploys freeze on Thursday.", key=NEW, label=_with_items(KEPT, ITEM_B), user_id=X)
+    await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(KEPT, ITEM), user_id=X)
+    before = list(store.versions)
+    with pytest.raises(PerItemLabelOverLimitError):
+        await mv.handle_memory_move(_move(user_id=X))
+    assert store.versions == before
+    assert recorded.counted == []
 
 
 @pytest.mark.parametrize("hidden_at_old", [False, True], ids=["alone", "hidden-row"])
+@pytest.mark.parametrize("label", [LABELLED, None], ids=["labelled", "unlabelled"])
 async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, hidden_at_old: bool
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    label: LabelSet | None,
+    hidden_at_old: bool,
 ) -> None:
-    """Fails when the move reads the old key's edges under the shadow, which holds none,
-    so the new key rests on nothing; counts among the rows sharing the edges one at the
-    new key under a label set the caller does not read; or removes the old key's edges
-    while a row there the caller cannot read rests on them, or answers that they were
-    kept for it."""
-    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    """Fails when the move of a labelled row reads the old key's edges under the shadow,
+    which holds none, so the new key rests on nothing; counts among the rows sharing the
+    edges one at the new key under a label set the caller does not read; or removes the
+    old key's edges while a row there the caller cannot read rests on them, a labelled or
+    an unlabelled row's move alike, or answers that they were kept for it."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=label)
     await _set("Freezes start at noon.", key=NEW, label=LABELLED, agent="b")
     await _set("Freezes skip hotfixes.", key=NEW, label=HIDDEN, agent="c")
     if hidden_at_old:
@@ -472,6 +590,109 @@ async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
     ]
     assert (namespace, from_key) == (NS, OLD)
     assert removed is not None
+
+
+def _head(store: MemoryStore, memory_id: str) -> dict[str, Any]:
+    """The Postgres head of a row, as `pg_memory.head_versions_at_keys` reads it."""
+    r = next(r for r in store.final().values() if str(r["memory_id"]) == memory_id)
+    columns = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
+    return {
+        **{c: r[c] for c in (*columns, *LABEL_COLUMNS)},
+        "memory_id": memory_id,
+    }
+
+
+@dataclasses.dataclass
+class PgHeads:
+    """The heads `pg_memory.head_versions_at_keys` reads under the Postgres authority, by
+    the names of the label it is passed, and each label it was passed."""
+
+    heads: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    labels: list[label_scope.LabelScope] = dataclasses.field(default_factory=list)
+
+
+@pytest.fixture
+def pg_heads(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> PgHeads:
+    out = PgHeads()
+
+    async def head_versions_at_keys(
+        org: str, namespace: str, memory_keys: Any, *, scope: Any, label: label_scope.LabelScope
+    ) -> list[dict[str, Any]]:
+        out.labels.append(label)
+        targets = {naming.target_of(n) for n in label.targets or ()}
+        return [
+            h
+            for h in out.heads
+            if h["memory_key"] in memory_keys and naming.target_of(h["namespace"]) in targets
+        ]
+
+    monkeypatch.setattr(pg_memory, "head_versions_at_keys", head_versions_at_keys)
+    return out
+
+
+def _postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads that follow run under the Postgres authority; the rows were written."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+
+def _key_id(head: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (head["agent"], head["user_id"], head["session_id"], head["memory_key"])
+
+
+async def test_postgres_heads_read_by_the_plain_filter_hide_none(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads
+) -> None:
+    """Fails when `pg_head_versions` judges the heads by the request's label scope though
+    a write passes the plain filter of both names: a head under a label set the caller
+    does not read would read as hidden, so a move would remove the edges it rests on. With
+    no label passed, the request's scope still hides it."""
+    seen = _head(store, await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED))
+    hidden = _head(store, await _set("Freezes skip weekends.", key=OLD, label=HIDDEN, agent="d"))
+    pg_heads.heads.extend([seen, hidden])
+    _postgres(monkeypatch)
+    every = label_scope.every_row(NS, SHADOW)
+    heads, hid = await upstream_reads.pg_head_versions(
+        ORG, NS, [OLD], scope=WHOLE_NAMESPACE, label=every
+    )
+    assert (heads, hid) == (
+        {
+            _key_id(seen): (seen["memory_id"], seen["version"]),
+            _key_id(hidden): (hidden["memory_id"], hidden["version"]),
+        },
+        set(),
+    )
+    heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
+    assert (heads, hid) == (
+        {_key_id(seen): (seen["memory_id"], seen["version"])},
+        {_key_id(hidden)},
+    )
+    assert pg_heads.labels[0] == every
+
+
+@pytest.mark.parametrize("hidden_at_old", [False, True], ids=["alone", "hidden-head"])
+async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys_edges(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads, hidden_at_old: bool
+) -> None:
+    """Fails when, under the Postgres authority, the old key's edges are judged free while
+    another writer's head there, under a label set the caller does not read, has not
+    reached the history yet: it is live, and rests on them. The source's own head keeps
+    nothing."""
+    source_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    pg_heads.heads.append(_head(store, source_id))
+    if hidden_at_old:
+        hidden = await _set("Freezes skip weekends.", key=OLD, label=HIDDEN, agent="d")
+        pg_heads.heads.append(_head(store, hidden))
+    source = await store.get_by_id(source_id, org=ORG, namespace=NS)
+    assert source is not None
+
+    async def no_history(*_a: Any, **_kw: Any) -> tuple[dict[str, list[Version]], set[Any]]:
+        return {OLD: []}, set()
+
+    monkeypatch.setattr(upstream_reads, "ladder_versions", no_history)
+    _postgres(monkeypatch)
+    held = await mv._old_key_held(source, NS, datetime.now(UTC), None)
+    assert held is hidden_at_old
+    assert pg_heads.labels == [label_scope.every_row(NS, SHADOW)]
 
 
 async def test_an_accepted_corrections_pin_of_a_shadow_row_pins_it_there(

@@ -40,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -215,13 +215,19 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
 
 
 async def _carried_label(source: MemoryRow) -> LabelSet | None:
-    """The label the destination stores: the source's own, its entries, removals and the
-    items its label set carries, so the new key is served to the readers of the old one
-    and to no other. memory.set stores a row of it in the target's derived shadow, joined
-    with the label of a version it revises at the new key. None for an unlabelled source.
+    """The label the destination stores: the source's own, its entries, removals, run
+    (`derived_from_run`) and the items its label set carries, so the new key is served to
+    the readers of the old one and to no other. memory.set stores a row of it in the
+    target's derived shadow when it names an entry or carries items, joined with the label
+    of a version it revises at the new key. None for a source with no label column set.
     503 `derivation_pending` when the items of its label set cannot be read
     (`labels.revised_row`)."""
     label = label_rules.stored_label(label_rules.row_label(source), None)
+    if run := source.derived_from_run:
+        unset = label_rules.LabelSet(
+            (), (), label_rules.NOT_COMPUTED, label_rules.NOT_COMPUTED, checked=False
+        )
+        label = replace(label or unset, derived_from_run=run)
     return await labels.with_revised_items(source.org, label, source, ctx=None)
 
 

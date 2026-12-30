@@ -291,8 +291,8 @@ PERSON_ENTRY_USER_TEXT: Final = (
 )
 CARRIED_OUTCOME_TEXT: Final = (
     "This move was refused: the version at the new key carries document items, and the "
-    "moved row stored over it would be kept for another reader, or read by others, than "
-    "the row it renames. Nothing was stored; move it to another key."
+    "moved row stored over it would reach other readers than the row it renames does. "
+    "Nothing was stored; move it to another key."
 )
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
@@ -1216,19 +1216,22 @@ async def _publishers(ctx: WriteContext, items: Sequence[ItemRef]) -> bool:
         return False
 
 
-async def _settled_label(ctx: WriteContext, label: LabelSet, resolved: Resolved) -> LabelSet:
+async def _settled_label(
+    ctx: WriteContext, label: LabelSet, resolved: Resolved, *, counted: bool = True
+) -> LabelSet:
     """`label` as `resolved` stores it: its items as an item set, under the id that set is
     stored as (`item_set_for`, read once per call for the same items, `one_call`; for a dry
     run, which reads nothing more, its first id), and in place of every kept entry it holds
     (one a revision carries over from the version it replaces), its own: a kept write's
     person's, a withheld write's writer identity's. 422 `per_item_label_over_limit` past
-    `kept_label_max_items`, counted by writer kind unless the write is a dry run. Nothing is
+    `kept_label_max_items`, counted by writer kind unless the write is a dry run or not
+    `counted` (one no per-item read of its own settled, `_carried_over`). Nothing is
     stored here: `record_write` stores the item set, once the write is settled over the
     version it revises."""
     if resolved.outcome == "none":
         return label
     if resolved.outcome == "refused":
-        if not ctx.dry_run:
+        if counted and not ctx.dry_run:
             metrics.count_write_derived_from_mirror(resolved.outcome, label.writer_kind)
         raise PerItemLabelOverLimitError(cause="kept_limit")
     entries = {e for e in label.entries if not label_scope.is_kept_entry(e)}
@@ -1738,11 +1741,12 @@ async def _carried_over(
     entry, labelled otherwise. 422 when that outcome cannot be kept as it was, where the
     row would hold another kept entry than `carried` or none in place of it: it would be
     served to readers `carried` does not admit, or kept from those it does
-    (`CARRIED_OUTCOME_TEXT`). Nothing is stored here."""
+    (`CARRIED_OUTCOME_TEXT`). No per-item read of the write settled it, so its outcome is
+    not counted (`record_carried`). Nothing is stored here."""
     requested: Outcome = "kept" if is_kept(carried) else "labelled"
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
-    settled = await _settled_label(ctx, label, resolved)
+    settled = await _settled_label(ctx, label, resolved, counted=False)
     if _kept_entries(settled) != _kept_entries(carried):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
@@ -2823,6 +2827,16 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     per-item reads settled stores its item set before anything else (`record_items`)."""
     if label.attributed:
         await record_items(org, label)
+    await _record_entries(org, target, label, actor=actor, with_set=True)
+
+
+async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+    """`record_write` for a label a rename carries as its row's (`_carried_over`): its item
+    set, label set and removal entries are stored the same way, and its outcome is counted
+    nowhere, since no per-item read of the write settled it
+    (`loom.write.derived_from_mirror`)."""
+    if label.attributed:
+        await _insert_items(org, label.item_set_id, label.items)
     await _record_entries(org, target, label, actor=actor, with_set=True)
 
 

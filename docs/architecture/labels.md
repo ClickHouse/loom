@@ -3088,7 +3088,9 @@ upload, which store no content of their own, refuse a label that names a mirror,
 `derived_from_mirror`. Each write is counted once by outcome and writer kind as its item
 set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
-refused, unless the write is a dry run (`loom.write.derived_from_mirror`).
+refused, unless the write is a dry run (`loom.write.derived_from_mirror`). A `memory.move`
+over a version with items is counted neither way: it stores the outcome of the row it
+renames, which no read of the move settled (`labels.record_carried`).
 
 ## Tasks and the run board
 
