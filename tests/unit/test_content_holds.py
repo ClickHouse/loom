@@ -826,14 +826,14 @@ async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
     drawn = set()
     for salt in range(4):
         team, lab = await shard_store.waiting_namespaces(c, salt)
-        assert (team.org_id, team.ns_id, team.org, team.waits) == (7, 11, "acme", 12)
-        assert (lab.org_id, lab.ns_id, lab.org, lab.waits) == (7, 21, "acme", 6)
+        assert (team.org_id, team.ns_id, team.org, team.count) == (7, 11, "acme", 12)
+        assert (lab.org_id, lab.ns_id, lab.org, lab.count) == (7, 21, "acme", 6)
         assert team.drawn in keys and lab.drawn in held
         drawn.add(team.drawn)
     assert len(drawn) > 1
 
     async def read(after: Any, upto: Any, limit: int = 100) -> list[tuple[int, uuid.UUID, bytes]]:
-        waits = await shard_store.waiting(c, 7, 11, limit, after, upto)
+        waits = await shard_store.waiting(c, 7, 11, limit, after=after, upto=upto)
         assert {w.user_id for w in waits} <= {"ann"}
         return [(w.hold, w.erasure, w.doc_key) for w in waits]
 

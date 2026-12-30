@@ -493,6 +493,12 @@ surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refu
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
+The stored answer of a keyed call is kept for the audience it was answered for. A call
+sent again with its idempotency key replays it while the audience is sent the same and,
+for a person, resolves to the same person and narrows the read as it did; a call that
+differs in one of them answers 409 `IDEMPOTENT_CONFLICT` and writes nothing
+([idempotency](../reference/http-api.md#idempotency)).
+
 | Refusal                         | When                                                                                                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400 `audience_conflict`         | The field and the header name different audiences                                                                                                          |
