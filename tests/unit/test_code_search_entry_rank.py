@@ -19,6 +19,7 @@ from server.code.domain.index.package_entries import (
     ordered_lead_groups,
 )
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
 
@@ -397,7 +398,9 @@ async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
     packages.head = "second"
     assert (await _tour(packages))[0] == "src/second.ts"
     packages.failed = True
+    degradations.begin()
     assert (await _tour(packages))[0] == "src/a.py"
+    assert "code_index: entry_prior_dropped (RuntimeError)" in degradations.current()
 
 
 @pytest.mark.parametrize(

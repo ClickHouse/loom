@@ -24,6 +24,7 @@ from server.code.domain.symbol_body import CONTINUED_LINE_PREFIX, has_continuati
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ async def entry_prior(
             rows = await repo.chunks_for_paths(org, ns, st.model, missing, per_path=1)
             return EntryPrior(paths, entries, tuple(unit_from_chunk(r, score=0.0) for r in rows))
     except Exception as e:  # noqa: BLE001 — an optional prior never fails the search
+        degradations.partial("code_index", "entry_prior_dropped", e)
         log.debug("entry paths skipped: %s", type(e).__name__)
         return EntryPrior()
 
