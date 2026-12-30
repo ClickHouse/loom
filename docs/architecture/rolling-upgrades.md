@@ -28144,10 +28144,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       in** (`533_memory_folds.sql`, a new table `loom.memory_folds` filled from
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
-      and each folded count N serves (the fact leg's rank, a hit's `reinforcement_count`
-      under `include_usage`, `memory.list` by score, the stack's recent section and the
-      instructions plan's order) is the row of the memory it serves, a row of the derived
-      shadow included. N-1 keeps one row per `(namespace, agent, user_id, memory_key)` in
+      and each folded count N serves (the fact leg's rank, `memory.list` by score, the
+      stack's recent section and the instructions plan's order) is the row of the memory
+      it serves, a row of the derived shadow included; a hit's `reinforcement_count` under
+      `include_usage` is the largest of the rows of the copies of its key the read serves.
+      N-1 keeps one row per `(namespace, agent, user_id, memory_key)` in
       `loom.memory_reinforcement`, the values of the memory it folded last, and reads and
       writes that table alone; N writes nothing there. N-1's search takes that row by its
       identity, stamped or not, for a row of either name, so a served row can rank by the
@@ -28181,7 +28182,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       [rollback](../operations/upgrades.md#rollback) deletes the ones a decision purge
       left, the extractor's rows whose memory has no row left. N's erasure and decision
       purge delete from both tables, and N's decision move copies the new table's rows to
-      the target and deletes the old one's at the source. To roll back for good, truncate
+      the target and deletes the old one's at the source, so on N-1 a decision N moved
+      ranks at the target by its write-time base until N-1 folds its usage again. To roll
+      back for good, truncate
       `loom.memory_folds` once every N process has exited: N-1 never reads it. No other
       operator step is needed.
       `tests/unit/test_fold_per_memory.py`, `tests/unit/test_usage_fold_worker.py`,

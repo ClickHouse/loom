@@ -232,6 +232,17 @@ async def test_two_served_copies_of_a_key_show_one_count(
         assert await _served_counts(monkeypatch, hits, rows, (NS, "bot", "k", mid, 50)) == [50, 50]
 
 
+async def test_two_served_copies_folded_apart_show_the_larger_count(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both copies the reader is served have a folded row of their own. Fails when the key
+    shows one copy's count (`30`) rather than the larger of the two, in either order."""
+    hits, rows = [("k", NS), ("k", NS)], (COPY_A, COPY_B)
+    for a, b in ((30, 50), (50, 30)):
+        folds = ((NS, "bot", "k", A_ID, a), (NS, "bot", "k", B_ID, b))
+        assert await _served_counts(monkeypatch, hits, rows, *folds) == [50, 50]
+
+
 async def test_a_fold_of_another_writer_counts_for_no_copy_it_did_not_write(
     person: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -203,7 +203,7 @@ class _Plan(NamedTuple):
     hold: Hold
 
 
-def own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, memory_id: str) -> Folded | None:
+def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, memory_id: str) -> Folded | None:
     """The folded row of the memory `memory_id` that the row of `ident` holds, under the
     name the row is stored in; None when the fold wrote it none, or the id is unknown (a
     row with no hold)."""
@@ -223,7 +223,7 @@ def _plan_rows(
     for r in rows:
         ident = hold_key(r)
         hold = holds.get(ident, _NO_HOLD)
-        hit = own_fold(folded, ident, hold.memory_id)
+        hit = _own_fold(folded, ident, hold.memory_id)
         base_count = int(r.get("reinforcement_base") or 1)
         base_last = r.get("last_reinforced_base")
         last: datetime | None = base_last if isinstance(base_last, datetime) else None
@@ -268,7 +268,7 @@ def apply_folded_reinforcement(
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
     net. The SQL's own boost is replaced. `holds` names the pinned rows, which
     get no boost, and the held ones, which do not decay, and the memory each row holds,
-    whose folded row it takes (`own_fold`). A row whose `source_class` is not in `eligible`
+    whose folded row it takes (`_own_fold`). A row whose `source_class` is not in `eligible`
     counts as unused (None: every class may earn a boost). Returns the number of rows
     re-scored."""
     if weight <= 0.0:
@@ -327,6 +327,5 @@ __all__ = [
     "fetch_reinforcement",
     "folds_by_memory_sql",
     "insert_reinforcement_rows",
-    "own_fold",
     "reinforcement_lookup_sql",
 ]

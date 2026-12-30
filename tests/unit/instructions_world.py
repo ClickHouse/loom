@@ -90,9 +90,9 @@ class World:
     # What changes the memories after a read of label columns: the first after the first
     # read, and so on.
     after_label_read: list[Callable[[], None]] = field(default_factory=list)
-    # memory_key -> its folded score and the memory it was folded for, and the keys each
-    # read of the scores asked for
-    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # memory_key -> its folded score, the memory it was folded for and the name that memory
+    # is stored in, and the keys each read of the scores asked for
+    folded: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
@@ -324,17 +324,19 @@ class World:
     async def fetch_folds(
         self, ch: Any, *, org: str, keys: Iterable[FoldKey]
     ) -> dict[FoldKey, Folded]:
-        """`folded` names, by key, the one memory folded under each identity: a memory asked
-        takes its score only when it is that memory."""
+        """`folded` names, by key, the one memory folded under each identity and the name it
+        was folded under: a memory asked takes its score only when it is that memory, asked
+        under that name."""
         asked = list(keys)
         if not asked:
             return {}
         self.folded_reads.append([key for _ns, _agent, _user, key, _mid in asked])
         clock = datetime(2026, 12, 9)
         return {
-            own: Folded(self.folded[own[3]][0], clock)
+            own: Folded(score, clock)
             for own in asked
-            if own[3] in self.folded and self.folded[own[3]][1] == own[4]
+            for score, memory_id, name in [self.folded.get(own[3], (0, "", ""))]
+            if (name, memory_id) == (own[0], own[4])
         }
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:

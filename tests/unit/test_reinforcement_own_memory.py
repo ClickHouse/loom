@@ -1,4 +1,4 @@
-"""Which folded row the fact leg's reinforcement boost takes (`reinforcement.own_fold`).
+"""Which folded row the fact leg's reinforcement boost takes (`reinforcement._own_fold`).
 
 `loom.memory_folds` holds one row per memory, under the name the memory is stored in. A key
 can be held by several memories under one agent and user: copies in two sessions, which a

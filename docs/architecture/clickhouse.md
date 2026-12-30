@@ -4373,7 +4373,7 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   score list serves its heads' counter rows, which the same fold writes by memory, in the
   same order.
 
-  A build whose fold writes another table, or counts differently, than the build that
+  A build whose fold writes a different table, or counts differently, from the build that
   wrote the rows folds every total once more. The first pass that finds every replica on
   migration `533_memory_folds.sql` starts from the first total, and the cursors it saves
   from then on end with the fold's name, so no later leader starts over

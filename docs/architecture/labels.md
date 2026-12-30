@@ -948,8 +948,8 @@ a row of the same identity under the other name) and its `entity_via`
 memory's identity less its session and by its id, under the name the memory is stored in,
 with no session and no label column. So each row takes the folded count of the memory it
 holds under its own name, a row of the derived shadow and a kept version, which keeps the
-shared row's id, included: in the fact leg's rank (`reinforcement.own_fold`, by the memory
-the holds read with the fold names beside its hold), the score order of `memory.list` and of
+shared row's id, included: in the fact leg's rank (`reinforcement._own_fold`: the holds,
+read with the fold, name the memory each row holds), the score order of `memory.list` and of
 the stack's recent section (`usage_counters.folded_join`) and the instructions plan's order
 of a namespace's rules (`instructions_plan._read_helped`). A hit's `reinforcement_count`
 under `include_usage` is its key's: the largest folded count of the copies of the key the

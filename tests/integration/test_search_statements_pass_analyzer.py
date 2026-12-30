@@ -787,6 +787,23 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     got = ch_client.query(sql, parameters=params)
     rows = [dict(zip(got.column_names, r, strict=False)) for r in got.result_rows]
     assert rows and rows[0]["memory_key"] == "k1" and rows[0]["reinforcement_count"] == 7
+    # The read by whole key returns the asked memory's row and no other copy's of its key.
+    other = R.build_reinforcement_row(
+        **{**row, "memory_id": "6b47c9b7-0000-0000-0000-000000000002", "version": 0}
+    )
+    other["reinforcement_count"] = 50
+    ch_client.insert(R.TABLE, [list(other.values())], column_names=list(other))
+    by_memory = R.folds_by_memory_sql()
+    asked = {
+        "org": "ci-reinforcement",
+        "keys": [("ns", "bot", "-", "k1", "6b47c9b7-0000-0000-0000-000000000001")],
+    }
+    ch_client.query("EXPLAIN QUERY TREE " + by_memory, parameters=asked)
+    got = ch_client.query(by_memory, parameters=asked)
+    rows = [dict(zip(got.column_names, r, strict=False)) for r in got.result_rows]
+    assert [(r["mid"], r["reinforcement_count"]) for r in rows] == [
+        ("6b47c9b7-0000-0000-0000-000000000001", 7)
+    ]
     ch_client.command("ALTER TABLE loom.memory_folds DELETE WHERE org = 'ci-reinforcement'")
 
 
