@@ -1,0 +1,151 @@
+"""Keep the substitutions for a question's numbered placeholders together."""
+
+from __future__ import annotations
+
+from itertools import permutations
+
+import pytest
+from loom import file_reading
+from loom.file_reading import reading_ranges
+
+from tests.unit.test_sdk_file_linked_preview import (
+    _FILES,
+    _HEAD,
+    _ORIGIN,
+    _TARGET,
+    _catalog,
+    _choice,
+    _row,
+)
+from tests.unit.test_sdk_file_preview_evidence import _opening
+from tests.unit.test_sdk_file_reading import _selected
+
+_QUERY = "A parcel amount turned negative. Where is the value checked? What do $2 and $5 expand to?"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", (False, True))
+async def test_preview_keeps_one_complete_substitution_and_a_previous_hit(reverse: bool) -> None:
+    text = (
+        "def submit(parcel):\n"
+        '    """The receipt shows $2 and $5."""\n'
+        "    value = parcel.amount  # $2 and $5\n"
+        "    if value < 0:\n"
+        '        record("$2")\n'
+        '        return (notice.replace("$2", str(value))\n'
+        '                      .replace("$5", str(limit)))\n'
+        '    return receipt.replace("$2", name).replace("$5", code)\n'
+    )
+    files = _FILES | {_ORIGIN: text}
+    openings = [_opening(text), _row(_TARGET)]
+    choice = await _choice(_QUERY, results=openings[::-1] if reverse else openings)
+    hints = choice.preview_evidence(
+        _QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert [hit.path for hit in hints] == ([_TARGET, _ORIGIN] if reverse else [_ORIGIN, _TARGET])
+    assert hints[1 if reverse else 0].lines == (3, 6, 7)
+
+
+_SCRIPT = (
+    "function render(parcel) {\n"
+    "  const actual = parcel.amount;\n" + "  prepare();\n" * 19 + "  const report = notice\n"
+    "    .replace(/\\$2/g, actual)\n"
+    "    .replace(/\\$5/g, due);\n" + "  flush();\n" * 20 + "}\n"
+)
+
+
+@pytest.mark.parametrize(("first", "last"), [("$2", "$5"), ("$0", "$12")])
+def test_a_window_ending_on_the_first_pattern_includes_the_other_pattern(
+    first: str, last: str
+) -> None:
+    query = _QUERY.replace("$2", first).replace("$5", last)
+    sources = {
+        "notice.ts": _SCRIPT.replace("$2", first).replace("$5", last),
+        "amount.ts": "function amount(item) { return item.value; }\n",
+        "check.ts": "function checked(input) { return input.value; }\n",
+    }
+    for paths in [("notice.ts",), *permutations(sources)]:
+        found = _selected({p: sources[p] for p in paths}, query)
+        assert tuple(found) == paths
+        assert {1, 2, 23, 24} <= found["notice.ts"]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("notify.ts", 'function emit() { log("$2", "$50"); }'),
+        ("notify.ts", 'function emit() { log("$2", "item$5"); }'),
+        ("notify.ts", 'function emit() { log("$2", "$5code"); }'),
+        ("notify.ts", 'function emit() { log("$2", "$$5"); }'),
+        ("notify.ts", 'function emit() { log("$2", "$5.00"); }'),
+        ("notify.ts", "function emit() { log($2, $5); }"),
+        ("notify.ts", "function emit() { log(`$2 ${$5}`); }"),
+        ("notify.ts", 'function emit() { log("$2"); /* $5 */ }'),
+        ("notify.ts", 'function emit() { log("$2"); const other = () => log("$5"); }'),
+        ("notify.ts", 'function emit() { log("$2"); }\nfunction notify() { log("$5"); }'),
+        ("notify.ts", 'function emit() { log("$2");\n\n\nlog("$5"); }'),
+        ("notify.ts", 'function emit() { log("$2 $5");'),
+        ("notify.txt", 'function emit() { log("$2 $5"); }'),
+        ("notify.py", 'def emit():\n    """Help\n    log("$2 $5")\n    """\n    pass'),
+    ],
+)
+def test_incomplete_or_unverified_placeholders_keep_the_ordinary_read(path: str, body: str) -> None:
+    assert not reading_ranges(_QUERY, {path: "\n" * 50 + body})
+
+
+_SUBSTITUTIONS = (
+    "def render(text):\n"
+    '    message = text.replace("$2", first)\n'
+    '    return message.replace("$5", second)\n'
+)
+
+
+@pytest.mark.parametrize(
+    "asked", ["2 and 5", "$2 and 5", "$2 and $2", "$2 and $5 and $7", "x$2 and $5"]
+)
+def test_one_partial_or_repeated_placeholder_cannot_select_a_range(asked: str) -> None:
+    query = _QUERY.replace("$2 and $5", asked)
+    assert not reading_ranges(query, {"notice.py": _SUBSTITUTIONS + "\n" * 50})
+
+
+def test_two_files_cannot_supply_one_substitution_each() -> None:
+    files = {
+        "first.py": _SUBSTITUTIONS.replace("$5", "$6") + "\n" * 50,
+        "second.py": _SUBSTITUTIONS.replace("$2", "$7") + "\n" * 50,
+    }
+    assert not reading_ranges(_QUERY, files)
+
+
+@pytest.mark.parametrize(("count", "short"), [(1, 0), (2, 0), (2, 1)])
+def test_a_tight_read_never_promotes_half_a_pair(
+    monkeypatch: pytest.MonkeyPatch, count: int, short: int
+) -> None:
+    path = "notice.py"
+    size = len(path) + 1 + 4
+    size += sum(len(f"{n}\t{line}\n") for n, line in enumerate(_SUBSTITUTIONS.splitlines()[1:], 2))
+    monkeypatch.setattr(file_reading, "_LINES", count)
+    monkeypatch.setattr(file_reading, "_BYTES", size - short)
+    selected = _selected({path: _SUBSTITUTIONS + "\n" * 50}, _QUERY)
+    assert selected == ({path: {2, 3}} if count == 2 and not short else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [0, 1])
+async def test_preview_promotes_both_lines_only_if_their_utf8_bytes_fit(extra: int) -> None:
+    first = 'value = notice.replace("$2", str(charge))'
+    last = 'return value.replace("$5", "文")'
+    padding = "x" * (124 - len((first + last).encode()) + extra)
+    text = _FILES[_ORIGIN].replace(
+        "return tariff(charge)", first + "\n    " + last.replace("文", "文" + padding)
+    )
+    files = _FILES | {_ORIGIN: text}
+    catalog = _catalog(text=files)
+
+    async def preview(query: str) -> tuple[int, ...]:
+        choice = await _choice(query, results=[_opening(text), _row(_TARGET)])
+        hints = choice.preview_evidence(query, sources=catalog, texts=files, expected_commit=_HEAD)
+        return hints[0].lines
+
+    original = await preview(_QUERY.replace("$", ""))
+    assert original == (1, 3, 5)
+    assert await preview(_QUERY) == (original if extra else (5, 6))

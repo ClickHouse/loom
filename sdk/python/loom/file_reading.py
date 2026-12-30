@@ -10,7 +10,14 @@ from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
-from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
+from loom.file_passage_terms import (
+    _ROUTINES,
+    _invocation,
+    _placeholder_lines,
+    _placeholders,
+    _root,
+    _tokens,
+)
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -38,6 +45,7 @@ class _Window(NamedTuple):
     anchor: int
     declaration: int | None = None
     routine: Node | None = None
+    required: tuple[int, ...] = ()
 
 
 def _ranges(path: str, numbers: set[int]) -> Iterator[ReadingRange]:
@@ -154,7 +162,13 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
 
 
 def _windows(
-    path: str, root: Node | None, lines: list[str], matches: list[set[str]], *, whole: bool
+    path: str,
+    root: Node | None,
+    lines: list[str],
+    matches: list[set[str]],
+    *,
+    whole: bool,
+    question: str,
 ) -> Iterator[_Window]:
     if whole:
         terms = {term for part in matches for term in part}
@@ -165,6 +179,11 @@ def _windows(
             max(range(len(lines)), key=lambda n: len(matches[n])),
         )
         return
+    names = _placeholders(question)
+    group = _placeholder_lines(root, lines, names)
+    # The substitutions are one piece of evidence even across a window boundary.
+    for i in group:
+        matches[i].update("@" + name for name in names)
     for first, end, declaration, omit, routine in _sections(path, root, lines):
         indexes = [i for i in range(first, end) if i not in omit]
         if not indexes:
@@ -173,6 +192,9 @@ def _windows(
         summary = {term for i in omit for term in matches[i]}
         for start in range(0, len(indexes), 9):
             ns = indexes[start : start + 23] if len(indexes) > 32 else indexes
+            required = group if group and not set(group).isdisjoint(ns) else ()
+            if required:
+                ns = sorted(set(ns).union(required))
             hits: dict[str, float] = {}
             for n in ns:
                 weight = 0.35 if lines[n].lstrip().startswith(("#", "//", "/*")) else 1.0
@@ -182,10 +204,10 @@ def _windows(
                 for word in summary:
                     hits[word] = hits.get(word, 0.0) + 0.6
             if hits:
-                peak = max(ns, key=lambda n: len(matches[n]))
+                peak = required[0] if required else max(ns, key=lambda n: len(matches[n]))
                 if declaration is not None and declaration not in ns:
                     ns = [declaration, *ns]
-                yield _Window(path, tuple(ns), hits, peak, declaration, routine)
+                yield _Window(path, tuple(ns), hits, peak, declaration, routine, required)
             if ns[-1] == indexes[-1]:
                 break
 
@@ -341,9 +363,12 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     while extra:
         if len(extra) <= count and _size(window.path, extra, sizes) <= space:
             return extra
+        removable = extra.difference(window.required) if window.required else extra
+        if not removable:
+            return set()
         # When both fit, keep the declaration with a distant match.
         drop = max(
-            extra,
+            removable,
             key=lambda i: (i != window.anchor, i != window.declaration, abs(i - window.anchor), i),
         )
         extra.remove(drop)
@@ -386,7 +411,7 @@ def _plan(
         whole = len(src) <= min(36, count // len(lines)) and sum(sizes[p]) + 4 <= space // len(
             lines
         )
-        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
+        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole, question=question))
     freqs = Counter(w for part in windows for w in part.weights)
     values = {
         w: math.log1p(len(windows) / n)

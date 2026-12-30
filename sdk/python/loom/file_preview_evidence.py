@@ -21,6 +21,8 @@ from loom.file_selection import (
 from loom.file_sources import _digest
 
 if TYPE_CHECKING:
+    from tree_sitter import Node
+
     from loom.file_catalog import _Declaration
     from loom.file_sources import SourceCatalog
 
@@ -121,6 +123,7 @@ class _Function(NamedTuple):
 class _Syntax(NamedTuple):
     functions: set[tuple[str, int, int]]
     docstrings: bytes = b""
+    root: Node | None = None
 
 
 def _python_syntax(text: str, lines: list[str]) -> _Syntax:
@@ -183,7 +186,7 @@ def _syntax(path: str, text: str, lines: list[str]) -> _Syntax:
                 result.add((name.text.decode(), node.start_point.row + 1, node.end_point.row + 1))
         else:
             pending.extend(node.named_children)
-    return _Syntax(result)
+    return _Syntax(result, root=root)
 
 
 def _rank(
@@ -267,6 +270,22 @@ def _lines(hits: list[_Line], question: _Question, lead: _Function | None) -> tu
     return tuple(sorted(numbers))
 
 
+def _with_placeholders(
+    lines: list[str], group: tuple[int, ...], original: tuple[int, ...]
+) -> tuple[int, ...]:
+    # A partial set would hide a substitution and spend the space for an existing hit.
+    selected = [i + 1 for i in group]
+    left = _LINE_BYTES - sum(len(lines[i].strip().encode()) for i in group)
+    if not group or left < 0:
+        return original
+    for n in original:
+        size = len(lines[n - 1].strip().encode())
+        if len(selected) < 3 and n not in selected and size <= left:
+            selected.append(n)
+            left -= size
+    return tuple(sorted(selected))
+
+
 def suggest(
     query: str,
     sources: SourceCatalog,
@@ -283,6 +302,7 @@ def suggest(
     if not checked:
         return ()
     result = []
+    placeholders = terms._placeholders(query)
     by_path = {d.path: d for d in sources._passage_docs}
     for path in paths:
         lines = checked[path].split("\n")
@@ -306,7 +326,10 @@ def suggest(
         if syntax.docstrings:
             hits = [h for h in hits if not h.comment and h.size <= _LINE_BYTES] or hits
         lead = max(functions, key=lambda f: f.weight, default=None)
-        result.append(
-            PreviewEvidence(path, _names(functions, question), _lines(hits, question, lead))
-        )
+        numbers = _lines(hits, question, lead)
+        if placeholders and syntax.functions and "$" in checked[path]:
+            root = syntax.root or terms._root(path, checked[path].encode())
+            group = terms._placeholder_lines(root, lines, placeholders)
+            numbers = _with_placeholders(lines, group, numbers)
+        result.append(PreviewEvidence(path, _names(functions, question), numbers))
     return tuple(result) if any(r.names for r in result) else ()

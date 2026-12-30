@@ -38,6 +38,7 @@ _STOP = frozenset(
     return import new def""".split()
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_PLACEHOLDER = re.compile(r"(?<![\w$])\$[0-9]+(?![\w$]|[.,][0-9])")
 _QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
@@ -110,6 +111,7 @@ _MAX_TOKENS = 524_288
 EXTRA_PARSE_BYTES = 256 * 1024
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
+_MAX_NODES = 30_000
 _MEMO_WORDS = 4096
 _Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
@@ -212,7 +214,7 @@ def _root(path: str, source: bytes) -> Node | None:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
         return None
-    return None if root.has_error or root.descendant_count > 30_000 else root
+    return None if root.has_error or root.descendant_count > _MAX_NODES else root
 
 
 def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
@@ -234,6 +236,54 @@ def _routine(node: Node) -> Node | None:
             break
         node = parent
     return None
+
+
+def _placeholders(question: str) -> set[str]:
+    names = set(_PLACEHOLDER.findall(question))
+    return names if len(names) > 1 else set()
+
+
+def _placeholder_lines(root: Node | None, lines: list[str], names: set[str]) -> tuple[int, ...]:
+    """Find the first complete set of literal arguments within three lines of one routine."""
+    if not names or root is None or root.descendant_count > _MAX_NODES:
+        return ()
+    uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
+    for node in _descendants(
+        root,
+        "string",
+        "regex",
+        "template_string",
+        "string_literal",
+        "raw_string_literal",
+        "interpreted_string_literal",
+    ):
+        row = node.start_point.row
+        if (
+            row != node.end_point.row
+            or len(lines[row]) > _MAX_LINE
+            or "$" not in lines[row]
+            or node.parent is None
+            or node.parent.type not in ("arguments", "argument_list")
+            or any(
+                c.type in ("interpolation", "template_substitution") for c in node.named_children
+            )
+            or not lines[row].strip().replace("\t", "").isprintable()
+        ):
+            continue
+        found = names.intersection(_PLACEHOLDER.findall(_text(node)))
+        if found and (owner := _routine(node)):
+            uses[owner, row].update(found)
+    # Work back from each possible end so an earlier mention cannot displace a closer one.
+    for owner, end in sorted(uses, key=lambda key: key[1]):
+        seen: set[str] = set()
+        numbers = []
+        for i in range(end, end - 3, -1):
+            if (here := uses.get((owner, i))) and here - seen:
+                numbers.append(i)
+                seen.update(here)
+                if seen == names:
+                    return tuple(reversed(numbers))
+    return ()
 
 
 def _nested(fn: Node) -> bool:
@@ -438,7 +488,7 @@ def _type_only(parser: Parser, source: bytes) -> bool:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
         return False
-    if root.has_error or root.descendant_count > 30_000:
+    if root.has_error or root.descendant_count > _MAX_NODES:
         return False
     for item in root.named_children:
         if item.is_extra or item.type == "empty_statement":
