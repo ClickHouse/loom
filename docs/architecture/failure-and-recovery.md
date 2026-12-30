@@ -1705,12 +1705,13 @@ own version), then the tables, then the row, and deletes the source over the ver
 read. A copy left by an earlier move that stopped before its delete (the same text, title,
 description, tags, metadata, author and ingest time where it goes) is not written again when
 it serves as many live chunks as the source and the same tables: only the source is deleted.
-One with fewer chunks, or with no tables where the source has some (a cancelled row insert
-can land after its take-back, which leaves the row alone), is written over, as a deleted
-document is, before the source is deleted. One with more is whole: a delete cut off between
-retiring the source's chunks and writing its tombstone (it retires them first) leaves the
-source row live with none, and only the delete is left; a copy is never written over one
-that serves more chunks than the source: one that also lacks its tables answers `exists`.
+One with fewer chunks, or with no tables where the source has some (a row insert that
+landed after a take-back that did not wait for it leaves the row alone), is written over,
+as a deleted document is, before the source is deleted. One with more is whole: a delete
+cut off between retiring the source's chunks and writing its tombstone (it retires them
+first) leaves the source row live with none, and only the delete is left; a copy is never
+written over one that serves more chunks than the source: one that also lacks its tables
+answers `exists`.
 Tables there that differ otherwise were changed on one side since (an approval, a
 clarification), which cannot be told from a change on the other: that copy, like one whose
 text or metadata was edited, is another document and answers `exists`.
@@ -1724,14 +1725,20 @@ a map already written; when that write fails the source stays live, and a retry 
 the map, then deletes the source. A take-back deletes the copy's map with its row.
 
 Anything that does not land whole, or a write that took either place before the delete,
-takes back what the move wrote where it goes, and that source answers `busy`. The take-back
-runs to its end before the claims are given up, however often the request is cancelled
-meanwhile (the cancel is raised once it is done). Its first statement retires the copy's
-chunks under every embedding model at once; a take-back starts by its claims' cut-off, or
-right after a delete begun before it that the Postgres authority refuses, whose commit
-answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by
-default). With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
-about 40 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
+takes back what the move wrote where it goes, and that source answers `busy`. A copy whose
+row's insert ended in an error is settled first, as a text write's row is
+([concurrent edits](../features/knowledge.md#concurrent-edits)): a row known not to have
+landed, or one read absent once the insert's unanswered sends can no longer run, is taken
+back; one the read finds stays whole where it goes, the source live too, and a retry only
+deletes the source; one whose verdict cannot come within the claims keeps what the move
+wrote. The take-back runs to its end before the claims are given up, however often the
+request is cancelled meanwhile (the cancel is raised once it is done). Its first statement
+retires the copy's chunks under every embedding model at once; a take-back starts by its
+claims' cut-off, by the settle's verdict (due 1 s after the cut-off), or right after a
+delete begun before it that the Postgres authority refuses, whose commit answers within
+`pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by default). With
+the statement's own bound (15% of the TTL, 9 s), that retirement ends by about 40 s, inside
+the claim's 60 s TTL. The rest can outlast it, but a later move that then
 takes the claims reads the copy short: under the claims it checks again that an earlier
 move's copy is whole, answers `busy` when it is not, and on a later call writes the copy
 again; the other sources of the call still move. After the retirement the take-back drops

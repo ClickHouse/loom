@@ -721,7 +721,9 @@ async def _copy(
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
     then its catalog rows and its document row built and inserted, then `turn_map` at the
     copy's key. `label` replaces the label columns of the row and its chunks. Anything
-    that does not land whole is taken back before the error answers."""
+    that does not land whole is taken back before the error answers, but a copy whose
+    row's insert failed is kept when its row is in, or may be (`writes.cleanup_unlanded`
+    settles one that may have landed)."""
     # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
@@ -745,6 +747,8 @@ async def _copy(
         **(label or {}),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
+    sent = writes._RowSent()  # what the copy's row insert sent
+    stored = False  # the copy's row is in
     try:
         landed = await chunk_writes.copy_revision(
             doc.org,
@@ -776,7 +780,7 @@ async def _copy(
         try:
             # The source is deleted next: the move adds no source, so it is admitted
             # whatever the org holds.
-            with org_quota.retiring(1):
+            with org_quota.retiring(1), sent.sending():
                 await documents_repo.insert_one(
                     row,
                     admission=admission,
@@ -786,6 +790,7 @@ async def _copy(
                 )
         except PublicationPending:  # committed: the delivery worker publishes it
             copy = replace(copy, published=False)
+        stored = True
         await discussion_writes.record_turn_map(row, turn_map, strict=True)
         # Under the ClickHouse authority `over` is not checked: a write there since
         # `there` was read (an older build's text write takes no claim) with a later
@@ -794,9 +799,19 @@ async def _copy(
         if documents_repo.version_of(head) != version:
             raise _TakenBack
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
-        if not writes.published_anyway(e):
-            # An erasure that held it back resets the index there (`_move`).
+        # An erasure that held it back resets the index there (`_move`).
+        if stored:
             await _take_back_held(copy)
+        else:  # its row's insert unanswered: a row that is in, or may be, keeps the copy
+            await writes.cleanup_unlanded(
+                doc.org,
+                dst,
+                [(doc.source_uri, version)],
+                e,
+                sent,
+                lambda _: _remove_copy(copy),
+                name=f"knowledge.move take-back {doc.source_uri}",
+            )
         raise
     return copy
 
