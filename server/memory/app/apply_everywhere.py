@@ -33,6 +33,7 @@ from server.memory.app.id_namespace import namespace_for_id
 from server.memory.app.search import pg_validation
 from server.memory.app.update import (
     ambiguous_key,
+    candidate_key,
     live_rows_for_key,
     revise_fetched_row,
     revised_tags,
@@ -54,6 +55,7 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
     AMBIGUOUS_KEY, listing them). The check that admits the caller names the namespace of
     the call's ledger row: by id the one that holds the id, by key the one the call
     names."""
+    at_key = None
     if input.memory_id:
         namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
         memory_id = input.memory_id
@@ -75,14 +77,18 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
             raise ambiguous_key(
                 input.memory_key, input.namespace, rows, other=", or memory_id with one of the ids"
             )
-        namespace = input.namespace if rows else None
-        memory_id = str(rows[0]["memory_id"]) if rows else ""
+        if not rows:
+            return None
+        namespace = str(rows[0]["namespace"])
+        memory_id = str(rows[0]["memory_id"])
+        at_key = candidate_key(rows[0], input.memory_key)
     if namespace is None:
         return None
     return await memory_repo.get_by_id(
         memory_id,
         org=input.org,
         namespace=namespace,
+        at_key=at_key,
         fresh=True,
         strong=True,  # the head feeds a write
         scope=WHOLE_NAMESPACE,

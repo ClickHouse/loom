@@ -4038,6 +4038,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   find the version without a chunk. The `chunk_terms.erase` step waits out a fill
   statement that started less than 130 s before it.
 
+- **An org's rows of `loom.namespaces`** leave by `ALTER TABLE … DROP PARTITION` at the
+  org's deletion (`org_scope.delete_orgs`) where the table is replicated and its partition
+  key is `org` itself, as the ClickHouse authority's migrations make it. The partition holds no other
+  org's rows. A delete there could leave Keeper naming a part the table no longer has, and
+  the table's sequentially consistent reads failing with code 289
+  (`server/core/schema/quorum_parts.py` says why); a drop takes the name out. Before 26.12
+  ClickHouse does that only after its wait for the replicas (`cleanLastPartNode`, read in its
+  source and not measured), so a wait that fails would leave the name, and the drop is sent
+  with `alter_sync = 0`. The deletion sends one drop
+  an org, each in its share of the pass's time, the client's retries included. One that
+  does not end holds its own org alone and is sent again at the next pass
+  ([the rounds it counts](cells.md#deleting-an-org)). Any other engine or partition key
+  takes the mutation.
+
 - **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the
   chunks they copy, never by a partition drop: a partition holds the rows of other
   namespaces. `chunks.delete_versions` and the two purges delete a version's copy rows
@@ -5019,9 +5033,11 @@ take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays 
 merge takes it in. A table partitioned by org keeps the default, since its empty part would
 hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
 migrations made it, and it takes no such insert under that authority. A deployment that
-changed to the Postgres authority over that table takes them: there the deletion of an org
-whose rows were written since leaves the table's sequentially consistent reads failing, and
-an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+changed to the Postgres authority over that table takes them. Under either authority, the
+deletion of an org drops the org's partition of a replicated table partitioned so, which
+removes the part's name from Keeper too ([Deletes and mutations](#deletes-and-mutations)).
+A table already in this state is repaired as
+[troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
 says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write

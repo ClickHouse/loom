@@ -4283,6 +4283,7 @@ async def _set_tags(row: MemoryRow, tags: list[str], *, sets_window: bool = Fals
     it. By its memory_id: memory.update reads a `-` user or session as any, so a key two
     identities hold would be ambiguous there. In the row's own namespace: a namespace
     restored from it holds the id and the same value, which the hash would match. Its
+    key and writer also stay fixed because a restore can reuse an id in one namespace. Its
     reserved window tag is written as `tags` holds it when `sets_window`, else kept."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import handle_memory_update_by_id
@@ -4301,6 +4302,7 @@ async def _set_tags(row: MemoryRow, tags: list[str], *, sets_window: bool = Fals
                     if_match_sha256=served_sha256(row),
                 ),
                 in_namespace=row.namespace,
+                at_key=(row.agent, row.user_id, row.session_id, row.memory_key),
             )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.

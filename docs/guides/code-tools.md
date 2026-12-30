@@ -389,6 +389,14 @@ The callback type, the indexed call and an error message in the check
 must support the same explanation. The suggestion uses `indexed_call`.
 Inspect the method and the check to see which branch applies.
 
+When a Python preview shows a function and an imported class's initializer,
+`inspect_preview` can connect a field write to a named exception handler.
+Each file must lead a separate question on terms in its code. The SDK
+checks the indexed call, the import and the initializer's `except` clause.
+It also checks that a method result from the instance feeds the field
+write. A class name alone leaves this choice open. Read the two bodies to
+confirm which branches run for the reported input.
+
 For a field on a named Python class, `inspect_preview` can suggest an
 `indexed_call` pair when the preview shows both a method and a helper.
 It checks both openings and file digests. The method stores the result

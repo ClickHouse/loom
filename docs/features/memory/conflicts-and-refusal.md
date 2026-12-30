@@ -1110,10 +1110,11 @@ If A names B and you cannot find B in the queue, check the remaining pages.
 B may already be settled. Under Postgres a recent write can also reach the queue
 one memory at a time. Even the count can agree with the shorter list.
 A token limited to one person can list that person's conflicts. Suggestions
-and decisions require a token with namespace access. For advice through HTTP
-or the command line, call `conflicts.propose_revision` with the `memory_id`.
-This operation is unavailable over MCP. It reads the committed versions on
-Postgres and changes nothing.
+and decisions require a token with namespace access. A viewer can ask for
+advice through HTTP, the command line or `loom_op` over MCP. Call
+`conflicts.propose_revision` with the `memory_id` from `conflicts.list`.
+This reads the committed versions on Postgres and changes nothing.
+The advice uses pins and keys. It can differ from a saved resolver judgement.
 It skips sensitive values that require a read by key. To check the queue again,
 start `conflicts.list` on the first page with `fresh=true`. A fresh read still
 shows only published rows. Check that both memories name each other before
