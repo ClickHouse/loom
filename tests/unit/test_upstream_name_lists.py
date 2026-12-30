@@ -654,11 +654,11 @@ async def test_the_state_read_compares_each_name_s_versions_and_both_names_toget
 # --- each name's line ---------------------------------------------------------------------
 
 # The shared row, then its holder's kept version beside it, then a version that ends one
-# name's line: the holder deletes the kept version ("kept_deleted"), a reader deletes the shared one
-# ("shared_deleted"), the keyed write that stored the kept version tombstones the shared
-# one ("superseded_label"), or a same-key write by another writer supersedes the shared
-# one, which leaves the kept version live ("shared_superseded"). The rule reads the row's
-# line under the other name as standing.
+# name's line: the holder deletes the kept version ("kept_deleted"), a reader deletes the
+# shared one ("shared_deleted"), the keyed write that stored the kept version tombstones
+# the shared one ("superseded_label"), or a same-key write by another writer supersedes
+# the shared one, which leaves the kept version live ("shared_superseded"). The rule reads
+# the row's line under the other name as alive.
 _LINES = {
     "kept_deleted": (
         _row(NS, V1, "A"),
@@ -826,10 +826,10 @@ async def test_a_line_s_end_is_judged_against_the_other_line_alive_when_it_lands
     nothing when the row's text goes back to the alive one's. A version that ends its line
     while the other name's line is alive puts that line's text in its place, as a reader
     of both names is served it, and one that lands after the other line ended ends the
-    row. A label's
-    round trip leaves none of its tombstones inside the row's history. A change is dated
-    and named by the end that made it, and serves the stored version whose text a copy
-    stands for, with that version's stamp and writer, never the ending version's."""
+    row. A label's round trip leaves none of its tombstones inside the row's history. A
+    change is dated and named by the end that made it, and serves the stored version
+    whose text a copy stands for, with that version's stamp and writer, never the ending
+    version's."""
     _both(monkeypatch)
     history, written, standing, heard = _TURNS[turn]
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
@@ -896,6 +896,32 @@ async def test_a_kept_line_no_longer_alive_leaves_the_shared_row_s_departure_as_
     (row,) = upstream.key_rows(read, KEY).values()
     assert row[-1].version == V3 and row[-1].text_of is None
     assert upstream.moved_out(row) == (MOVED_ID if left == "moved" else "")
+
+
+async def test_a_lapse_of_one_name_s_newest_version_lapses_the_row_for_a_reader_of_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Records the rule's answer to a known limit. Bob's kept version beside Alice's shared
+    one ends at `V2` plus half an hour, after the dependent's edge rested on it. A stated
+    end writes no version, so `standing_lines` does not hand the row to the shared line
+    there, though `memory.get` still serves the shared version to a reader of both names:
+    the row reads as lapsed from that end, and the dependent hears it expire. A change that
+    hands the row back to the alive line changes these answers."""
+    _both(monkeypatch)
+    dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
+    ended = int(_half_past(2).timestamp()) * 1_000_000_000
+    history = (_shared(V1, "A"), _kept_by_bob(V2, "K", valid_to=ended))
+    edge = Edge(DEP, KEY, "depends_on", START + timedelta(hours=2, minutes=10))
+    _on(monkeypatch, _kept(tmp_path, dep, *history), [edge])
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert upstream.live_identities(read, KEY, NOW) == set()
+    assert upstream_settle.key_rows(read, KEY, NOW) == upstream_settle.KeyRows(
+        written=True, live=False, replaced=()
+    )
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    found = notes[_DEP_REF]
+    served = [(c.kind, c.changed_at) for n in found.notes for c in n.changes]
+    assert (found.state, served) == ("changed", [("expired", _half_past(2))])
 
 
 async def test_a_refuted_upstream_reads_by_the_writer_of_the_dependent_s_text(

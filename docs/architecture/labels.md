@@ -1161,21 +1161,24 @@ The other labelled tables follow the same placement:
   under the other name is alive at its stamp is replaced by a copy of that alive version.
   The copy keeps the ending version's number, stamp and writer, which date and name the
   change (`changed_at`, `changed_by`), and stands for the alive version
-  (`Version.text_of`): a change serves that version's number, stamp and writer as
-  `version_then` or `version_now`, its text is compared, and a dependent's claim is read
-  as its writer's (`edge_term`), as are the other writers' rows a note counts. A person's
-  delete of their kept version leaves them the shared one, a delete or a supersession of
-  the shared one leaves the kept one beside it, and the tombstone a keyed write leaves
-  under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote, so a label
-  moved into the shadow and back leaves none of its tombstones inside the row's history. A
-  dependent that stood behind the ended line's text, where it was the newer, hears the
-  row's text change to the alive one's where that line was ended (`revised`), and a
-  dependent row whose ended line held its newer text stands behind the alive text from
-  then on. A version written under the ended name later starts its line again. A line
-  ended while the other name's newest version is not alive, a delete beside it or a stated
-  end or expiry passed, ends the row as it is, naming its successor, so a re-point and an
-  edge into the key follow a supersession or a move. A same-key supersession can end the
-  shared version's line beside a live kept one: a write reads the live rows of its key
+  (`Version.text_of`): a change serves its number, stamp and writer as `version_then`,
+  `version_then_at` and `version_then_by`, and its number as `version_now`, its text is
+  compared, and a dependent's claim is read as its writer's (`edge_term`), as are the
+  other writers' rows a note counts. A person's delete of their kept version leaves them
+  the shared one, a delete or a supersession of the shared one leaves the kept one beside
+  it, and the tombstone a keyed write leaves under the other name
+  (`labels.SUPERSEDED_TRACE`) leaves the row it wrote, so a label moved into the shadow
+  and back leaves none of its tombstones inside the row's history. A dependent that stood
+  behind the ended line's text, where it was the newer, hears the row's text change to the
+  alive one's where that line was ended (`revised`), and a dependent row whose ended line
+  held its newer text stands behind the alive text from then on. A version written under
+  the ended name later starts its line again. A line ended while the other name's newest
+  version is not alive, a delete beside it or a stated end or expiry passed, ends the row
+  as it is, naming its successor, so a re-point and an edge into the key follow a
+  supersession or a move. A stated end or expiry writes no version, so when one passes on
+  one name's newest version, a reader of both names reads the row as lapsed from then on,
+  even while the other name's line is alive and served. A same-key supersession can end
+  the shared version's line beside a live kept one: a write reads the live rows of its key
   under the name it lands in alone (`key_supersession.live_rows`), so it supersedes the
   shared version and leaves the kept one live, which `memory.get` still serves its person.
   The worklist's change read, which picks the keys the ladder then judges, reads by the

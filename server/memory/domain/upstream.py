@@ -101,7 +101,7 @@ class Version:
     `text_of` is the stored version whose text, hash, number, writer and stamp the version
     stands for, None for its own: a copy `standing_lines` puts in place of a version that
     ended its name's line keeps that version's number, stamp and actor, which date and
-    name the change, and stands for the standing version (`text_source`)."""
+    name the change, and stands for the alive version (`text_source`)."""
 
     memory_key: str
     memory_id: str
@@ -317,7 +317,7 @@ def standing_lines(versions: Sequence[Version]) -> list[Version]:
                     stamped_at=v.stamped_at,
                     actor=v.actor,
                     moved_from=None,
-                    text_of=text_source(h),
+                    text_of=h,
                 )
             )
         out += line
