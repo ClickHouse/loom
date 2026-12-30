@@ -171,6 +171,28 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
 # session-scoped one and before the first function-scoped one, where
 # `_test_double_bound_at_import_dropped` takes its snapshot: the registry it finds was
 # imported outside every test's window.
+#
+# `_platform_seams_wired` runs here under a name that sorts before the import's. pytest sets
+# up the autouse fixtures of one scope in the order of their names, so in this process only
+# the fixture's own request for the import puts the import first, and the wiring it calls
+# fails the run when the registry is not held yet.
+_REGISTRY_CONFTEST = """
+import sys
+
+import server.wiring
+from tests.conftest import _op_registry_imported  # noqa: F401
+from tests.conftest import _platform_seams_wired as _a_seams_wired  # noqa: F401
+
+_wire = server.wiring.wire
+
+
+def _wire_after_the_registry():
+    assert "server.operations.registry" in sys.modules, "wired before the op registry"
+    _wire()
+
+
+server.wiring.wire = _wire_after_the_registry
+"""
 _REGISTRY_TESTS = """
 import sys
 
@@ -191,7 +213,7 @@ def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
-    pytester.makeconftest("from tests.conftest import _op_registry_imported  # noqa: F401\n")
+    pytester.makeconftest(_REGISTRY_CONFTEST)
     pytester.makepyfile(test_inner=_REGISTRY_TESTS)
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600

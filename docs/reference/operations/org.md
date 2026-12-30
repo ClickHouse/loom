@@ -119,21 +119,25 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
 | `owner_claim` | `str` | The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 ## `org.delete`
 
-Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`…
+Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which org.update state=active cancels, or with a platform admin's `immediate` start it now.
 
-`POST /v1/org.delete` · not served over MCP · role `platform_admin` · idempotent, no replay · audited · experimental
+`POST /v1/org.delete` · not served over MCP · role `platform_admin`, or `org_admin` of its own org · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `name` | `str` | required | The org's name. |
-| `immediate` | `bool` | `False` | Delete now, before the grace after the suspension (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`. |
-| `reason` | `str` | `''` | Why the org is deleted, kept in the audit rows; needed with `immediate`. |
+| `name` | `str` | required | The org's name: an org admin's own org. |
+| `immediate` | `bool` | `False` | A platform admin's alone (422 for an org admin): start the deletion now, with no grace (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default); needs a `reason`. |
+| `reason` | `str` | `''` | Why the org is deleted, kept in the directory row and the audit rows; needed with `immediate`. |
+| `reissue_receipt` | `bool` | `False` | Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier receipt stops answering. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -152,6 +156,13 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `receipt` | `str` | The deletion receipt: a secret that opens its progress at `receipt_url` with the org's name and no token, from the schedule to the count that found nothing left. |
+| `receipt_url` | `str` | Where the receipt is posted, with `org` and `receipt`. |
+| `emailed` | `bool` | Whether the receipt was mailed to the caller's sign-in address too. |
+| `legal_holds` | `list[OrgLegalHold] \| None` | The org's active legal holds, which go with it; null where the org's rows are on another cell than the one answering. |
 
 ## `org.domain.add`
 
@@ -248,6 +259,8 @@ Export the org's vocabulary as a loom-ontology/1 YAML or JSON file.
 
 ## `org.get`
 
+The org's row with its deletion's receipt.
+
 `POST /v1/org.get` · not served over MCP · role `platform_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
@@ -271,6 +284,10 @@ Export the org's vocabulary as a loom-ontology/1 YAML or JSON file.
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `deletion` | `OrgDeletion \| None` | The deletion's receipt, as its link answers it; null while no deletion was asked. |
 
 ## `org.identity_source`
 
@@ -835,7 +852,7 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
 | `owner_email` | `str` | `''` | With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. |
-| `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
+| `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again and cancels a deletion org.delete scheduled, the only way to stop one. |
 | `add_org_admin` | `str` | `''` | An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. |
 | `remove_org_admin` | `str` | `''` | An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 
@@ -856,6 +873,9 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
 | `owner_claim` | `str` | The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |

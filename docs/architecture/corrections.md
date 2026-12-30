@@ -325,7 +325,11 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
 2. **Shared documents.** An item whose target is in the namespace-wide scope (`user_id`
    and `session_id` both `-`) is read by every reader of the namespace, so it cites only
    the namespace's own shared documents. A citation of another namespace's document, or
-   of a document written for one user, is 422 `citation_not_shared` with its `index`.
+   of a document written for one user that the writer reads, is 422 `citation_not_shared`
+   with its `index`. One stored in the derived shadow counts only when it is the version
+   the writer is served: another, such as a person's kept version beside the namespace's
+   shared document, is not counted by this check, and the citation is judged against the
+   document the writer is served.
 3. **The citations.** One quote check covers every citation of the plan. A quote found
    in the cited revision is kept as a token. A quote that is not in the cited revision
    is counted and not kept. A citation the check could not compare is 422
