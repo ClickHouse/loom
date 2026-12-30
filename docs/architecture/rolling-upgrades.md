@@ -28001,23 +28001,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
       statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
       within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
-      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
-      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
-      of the two tables that list one, before their own rows and again after, and
-      `memory.retire` does so around the copies and chunks it deletes again;
-      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
-      user's memories and of the summaries built from them, `observation:<key>`
-      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
-      list. Rule 1080 says which keys a row lists on each build; a row either build stored
-      lists each hit under the hit's own key, which N's steps match. So those rows are
-      deleted by a step build N runs. One of the four row steps or an answer step that
-      either build recorded as completed is run again only when the saga's last census
-      counted a row of a table it owns in the user scope; a copy the census counted runs
-      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
-      erasure requested once every replica runs N deletes by every key. A rollback
-      restores N-1's statements, and nothing is left behind.
-      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
-      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      `summaries.tombstone` and `records.tombstone` stamp `tombstoned_at` on their rows,
+      read the key a window lists each of their rows under, a stamped row's too
+      (`predicates.USER_HIT_KEYS`; a copy's own key), and delete the rows of the two
+      tables that list one, before their own rows and again after, and `memory.retire`
+      does so around the copies and chunks it deletes again; `llm_response_cache.delete`
+      and `ask_precedents.delete` bind, beside each key of the user's memories and of the
+      summaries built from them, `observation:<key>` (`predicates.USER_LISTED_KEY_LIST`),
+      and N's census counts the two tables by that list. Rule 1080 says which keys a row
+      lists on each build; a row either build stored lists each hit under the hit's own
+      key, which N's steps match. So those rows are deleted by a step build N runs. The
+      stamp is the statement N-1's row steps send for a request without `purge` (rule
+      249), over a baseline column the retrieval of `memory.ask` filters on both builds,
+      and N-1 resuming a saga N started deletes a stamped row with the others. One of the
+      four row steps or an answer step that either build recorded as completed is run
+      again only when the saga's last census counted a row of a table it owns in the user
+      scope; a copy the census counted runs `memory.retire` again, which owns
+      `loom.shared` there. No operator step: a `user_id` erasure requested once every
+      replica runs N deletes by every key. A rollback restores N-1's statements, and
+      nothing is left behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      `tests/unit/test_erasure_step_order.py` and
+      `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
 1097. **A citation check, an outline and a proposal's document source read a labelled
@@ -28674,7 +28678,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1115. **A search's tier rows, chunk parent rows, mention entities and usage counters, and
+1115. **A write over a document its writer is not served takes none of that document's
+      edges or marks** (no migration, no setting, no wire field;
+      `document_effects.end_left_behind`). A labelled `knowledge.upsert`, or a
+      `knowledge.bulk_add` entry written alone, over a document at its address that the
+      writer's label scope does not admit writes over it as none. Right before the row
+      is stored, N ends what the deleted document then at the address left there, the
+      one the write removed or one deleted before: its `derived_from` edges, which a
+      delete leaves live and inert for a restore, and what a delete whose effects did not
+      land or are still to publish leaves (its live anchors and parse record, its open
+      marks, its `replaces` and `rests_on` edges). A write that then stores nothing, its
+      end failed or its store known not to have landed with its head unmoved, writes those
+      `derived_from` edges back live, so a restore of that document observes them again.
+      N-1 stores the row over that state, so the new document keeps the hidden document's
+      `derived_from` edges: its readers are served those sources, a change of one opens a
+      source mark on it, and the write's answer can name that document's open marks. A
+      document N-1 wrote so keeps those edges after the rollout: no pass ends them, and a
+      later write by a writer served that document keeps them as its own. Both builds
+      write and read the same edge and mark rows, so a rollback needs no step.
+      `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1116. **A search's tier rows, chunk parent rows, mention entities and usage counters, and
       the rows, chunks and turns an ask adds beside its searches, are read inside the
       read's session bound** (no migration, no setting; no wire field added or removed; no
       stored row changes shape). On N, a `memory.search` bounded to a session or to a set
