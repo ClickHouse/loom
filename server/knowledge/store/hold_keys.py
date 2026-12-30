@@ -121,8 +121,10 @@ WHERE o.org = $1 AND o.key_namespace = $2 AND o.namespace = $4 AND o.hold_no = A
 
 # The holds with a key row and no active hold row: released, or gone with their namespace's
 # erasure, whose delayed erasure the release leg runs before it deletes their rows. Up to $1
-# of them in key order from the one the number $2 picks, wrapping round to the first: those
-# from the start sort first (false sorts first).
+# of them in key order, starting at the hold whose place in that order is $2 modulo their
+# count and wrapping round to the first: those from the start sort first (false sorts
+# first). To number them the statement reads every key row of the table, one row per hold
+# an erasure step made a key for, at each pass and whatever $1 is.
 _LET_GO = """
 WITH let_go AS (
     SELECT k.org, k.namespace, k.hold_no, count(*) OVER () AS total,
@@ -191,8 +193,9 @@ async def kept_keys(
 
 
 async def let_go(conn: Any, limit: int, start: int) -> list[tuple[str, str, int]]:
-    """Up to `limit` holds, (org, namespace, number), with a key and no active hold row: in
-    key order from the hold the number `start`, 0 or more, picks, wrapping round to the first."""
+    """Up to `limit` holds, (org, namespace, number), with a key and no active hold row, in
+    key order: the read starts at the hold whose place in that order is `start`, 0 or more,
+    modulo their count, and wraps round to the first."""
     rows = await conn.fetch(_LET_GO, limit, start)
     return [(str(r["org"]), str(r["namespace"]), int(r["hold_no"])) for r in rows]
 

@@ -323,7 +323,9 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   response and no recalled keys, both with `metadata.off_record: true`, and
   `run.progress` with the turn and wait alone (`lib/off-record-gate.mjs`). The hook that reads such a session's payload
   sets `LOOM_GATE_OFF=1` in its environment, which the detached processes it
-  starts inherit. An agent-mode token renewal (a `POST` to `/oauth/token`,
+  starts inherit. The rules offer's background plan, which SessionStart starts
+  and which can take seconds to be ready, reads the session's record again
+  before it sends. An agent-mode token renewal (a `POST` to `/oauth/token`,
   in its own process) carries no session content and still runs.
 - **While off.** `loom-record` starts only the scripts the host waits for
   that send nothing, a detached copy only for the run's mark and its turn

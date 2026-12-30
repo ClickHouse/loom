@@ -170,7 +170,7 @@ def _batch_statement(ch: Any, tag: str) -> tuple[int, int]:
     ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
         "SELECT read_bytes, memory_usage FROM system.query_log WHERE type = 'QueryFinish' "
-        "AND startsWith(log_comment, {t:String}) AND query LIKE '%ORDER BY expires_at ASC%'",
+        "AND startsWith(log_comment, {t:String}) AND query LIKE '%ORDER BY coalesce(%expires_at%'",
         parameters={"t": tag},
     ).result_rows
     assert len(rows) == 1, rows

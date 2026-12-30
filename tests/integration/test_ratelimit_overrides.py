@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import uuid
 from collections.abc import Callable
@@ -21,9 +20,10 @@ from tests.integration._eventually import overrides_adopted  # noqa: E402
 from tests.integration._resources import minted_identity  # noqa: E402
 
 
-def _auth_headers() -> dict[str, str]:
-    tok = os.environ.get("LOOM_API_KEY")
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+def _auth_headers(mint_test_token: Callable[..., str], org: str) -> dict[str, str]:
+    """The headers of a token of `org`: a token reaches its own org alone."""
+    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,9 @@ async def test_success_response_carries_ratelimit_headers(
 
 
 @pytest.mark.asyncio
-async def test_429_response_carries_ratelimit_headers(control_plane_url: str) -> None:
+async def test_429_response_carries_ratelimit_headers(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     ns = f"rl-429h-{uuid.uuid4().hex[:6]}"
     body_t = {
         "org": f"test-org-{uuid.uuid4().hex[:6]}",
@@ -75,7 +77,9 @@ async def test_429_response_carries_ratelimit_headers(control_plane_url: str) ->
         "tags": [],
     }
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url,
+        timeout=10.0,
+        headers=_auth_headers(mint_test_token, body_t["org"]),
     ) as c:
         responses = await asyncio.gather(
             *[
@@ -122,7 +126,9 @@ async def _clear_override(c: httpx.AsyncClient, ns: str, op_class: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_namespace_override_raises_burst_capacity(control_plane_url: str) -> None:
+async def test_namespace_override_raises_burst_capacity(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     """A namespace with an override gets a higher burst than the default 10."""
     ns = f"rl-vip-{uuid.uuid4().hex[:6]}"
     body_t = {
@@ -133,7 +139,9 @@ async def test_namespace_override_raises_burst_capacity(control_plane_url: str) 
         "tags": [],
     }
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url,
+        timeout=10.0,
+        headers=_auth_headers(mint_test_token, body_t["org"]),
     ) as c:
         await _set_override(c, ns, "knowledge.add", capacity=50, rate=10)
         responses = await asyncio.gather(
@@ -149,7 +157,7 @@ async def test_namespace_override_raises_burst_capacity(control_plane_url: str) 
 
 @pytest.mark.asyncio
 async def test_other_namespaces_not_affected_by_override(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """An override for ns_a doesn't grant extra capacity to ns_b."""
     ns_vip = f"rl-vip-{uuid.uuid4().hex[:6]}"
@@ -162,7 +170,9 @@ async def test_other_namespaces_not_affected_by_override(
         "tags": [],
     }
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url,
+        timeout=10.0,
+        headers=_auth_headers(mint_test_token, body_reg["org"]),
     ) as c:
         await _set_override(c, ns_vip, "knowledge.add", capacity=50, rate=10)
         # ns_reg gets default capacity 10; 15 concurrent reqs should throttle.
@@ -177,7 +187,9 @@ async def test_other_namespaces_not_affected_by_override(
 
 
 @pytest.mark.asyncio
-async def test_clear_override_reverts_to_default(control_plane_url: str) -> None:
+async def test_clear_override_reverts_to_default(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     """After clearing the override, the bucket reverts to default capacity."""
     ns = f"rl-rev-{uuid.uuid4().hex[:6]}"
     body = {
@@ -188,7 +200,9 @@ async def test_clear_override_reverts_to_default(control_plane_url: str) -> None
         "tags": [],
     }
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=10.0, headers=_auth_headers()
+        base_url=control_plane_url,
+        timeout=10.0,
+        headers=_auth_headers(mint_test_token, body["org"]),
     ) as c:
         await _set_override(c, ns, "knowledge.add", capacity=50, rate=10)
         await _clear_override(c, ns, "knowledge.add")

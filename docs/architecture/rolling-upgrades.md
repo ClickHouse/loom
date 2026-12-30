@@ -15659,10 +15659,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
      private channel of a chat source, in `channels` and in `items`, in full to a reader
      one of its copies' access lists admits, with `documents` counted over those copies;
-     to a namespace admin no list admits, by its name-only fields and `listing_state`; in
-     full to a platform admin; and to anyone else not at all. On list and inspect with
-     sign-in on, N-1 shows such a channel in full only to a platform admin and by name
-     only to a namespace admin, so there it shows no caller more than N does: until every
+     to a namespace admin no list admits, by its name-only fields and `listing_state`; and
+     to anyone else not at all. On list and inspect with sign-in on, N-1 shows such a
+     channel by name only to a namespace admin, so there it shows a member of the namespace
+     no more than N does. An N-1 that admits a platform admin to every namespace shows that
+     admin the channel in full, where N admits none by that role (rule 1091). Until every
      replica runs N, a member sees the channel on N's replicas alone. N-1's update answers
      show more: they give the admin who sent one each channel item whole, `read_from`
      included, where N gives an admin no copy admits the item's type and id alone, so
@@ -15677,9 +15678,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      alone. Nothing else is stored, so a rollback leaves nothing behind.
      `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
-     checks that N-1's list and inspect answers to a platform admin and to a namespace
-     admin are within N's and that neither shows a viewer the channel
-     (`private_channels_across`).
+     checks that N-1's list and inspect answers to a namespace admin are within N's and
+     that neither shows a viewer the channel (`private_channels_across`).
 
 673. **A write that keeps a document's text keeps the time of that text** (no migration,
      no stored form, no wire field). N stores the document's own `ingested_at` on the
@@ -28131,6 +28131,132 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_keyed_args.py` the marks; the mixed-version gate does not
       check this rule.
 
+1099. **A `memory.ask` caches no response written from an entity summary and stores no
+      precedent over a hit that quotes a memory whose key no hit of its window has, a
+      derived aggregate names the memories whose facts it lists, and `memory.redact`
+      counts the cached answers and precedents of its own namespace** (no migration; no
+      wire field removed; a cache row and a precedent row keep their shape). On N a hit is
+      listed in a cache row (`window_keys` of `loom.llm_response_cache`) under its own key
+      and under the keys of the memories it quotes, as its leg read them: a chunk's parent
+      memory (`parent_memory_key`), the memories a session digest compressed, the memory a
+      current-state observation repeats and the memories whose derived facts a derived
+      aggregate lists (`derived_from`). A derived aggregate is a count, a sum or a date
+      span over derived facts, and lists the object, amount and date of up to eight of
+      them; a sum also prints the unit of the first fact that carries one, and names that
+      fact's memory. N serves those keys in `derived_from` of a hit of a digest, of an
+      observation and of a derived aggregate, the one field an ask reads them from,
+      wherever the hit is served (`memory.search`, the `results` of `memory.ask`,
+      `search.query`), and names in each item of `derived_aggregate` the memory its fact
+      was read from (`memory_key`). N-1 serves an empty `derived_from` there and no
+      `memory_key` on an item, so during the upgrade a client reads the keys or none by
+      the replica that answers, and `context.pack`, which prints no observation, prints
+      `derived_from=` on a digest's and an aggregate's line on N alone. An entity summary
+      restates memories and carries none of their keys: on N a model call of the ask that
+      prints one runs outside the cache, as does one that prints memory rows while the ask
+      has published no key. A hit that neither quotes nor restates a memory row (the
+      interval between two event dates, which prints the dates alone, and a typed record
+      or a session passage with no parent memory) is listed under its own key on both
+      builds. A precedent (`loom.memory_ask_precedents`) lists each hit of its window
+      under the hit's own key alone on both builds, since the read that serves a precedent
+      compares that list with the fresh window. N stores no precedent for a window that
+      holds an entity summary, or a hit that quotes a memory under another key (a chunk
+      with a parent memory, a digest of memories it names, an observation, a derived
+      aggregate) while no hit of the window has that memory's key. N-1 stores a precedent
+      for such a window, caches the responses of an ask whose window holds an entity
+      summary, and lists a derived aggregate in a cache row under its own key alone. A
+      user erasure and `memory.redact` delete a cache row and a precedent by the keys they
+      list, by the same predicates on both builds, and neither a call's cache key nor a
+      precedent's key changes, so each build reads, serves and deletes the rows the other
+      stored. A delete by a memory's key finds such a row of N-1 only through the other
+      keys the row lists, on either build; otherwise the row expires by its table's TTL,
+      at a merge once 7 days (a cache row) or 30 days (a precedent) have passed since it
+      was written. `cache_rows_deleted` and `precedent_rows_deleted` of `memory.redact`
+      count on N the deleted rows of the redacted memory's own namespace (the `memory.ask`
+      responses and precedents asked there and the `code.ask` answers written from its
+      memory) and on N-1 every deleted row of the org; the delete is the same statement on
+      both. No operator step is needed. After a rollback N-1 stores what it stored before,
+      and serves and deletes the rows N stored by the keys they list; a rollback needs no
+      step. `tests/unit/test_ask_cache_window_keys.py`,
+      `tests/unit/test_profile_redaction.py` and
+      `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
+      gate does not check this rule.
+
+1100. **A read that leaves a `high` decision's value out serves no people field and no
+      check flag of it** (no migration, no setting, no stored form, no wire field;
+      `apply_page_trust` and `without_words` in `server/memory/app/decision_trust.py`).
+      `memory.list`, `conflicts.list`, `namespace.worklist` and `memory.inspect` list a
+      row whose sensitivity is `high` without its value, `memory.get_by_id` with
+      `omit_high_value` answers one without it, and none of them writes an audit row. On N
+      such a row of a decision carries no people field (`decision_maker`, `owner`, `due`,
+      their bases and addresses), under a `fields` list that names one too, an empty
+      `check_flags`, and its own class in `source_class`; `memory.get_by_id` also serves
+      its `quote` with an empty `text` and decides its `use_guidance` with no people and
+      no check flag. `memory.related` and `memory.timeline` list no `high` row, and serve
+      a decision labelled `high` after they located it as a listing does. On N-1 the row
+      carries its record's people, its check flags with their words and, from
+      `memory.get_by_id`, its quote's text and a `use_guidance` decided with them, under
+      the class that build names on a row served with its record's people. Both builds
+      read the same stored rows and records, and nothing is stored. So during the upgrade
+      the same call serves those fields or not by the build that serves it, until every
+      replica runs N. A reader that needs them reads the decision by key, or by id without
+      `omit_high_value` (`memory.get`, `memory.get_by_id`), an audited read that serves
+      them on both builds. A `cut.next` of such a reply names the digest of its rows
+      (`reply_set`), which holds those fields, so a continuation of a page one build cut
+      is served by the other with `set_changed: true` where a `high` decision that holds
+      people, check flags or a record of another copied class is among its rows, though no
+      row changed. A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_decision_trust.py`, `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_namespace_worklist.py`, `tests/unit/test_memory_inspect.py` and
+      `tests/unit/test_memory_get_by_id_revision.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1101. **The ledger row of a request that holds its store parts back has no statement
+      figures** (no migration, no stored form, no wire field): N leaves
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms` out
+      of the `args` of the row of a request that holds its store parts back
+      (`request_work.withhold_store_parts`): one that finds a live mirror for per-item
+      decisions outside a private check, an `audit.list` whose filters allow
+      `memory.sensitive_read`, and a lookup by id that clears the row's namespace. Its
+      `Server-Timing` already has no `ch` and no `pg` part on both builds.
+      `out_ch_refused` and `out_pg_wait_ms` go with the figures because they grow with the
+      statements: each statement refused adds to the first, each connection checkout to
+      the second. The row keeps `latency_ms`, `out_provider_wait_ms`, the stage timings
+      (`out_stage_ms`, `out_stage_total_ms`, `out_stage_top`, `out_stage_top_ms`),
+      `out_ch_share_wait_ms` and `out_ch_share_peak`: the header already sends `provider`,
+      the stage timings are timings of the same kind as `latency_ms`, which the caller
+      sees, and the share figures are a single longest wait and a peak. An operator finds
+      the request's statements in `system.query_log` by its request id. N-1 writes every
+      figure on such a row, so `erasure.export` serves the figures of a row N-1 wrote to
+      an admin of the row's namespace until ledger retention removes it. A reader of the
+      ledger finds the entries absent on a held row N writes, as on a row of a request
+      that ran no statement. A rollback needs no step. `tests/unit/test_server_timing.py`
+      and `tests/unit/test_request_ch_cost.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1102. **`memory.dedup_collapse` restamps each duplicate's search documents under the name
+      that stores it** (no migration, no setting; no wire field added or removed; no
+      stored row changes shape; the values of `pairs`, `canonical_live`, `orphans`,
+      `mirror_stale`, `restamped` and `sample` differ by build). A labelled duplicate is
+      stored in the target's derived shadow, and a kept version there shares the identity
+      and memory id of the target's row. N lists each duplicate the caller reads with the
+      name it is stored under, each stored row a pair of its own, and reads and restamps
+      each pair's `loom.memory_embeddings` rows under its name, only those that carry the
+      label set and removals of the row it read, with the mirror reads as private work
+      that counts in no `Server-Timing`. N-1 reads and restamps the target's rows alone,
+      every one at the identity and key, and counts its mirror read in `Server-Timing`: it
+      restamps `duplicate` the documents of the target's row at a labelled duplicate's
+      identity, an active row included, which then drops out of the dense leg for every
+      reader of the target; it leaves the labelled duplicate's own documents active; and
+      it lists one pair for two rows that hold one memory id, a kept version and the
+      target's row or two keys of the target, so one of them keeps active documents. While
+      both serve, a pass on N-1 can still do so. A document N-1 restamped over an active
+      row stays `duplicate` once every process runs N:
+      `loom reconcile-status --org <org> --namespace <target> --apply` mirrors each row's
+      status onto its documents again, and a pass on N restamps the duplicates N-1 left
+      active. A rollback needs no other step. `tests/unit/test_duplicates_not_served.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 1099. **A labelled write meets the pinned rows and the conflict peers of the label set its
       row stores** (no migration, no setting, no wire field;
       `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
@@ -28217,11 +28343,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build without `fresh` serves the text and names the field in `ignored_args` on
   both (`fetch_fresh_across`, rule 652);
 - a chat source whose private channels' copies their members read answers
-  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
-  the base build within what this build answers the same caller, channel by channel and
-  field by field, this build shows that admin the channel by name, and neither build
-  shows a viewer the channel or its id (`private_channels_across`, rule 672; skipped
-  where the base build reads no private channel);
+  `knowledge.source.list` and `inspect` to the namespace's admin on the base build
+  within what this build answers the same caller, channel by channel and field by field,
+  this build shows that admin the channel by name, and neither build shows a viewer the
+  channel or its id (`private_channels_across`, rule 672; skipped where the base build
+  reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
