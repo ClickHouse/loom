@@ -98,10 +98,10 @@ import { useCardSection } from "./section";
  * and offers List all, one read of that kind alone at the op's largest limit: its answer
  * replaces the section's rows and is kept in the section, never with the conversation, whose
  * stored card is bounded. The suggestions' count holds some no list shows the caller: with
- * fewer rows than its count, read whole or listed by List all short of its limit under a
- * count their list read scans whole, that kind says what the rest are, with no number;
- * listed to that limit, or counted above that scan, it says what of the rest settling its
- * rows does not list.
+ * fewer rows than its count, read whole, listed by List all short of its limit under a
+ * count their list read scans whole, or listed by it with no row, that kind says what the
+ * rest are, with no number; listed to that limit, or with a row or more of a count above
+ * that scan, it says what of the rest settling its rows does not list.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name, and the
@@ -1050,9 +1050,11 @@ export function KindSection({
   // suggestions, the kind whose count holds what no list shows the caller. Under a count
   // their list read scans whole, the read ended short of its limit, so its rows are every
   // one a read shows the caller; above that scan one the caller may be shown can wait past
-  // it, and the kind keeps its cut line. The first answer names no limit, so the card
-  // never reads it so.
-  const ended = !!spec?.unlisted && all !== null && rows.length < WORKLIST_MAX_LIMIT && k.total <= SUGGESTIONS_SCAN;
+  // it, and the kind keeps its cut line. An answer of no row is never cut, whatever the
+  // count: the cut line tells the caller to settle the rows listed, and there are none.
+  // The first answer names no limit, so the card never reads it so.
+  const scanned = rows.length < WORKLIST_MAX_LIMIT && k.total <= SUGGESTIONS_SCAN;
+  const ended = !!spec?.unlisted && all !== null && (rows.length === 0 || scanned);
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
       <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
@@ -1088,7 +1090,8 @@ export function KindSection({
         </Link>
       )}
       {/* A kind read whole, or listed by List all short of its limit within the scan of its
-          list read, lists every row a read shows the caller: its count holds more. */}
+          list read, lists every row a read shows the caller: its count holds more. So does
+          the count of a kind whose List all answer lists no row. */}
       {spec?.unlisted && (!k.truncated || ended) && k.total > rows.length && (
         <p className="text-xs text-text-muted" data-unlisted>
           {countIncludes(spec.unlisted)}

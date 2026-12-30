@@ -1947,12 +1947,15 @@ describe("Assistant: the worklist card", () => {
   // one that fills the limit says that settling its rows lists every other one counted, or
   // when one that ends before the limit under a count above the 500 suggestions a list read
   // examines reads as every row a read shows: one the caller may be shown can wait past them.
+  // Under such a count, fails too when an answer of no row reads as cut: its line would
+  // name rows to settle where the card lists none.
   it.each<[string, number, number, string | null, string | null]>([
     ["lists fewer than it counts", 40, 30, COUNT_INCLUDES, null],
     ["lists every one it counts", 40, 40, null, null],
     ["ends before the limit, under a count above it", 240, 37, COUNT_INCLUDES, null],
     ["ends before the limit, under a count of all a list read examines", 500, 37, COUNT_INCLUDES, null],
     ["ends before the limit, under a count above all a list read examines", 501, 37, null, restExcept(37, 501)],
+    ["lists no row, under a count above all a list read examines", 501, 0, COUNT_INCLUDES, null],
     ["fills the limit", 240, 100, null, restExcept(100, 240)],
   ])(
     "after List all, a suggestions answer that %s",
