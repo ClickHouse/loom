@@ -1,14 +1,18 @@
 """The reads of `loom.memory_belief_sources` and `loom.memory_evidence` that take a key's
 newest row with no `FINAL` judge a link or a turn by that row's tombstone flag, a tie in
-the second going to the tombstone. An aggregate skips a NULL argument, so
-`argMax(tombstoned_at, created_at)` answers the key's newest tombstone, not its newest
-row's value, and a live row written after a tombstone reads as deleted until a merge keeps
-it alone. `created_at` is whole seconds, and `argMax` keeps the first of two rows of one
-second that it meets while a merge keeps the one written last, so a flag taken by
-`created_at` alone serves a link whose tombstone was written last in the same second until
-a merge. Each read runs on clickhouse-local, on one thread, which meets a table's parts in
-the order they were written, over a key's two rows in two parts: unmerged, with merges
-stopped, as a read sees them before a merge, and merged."""
+the second going to the tombstone (`link_rows.TIE_TO_TOMBSTONE`).
+
+An aggregate skips a NULL argument, so `argMax(tombstoned_at, created_at)` answers the
+key's newest tombstone, not its newest row's value: a live row written after a tombstone
+reads as deleted until a merge keeps it alone. `created_at` is whole seconds. Of two rows
+in one second, `argMax` keeps the first it meets, a sort leaves them in no set order, and a
+merge keeps the one written last. So a read ordered by `created_at` alone serves a tie
+whichever row it happens to meet first. Under `TIE_TO_TOMBSTONE` a served read hides a tie
+until a merge keeps one row, and then serves the row the merge kept.
+
+Each read runs on clickhouse-local, on one thread, which meets a table's parts in the order
+they were written, over a key's two rows in two parts: unmerged, with merges stopped, as a
+read sees them before a merge, and merged."""
 
 from __future__ import annotations
 
@@ -37,14 +41,25 @@ OLDER, NEWER = "2026-01-01 08:00:00", "2026-01-02 08:00:00"
 # (created_at, tombstoned_at) of the key's two rows, in the order they are written, and
 # whether the table is merged before the read: `relinked` writes the live row after the
 # tombstone, `deleted` the tombstone after it, `tied` the tombstone after it in the same
-# second, which a merge keeps (`tied_merged`).
+# second, `tied_live_last` the live row after the tombstone in the same second. A merge
+# keeps the row written last (`tied_merged`, `tied_live_last_merged`).
 CASES: dict[str, tuple[tuple[tuple[str, str | None], ...], bool]] = {
     "relinked": (((OLDER, OLDER), (NEWER, None)), False),
     "deleted": (((OLDER, None), (NEWER, NEWER)), False),
     "tied": (((OLDER, None), (OLDER, OLDER)), False),
     "tied_merged": (((OLDER, None), (OLDER, OLDER)), True),
+    "tied_live_last": (((OLDER, OLDER), (OLDER, None)), False),
+    "tied_live_last_merged": (((OLDER, OLDER), (OLDER, None)), True),
 }
-LIVE = {"relinked": True, "deleted": False, "tied": False, "tied_merged": False}
+LIVE = {
+    "relinked": True,
+    "deleted": False,
+    "tied": False,
+    "tied_merged": False,
+    # Hidden until a merge, then served: the merge kept the live row.
+    "tied_live_last": False,
+    "tied_live_last_merged": True,
+}
 
 
 class _OneThread(LocalCH):
@@ -126,6 +141,16 @@ def _live_turn() -> list[str]:
 
 @needs_clickhouse
 @pytest.mark.parametrize("case", CASES)
+async def test_the_belief_support_count_counts_a_link_by_its_newest_row(case: str) -> None:
+    """Search's support count (`reads.count_belief_support`). Fails under `relinked` while
+    the count takes the newest tombstone for the newest row, and under a tie while it takes
+    the flag by `created_at` alone."""
+    found = await reads.count_belief_support(_OneThread(*_links(case)), "o", [(NS, KEY)])
+    assert found == int(LIVE[case])
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("case", CASES)
 async def test_memory_evidence_lists_a_link_by_its_newest_row(case: str) -> None:
     """`memory.evidence`'s links of the memory read (`evidence_reads._belief_links`). Fails
     under `relinked` while the read takes the newest tombstone for the newest row, and
@@ -183,7 +208,8 @@ async def test_the_deep_pass_follows_a_link_by_its_newest_row(
 ) -> None:
     """`memory.ask`'s deep pass (`deep_evidence._links_sql`), which takes a key's newest row
     with `LIMIT 1 BY`, in the same order: a tie goes to the tombstone by the order itself,
-    not by where a sort on `created_at` alone happens to leave two equal rows."""
+    not by where a sort on `created_at` alone happens to leave two equal rows. Fails under
+    `tied_live_last` while the read sorts by `created_at` alone."""
     _labels(monkeypatch, "reading")
     ch = _OneThread(ddl("memory"), _memory(NS, "alice", KEY, MEMORY), *_links(case), *_live_turn())
     opened = await _deep(ch, _hit(KEY, "alice"))
@@ -195,7 +221,8 @@ async def test_the_deep_pass_follows_a_link_by_its_newest_row(
 async def test_the_deep_pass_opens_a_turn_by_its_newest_row(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """The deep pass's turns (`deep_evidence._evidence_sql`), in the same order."""
+    """The deep pass's turns (`deep_evidence._evidence_sql`), in the same order. Fails under
+    `tied_live_last` while the read sorts by `created_at` alone."""
     _labels(monkeypatch, "reading")
     ch = _OneThread(ddl("memory"), _memory(NS, "alice", KEY, MEMORY), *_live_link(), *_turns(case))
     opened = await _deep(ch, _hit(KEY, "alice"))
@@ -205,10 +232,12 @@ async def test_the_deep_pass_opens_a_turn_by_its_newest_row(
 # `argMax` or `argMaxIf` whose value is the bare nullable column, under a table qualifier
 # or none.
 _BARE = re.compile(r"\bargMax(?:If)?\(\s*(?:\w+\.)?tombstoned_at\s*,")
-# The flag taken by `created_at` alone, where whole seconds leave a tie to the row read first.
+# A key's newest row taken by `created_at` alone, where whole seconds leave a tie to the row
+# met first: the flag by `argMax`, or the row by `LIMIT 1 BY` after `created_at DESC`.
 _UNTIED = re.compile(
     r"\bargMax(?:If)?\(\s*(?:\w+\.)?tombstoned_at\s+IS\s+(?:NOT\s+)?NULL\s*,"
     r"\s*(?:\w+\.)?created_at\s*[,)]"
+    r"|\b(?:\w+\.)?created_at\s+DESC\s+LIMIT\s+1\s+BY\b"
 )
 _LINK_TABLES = re.compile(r"\bloom\.memory_(?:belief_sources|evidence)\b")
 
@@ -230,9 +259,10 @@ def test_no_statement_takes_the_newest_tombstone_for_the_newest_row() -> None:
 
 
 def test_no_link_or_turn_read_breaks_a_tie_toward_the_row_read_first() -> None:
-    """No statement over the link or turn table takes the flag by `created_at` alone: it
-    takes it by `toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`, so a tie in the
-    second goes to the tombstone. Fails on a statement that takes it by `created_at`."""
+    """No statement over the link or turn table takes a key's newest row by `created_at`
+    alone: it takes it by `link_rows.TIE_TO_TOMBSTONE`, so a tie in the second goes to the
+    tombstone. Fails on a statement that takes the flag by `created_at` with `argMax`, or
+    the row by `LIMIT 1 BY` after `created_at DESC`."""
     found = [
         where for where, text in _statements() if _LINK_TABLES.search(text) and _UNTIED.search(text)
     ]
@@ -250,3 +280,13 @@ def test_the_lints_read_each_form() -> None:
     assert not _UNTIED.search(
         "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL))"
     )
+    # A read that decides what to retire breaks a tie toward the live row (clickhouse.md).
+    assert not _UNTIED.search(
+        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NULL))"
+    )
+    assert _UNTIED.search("ORDER BY evidence_id, created_at DESC\n  LIMIT 1 BY evidence_id")
+    assert _UNTIED.search("ORDER BY k, l.created_at DESC LIMIT 1 BY k")
+    assert not _UNTIED.search(
+        "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY evidence_id"
+    )
+    assert not _UNTIED.search("ORDER BY created_at, idx LIMIT 1 BY session_id")

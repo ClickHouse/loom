@@ -297,12 +297,15 @@ _OLDER, _NEWER = "2026-01-01 08:00:00", "2026-01-02 08:00:00"
 # (created_at, tombstoned_at) of a link's two rows in the order they are written, whether
 # the table is merged before the read, and the count: `relinked` writes the live row after
 # the tombstone, `deleted` the tombstone after it, `tied` the tombstone after it in the
-# same second, which a merge keeps.
+# same second, `tied_live_last` the live row after it in the same second. A merge keeps the
+# row written last.
 _LINK_CASES = {
     "relinked": (((_OLDER, f"'{_OLDER}'"), (_NEWER, "NULL")), False, 1),
     "deleted": (((_OLDER, "NULL"), (_NEWER, f"'{_NEWER}'")), False, 0),
     "tied": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), False, 0),
     "tied_merged": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), True, 0),
+    "tied_live_last": (((_OLDER, f"'{_OLDER}'"), (_OLDER, "NULL")), False, 0),
+    "tied_live_last_merged": (((_OLDER, f"'{_OLDER}'"), (_OLDER, "NULL")), True, 1),
 }
 
 
@@ -315,7 +318,7 @@ async def test_backlinks_counts_a_link_by_its_newest_row(
 ) -> None:
     """A link's two rows, each in its own part, unmerged with merges stopped or merged: a
     link written again after its tombstone counts, and one tombstoned after it was written
-    does not, nor one tombstoned in the same second, which a merge keeps. Fails under
+    does not. A tie in the second counts only once a merge kept the live row. Fails under
     `relinked` while the count takes the newest tombstone for the newest row, which an
     aggregate that skips NULLs answers, and under `tied` while it takes the flag by
     `created_at` alone, which keeps the row read first."""

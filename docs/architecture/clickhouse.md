@@ -375,21 +375,31 @@ which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
   the build on this pattern.
 
 A read that takes a key's newest version with `argMax` instead of `FINAL`, as the link and
-turn reads of `memory_belief_sources` and `memory_evidence` do, tests deletion with the flag
-(`tombstoned_at IS NULL` or `IS NOT NULL`), never `argMax(tombstoned_at, version)`. An
+turn reads of `memory_belief_sources` and `memory_evidence` do, tests deletion with the
+flag (`tombstoned_at IS NULL` or `IS NOT NULL`), never `argMax(tombstoned_at, version)`. An
 aggregate skips a `NULL` argument, so the bare column answers the key's newest tombstone
 rather than its newest row's value: a link written again after its tombstone, as a failed
 link's retry or a summary written again over the same sources writes it, would read as
 deleted until a merge keeps the live row alone. Those two tables' version, `created_at`, is
-whole seconds, so a link and its tombstone can tie: a merge keeps the row written last,
+whole seconds, so a row and its tombstone can tie: a merge keeps the row written last,
 while `argMax` keeps the first one it meets and a sort leaves equal rows in no set order.
-Their reads break a tie toward the tombstone. They take the flag by one integer,
+Every read of a key's newest row in those tables therefore orders the rows by an integer
+that breaks the tie, whether it takes the flag with `argMax` or the row with `LIMIT 1 BY`
+(`memory.ask`'s deep pass and literal completion, the retries of a failed chunk or
+chunk-link write).
+
+A read that serves what it finds breaks a tie toward the tombstone, by `TIE_TO_TOMBSTONE`
+(`server/memory/domain/link_rows.py`), the integer
 `toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`, which orders as the pair
-`(created_at, tombstoned_at IS NOT NULL)`, and `memory.ask`'s deep pass orders its
-`LIMIT 1 BY` by the same integer. A tie reads as deleted, as a merge reads it when the
-tombstone was written last; a live row written last in the same second stays hidden until a
-merge. `tests/unit/test_link_tombstone_reads.py` fails on a statement that aggregates the
-bare column, or that takes these tables' flag by `created_at` alone.
+`(created_at, tombstoned_at IS NOT NULL)`. A tie reads as deleted, as a merge reads it when
+the tombstone was written last; a live row written last in the same second stays hidden
+until a merge, which fails closed. A read that decides what to retire breaks a tie toward
+the live row, by `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`, because failing
+closed there means retiring. A retirement that took a tied link for deleted would skip it,
+and a merge that kept the live row would then serve a link its writer meant to retire;
+retiring it again costs one more tombstone. `tests/unit/test_link_tombstone_reads.py` fails
+on a statement that aggregates the bare column, or that takes these tables' newest row by
+`created_at` alone, with `argMax` or with `LIMIT 1 BY` after `created_at DESC`.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by

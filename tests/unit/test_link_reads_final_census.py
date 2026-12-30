@@ -1,9 +1,10 @@
 """Where FINAL stays and where it does not, as a census.
 
-No read of `memory_evidence` or `memory_belief_sources` uses FINAL: the key
-is minted per insert, and the query-time merge would drag the wide `content`
-column through for nothing (20.28 vs 2.71 MiB on the same granules). This
-census pins that, so a new reader that says FINAL on either table fails here.
+No read of `memory_evidence` or `memory_belief_sources` uses FINAL: each takes
+a key's newest row itself (`argMax` or `LIMIT 1 BY`, in the order of
+`link_rows.TIE_TO_TOMBSTONE`), and the query-time merge would drag the wide
+`content` column through for nothing (20.28 vs 2.71 MiB on the same granules).
+This census pins that, so a new reader that says FINAL on either table fails here.
 
 The link tables whose rows are all key columns keep FINAL where it was
 measured cheaper in wall than the GROUP BY that replaces it — facts.list's

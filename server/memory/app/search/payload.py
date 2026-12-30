@@ -45,6 +45,7 @@ from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
@@ -899,8 +900,7 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
                    min(created_at) AS first_at,
                    argMin(char_start, created_at) AS char_start,
                    argMin(char_end, created_at) AS char_end,
-                   argMax(tombstoned_at IS NULL,
-                          toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live
+                   argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
               AND {links_of(terms, in_scope)}
@@ -967,8 +967,7 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         SELECT namespace, toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
                argMax(source_class, created_at) AS source_class,
-               argMax(tombstoned_at IS NULL,
-                      toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live
+               argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{scope_sql}

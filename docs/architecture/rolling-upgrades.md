@@ -28985,27 +28985,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1124. **A link and its tombstone written in the same second read as deleted, and a link
-      written again after its tombstone is live before a merge** (no migration, no setting,
-      no wire field; no stored row changes shape). `created_at`, the version of
+1124. **A link and its tombstone written in the same second read as deleted, and a
+      link written again after its tombstone is live before a merge** (no migration, no
+      setting, no wire field; no stored row changes shape). `created_at`, the version of
       `memory_belief_sources` and `memory_evidence`, is whole seconds. N judges each link
-      and turn by the tombstone flag of its newest row, taken by
-      `toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`, so a row and a tombstone of
-      the same second read as the tombstone, in `memory.backlinks`' `evidence_count`,
-      `memory.evidence`'s links and turns, search's source passages and `memory.ask`'s deep
-      pass. N-1's backlinks count, `memory.evidence` and source passages took the newest
-      tombstone (`argMax(tombstoned_at, created_at)`): it reads a tie as deleted too, but a
-      link written again after its tombstone as gone until a merge, where N counts, lists
-      and serves it at once. N-1's deep pass ordered by `created_at` alone, so on a tie it
-      serves whichever row its sort leaves first, where N leaves the link out. The tombstoned
-      links are those an erasure stamped on a build whose erasures stamped rows instead of
-      deleting them, kept until `loom erasure-re-verify --purge` deletes them, and a
-      decision move's copies of them; a failed link's retry, which links its rows again on
-      each pass, or a summary or period digest written again over the same sources writes
-      such a link again. No writer tombstones a turn, so the turn reads answer alike on
-      both builds. The reads write nothing, so a rollback needs no step.
-      `tests/unit/test_link_tombstone_reads.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      and turn by the tombstone flag of its newest row, in the order of
+      `link_rows.TIE_TO_TOMBSTONE`
+      (`toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`), so a row and a tombstone
+      of the same second read as the tombstone. This holds in `memory.backlinks`'
+      `evidence_count`, `memory.search`'s evidence support count, `memory.evidence`'s links
+      and turns, search's source passages, `memory.ask`'s deep pass and literal completion,
+      and the retries of a failed chunk or chunk-link write. A read that decides which
+      links to retire breaks a tie the other way, by
+      `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`: failing closed there means
+      retiring the link. N-1's backlinks count, support count, `memory.evidence` and source
+      passages took the newest tombstone (`argMax(tombstoned_at, created_at)`). That reads
+      a tie as deleted too, but reads a link written again after its tombstone as gone
+      until a merge, where N counts, lists and serves it at once. N-1's deep pass ordered
+      by `created_at` alone, so on a tie it serves whichever row its sort leaves first,
+      where N leaves the link out until a merge. The tombstoned links are those an erasure
+      stamped on a build whose erasures stamped rows instead of deleting them, kept until
+      `loom erasure-re-verify --purge` deletes them, and a decision move's copies of them.
+      A failed link's retry, which links its rows again on each pass, or a summary or
+      period digest written again over the same sources writes such a link again. No writer
+      tombstones a turn, so the turn reads answer alike on both builds. The reads write
+      nothing, so a rollback needs no step. `tests/unit/test_link_tombstone_reads.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -101,6 +101,7 @@ from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
@@ -427,11 +428,10 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    # The newest row of a key decides, by the flag, a tie to the tombstone (clickhouse.md).
+    # The newest row of a key decides, a tie to the tombstone (test_link_tombstone_reads.py).
     ev = await ch.query_all(
         "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at IS NULL,"
-        "  toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live "
+        f"  SELECT evidence_id, argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live "
         "  FROM loom.memory_belief_sources "
         "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
         "  GROUP BY evidence_id HAVING live)",

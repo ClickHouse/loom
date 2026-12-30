@@ -58,6 +58,7 @@ from server.memory.domain.expire_reasons import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -1256,16 +1257,16 @@ _GUIDANCE_COLUMNS = (
 async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, str]]) -> int:
     """Count live belief sources for the given namespace and memory key pairs."""
     rows = await ch.query_all(
-        """
+        f"""
         SELECT count() AS n
         FROM (
             SELECT namespace, memory_key, evidence_id,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
+                   argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live
             FROM loom.memory_belief_sources
-            WHERE org = {org:String}
-              AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
+            WHERE org = {{org:String}}
+              AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
             GROUP BY namespace, memory_key, evidence_id
-            HAVING tomb_latest IS NULL
+            HAVING live
         )
         """,
         params={"org": org, "keys": keys},
@@ -1287,9 +1288,8 @@ async def evidence_turn_rows(
         # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
         "argMax(session_id, created_at) AS ev_session, "
         "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
-        # The newest row decides, a tie to the tombstone (clickhouse.md; its lint).
-        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL))"
-        " AS live "
+        # The newest row decides, a tie to the tombstone (test_link_tombstone_reads.py).
+        f"argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live "
         "FROM loom.memory_evidence "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
         "AND evidence_id IN {ids:Array(UUID)}"

@@ -31,6 +31,7 @@ from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store import operator_edges
 from server.memory.store.reads import WILDCARD_KEY_ORDER
@@ -133,9 +134,8 @@ async def _belief_links(
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        # The newest row decides, a tie to the tombstone (clickhouse.md; its lint).
-        "min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, "
-        "toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)) AS live "
+        # The newest row decides, a tie to the tombstone (test_link_tombstone_reads.py).
+        f"min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live "
         "FROM loom.memory_belief_sources "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
         "AND memory_id = {mid:UUID} "

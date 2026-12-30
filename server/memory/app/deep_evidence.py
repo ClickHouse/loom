@@ -65,6 +65,7 @@ from server.memory.app.search.named_memories import (
     names_memory,
     terms_names,
 )
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.prompt_fence import (
     FENCE_NOTE,
@@ -222,8 +223,8 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
-# The link rows behind a set of memory rows: the newest row of a key decides, by the flag, a
-# tie to the tombstone (`LIMIT 1 BY` the key, the tombstone filter outside; clickhouse.md).
+# The link rows behind a set of memory rows: the newest row of a key decides, a tie to the
+# tombstone (`LIMIT 1 BY` the key in `TIE_TO_TOMBSTONE` order, the tombstone filter outside).
 # A key repeats across users, agents and sessions and the link table has no identity or
 # label columns, so the read keeps the links of the memory rows of the terms (`memory_terms`)
 # stored under the hits' name (`ns`) whose newest version the request's label condition
@@ -253,8 +254,7 @@ def _links_sql(
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (own_key OR {links_of(by_id, named)})
-            ORDER BY namespace, memory_key, evidence_id,
-                     toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) DESC
+            ORDER BY namespace, memory_key, evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY namespace, memory_key, evidence_id
         )
         WHERE tombstoned_at IS NULL
@@ -280,8 +280,7 @@ def _evidence_sql(in_scope: str) -> str:
             WHERE org = {{org:String}}
               AND namespace IN {{linked:Array(String)}}
               AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{in_scope}
-            ORDER BY namespace, evidence_id,
-                     toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) DESC
+            ORDER BY namespace, evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY namespace, evidence_id
         )
         WHERE tombstoned_at IS NULL AND content != ''
