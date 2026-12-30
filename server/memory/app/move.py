@@ -438,8 +438,8 @@ async def _keeps_chain(own: _OwnRows) -> bool:
     the old key, or a marked move wrote the source. The marker is on that move's version
     alone (a verify or a pin since drops it), so the source's history is read for it,
     every version of it, one a reader may not see too, under either name of its target: a
-    labelled revision moves a row across. The versions under the other name are read only
-    when that revision left them (`_OwnRows.moved`, which the edge check shares)."""
+    labelled revision moves a row across. A marker on a version under the other name counts
+    only when that revision left it (`_OwnRows.moved`, which the edge check shares)."""
     source, ch = own.source, own.ch
     if moved_from(source.source_trace) is not None:
         return True
