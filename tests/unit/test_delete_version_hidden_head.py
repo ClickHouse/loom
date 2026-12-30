@@ -18,7 +18,6 @@ import asyncio
 import json
 import time
 import traceback
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -32,7 +31,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, naming, pg, request_work
 from server.core.hashing import sha256_value
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteVersionInput
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -50,6 +49,7 @@ pytestmark = [
 ]
 
 ORG, NS, KEY = "o", "n", "plan"
+MEMORY_ID = "00000000-0000-0000-0000-00000000000a"
 SHADOW = naming.shadow_of(NS)
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 # The label sets of the shadow: the caller reads SEEN and not UNSEEN.
@@ -127,15 +127,23 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-def _row(version: int, label: int, value: str, *, removed: tuple[str, ...] = ()) -> dict[str, Any]:
+def _row(
+    version: int,
+    label: int,
+    value: str,
+    *,
+    removed: tuple[str, ...] = (),
+    tombstoned: bool = False,
+) -> dict[str, Any]:
     """A version of the key: under the shadow, stored with label set `label`, or under the
-    namespace itself with none (`label` 0); it carries the removal entries `removed`."""
+    namespace itself with none (`label` 0); it carries the removal entries `removed`, and
+    is a tombstone with `tombstoned`."""
     return build_first_version_row(
         {
             "org": ORG,
             "namespace": SHADOW if label else NS,
             **WHO,
-            "memory_id": "00000000-0000-0000-0000-00000000000a",
+            "memory_id": MEMORY_ID,
             "memory_key": KEY,
             "memory_type": "procedural",  # not embedded: no vector to retire
             "value": json.dumps(value),
@@ -148,6 +156,7 @@ def _row(version: int, label: int, value: str, *, removed: tuple[str, ...] = ())
             "label_set_id": label,
             "input_namespaces": _ENTRIES.get(label, []),
             "reach_removed": list(removed),
+            "tombstoned_at": _WRITTEN if tombstoned else None,
         },
         now=_WRITTEN,
     )
@@ -167,6 +176,12 @@ async def _as(caller: AuthInfo | None, call: Callable[[], Awaitable[Any]]) -> An
 def _labels_of(work: request_work.RequestWork) -> set[int]:
     """The label sets noted for the request's audit rows."""
     return {int(label["label_set_id"]) for labels in work.row_labels.values() for label in labels}
+
+
+def _removals_of(work: request_work.RequestWork) -> set[str]:
+    """The removal entries noted for the request's audit rows."""
+    noted = work.row_labels.values()
+    return {str(e) for labels in noted for label in labels for e in label.get("reach_removed", ())}
 
 
 async def _head(ch: KeptCH, namespace: str = SHADOW) -> Any:
@@ -303,12 +318,12 @@ async def _deleted_while_written(
     label: int,
     caller: AuthInfo | None,
     removed: tuple[str, ...] = (),
-) -> tuple[Any, _LoggedCH, set[int]]:
+) -> tuple[Any, _LoggedCH, request_work.RequestWork]:
     """memory.delete_version of the version the caller read, while another writer's plain
     write of a newer version of label set `label` (0: a version under the namespace
     itself, where the version read then is too), carrying the removal entries `removed`,
-    commits after the delete's read, below the tombstone the delete draws. The answer, the client, and the
-    label sets noted for the request's audit rows."""
+    commits after the delete's read, below the tombstone the delete draws. The answer, the
+    client, and the request's work bag."""
     ch = _world(monkeypatch, path)
     # Read on the clock's past, so the tombstone the delete draws now is above the write.
     read = time.time_ns() - 10_000_000_000
@@ -332,7 +347,7 @@ async def _deleted_while_written(
     assert got is not None and got.tombstoned_at is None and got.value == "Thursdays"
     assert got.label_set_id == label and got.version > landed[0]
     assert tuple(got.reach_removed) == removed
-    return out, ch, _labels_of(work)
+    return out, ch, work
 
 
 @pytest.mark.parametrize(
@@ -350,12 +365,12 @@ async def test_a_key_moved_on_to_a_version_its_caller_is_not_served_answers_as_m
     its caller does not read, or the copy that keeps that version above the tombstone
     notes its label for the call's audit rows: either would tell the caller the version
     exists. The copy itself is written either way."""
-    out, _ch, noted = await _deleted_while_written(
+    out, _ch, work = await _deleted_while_written(
         monkeypatch, tmp_path / "run", label=label, caller=CALLER
     )
     assert out.tombstoned is False
     assert {"found": out.found, "reason": out.reason} == answer
-    assert UNSEEN not in noted
+    assert UNSEEN not in _labels_of(work)
 
 
 @pytest.mark.parametrize(
@@ -374,17 +389,19 @@ async def test_a_key_moved_on_to_a_version_a_removal_hides_answers_as_missing(
 ) -> None:
     """Fails when the check over a key of the namespace itself answers `version_changed`
     over a newer version that carries a removal entry its caller does not hold, which the
-    caller's read of the key leaves out (`label_scope.removals_admit`)."""
+    caller's read of the key leaves out (`label_scope.removals_admit`), or the copy that
+    keeps that version above the tombstone notes the entry for the call's audit rows."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={NS: (_LAPSED,)})
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    out, _ch, _noted = await _deleted_while_written(
+    out, _ch, work = await _deleted_while_written(
         monkeypatch, tmp_path / "run", label=0, removed=removed, caller=CALLER
     )
     assert out.tombstoned is False
     assert {"found": out.found, "reason": out.reason} == answer
+    assert _removals_of(work) == set()
 
 
 class _Unloadable(Exception):
@@ -449,9 +466,10 @@ def _pg_head(
         "namespace": SHADOW,
         **WHO,
         "memory_key": KEY,
-        "memory_id": str(uuid.UUID(int=10)),
+        "memory_id": MEMORY_ID,
         "memory_type": "procedural",
         "value": value,
+        "content_sha256": sha256_value(value),
         "confidence": 1.0,
         "created_at": datetime(2030, 1, 1),
         "pinned": False,
@@ -637,6 +655,49 @@ async def test_under_postgres_a_key_moved_on_notes_no_hidden_label(
     assert copy["label_set_id"] == UNSEEN and copy["tombstoned_at"] is None
 
 
+# ---- a head read through a publication request ----------------------------------------
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+async def test_a_recheck_over_a_head_read_through_a_publication_request_writes_the_tombstone(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store: str
+) -> None:
+    """Fails when the recheck judges the head by a condition other than the live heads'
+    (`label_scope.REQUESTED_TABLES`), which lets in the version an open publication
+    request names: a caller that reads the version it deletes only through such a request
+    would have the unchanged head read as no head, the check closed with `found=false`,
+    and the tombstone never written."""
+    asked = RequestedRow(MEMORY_ID, UNSEEN, sha256_value("Tuesdays"), NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # The caller reads no label set of the shadow, only the version the request names.
+        requested = {naming.shadow_of(t): (asked,) for t in targets or () if t == NS}
+        return LabelScope(targets=targets, requested=requested)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    if store == "postgres":
+        held: _Authority = request.getfixturevalue("authority")
+        held.head = _pg_head(_READ, UNSEEN, "Tuesdays")
+        removed = _pg_row(_READ, UNSEEN, "Tuesdays")
+    else:
+        ch = _world(monkeypatch, tmp_path / "run")
+        await ch.insert("loom.memory", [_row(_READ, UNSEEN, "Tuesdays")])
+        (removed,) = await memory_repo.fetch_version_rows(ORG, SHADOW, [(KEY, _READ)])
+    check = _missing_tombstone_check(monkeypatch, removed)
+    written: list[int] = []
+
+    async def tombstone_row(existing: Any, **kw: Any) -> None:
+        written.append(existing.version)
+
+    monkeypatch.setattr(hm, "_write_tombstone_row", tombstone_row)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        out = await _as(CALLER, lambda: hm._recover_missing_tombstone(removed, check, _TOMBSTONE))
+    assert isinstance(out, int) and out > _TOMBSTONE
+    assert written == [_READ]
+    assert _labels_of(work) == {UNSEEN}
+
+
 # ---- Server-Timing ----------------------------------------------------------------------
 
 
@@ -654,34 +715,24 @@ _SUMMARY = {"read_rows": "1000", "read_bytes": "48200", "elapsed_ns": "3750000"}
     ids=["hidden", "tombstone", "served", "stands"],
 )
 async def test_every_answer_of_a_key_moved_on_withholds_its_store_parts(
-    monkeypatch: pytest.MonkeyPatch, newest: str | None, answer: tuple[bool, str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    newest: str | None,
+    answer: tuple[bool, str] | None,
 ) -> None:
     """Fails when the answer of a key that moved on names what its statements counted and
     read in `Server-Timing`: a newest version its caller is not served and another
     remover's tombstone both answer `found=false` after different statements, so their
-    counts would tell the two apart. A delete that stands keeps them."""
-    removed = _pg_row(_READ, SEEN, "Tuesdays")
-    row = None
+    counts would tell the two apart. A delete that stands keeps them. The newest version
+    (`newest`) is stored below the delete's tombstone, which is not in the key's history."""
+    ch = _world(monkeypatch, tmp_path / "run")
+    rows = [_row(_READ, SEEN, "Tuesdays")]
     if newest is not None:
         label = UNSEEN if newest == "hidden" else SEEN
-        row = _pg_row(_TOMBSTONE - 1_000, label, "Thursdays", tombstoned=newest == "tombstone")
-
-    async def above(*_a: Any, **_kw: Any) -> tuple[list[int], list[int]]:
-        return [], [] if row is None else [row.version]
-
-    async def version_row(_existing: Any, _version: int) -> Any:
-        return row
-
-    async def carries(*_a: Any) -> bool:
-        return False
-
-    async def written(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(hm, "_after_checked", above)
-    monkeypatch.setattr(hm, "_version_row", version_row)
-    monkeypatch.setattr(hm, "_head_carries", carries)
-    monkeypatch.setattr(hm, "_write_above", written)
+        gone = newest == "tombstone"
+        rows.append(_row(_TOMBSTONE - 1_000, label, "Thursdays", tombstoned=gone))
+    await ch.insert("loom.memory", rows)
+    (removed,) = await memory_repo.fetch_version_rows(ORG, SHADOW, [(KEY, _READ)])
     with request_work.http_owner({}):
         request_work.begin()
         request_work.note_ch_summary(dict(_SUMMARY))

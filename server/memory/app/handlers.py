@@ -1857,9 +1857,9 @@ def _distinct_heads(rows: Sequence[Any]) -> list[Any]:
     return list(seen.values())
 
 
-async def _admits(org: str, namespace: str) -> Callable[[Any], bool]:
+async def _admits(org: str, namespace: str) -> Callable[..., bool]:
     """The request's label condition of `namespace`'s target, as a test of one stored row
-    (`label_scope.admits`)."""
+    (`label_scope.admits`, whose keywords it takes)."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     return functools.partial(label_scope.admits, scope=scope)
 
@@ -2617,14 +2617,14 @@ async def _strong_head(row: Any, *, as_caller: bool = False) -> Any:
 async def _caller_served(row: Any) -> bool:
     """Whether the caller is served `row`, a version of the key a delete's check read
     whatever the caller may read: whether the request's label scope of the row's target
-    keeps it, as a read of the key under that scope does (`label_scope.admits`). A worker,
+    keeps it (`_admits`), as a read of the key's head under that scope does, a version an
+    open publication request names included (`label_scope.REQUESTED_TABLES`). A worker,
     and a request with auth off, has no caller to hide a row from and judges every row, as
     its plain label scope reads them. A scope that cannot be loaded raises, and the check
     stays owed."""
-    if current_auth() is None:
-        return True
-    scope = await label_scope.scope(row.org, [naming.target_of(row.namespace)])
-    return label_scope.admits(row, scope, table="loom.memory")
+    return current_auth() is None or (await _admits(row.org, row.namespace))(
+        row, table="loom.memory"
+    )
 
 
 async def _write_tombstone_row(

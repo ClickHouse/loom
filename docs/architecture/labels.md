@@ -3927,14 +3927,17 @@ tombstoned one included.
   and is still written back above the tombstone as a served one is, so the other
   writer's write stays. Those two send different statements, so every answer of a key
   that moved on, and every recovery that reads the head, leaves its statement counts and
-  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`): the response
-  time is what is left to tell them apart. A later `memory.history` of the key can tell
-  them apart too: a head the caller is not served hides the key's history, as the head
-  check of every read of the past has it, while another remover's tombstone leaves the
-  history the caller reads listed. Closing that would serve versions below a hidden
-  head, which that check rules out. A scope that cannot be loaded fails the check, which
-  stays owed. The `delete_version_check` worker, which finishes an owed check for the
-  system, has no caller and judges every row it reads.
+  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`). Three
+  channels can still tell them apart: the response time; the call's ledger row in
+  `loom.agent_events`, which keeps its statement counts, rows and bytes read and elapsed
+  times (`event_args.private_work_columns`) for the namespace's readers and for
+  `erasure.export`; and `cost.summary`, whose `compute_cpu_s` joins the ClickHouse CPU
+  of each request. A later `memory.history` of the key answers as it did before the
+  call, since the check writes back the row that was already the key's head: a head the
+  caller is not served hides the key's history, as the head check of every read of the
+  past has it. A scope that cannot be loaded fails the check, which stays owed. The
+  `delete_version_check` worker, which finishes an owed check for the system, has no
+  caller and judges every row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
