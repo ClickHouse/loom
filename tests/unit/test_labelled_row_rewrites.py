@@ -35,15 +35,19 @@ from server.core.errors import LabelTooWideError, PerItemLabelOverLimitError, Va
 from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Rows
 from server.identity.app import readers
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.app import request_scope as request_scope_mod
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
-from server.memory.api.models_crud import MemorySetInput, MemoryUpdateByIdInput
+from server.memory.api.models_crud import (
+    MemoryDeleteInput,
+    MemorySetInput,
+    MemoryUpdateByIdInput,
+)
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
-from server.memory.app import labels, ops, restates, upstream, user_corrections_ops, write
+from server.memory.app import handlers, labels, ops, restates, user_corrections_ops, write
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
-from server.memory.app.upstream import KeysRead
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.upstream import Edge, Version
@@ -259,10 +263,11 @@ async def _set(
     label: LabelSet | None,
     agent: str = "a",
     user_id: str = "-",
+    session_id: str = "-",
     trace: str = "",
 ) -> str:
-    """A write of `value` at `key` under `agent` and `user_id`, stored with `label` and,
-    when given, the server's `trace` (a move's marker); its memory id."""
+    """A write of `value` at `key` under `agent`, `user_id` and `session_id`, stored with
+    `label` and, when given, the server's `trace` (a move's marker); its memory id."""
     body = MemorySetInput(
         org=ORG,
         namespace=NS,
@@ -271,7 +276,7 @@ async def _set(
         classify=False,
         agent=agent,
         user_id=user_id,
-        session_id="-",
+        session_id=session_id,
     )
     body._label = label
     if trace:
@@ -301,35 +306,65 @@ def _move(**fields: Any) -> MemoryMoveInput:
     return MemoryMoveInput(org=ORG, namespace=NS, agent="a", from_key=OLD, to_key=NEW, **fields)
 
 
-def _versions(
-    store: MemoryStore, keys: list[str], keep: Any, *, history: bool = False
-) -> dict[str, list[Version]]:
-    """The versions of `keys` among the merged rows `keep` keeps, or among every version
-    the history holds (`history`), as the rule reads them: each with the name it is stored
-    under, what decides whether a read serves it, and the marker of the move that wrote
-    it."""
-    versions: dict[str, list[Version]] = {k: [] for k in keys}
-    for r in store.versions if history else store.final().values():
-        if r["memory_key"] in keys and keep(r):
-            versions[r["memory_key"]].append(
-                Version(
-                    namespace=r["namespace"],
-                    memory_key=r["memory_key"],
-                    memory_id=str(r["memory_id"]),
-                    agent=r["agent"],
-                    user_id=r["user_id"],
-                    session_id=r["session_id"],
-                    version=int(r["version"]),
-                    stamped_at=datetime(2031, 5, 2, tzinfo=UTC),
-                    status=r["status"],
-                    tombstoned_at=as_aware_utc(r["tombstoned_at"]),
-                    expires_at=as_aware_utc(r["expires_at"]),
-                    valid_to=as_aware_utc(r["valid_to"]),
-                    on_expire=r["on_expire"],
-                    moved_from=moved_from(r["source_trace"]),
-                )
-            )
-    return versions
+def _version(r: dict[str, Any]) -> Version:
+    """A stored version as the rule reads it: with the name it is stored under, what
+    decides whether a read serves it, and the marker of the move that wrote it."""
+    return Version(
+        namespace=r["namespace"],
+        memory_key=r["memory_key"],
+        memory_id=str(r["memory_id"]),
+        agent=r["agent"],
+        user_id=r["user_id"],
+        session_id=r["session_id"],
+        version=int(r["version"]),
+        stamped_at=datetime(2031, 5, 2, tzinfo=UTC),
+        status=r["status"],
+        tombstoned_at=as_aware_utc(r["tombstoned_at"]),
+        expires_at=as_aware_utc(r["expires_at"]),
+        valid_to=as_aware_utc(r["valid_to"]),
+        on_expire=r["on_expire"],
+        moved_from=moved_from(r["source_trace"]),
+    )
+
+
+def _ladder(
+    store: MemoryStore, keep: Any = None, reads: list[tuple[Any, bool]] | None = None
+) -> Any:
+    """`upstream_reads.ladder_versions` over the history `store` holds, or those of its
+    versions `keep` keeps: under the names the label it is passed reads, each identity's
+    versions newest first, cut above the newest one the label hides, as the statement reads
+    them. Each label it is passed goes on `reads`, with whether it was read as private
+    work."""
+
+    async def ladder_versions(
+        org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
+    ) -> tuple[dict[str, list[Version]], set[Any]]:
+        assert namespace == NS
+        if reads is not None:
+            reads.append((label, diagnostics.codes_only()))
+        names = set(label_scope.read_names(label))
+        rows = sorted(
+            (
+                r
+                for r in store.versions
+                if r["memory_key"] in keys and r["namespace"] in names and (keep is None or keep(r))
+            ),
+            key=lambda r: int(r["version"]),
+            reverse=True,
+        )
+        versions: dict[str, list[Version]] = {k: [] for k in keys}
+        cut: set[Any] = set()
+        for r in rows:
+            key_id = (r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+            if key_id in cut:
+                continue
+            if not label_scope.admits(r, label):
+                cut.add(key_id)
+                continue
+            versions[r["memory_key"]].append(_version(r))
+        return versions, cut
+
+    return ladder_versions
 
 
 @pytest.mark.parametrize(
@@ -615,36 +650,26 @@ EDGE_OUT = {
 }
 
 
-def _edge_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[dict[str, Any]]:
+def _edge_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    store: MemoryStore,
+    reads: list[tuple[Any, bool]] | None = None,
+) -> list[dict[str, Any]]:
     """The edge reads of a move with `EDGE_OUT` stored under the target: the old key's
-    edges, the rows of both keys as the request's label scope admits them, and the old
-    key's rows under the plain filter of both names, read as private work; the edge rows
-    the move writes, in order."""
+    edges, and the history of both keys (`_ladder`, each label on `reads`) under each name
+    apart, by the request's label scope and by the plain filter; the edge rows the move
+    writes, in order."""
     links: list[dict[str, Any]] = []
 
     async def edge_rows(org: str, namespace: str, key: str, **_: Any) -> list[dict[str, Any]]:
         # memory.link stores an edge under the namespace its request names, a target.
         return [dict(EDGE_OUT)] if (namespace, key) == (NS, OLD) else []
 
-    async def read_keys(org: str, namespace: str, keys: list[str], **_: Any) -> KeysRead:
-        # The statement keeps the rows the request's label scope of `namespace` admits.
-        held = await label_scope.scope(org, [namespace])
-        return KeysRead(_versions(store, keys, lambda r: label_scope.admits(r, held)), set(), {})
-
-    async def ladder_versions(
-        org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
-    ) -> tuple[dict[str, list[Version]], set[Any]]:
-        # The plain filter of both names, read as private work, keeps every row of them.
-        assert (namespace, label) == (NS, label_scope.every_row(NS, SHADOW))
-        assert diagnostics.codes_only()
-        return _versions(store, keys, lambda r: r["namespace"] in label.targets), set()
-
     async def link(*rows: dict[str, Any]) -> None:
         links.extend(rows)
 
     monkeypatch.setattr(operator_edges, "watched_edge_rows", edge_rows)
-    monkeypatch.setattr(upstream, "read_keys", read_keys)
-    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", _ladder(store, reads=reads))
     monkeypatch.setattr(ops, "link_edge", link)
     return links
 
@@ -661,16 +686,25 @@ async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
     which holds none, so the new key rests on nothing; counts among the rows sharing the
     edges one at the new key under a label set the caller does not read; or removes the
     old key's edges while a row there the caller cannot read rests on them, a labelled or
-    an unlabelled row's move alike, or answers that they were kept for it."""
+    an unlabelled row's move alike, or answers that they were kept for it. The rows are
+    read under each name apart, by the request's label scope, and by the plain filter as
+    private work."""
     await _set("Deploys freeze on Friday.", key=OLD, label=label)
     await _set("Freezes start at noon.", key=NEW, label=LABELLED, agent="b")
     await _set("Freezes skip hotfixes.", key=NEW, label=HIDDEN, agent="c")
     if hidden_at_old:
         await _set("Freezes skip weekends.", key=OLD, label=HIDDEN, agent="d")
-    links = _edge_reads(monkeypatch, store)
+    reads: list[tuple[Any, bool]] = []
+    links = _edge_reads(monkeypatch, store, reads)
     out = await mv.handle_memory_move(_move())
     assert out.edges_carried == [CarriedEdge(from_key=NEW, to_key=UP, relation="depends_on")]
     assert (out.rows_sharing_edges, out.old_edges_kept) == (1, False)
+    names = [(label_scope.read_names(r), private) for r, private in reads]
+    assert names == [([NS], False), ([SHADOW], False), ([NS], True), ([SHADOW], True)]
+    assert [r for r, private in reads if private] == [
+        label_scope.every_row(NS),
+        label_scope.every_row(SHADOW),
+    ]
     copy, *removals = links
     assert (copy["namespace"], copy["from_key"], copy["tombstoned_at"]) == (NS, NEW, None)
     if hidden_at_old:
@@ -722,6 +756,74 @@ async def test_a_move_of_one_of_its_writers_two_rows_keeps_the_edges_the_other_r
     assert statuses == {moved: "duplicate", left: "active"}
 
 
+def _bound(monkeypatch: pytest.MonkeyPatch, scope: str, user_id: str, session_id: str) -> None:
+    """The request's read scope from here on: `scope` ('own_user' or 'own_session') of
+    `user_id` and `session_id`, as a token bounded to them resolves it."""
+    filters = ReadFilters(
+        scope=scope, user_id=user_id, session_id=session_id if scope == "own_session" else None
+    )
+    monkeypatch.setattr(request_scope_mod, "request_read_filters", lambda auth: filters)
+
+
+@pytest.mark.parametrize("bound", ["namespace", "own_user", "own_session"])
+async def test_a_moves_answer_counts_no_row_outside_its_callers_read_scope(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, bound: str
+) -> None:
+    """Fails when the move of a caller whose read scope is one user, or one session,
+    answers that the old key keeps its edges for another writer's live row outside that
+    scope: `old_edges_kept: true` would tell it that such a row exists. The edges stay for
+    that row all the same. A caller that reads the whole namespace is answered that they
+    were kept."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id="u", session_id="s1")
+    user, session = ("u", "s2") if bound == "own_session" else ("v", "s1")
+    await _set("Freezes skip weekends.", key=OLD, label=None, user_id=user, session_id=session)
+    if bound != "namespace":
+        _bound(monkeypatch, bound, "u", "s1")
+    links = _edge_reads(monkeypatch, store)
+    out = await mv.handle_memory_move(_move(user_id="u", session_id="s1"))
+    assert out.old_edges_kept is (bound == "namespace")
+    written = [(r["namespace"], r["from_key"], r["tombstoned_at"] is None) for r in links]
+    assert written == [(NS, NEW, True)]
+
+
+@pytest.mark.parametrize("bound", ["namespace", "own_user"])
+@pytest.mark.parametrize("kept", ["hidden", "ended"])
+async def test_another_writers_shared_row_keeps_the_edges_beside_its_newer_kept_version(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, kept: str, bound: str
+) -> None:
+    """Fails when x's live shared row at the old key is judged by x's newer kept version
+    beside it: the two hold one identity and one memory id, so read across both names the
+    newer stands for both. A kept version the caller cannot read cuts x's shared row from
+    the rows the answer counts (`old_edges_kept: false`), and an ended one reads x as
+    holding no live row, so the move removes the edges x's shared row rests on. The edges
+    stay, and the answer counts x's shared row when the caller's read scope holds it."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id="u")
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set("Freezes skip weekends.", key=OLD, label=None, user_id=X)
+    await _set("Freezes skip weekends and holidays.", key=OLD, label=KEPT, user_id=X)
+    monkeypatch.setattr(labels, "_reader", lambda: ("", Rows.ADMITTED))
+    xs = {r["namespace"]: r for r in store.final().values() if r["user_id"] == X}
+    assert {ns: r["tombstoned_at"] for ns, r in xs.items()} == {NS: None, SHADOW: None}
+    assert xs[SHADOW]["version"] > xs[NS]["version"]
+    if kept == "ended":
+        xs[SHADOW]["valid_to"] = datetime.now(UTC) - timedelta(hours=1)
+    else:
+        sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
+
+        async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+            request_work.note_admitted(sets, {})
+            return label_scope.LabelScope(targets=targets, shadows=sets)
+
+        monkeypatch.setattr(label_scope, "_loader", loader)
+    if bound == "own_user":
+        _bound(monkeypatch, bound, "u", "-")
+    links = _edge_reads(monkeypatch, store)
+    out = await mv.handle_memory_move(_move(user_id="u"))
+    assert out.old_edges_kept is (bound == "namespace")
+    written = [(r["namespace"], r["from_key"], r["tombstoned_at"] is None) for r in links]
+    assert written == [(NS, NEW, True)]
+
+
 def _chain_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, into: list[Edge]) -> None:
     """The reads of a move with no edge out of the old key: `into` stored under the target
     as the edges into it, and every version of the history whose name the read's label
@@ -734,15 +836,9 @@ def _chain_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, into: list
         # memory.link stores an edge under the namespace its request names, a target.
         return into if (namespace, list(keys)) == (NS, [OLD]) else []
 
-    async def ladder_versions(
-        org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
-    ) -> tuple[dict[str, list[Version]], set[Any]]:
-        names = label.targets
-        return _versions(store, keys, lambda r: r["namespace"] in names, history=True), set()
-
     monkeypatch.setattr(operator_edges, "watched_edge_rows", none_out)
     monkeypatch.setattr(operator_edges, "edges_into", edges_into)
-    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", _ladder(store))
 
 
 @pytest.mark.parametrize("held_by", ["edge-into", "marked-version"])
@@ -842,9 +938,68 @@ async def test_a_rename_keeps_its_rows_width_under_a_lower_limit(
     assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
 
 
-def _head(store: MemoryStore, memory_id: str) -> dict[str, Any]:
-    """The Postgres head of a row, as `pg_memory.head_versions_at_keys` reads it."""
-    r = next(r for r in store.final().values() if str(r["memory_id"]) == memory_id)
+async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move of x's shared row marks the destination for a move marker on
+    x's kept version beside it, which x deleted: that version was deleted as itself, not by
+    the write that stored the shared row (`labels.SUPERSEDED_TRACE`), so its versions are
+    its own lineage, whatever memory id the two hold."""
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    shared = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=X)
+    earlier = move_trace("", "m-0", "deploy/older")
+    kept = await _set(
+        "Deploys freeze on Friday at noon.", key=OLD, label=KEPT, user_id=X, trace=earlier
+    )
+    assert kept == shared
+    forget = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", user_id=X, memory_key=OLD)
+    assert (await handlers.handle_memory_delete(forget)).tombstoned
+    heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
+    assert heads[SHADOW]["tombstoned_at"] is not None
+    assert heads[SHADOW]["source_trace"] != labels.SUPERSEDED_TRACE
+    assert heads[NS]["tombstoned_at"] is None
+    _chain_reads(monkeypatch, store, [])
+    out = await mv.handle_memory_move(_move(user_id=X))
+    dest = _live(store, NEW)[NS]
+    assert str(dest["memory_id"]) == out.memory_id
+    assert moved_from(dest["source_trace"]) is None
+
+
+@pytest.mark.parametrize("order", ["target-first", "shadow-first"])
+async def test_under_postgres_each_names_head_of_one_identity_keeps_the_edges(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads, order: str
+) -> None:
+    """Fails when, under the Postgres authority, the heads of the old key are read by
+    identity across both names: x's kept version and the shared one beside it hold one
+    identity, so one head stands for both. x's shared head, committed and not in the
+    history yet, rests on the edges while x's kept version, in the history, has ended."""
+    source_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id="u")
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    shared = await _set("Freezes skip weekends.", key=OLD, label=None, user_id=X)
+    await _set("Freezes skip weekends and holidays.", key=OLD, label=KEPT, user_id=X)
+    xs = {r["namespace"]: r for r in store.final().values() if r["user_id"] == X}
+    xs[SHADOW]["valid_to"] = datetime.now(UTC) - timedelta(hours=1)
+    heads = [_head(store, shared, NS), _head(store, shared, SHADOW)]
+    pg_heads.heads.extend(heads if order == "target-first" else heads[::-1])
+    source = await store.get_by_id(source_id, org=ORG, namespace=NS)
+    assert source is not None
+    # The history lacks x's shared version: its write has not been published yet.
+    lagging = (X, NS)
+    history = _ladder(store, keep=lambda r: (r["user_id"], r["namespace"]) != lagging)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", history)
+    _postgres(monkeypatch)
+    assert await mv._old_key_held(source, NS, datetime.now(UTC), None)
+
+
+def _head(store: MemoryStore, memory_id: str, namespace: str = "") -> dict[str, Any]:
+    """The Postgres head of a row, under `namespace` when given (a kept version and the
+    shared one beside it hold one memory id), as `pg_memory.head_versions_at_keys` reads
+    it."""
+    r = next(
+        r
+        for r in store.final().values()
+        if str(r["memory_id"]) == memory_id and namespace in ("", r["namespace"])
+    )
     columns = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
     return {
         **{c: r[c] for c in (*columns, *LABEL_COLUMNS)},
@@ -869,12 +1024,8 @@ def pg_heads(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> PgHeads:
         org: str, namespace: str, memory_keys: Any, *, scope: Any, label: label_scope.LabelScope
     ) -> list[dict[str, Any]]:
         out.labels.append(label)
-        targets = {naming.target_of(n) for n in label.targets or ()}
-        return [
-            h
-            for h in out.heads
-            if h["memory_key"] in memory_keys and naming.target_of(h["namespace"]) in targets
-        ]
+        names = set(label_scope.read_names(label))
+        return [h for h in out.heads if h["memory_key"] in memory_keys and h["namespace"] in names]
 
     monkeypatch.setattr(pg_memory, "head_versions_at_keys", head_versions_at_keys)
     return out
@@ -942,7 +1093,7 @@ async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys
     _postgres(monkeypatch)
     held = await mv._old_key_held(source, NS, datetime.now(UTC), None)
     assert held is hidden_at_old
-    assert pg_heads.labels == [label_scope.every_row(NS, SHADOW)]
+    assert pg_heads.labels == [label_scope.every_row(NS), label_scope.every_row(SHADOW)]
 
 
 async def test_an_accepted_corrections_pin_of_a_shadow_row_pins_it_there(

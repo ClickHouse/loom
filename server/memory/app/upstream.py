@@ -741,12 +741,6 @@ def _others(
     return dict(counts)
 
 
-def head_alive(row: MemoryRow, now: datetime) -> bool:
-    """Whether a head read by key holds a claim a read at `now` serves, as `alive` judges a
-    version of the history: standing, neither expired nor ended, and not anonymized."""
-    return alive(_as_version(row), now)
-
-
 def _as_version(row: MemoryRow) -> Version:
     """A head read by id, as the rule reads a version."""
     return Version(
