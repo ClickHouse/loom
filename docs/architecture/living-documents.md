@@ -1504,9 +1504,9 @@ days (`document_marks.event_namespaces_page`, one key range of the events), gate
 capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
 closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
 (`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
-no code detail, so every viewer is answered the same. Both statements leave the withheld
-copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
-the page.
+no code detail, so every viewer is listed the same sections. Both statements leave the
+withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
+count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.

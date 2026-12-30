@@ -1991,7 +1991,8 @@ exist:
 - A copy's source namespace is named by the same rule, whether it is restricted or not,
   with each distinct source checked once among the rows of one read
   (`restricted_access.named_namespaces`; a page of a user's `erasure.export` audit rows
-  takes up to eight reads for a user id): `memory.copy_rule.list`'s `from_namespace`,
+  checks the rows of each read it makes to decide which it serves, and then the rows it
+  serves): `memory.copy_rule.list`'s `from_namespace`,
   `memory.proposals`' `copied_from`, a service account's `memory.copy_rule.run` answer,
   the `from_namespace` (and a cross-promotion's `from_memory_id`) of the
   `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and

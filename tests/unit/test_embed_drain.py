@@ -5,7 +5,8 @@ weight's share of the tokens within a quantum, however small its weight and howe
 its chunks a read holds; a turn takes each org's newest chunks first, each read starting
 below its last pick, picks an org that queues chunks while another's backlog drains in the
 next batch, and unwraps a batch's keys in one statement; a batch reads only the segments its
-chunks' windows reach; a version that ended after it was queued is neither opened nor sent;
+chunks' windows reach; a version that ended after it was queued is neither opened nor sent,
+and a live one whose source key is gone opens through a document hold's row or ends;
 each chunk is sent once and lands under every model in one call, and its namespace's rows
 are settled before the next namespace's call; each call's tokens are metered as it returns;
 an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
@@ -44,7 +45,7 @@ from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.embed_drain import Fair
-from server.knowledge.store import content_metering, source_keys
+from server.knowledge.store import content_metering, shard_holds, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.knowledge.store.embed_queue import Cursor, QueueRow, VersionKey
@@ -223,6 +224,10 @@ class _World:
         self.reads: list[dict[str, Any]] = []
         self.segment_reads: list[dict[VersionKey, set[int]]] = []
         self.key_reads: list[set[tuple[str, str, uuid.UUID, int]]] = []
+        # The document keys the shard's `held_keys` rows keep, and each namespace's read of
+        # them: the versions it asked for.
+        self.held: dict[VersionKey, cs.DocumentKey] = {}
+        self.held_reads: list[tuple[str, set[tuple[bytes, int]]]] = []
         self.submitted: list[tuple[str, list[Embedded]]] = []
         # The queue as each writer call found it.
         self.queued_at_submit: list[set[FakeQueueKey]] = []
@@ -427,6 +432,13 @@ class _World:
         self.key_reads.append(wanted)
         return {r: self.keys[r] for r in wanted if r in self.keys}
 
+    async def held_document_keys(
+        self, entry: Entry, _client: Any, versions: Collection[tuple[bytes, int]]
+    ) -> dict[tuple[bytes, int], cs.DocumentKey]:
+        self.held_reads.append((entry.namespace, set(versions)))
+        ids = (entry.org_id, entry.ns_id)
+        return {v: self.held[(*ids, *v)] for v in versions if (*ids, *v) in self.held}
+
     async def resolve(self, org: str, names: Sequence[str]) -> Resolution:
         return Resolution(
             {
@@ -476,6 +488,7 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     monkeypatch.setattr(settings, "embedding_dim", 8)
     monkeypatch.setattr(settings, "content_embedding_provider", "")
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
+    monkeypatch.setattr(shard_holds, "held_document_keys", w.held_document_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
     monkeypatch.setattr(content_directory, "org_places", w.org_places)
@@ -594,6 +607,26 @@ async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_se
     assert sent == world.texts[kept]
     # Its key was not even read, and its queue row is gone with its count.
     assert all(len(refs) == 1 for refs in world.key_reads)
+    assert world.queue == {}
+    assert world.counted(unembedded_metric(SERVING)) == -1
+
+
+async def test_a_live_version_whose_source_key_is_gone_opens_through_a_document_holds_row(
+    world: _World, base: _Base
+) -> None:
+    """A namespace erasure under a hold keeps a held version `live` and deletes its source
+    key: the drain opens it through the `held_keys` row a document hold keeps of it and
+    sends its chunk, and ends a version neither opens."""
+    world.place(ACME, "team", 11, SERVING)
+    held = world.write("acme", "team", "doc://held", ["held words"])
+    gone = world.write("acme", "team", "doc://gone", ["gone words"])
+    world.keys.clear()
+    world.held[held] = world.documents[held]
+    result = await embed_drain.drain([1])
+    assert (result.landed, result.ended) == (1, 1)
+    assert [t for call in base.calls for t in call] == world.texts[held]
+    # The shard's rows are read once, for the versions no source key opened.
+    assert world.held_reads == [("team", {held[2:], gone[2:]})]
     assert world.queue == {}
     assert world.counted(unembedded_metric(SERVING)) == -1
 

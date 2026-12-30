@@ -788,8 +788,8 @@ async def end_restore(
     row = await _locked_row(w.conn, entry.org, entry.namespace)
     if row is None:
         raise ShardRefused(
-            f"namespace {quoted_scope(entry.org, entry.namespace)} was deleted while it was restored: "
-            "run the restore again"
+            f"namespace {quoted_scope(entry.org, entry.namespace)} was deleted while it was "
+            "restored: run the restore again"
         )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",

@@ -890,7 +890,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
-    # `retained_from` is a figure over the namespace and `holds_imported` a flag over it.
+    # `retained_from` is a figure over the chunks the caller may read and `holds_imported`
+    # a flag over the namespace.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.past_time.passages_as_served, "
