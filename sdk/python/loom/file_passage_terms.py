@@ -45,9 +45,8 @@ _BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
 _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 _TYPESCRIPT = (".ts", ".mts", ".cts")
-_CALL = re.compile(rb"[\w$](?=[ \t]*\()")
-_ROLE_CALL = re.compile(rb"tor(?=[ \t]*\()", re.I)
-_CALL_OR_WRITE = re.compile(rb"[\w$](?=[ \t]*(?:\(|=(?!=)))")
+_ROLE_CALL = re.compile(rb"tor(?=[ \t]*[(<])", re.I)
+_CALL_OR_WRITE = re.compile(rb"[\w$](?=[ \t]*(?:[(<]|=(?!=)))")
 _CALLEE = {
     "call": "function",
     "call_expression": "function",
@@ -59,6 +58,20 @@ _MEMBER = {
     "attribute": "attribute",
     "member_expression": "property",
     "selector_expression": "field",
+}
+_ROUTINES = {
+    "function_definition",
+    "function_declaration",
+    "function_expression",
+    "generator_function",
+    "generator_function_declaration",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+    "lambda",
+    "lambda_expression",
+    "arrow_function",
+    "func_literal",
 }
 
 
@@ -150,6 +163,11 @@ def _invocation(node: Node) -> Node | None:
         if parent.child_by_field_name(member) != node:
             return None
         node, parent = parent, parent.parent
+    # Java names the constructed type before its type arguments and after its qualifier.
+    if parent and parent.type == "scoped_type_identifier" and not node.next_named_sibling:
+        node, parent = parent, parent.parent
+    if parent and parent.type == "generic_type" and not node.prev_named_sibling:
+        node, parent = parent, parent.parent
     if not parent or not (field := _CALLEE.get(parent.type)):
         return None
     return parent if parent.child_by_field_name(field) == node else None
@@ -176,13 +194,15 @@ def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[
             yield node
 
 
-def called_names(
-    path: str, source: bytes, candidates: re.Pattern[bytes] = _CALL
-) -> Iterator[tuple[str, int]]:
-    """Yield the terminal name and one-based line of each verified call."""
-    for node in _nodes(path, source, candidates):
-        if _invocation(node):
-            yield source[node.start_byte : node.end_byte].decode(), node.start_point.row + 1
+def _routine(node: Node) -> int | None:
+    """Find the nearest routine body without crossing a class or a signature."""
+    while parent := node.parent:
+        if parent.type in _ROUTINES:
+            return parent.start_byte if parent.child_by_field_name("body") == node else None
+        if parent.type in ("class_definition", "class_body"):
+            break
+        node = parent
+    return None
 
 
 def _local_write(node: Node) -> bool:
@@ -195,41 +215,49 @@ def _local_write(node: Node) -> bool:
     ):
         return False
     statement = assignment.parent
-    block = statement.parent if statement and statement.type == "expression_statement" else None
-    return bool(
-        block
-        and block.type in ("block", "statement_block")
-        and block.parent
-        and block.parent.type != "class_definition"
-    )
+    return bool(statement and statement.type == "expression_statement")
 
 
-def _role_evidence(
-    path: str, source: bytes, digest: _Digest
-) -> tuple[frozenset[tuple[bytes, int]], frozenset[_ActionUse]]:
-    """Keep only the other calls and local writes in reach of a role call."""
+@dataclass(frozen=True, slots=True)
+class Routine:
+    role_calls: frozenset[tuple[bytes, int]]
+    action_uses: frozenset[_ActionUse]
+
+
+def _role_evidence(path: str, source: bytes, digest: _Digest) -> tuple[Routine, ...]:
+    """Keep only the calls and writes near a role call in the same routine."""
     if not _ROLE_CALL.search(source):
-        return frozenset(), frozenset()
-    roles = set()
-    uses: set[_ActionUse] = set()
+        return ()
+    roles: dict[int, set[tuple[bytes, int]]] = defaultdict(set)
+    uses: dict[int, set[_ActionUse]] = defaultdict(set)
     for node in _nodes(path, source, _CALL_OR_WRITE):
+        call = _invocation(node)
+        if not call and not _local_write(node):
+            continue
+        owner = _routine(node)
+        if owner is None:
+            continue
         section = node.start_point.row // passages.SECTION_LINES
         name = source[node.start_byte : node.end_byte].decode()
-        if call := _invocation(node):
+        if call:
             if name.lower().endswith("tor") and (parts := _parts(name)):
-                roles.add((digest(parts[-1]), section))
+                roles[owner].add((digest(parts[-1]), section))
                 continue
-            uses.update((digest(word), section, "call") for word in _parts(name))
+            uses[owner].update((digest(word), section, "call") for word in _parts(name))
             if arguments := call.child_by_field_name("arguments"):
                 for arg in arguments.named_children:
                     if arg.type == "identifier":
                         block = arg.start_point.row // passages.SECTION_LINES
                         text = source[arg.start_byte : arg.end_byte].decode()
-                        uses.update((digest(word), block, "input") for word in _parts(text))
-        elif _local_write(node):
-            uses.update((digest(word), section, "write") for word in _parts(name))
-    nearby = {i for _, s in roles for i in (s - 1, s, s + 1)}
-    return frozenset(roles), frozenset(use for use in uses if use[1] in nearby)
+                        uses[owner].update((digest(word), block, "input") for word in _parts(text))
+        else:
+            uses[owner].update((digest(word), section, "write") for word in _parts(name))
+    routines = []
+    for owner, calls in roles.items():
+        nearby = {i for _, s in calls for i in (s - 1, s, s + 1)}
+        actions = frozenset(use for use in uses[owner] if use[1] in nearby)
+        routines.append(Routine(frozenset(calls), actions))
+    return tuple(routines)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -240,8 +268,7 @@ class Document:
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
-    role_calls: frozenset[tuple[bytes, int]] = frozenset()
-    action_uses: frozenset[_ActionUse] = frozenset()
+    routines: tuple[Routine, ...] = ()
 
 
 def build(
@@ -390,7 +417,7 @@ def _build(
                 sha256(source).digest(),
                 bytes(active),
                 type_only,
-                *_role_evidence(path, source, digest),
+                _role_evidence(path, source, digest),
             )
         )
     return tuple(docs)

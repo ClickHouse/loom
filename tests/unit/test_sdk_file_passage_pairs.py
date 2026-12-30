@@ -10,7 +10,7 @@ import pytest
 from loom import file_linked_preview as preview
 from loom.file_passage_links import Link, Links
 from loom.file_passage_pairs import Evidence, select
-from loom.file_passage_terms import Document
+from loom.file_passage_terms import Document, Routine
 from loom.file_passages import Layout, Match, _score
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
@@ -625,6 +625,7 @@ def test_an_exact_action_name_cannot_replace_the_missing_call(nearby: str) -> No
     [
         ("from .printer import print_label\n", "run()", ()),
         ("class PrintLabel(Base): pass\n", "run(label)", ()),
+        ("def other(label): return print_label(label)\n", "run(label)", ()),
         ("", "print_label(label)", ("lib/labels.py",)),
     ],
 )
@@ -656,15 +657,19 @@ def test_a_role_call_also_needs_an_independent_second_action(
 
 
 @pytest.mark.parametrize(
-    ("argument", "result", "expected"),
+    ("nearby", "argument", "result", "expected"),
     [
-        ("weight", "price", ("lib/shipping.py",)),
-        ("size", "price", ()),
-        ("weight", "tax", ()),
+        ("", "weight", "price", ("lib/shipping.py",)),
+        ("", "size", "price", ()),
+        ("", "weight", "tax", ()),
+        ("if enabled:\n    price = 100\n", "weight", "tax", ()),
+        ("class Config:\n    if enabled:\n        price = 100\n", "weight", "tax", ()),
+        ("def other():\n    if enabled:\n        price = 100\n", "weight", "tax", ()),
+        ("def other():\n    if over_limit(weight):\n        price = 100\n", "weight", "tax", ()),
     ],
 )
 def test_a_call_input_and_local_write_need_distinct_requested_terms(
-    argument: str, result: str, expected: tuple[str, ...]
+    nearby: str, argument: str, result: str, expected: tuple[str, ...]
 ) -> None:
     files = {
         "lib/jobs.py": (
@@ -677,7 +682,7 @@ def test_a_call_input_and_local_write_need_distinct_requested_terms(
             "def selection(invoice):\n"
             "    if invoice:\n"
             "        return invoice.selection()\n"
-            "    return 0\n" + "\n" * 24 + "def process(shipment, weight, size, price):\n"
+            "    return 0\n" + "\n" * 24 + nearby + "def process(shipment, weight, size, price):\n"
             "    method = Selector(shipment)\n"
             f"    if over_limit({argument}):\n"
             f"        {result} = method.fee\n"
@@ -698,14 +703,14 @@ def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions()
     whole[1] = replace(whole[1], code_terms=frozenset({symptom, _SAVE, _SEND}))
     left, right = _action_rank(_SAVE, (0, 10, 1)), _action_rank(_SEND, (6, 10, 1))
     setup = Document(_A, Layout((1,), b"\x01", frozenset()), {_SEND: (0,)}, b"", b"\x01")
+    routine = Routine(frozenset({(role, 0)}), frozenset({(_SEND, 0, "call")}))
     target = Document(
         _B,
         Layout((3,), b"\x01" * 3, frozenset()),
         {symptom: (0,), _SAVE: (1,), _SEND: (2,)},
         b"",
         b"\x01",
-        role_calls=frozenset({(role, 0)}),
-        action_uses=frozenset({(_SEND, 0, "call")}),
+        routines=(routine,),
     )
 
     def choose(
@@ -718,9 +723,12 @@ def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions()
         return select(ranking, left, right, whole, _TERMS, links or {}, evidence=evidence)
 
     assert choose() == (_B,)
-    assert not choose(candidate=replace(target, role_calls=frozenset()))
-    assert not choose(candidate=replace(target, action_uses=frozenset()))
-    assert not choose(candidate=replace(target, action_uses=frozenset({(_SEND, 2, "call")})))
+    assert not choose(candidate=replace(target, routines=()))
+    no_role = replace(routine, role_calls=frozenset())
+    no_action = replace(routine, action_uses=frozenset())
+    assert not choose(candidate=replace(target, routines=(no_role, no_action)))
+    distant = replace(routine, action_uses=frozenset({(_SEND, 2, "call")}))
+    assert not choose(candidate=replace(target, routines=(distant,)))
     assert not choose(candidate=replace(target, active=b"\x00"))
     # A call or another action in the leading file gives it independent support.
     assert choose(links=_links(_call(_A, _B, _SEND))) == (_A, _B)

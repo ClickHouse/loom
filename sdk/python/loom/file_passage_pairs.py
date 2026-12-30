@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
-    from loom.file_passage_terms import Document
+    from loom.file_passage_terms import Document, Routine
     from loom.file_passages import Match
 
 
@@ -319,11 +319,11 @@ def _in_code(doc: Document, term: bytes) -> bool:
     return any(doc.layout.code[i] == 1 for i in doc.positions.get(term, ()))
 
 
-def _other_action(doc: Document, start: int, words: Set[bytes]) -> bool:
+def _other_action(routine: Routine, start: int, words: Set[bytes]) -> bool:
     # Passing the subject alone does not identify what happens to it.
     inputs: set[bytes] = set()
     writes: set[bytes] = set()
-    for word, section, kind in doc.action_uses:
+    for word, section, kind in routine.action_uses:
         if word not in words or not start <= section <= start + 1:
             continue
         if kind == "call":
@@ -347,7 +347,7 @@ class Evidence:
     def _together(self, doc: Document, whole: Match, first: Set[bytes], second: Set[bytes]) -> bool:
         """Require the observation and both actions in one active passage."""
         joint = whole.code_terms
-        if not joint & self.observation or not doc.role_calls:
+        if not joint & self.observation or not doc.routines:
             return False
         # Even an exact action name can come from an import or declaration.
         for word, role in self.roles:
@@ -358,8 +358,9 @@ class Evidence:
             other = joint & (second if word in first else first)
             if any(
                 any(doc.active[i : i + 2])
-                and ((role, i) in doc.role_calls or (role, i + 1) in doc.role_calls)
-                and _other_action(doc, i, other)
+                and ((role, i) in routine.role_calls or (role, i + 1) in routine.role_calls)
+                and _other_action(routine, i, other)
+                for routine in doc.routines
                 for i in whole.supported
             ):
                 return True

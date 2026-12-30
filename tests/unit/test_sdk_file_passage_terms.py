@@ -795,9 +795,9 @@ def test_a_method_declaration_cannot_confirm_a_role_call(extension: str) -> None
         "src/bill" + extension: "function charge(x) { return new Calculator(x) }\n",
     }
     docs, _ = file_passage_terms.build(_catalog(files), files, _digest)
-    calls = {d.path: d.role_calls for d in docs}
+    calls = {d.path: d.routines for d in docs}
     assert not calls["src/tax" + extension]
-    assert calls["src/bill" + extension] == {(_digest("calculator"), 0)}
+    assert calls["src/bill" + extension][0].role_calls == {(_digest("calculator"), 0)}
 
 
 @pytest.mark.parametrize(
@@ -807,18 +807,26 @@ def test_a_method_declaration_cannot_confirm_a_role_call(extension: str) -> None
         ("tax.ts", b"function charge() {\n return new tax.Calculator(amount()) }\n"),
         ("tax.go", b"package tax\nfunc charge() { pricing.Calculator(amount()) }\n"),
         ("Tax.java", b"class Tax { void charge() {\n new Calculator(amount()); } }\n"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new Calculator<>(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator<Fee>(amount()); } }"),
     ],
 )
-def test_call_names_locate_the_callee_and_each_nested_call(path: str, source: bytes) -> None:
-    assert list(file_passage_terms.called_names(path, source)) == [
-        ("Calculator", 2),
-        ("amount", 2),
-    ]
+def test_a_role_call_and_nested_call_share_a_routine(path: str, source: bytes) -> None:
+    (routine,) = file_passage_terms._role_evidence(path, source, _digest)
+    assert routine.role_calls == {(_digest("calculator"), 0)}
+    assert routine.action_uses == {(_digest("amount"), 0, "call")}
+
+
+@pytest.mark.parametrize("name", ["Other<Calculator>", "Calculator<Fee>.Other"])
+def test_a_type_argument_or_qualifier_is_not_the_constructor(name: str) -> None:
+    source = f"class Tax {{ void charge() {{ new {name}(amount()); }} }}".encode()
+    assert not file_passage_terms._role_evidence("Tax.java", source, _digest)
 
 
 def test_only_role_candidates_need_a_parser(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = b"tax = Calculator(amount)"
-    assert not list(file_passage_terms.called_names("tax.py", source + b"\nif ("))
+    source = b"def charge(): return Calculator(amount)"
+    assert not file_passage_terms._role_evidence("tax.py", source + b"\nif (", _digest)
     requested = []
 
     def unavailable(extension: str) -> None:
@@ -827,5 +835,5 @@ def test_only_role_candidates_need_a_parser(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(file_passage_terms, "_parser", unavailable)
     docs, _ = file_passage_terms.build(_catalog(_TEXT), _TEXT, _digest)
     assert docs and not requested
-    assert not list(file_passage_terms.called_names("tax.py", source))
+    assert not file_passage_terms._role_evidence("tax.py", source, _digest)
     assert requested == [".py"]
