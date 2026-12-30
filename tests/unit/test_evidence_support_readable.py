@@ -350,15 +350,17 @@ async def test_a_page_whose_hits_name_no_memory_sends_no_statement(
 
 SOURCE = f"o/{NS}/a/alice/-/home"
 # The `loom.shared` versions of `home_copy`, and what a hit on it counts: its source's two
-# links; nothing for a copy with no entry, one whose entry names another namespace or
-# another organization, one deleted since, and one promoted from bob's row, which carries a
-# removal the caller does not hold.
+# links, for a copy demoted and promoted again too; nothing for a copy with no entry, one
+# whose entry names another namespace or another organization, one deleted since, and one
+# promoted from bob's row, which carries a removal the caller does not hold.
+DEMOTED = (_shared(SOURCE), _shared(SOURCE, tombstoned=True, version=2))
 COPIES = {
     "promoted": ((_shared(SOURCE),), 2),
     "unnamed": ((_shared(),), 0),
     "elsewhere": ((_shared("o/other/a/alice/-/home"),), 0),
     "other_org": ((_shared(f"x/{NS}/a/alice/-/home"),), 0),
-    "deleted": ((_shared(SOURCE), _shared(SOURCE, tombstoned=True, version=2)), 0),
+    "deleted": (DEMOTED, 0),
+    "promoted_again": ((*DEMOTED, _shared(SOURCE, version=3)), 2),
     "removed": ((_shared(f"o/{NS}/a/bob/-/home"),), 0),
 }
 
@@ -368,9 +370,10 @@ async def test_a_shared_hit_counts_the_links_of_the_memory_it_was_promoted_from(
     monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
     """A `loom.shared` copy names the memory its newest version's first `promoted_from`
-    entry names, in the copy's own namespace, and counts nothing when it names none. Fails
-    when a copy is named by its own key, which no link is stored under, or when its entry
-    is followed outside the copy's organization and namespace or past a deletion."""
+    entry names, in the copy's own namespace, and counts nothing when it names none or its
+    newest version is a tombstone. Fails when a copy is named by its own key, which no link
+    is stored under, when its entry is followed outside the copy's organization and
+    namespace or past a deletion, or when an earlier tombstone outlives a later promotion."""
     _labels(monkeypatch)
     rows, links = COPIES[copy]
     ch = RecordedCH(
@@ -406,26 +409,42 @@ async def test_a_shared_hit_counts_its_source_only_where_the_search_reads_the_so
         assert await _count(monkeypatch, ch, _copy()) == 0
 
 
-# Alice's row of `home` deleted after its promotion, and revised under a label: the delete
-# and the revision each leave a tombstone on the namespace's version, and the revision's
-# head is in the shadow under the same identity and id.
+# Alice's row of `home` after its promotion, and what a hit on the copy then counts: nothing
+# once it is deleted or revised under a label, since the delete and the revision each leave
+# a tombstone on the namespace's version, and the revision's head is in the shadow under the
+# same identity and id; its two links once it is restored; and the one link of the memory
+# set again at its key after the delete, which takes a new id.
 DELETED = (_memory(NS, "alice", "home", HOME, version=2, tombstoned=True),)
-RELABELLED_SOURCE = (*DELETED, _memory(SHADOW, "alice", "home", HOME, READ, version=3))
+HOME_AGAIN = "00000000-0000-0000-0000-0000000000a4"
+SOURCES = {
+    "deleted": (DELETED, 0),
+    "relabelled": ((*DELETED, _memory(SHADOW, "alice", "home", HOME, READ, version=3)), 0),
+    "restored": ((*DELETED, _memory(NS, "alice", "home", HOME, version=3)), 2),
+    "set_again": (
+        (
+            *DELETED,
+            _memory(NS, "alice", "home", HOME_AGAIN, version=3),
+            _link(NS, "home", HOME_AGAIN, 8),
+        ),
+        1,
+    ),
+}
 
 
 @pytest.mark.parametrize("reads", [True, False])
-@pytest.mark.parametrize("source", ["deleted", "relabelled"])
-async def test_a_shared_hit_counts_nothing_once_its_source_is_deleted_or_revised_under_a_label(
+@pytest.mark.parametrize("source", sorted(SOURCES))
+async def test_a_shared_hit_counts_its_source_only_while_the_source_s_newest_version_is_live(
     monkeypatch: pytest.MonkeyPatch, reads: bool, source: str
 ) -> None:
     """A copy names its source's row in the copy's namespace, and no search serves that row
-    once its newest version there is a tombstone: the copy counts nothing for a reader of
-    the label's set or of no set, though the source's links stay live. Fails when the copy
-    term keeps a source whose newest version is a tombstone."""
+    while its newest version there is a tombstone: the copy counts nothing for a reader of
+    the label's set or of no set, though the source's links stay live. A later live version
+    serves the row again. Fails when the copy term keeps a source whose newest version is a
+    tombstone, or drops one whose newest version is live after an earlier tombstone."""
     _labels(monkeypatch, None if reads else LabelScope(targets=(NS,), unheld={NS: (REMOVED,)}))
-    rows = DELETED if source == "deleted" else RELABELLED_SOURCE
+    rows, links = SOURCES[source]
     ch = RecordedCH(*TABLES, *SERVED, *rows, _shared(SOURCE))
-    assert await _count(monkeypatch, ch, _copy()) == 0
+    assert await _count(monkeypatch, ch, _copy()) == links
 
 
 async def test_a_record_hit_counts_the_memory_it_cites_only_where_the_search_reads_it(
@@ -486,6 +505,26 @@ async def test_a_turn_two_memories_of_a_key_link_counts_alike_before_and_after_a
     )
     assert await _count(monkeypatch, ch, _hit("home", "alice")) == 0
     assert await _count(monkeypatch, ch, _hit("home", "bob")) == 1
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_link_written_again_after_its_tombstone_counts_before_and_after_a_merge(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """A link of alice's row is tombstoned and then written again to the same turn: its
+    latest row is live, and the hit counts it beside the row's two other links, as the
+    merged table holds it. Fails when a link is judged by its latest tombstone rather than
+    its latest row, which drops it until a merge."""
+    _labels(monkeypatch)
+    merge = ("OPTIMIZE TABLE loom.memory_belief_sources FINAL",) if merged else ()
+    ch = RecordedCH(
+        *TABLES,
+        *SERVED,
+        _link(NS, "home", HOME, 7, tombstoned=True),
+        _link(NS, "home", HOME, 7, created="2024-10-03 08:00:00"),
+        *merge,
+    )
+    assert await _count(monkeypatch, ch, _hit("home", "alice")) == 3
 
 
 # Two people keep a version of dave's row of `note`, each under a set of their own: dave's

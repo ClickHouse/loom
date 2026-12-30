@@ -40,8 +40,9 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     live. A key repeats across writers and versions and the link table has no identity or
     label column, so a link is followed by the memory's id, and a link of another row of a
     hit's key counts for no other hit. The link table keeps one row per key and turn, so
-    each link is judged by its latest row: the memory that row names, and a tombstone there
-    ends it, as a merge keeps it. The statement is filled by `fill_terms`."""
+    each link is judged by its latest row, as a merge keeps it: the memory that row names,
+    and whether that row is a tombstone, which ends the link, read over the flag since
+    `argMax` skips NULLs. The statement is filled by `fill_terms`."""
     served: list[str] = []
     if named:
         served.append(f"""
@@ -65,14 +66,14 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
         FROM (
             SELECT namespace, memory_key, evidence_id,
                    argMax(memory_id, created_at) AS link_memory,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
+                   argMax(tombstoned_at IS NOT NULL, created_at) AS deleted
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
               AND (namespace, memory_key) IN (
                 SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served))
               )
             GROUP BY namespace, memory_key, evidence_id
-            HAVING tomb_latest IS NULL AND has(served, (namespace, memory_key, link_memory))
+            HAVING NOT deleted AND has(served, (namespace, memory_key, link_memory))
         )
     """
 

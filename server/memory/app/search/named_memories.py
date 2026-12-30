@@ -121,8 +121,10 @@ def copy_source_term(
     (`domain.promotion_source`), in the copy's own namespace, read like a cited memory under
     the search's own filters (`asked_filters`), and live (`memories_sql`'s `live`): no
     search serves a source whose newest version there is a tombstone, as a delete or a
-    revision under a label leaves it. A copy whose newest version is deleted, or whose
-    entry is missing or names another organization or namespace, names none. The term's
+    revision under a label leaves it, and a later live version, as a restore or a set
+    after a delete writes, serves it again. A copy whose newest version is deleted, or
+    whose entry is missing or names another organization or namespace, names none, and one
+    promoted again after a demote names its source again. The term's
     `name` is the memory's namespace alone, since the entry names the memory exactly."""
     params["copies"] = sorted(set(copies))
     source = """(namespace, agent, user_id, session_id, memory_key) IN (
@@ -131,13 +133,13 @@ def copy_source_term(
                         FROM (
                             SELECT namespace,
                                    splitByChar('/', argMax(promoted_from, version)[1]) AS entry,
-                                   argMax(tombstoned_at, version) AS tomb
+                                   argMax(tombstoned_at IS NOT NULL, version) AS deleted
                             FROM loom.shared
                             WHERE org = {org:String}
                               AND (namespace, memory_key) IN {copies:Array(Tuple(String, String))}
                             GROUP BY namespace, memory_key
                         )
-                        WHERE tomb IS NULL AND length(entry) >= 6
+                        WHERE NOT deleted AND length(entry) >= 6
                           AND entry[1] = {org:String} AND entry[2] = namespace
                           AND arrayStringConcat(arraySlice(entry, 6), '/') != ''
                     )"""
@@ -158,10 +160,12 @@ def memories_sql(
     `named` adds the memory's `name`, `held` whether that version is an `external` row no
     attestation covers (`probationary_sql`), and `live` keeps a memory only while that
     version is not a tombstone, which a delete and a revision under a label leave under
-    the name. The statement is filled by `fill_terms`."""
+    the name, whatever tombstones earlier versions carry. The statement is filled by
+    `fill_terms`."""
     probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
     newest = "/*newest_label*//*newest_writer*/"
-    alive = " AND argMax(tombstoned_at, version) IS NULL" if live else ""
+    # argMax skips NULLs: take it over the flag, or a restored row reads deleted.
+    alive = " AND argMax(tombstoned_at IS NOT NULL, version) = 0" if live else ""
     return " UNION ALL ".join(
         f"""
                     SELECT memory_key, argMax(memory_id, version) AS mid{more}{newest}
