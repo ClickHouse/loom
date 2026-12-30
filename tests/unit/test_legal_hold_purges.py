@@ -80,8 +80,8 @@ def _by_address(
 
 
 class _Batch(_Client):
-    """The walk's one batch over two orgs, every address purgeable but those of
-    `left_out`, which the read of what may go does not answer."""
+    """The walk's one batch of `keys`, every address purgeable but those of `left_out`,
+    which the read of what may go does not answer."""
 
     def __init__(
         self, keys: list[tuple[str, str, str, str, int]], *, left_out: Sequence[str] = ()
@@ -180,6 +180,7 @@ def test_a_held_namespace_asks_the_read_by_address_for_what_may_go_alone(
     result = asyncio.run(worker.purge(table, now=NOW, window_s=86400))  # type: ignore[arg-type]
     assert by_address == [("a", "held", ["u1"])]
     assert table.keys == [("a", "held", "m", "u2", 1)]
+    assert not any("u2" in row for _, p in table.executed for row in p.get("rows", ()))
     assert (result.purged, result.kept) == (1, 1)
 
 
@@ -198,7 +199,7 @@ def test_a_held_namespace_where_nothing_may_go_asks_no_read_by_address(
     assert table.keys == keys and (result.purged, result.kept) == (0, 2)
 
 
-def test_a_held_namespace_asks_one_read_by_address_for_every_slice_of_what_may_go(
+def test_a_held_namespace_asks_one_read_by_address_over_all_slices_of_what_may_go(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a namespace with an active hold whose addresses go to the read of what
@@ -214,6 +215,7 @@ def test_a_held_namespace_asks_one_read_by_address_for_every_slice_of_what_may_g
     assert table.purgeable_reads() == [("a", "held"), ("a", "held")]
     assert by_address == [("a", "held", [first, second])]
     assert table.keys == [("a", "held", "m", first, 1)]
+    assert not any(first in row for _, p in table.executed for row in p.get("rows", ()))
     assert (result.purged, result.kept) == (1, 1)
 
 
