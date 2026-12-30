@@ -27768,19 +27768,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1090. **A labelled write meets the pinned rows of its own label set** (no migration, no
-      setting, no wire field; `conflict_candidates.pinned_key_holders` and
-      `pg_memory.pinned_key_heads`). N reads the pinned rows that hold a write's key
-      beside the rows the write is judged beside (`label_scope.beside_write`): the
-      target's and, for a row stored in the shadow, those of its own label set there, so
-      `memory.set`, a `memory.bulk_set` entry written alone, an update, a restore and a
-      copy of a labelled row are refused 409 `PINNED_CONFLICT` beside another identity's
-      pinned row of that set. N-1 reads no pinned row of the shadow for such a write, so
-      the same write served by an N-1 replica stands beside that pin until every replica
-      runs N. Both builds read the same stored columns and store nothing new, so a
-      rollback needs no step and no operator step is needed.
-      `tests/unit/test_pin_guard.py` and `tests/unit/test_copy_labels.py` check N's side;
-      the mixed-version gate does not check this rule.
+1090. **A labelled write meets the pinned rows and the conflict peers of the label set its
+      row stores** (no migration, no setting, no wire field;
+      `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
+      `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among the
+      rows the write is judged beside (`label_scope.beside_write`): the target's and, for a
+      row stored in the shadow, those of its own label set there where the request reads
+      that set, under any per-item mode, and for a write with no caller. So `memory.set`, a
+      `memory.bulk_set` entry written alone, an update, a restore and a copy of a labelled
+      row are refused 409 `PINNED_CONFLICT` beside another identity's pinned row of that
+      set, and an agent's new pin 423 (`pin_guard.pin_refusal`) beside a person's row of
+      it. N's `memory.set` takes its conflict peers by the set its row stores, the computed
+      label with the served version's added; N-1 takes them by the computed label. N-1
+      reads no pinned row of the shadow for such a write, so the same write served by an
+      N-1 replica stands beside that pin, and is weighed against the rows of the label it
+      computed, until every replica runs N. Both builds read the same stored columns and
+      store nothing new, so a rollback needs no step and no operator step is needed.
+      `tests/unit/test_pin_guard.py`, `tests/unit/test_copy_labels.py` and
+      `tests/unit/test_label_storage_rows.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

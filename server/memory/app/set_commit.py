@@ -1216,7 +1216,7 @@ async def conflict_check(
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             ended=memory_stage.row_ended(w.memory_row),
-            label_set_id=_label_set_id(input),
+            label_set_id=_label_set_id(w),
             inserted=inserted,
             per_item=_dry_run_per_item(input),
             **check_kwargs,
@@ -1275,7 +1275,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
                         from_heads=True,
-                        label_set_id=_label_set_id(input),
+                        label_set_id=_label_set_id(w),
                         per_item=_dry_run_per_item(input),
                     )
     return str(policy)
@@ -1298,10 +1298,11 @@ def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
     return replace(result, verdict="clear", peers=[], refined_peers=[])
 
 
-def _label_set_id(input: MemorySetInput) -> int:
-    """The label set the write's row is stored with, 0 for an unlabelled one: its peers are
-    the rows of the same readers (`conflicts.check_on_commit`)."""
-    return input._label.label_set_id if input._label is not None else 0
+def _label_set_id(w: _SetWrite) -> int:
+    """The label set the write's row is stored with (`_SetWrite.label`, the computed label
+    with the served version's added), 0 for an unlabelled one: its peers are the rows of
+    the same readers (`conflicts.check_on_commit`)."""
+    return w.label.label_set_id if w.label is not None else 0
 
 
 def _dry_run_per_item(input: MemorySetInput) -> Rows | None:

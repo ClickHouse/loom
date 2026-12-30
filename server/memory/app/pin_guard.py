@@ -5,12 +5,13 @@ among the rows a write of its label set is judged beside (`label_scope.beside_wr
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth.context import current_auth
 from server.core import naming
 from server.core.hashing import served_row_value
 from server.memory.app import change_requests
@@ -21,7 +22,7 @@ from server.memory.domain.protection import AGENT, MemoryProtectedError, Refused
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
 from server.memory.store import conflict_candidates, protection_gate
-from server.memory.store.conflict_candidates import PinnedHolder
+from server.memory.store.conflict_candidates import PinnedHolder, WrittenLabel
 from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
 
 
@@ -53,9 +54,19 @@ async def offered_refusal(
     return pinned_refusal(memory_key, blocker_id, advice=advice, fields=fields)
 
 
-def held_change(holder: PinnedHolder, written: Any, value: Any) -> RefusedChange | None:
+def written_label(label_set_id: int, entries: Iterable[str]) -> WrittenLabel:
+    """The label a row of the set `label_set_id` naming `entries` is stored with, as its pin
+    guard judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write
+    with no caller."""
+    return WrittenLabel(label_set_id, tuple(entries), unattended=current_auth() is None)
+
+
+def held_change(
+    holder: PinnedHolder, written: Any, value: Any, *, apart: bool
+) -> RefusedChange | None:
     """The new text `value` of `written`, a version row or a call's input, refused beside
-    `holder`; None for one the writer may not read."""
+    `holder`; None for one the writer may not read. `apart`: the row is stored labelled,
+    so its text is asked of nobody."""
     if not _readable(holder):
         return None
     return RefusedChange(
@@ -69,7 +80,7 @@ def held_change(holder: PinnedHolder, written: Any, value: Any) -> RefusedChange
         users=frozenset({holder.user_id, str(row_field(written, "user_id"))}),
         high=holder.high or row_field(written, "sensitivity") == HIGH,
         # What `holder` is labelled with is not read: a labelled text is asked of nobody.
-        apart=bool(row_field(written, "input_namespaces")),
+        apart=apart,
     )
 
 
@@ -118,11 +129,11 @@ def pin_stands(
 
 
 async def pin_refusal(
-    holder: PinnedHolder | None, written: Any, value: Any
+    holder: PinnedHolder | None, written: Any, value: Any, *, apart: bool
 ) -> MemoryProtectedError | None:
-    """The 423 of an agent's new pin or pinned text, the `value` of `written` (`held_change`),
-    beside `holder` (`outranked`), where only people change protected memories; None where it
-    may stand."""
+    """The 423 of an agent's new pin or pinned text, the `value` of `written` stored labelled
+    or not (`apart`, `held_change`), beside `holder` (`outranked`), where only people change
+    protected memories; None where it may stand."""
     if holder is None or not outranked(holder):
         return None
     if not await protection_gate.of(
@@ -136,7 +147,7 @@ async def pin_refusal(
         "text",
         memory_id=holder.memory_id if named else "",
         version=holder.version if named else 0,
-        change=held_change(holder, written, value),
+        change=held_change(holder, written, value, apart=apart),
     )
 
 
@@ -162,22 +173,25 @@ async def refuse_beside_pin(
     writer = Identity(
         **{field: row[field] for field in Identity.model_fields} | {"namespace": target}
     )
+    entries = tuple(row.get("input_namespaces") or ())
     holders = await conflict_candidates.pinned_key_holders(
         ch,
         writer,
         [key],
         [scope_id],
         others=pins,
-        label_set_id=int(row.get("label_set_id") or 0),
+        written=written_label(int(row.get("label_set_id") or 0), entries),
     )
     holder = holders.get((key, scope_id))
     text = served_row_value(row) if value is None else value
+    apart = bool(entries)
     if pins:
-        if over := await pin_refusal(holder, row, text):
+        if over := await pin_refusal(holder, row, text, apart=apart):
             await change_requests.explain(over)
             raise over
     elif holder is not None and refuses(holder, sha, valid_to=row["valid_to"]):
-        raise await offered_refusal(key, blocker_id(holder), held_change(holder, row, text))
+        change = held_change(holder, row, text, apart=apart)
+        raise await offered_refusal(key, blocker_id(holder), change)
 
 
 async def refuse_new_text(

@@ -30,7 +30,7 @@ from server.memory.app import copy_ops, copy_rules, labels, run_reads
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.labels import LabelSet, Pair, Principal
 from server.memory.store import conflict_candidates
-from server.memory.store.conflict_candidates import PinnedHolder
+from server.memory.store.conflict_candidates import PinnedHolder, WrittenLabel
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import test_copy_embeds_in_the_call as embeds
 from tests.unit.test_copy_embeds_in_the_call import writes  # noqa: F401 — fixture reuse
@@ -449,9 +449,9 @@ async def test_a_labelled_copy_beside_a_pinned_row_of_the_target_is_refused(
     looked_in: list[tuple[str, int]] = []
 
     async def holders(
-        ch: Any, writer: Any, keys: Any, scope_ids: Any, *, label_set_id: int = 0, **_: Any
+        ch: Any, writer: Any, keys: Any, scope_ids: Any, *, written: WrittenLabel, **_: Any
     ) -> Any:
-        looked_in.append((writer.namespace, label_set_id))
+        looked_in.append((writer.namespace, written.label_set_id))
         if writer.namespace != "u":
             return {}
         [key], [scope_id] = keys, scope_ids

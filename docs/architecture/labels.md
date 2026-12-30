@@ -766,20 +766,30 @@ The read of the pinned row that holds a write's key under any agent or session
 (`conflict_candidates.pinned_key_holders`) takes the rows the write is judged beside
 (`label_scope.beside_write`), by the label set its row is stored with: the target's rows,
 and for a labelled row those of its own set in the shadow where the request reads that
-set. A row of another set, or one a publication request lets in, holds no key against it,
-and an unlabelled row reads no shadow row. `memory.set`, a `memory.bulk_set` entry written
-alone, an update, a restore, `memory.copy_to` and `memory.cross_promote` all read it so;
-the batch path of `memory.bulk_set` stores no labelled row and reads the target's alone.
-`memory.set` reads it beside the key's versions for its own label, and again once the
-label it stores adds the served version's, or keeps that label for a write that computed
-none. The read leaves none of those rows out: one the caller may not read refuses the
-write, its own text included, and its refusal names no id, since no write lands above
-that row. A pinned row of the write's own set is read by every reader of the write, so
-its refusal names its id, as the refusal over a target's pinned row the caller reads
-does. Where the shadow's label sets could not be read whole (`shadows_unread`, `capped`),
-the rows of the write's own set are read too: one refuses the write and is named only
-where the caller's scope admits it, so label state that cannot be read refuses the write
-rather than lets it stand beside a pin.
+set, whatever rows of it the request's per-item mode serves. A row of another set, or one
+a publication request lets in, holds no key against it, and an unlabelled row reads no
+shadow row. `memory.set`, a `memory.bulk_set` entry written alone, an update, a restore,
+`memory.copy_to` and `memory.cross_promote` all read it so; the batch path of
+`memory.bulk_set` stores no labelled row and reads the target's alone. `memory.set` reads
+it beside the key's versions for its own label, and again once the label it stores adds
+the served version's, or keeps that label for a write that computed none. The read leaves
+none of those rows out: one the caller may not read refuses the write, its own text
+included, and its refusal names no id, since no write lands above that row. A pinned row
+of the write's own set that the caller's scope admits is named, as a target's pinned row
+the caller reads is; one its per-item mode leaves out (`include_per_item` false or `own`,
+or a client that sends none and reads its own rows of the documents it is served) refuses
+unnamed. The rows of the write's own set are read, and refuse unnamed, wherever the
+request may read the set unseen: where the shadow's label sets could not be read
+(`shadows_unread`), in a capped shadow under the Postgres authority, whose sets no
+statement can judge, and for a set that carries items whose entries the caller holds,
+under a mode that checks no item, since its items were checked when the write's label was
+built. In a capped shadow under ClickHouse they are read only for a set of no items whose
+every entry the caller holds, as a read's term admits it, and then named. A set the caller
+does not read is never read, so a label it declares tells it nothing of another identity's
+pins. A write with no caller, such as a pipeline's revision, has no reader to hide a row
+from: it reads the rows of its own set and names them. A `memory.set` whose row is stored
+in the shadow, by its own label or by the one it keeps from the version it replaces,
+offers no change request for its text (`pin_guard.held_change`).
 
 The chunks of a long value carry the new version's label columns, and the set's check
 that the key's head still serves them reads every row. A redaction refuses the live
@@ -2012,12 +2022,15 @@ serves nothing, and an entry only adds a predicate.
 
 Everything else the write decides runs on the target: its key lock, blacklist, conflict
 check, dedupe, policies and checks. The conflict check, dedupe and the pinned rows that
-hold its key weigh a write against the rows of its own readers
-(`label_scope.beside_write`): an unlabelled write against the target's rows alone, and a
+hold its key weigh a write against the rows of the readers of the label its row stores,
+the computed label with the served version's added (`label_scope.beside_write`,
+`set_commit._label_set_id`): an unlabelled row against the target's rows alone, and a
 labelled one against those and the shadow rows of its own label set, so no write folds
-into, duplicates or is refused by a row some of its readers cannot see. Under Postgres a labelled write's verdict is reached at the generations of both the
-target and the shadow, and its commit judges both, so what either committed since is
-checked as commits to a written namespace are (`write._verdict_generations`,
+into, duplicates or is refused by a row some of its readers cannot see, nor retires a row
+of the set it computed with a row of another. Under Postgres a labelled write's verdict is
+reached at the generations of both the target and the shadow, and its commit judges both,
+so what either committed since is checked as commits to a written namespace are
+(`write._verdict_generations`,
 `pg_memory._judged_scopes`). A `knowledge.upsert` is judged by the target's review rules
 and required suites, and keeps the source tags the target's legal holds cover
 (`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the

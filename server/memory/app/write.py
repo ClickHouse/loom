@@ -205,18 +205,19 @@ async def _key_holder(
     ch: Any,
     *,
     own_pin: bool = False,
-    label_set_id: int = 0,
+    label: LabelSet | None,
 ) -> PinnedHolder | None:
     """The pinned row that holds the write's key in the scope of `tags`, under any identity,
     or under another one for a write that pins or says its own pinned row again (`own_pin`),
-    among the rows a row of the label set `label_set_id` is judged beside: the target's,
-    and for a labelled row those of its own set in the shadow
+    among the rows a row of `label` (None: unlabelled) is judged beside: the target's, and
+    for a labelled row those of its own set in the shadow
     (`conflict_candidates.pinned_key_holders`). A person's write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     pins = input.pinned or own_pin
     guarded = [key] if not pins or protection_gate.judges() else []
+    written = pin_guard.written_label(_set_id(label), label.entries if label is not None else ())
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), guarded, [scope_id], others=pins, label_set_id=label_set_id
+        ch, _writer(input), guarded, [scope_id], others=pins, written=written
     )
     return holders.get((key, scope_id))
 
@@ -227,18 +228,18 @@ async def _over_note(
     holder: PinnedHolder | None,
     ch: Any,
     *,
-    label_set_id: int,
+    label: LabelSet | None,
 ) -> tuple[MemorySetInput, PinnedHolder | None]:
     """A write over a private note with the tags its version stores, and the pinned row that
-    holds the key in their scope, which the note's team is part of, beside a row of the
-    label set `label_set_id`: `holder` was read for the tags the write names. Over any other
-    row, both as they are."""
+    holds the key in their scope, which the note's team is part of, beside a row of `label`:
+    `holder` was read for the tags the write names. Over any other row, both as they
+    are."""
     if existing is None or not private_notes.private_to(existing):
         return input, holder
     tags = carry_state(input.tags, existing.tags)
     if tags == input.tags:
         return input, holder
-    held = await _key_holder(input, tags, ch, label_set_id=label_set_id)
+    held = await _key_holder(input, tags, ch, label=label)
     return input.model_copy(update={"tags": tags}), held
 
 
@@ -248,11 +249,13 @@ async def _guard_existing_row(
     retyped_from: str,
     holder: PinnedHolder | None = None,
     *,
-    label_set_id: int = 0,
+    label: LabelSet | None,
 ) -> tuple[bool, MemorySetOutput | None]:
     """What the live row under this key, and the pinned row that holds the key and scope
-    under any identity (`holder`), permit a memory.set to do. `label_set_id`: the label set
-    the row is stored with, beside whose rows a holder read again is read (`_key_holder`).
+    under any identity (`holder`), permit a memory.set to do. `label`: the label the row is
+    stored with (None: unlabelled), beside whose rows a holder read again is read
+    (`_key_holder`); a row it stores in the shadow offers no change request for its text
+    (`pin_guard.held_change`).
 
     Returns ``(restated, refusal)``. A byte-identical value is a restatement: it passes every
     guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
@@ -294,16 +297,15 @@ async def _guard_existing_row(
         holder = (
             None
             if own_pin and served_now(existing)
-            else await _key_holder(
-                input, kept, get_client(), own_pin=own_pin, label_set_id=label_set_id
-            )
+            else await _key_holder(input, kept, get_client(), own_pin=own_pin, label=label)
         )
+    apart = label is not None and label.stored_apart
     if input.pinned or (own_pin and restated):
         over = None
         if holder is not None and not pin_guard.pin_stands(
             existing, holder.scope_id, restated=restated
         ):
-            over = await pin_guard.pin_refusal(holder, input, input.value)
+            over = await pin_guard.pin_refusal(holder, input, input.value, apart=apart)
         if over is None:
             input.pinned = True
             return restated, None
@@ -328,7 +330,7 @@ async def _guard_existing_row(
         return restated, None
     else:
         blocker = pin_guard.blocker_id(holder)
-        change = pin_guard.held_change(holder, input, input.value)
+        change = pin_guard.held_change(holder, input, input.value, apart=apart)
     refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
@@ -697,7 +699,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
                 strong=True,
                 include_tombstoned=True,
             ),
-            _key_holder(input, input.tags, ch, label_set_id=_set_id(input._label)),
+            _key_holder(input, input.tags, ch, label=input._label),
         )
     heads, holder = found
     pair = _compared(input, await labels.split_key(identity, _live(heads)))
@@ -710,8 +712,8 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     labels.refuse_over_other_side(pair, head, stored)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
-    if (stored_set := _set_id(stored)) != _set_id(input._label):
-        holder = await _key_holder(input, input.tags, ch, label_set_id=stored_set)
+    if _set_id(stored) != _set_id(input._label):
+        holder = await _key_holder(input, input.tags, ch, label=stored)
     return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
 
 
@@ -1446,8 +1448,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
     existing = pair.served
-    stored_set = _set_id(stored_label)
-    input, holder = await _over_note(input, existing, holder, ch, label_set_id=stored_set)
+    input, holder = await _over_note(input, existing, holder, ch, label=stored_label)
     if existing is None and not input.dry_run:
         # A new live head as the caller sees the key, refused at the org's limit before
         # anything is embedded: a hidden version is never counted.
@@ -1464,7 +1465,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(
-        existing, input, retyped_from, holder, label_set_id=stored_set
+        existing, input, retyped_from, holder, label=stored_label
     )
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:

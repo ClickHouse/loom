@@ -442,9 +442,10 @@ A pin is a write-time rule, not a ranking hint:
   with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
   row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
   guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
-  every reader of the write reads, and their refusal names the row as a namespace's does;
-  a pinned row of another label set, which other readers read, guards nothing against it,
-  and an unlabelled write meets no labelled pin. Another
+  every reader of the write reads, whatever `include_per_item` says, and their refusal
+  names the row as a namespace's does, unless the request leaves that row out; a pinned
+  row of another label set, which other readers read, guards nothing against it, and an
+  unlabelled write meets no labelled pin. Another
   agent's or session's write is stored beside the pinned row once that row is past its
   `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
   by the row's own agent, user and session, which would replace its text, is still refused.
@@ -562,7 +563,8 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   team rules without the writer role, for a memory the caller may not read, for a memory
   stored apart from its namespace because of its
   [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
-  a namespace the memory's readers may not read, for a text that no request stores (below),
+  a namespace the memory's readers may not read or stored under a label, the write's own or
+  the one it keeps from the version it replaces, for a text that no request stores (below),
   for a write refused because its text is close to a pinned memory under another key, for
   one memory of a call over many, or before every replica can store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409

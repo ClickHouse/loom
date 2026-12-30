@@ -400,18 +400,26 @@ async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflict_candidates
     from server.memory.store.rows import Identity
 
+    entries = ("r1#0",)
+    written = conflict_candidates.WrittenLabel(label_scope.label_identity(entries, 0), entries)
+
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         key = None if targets is None else tuple(sorted(set(targets)))
         if c["set"] == "unread":
             return LabelScope(targets=key, shadows_unread=True)
-        return LabelScope(targets=key, shadows={naming.shadow_of(t): (3,) for t in key or (NS,)})
+        read = (written.label_set_id,)
+        return LabelScope(targets=key, shadows={naming.shadow_of(t): read for t in key or (NS,)})
 
     writer = Identity(org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1")
     previous = label_scope._loader
     label_scope.install(load)
     try:
         await conflict_candidates.pinned_key_holders(
-            ch, writer, ["k1"], ["everywhere"], label_set_id=0 if c["set"] == "none" else 3
+            ch,
+            writer,
+            ["k1"],
+            ["everywhere"],
+            written=conflict_candidates.UNLABELLED if c["set"] == "none" else written,
         )
     finally:
         label_scope._loader = previous
