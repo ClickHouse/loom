@@ -363,7 +363,7 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
             if first.any():
                 await _drop_held(entry, owner, first, held, mark, saga)
                 return
-            await _mark_dropping(entry)
+            await mark_dropping(entry)
             marked = True
             async with account_change(org, owner), content_directory.writing() as w:
                 if (await content_holds.read_on(w.conn, entry, owner)).any():
@@ -478,15 +478,16 @@ async def _renumber(
     return fresh
 
 
-async def _mark_dropping(entry: Entry) -> None:
-    """`entry`'s `placement` row on each of its shards `dropping` one generation above it,
-    read back under sequential consistency."""
+async def mark_dropping(entry: Entry, shard_ids: Sequence[int] | None = None) -> None:
+    """`entry`'s `placement` row on each of its shards, or of `shard_ids`, `dropping` one
+    generation above it, read back under sequential consistency: a row the masking pass has
+    turned `dropped` since reads as taken."""
     dropping = content_placement.placed_row(entry, "dropping", entry.generation + 1)
-    for shard_id in entry.shard_ids():
+    for shard_id in entry.shard_ids() if shard_ids is None else shard_ids:
         c = await content_directory.writer_client(shard_id)
         await content_placement.insert(c, [dropping])
         found = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
-        if found is None or found.state != "dropping":
+        if found is None or found.state not in ("dropping", "dropped"):
             raise BackendUnavailableError(
                 "a content shard did not take a namespace's dropping row: retry",
                 reason="namespace_dropping",

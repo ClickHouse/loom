@@ -2548,6 +2548,7 @@ jobs:
           tests/integration/test_content_erasure_pg.py
           tests/integration/test_content_holds_pg.py
           tests/integration/test_content_passes_pg.py
+          tests/integration/test_org_delete_content_pg.py
           tests/integration/test_content_backups_pg.py
           tests/integration/test_content_restore_pg.py
           tests/integration/test_content_metering_pg.py

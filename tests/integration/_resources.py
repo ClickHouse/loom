@@ -744,15 +744,17 @@ _PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erase
 
 
 def _pg_tables() -> tuple[str, ...]:
-    """The Postgres tables `purge_pg` empties: those an org's deletion empties, in its order
-    (children before parents), its audit outbox and `_PG_KEPT_PURGED`. A test org's row
+    """The Postgres tables `purge_pg` empties: those an org's deletion empties but its
+    content directory rows, in its order (children before parents), its audit outbox and
+    `_PG_KEPT_PURGED`. A test org's row
     left in one outlives the session, and the drills that run after it read the whole
     database: a restore's republication reads the journal (`restore_backlog`), and a live
     mirror row sets the mirror latch again (`latch_boot.reassert_after_restore`)."""
     from server.erasure.store import org_scope
 
     batches = (b.table for b in org_scope.PG_ORG_BATCHES)
-    return (*batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
+    keys = org_scope.CONTENT_KEY_TABLES  # the content key step's, before every batch
+    return (*keys, *batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
 
 
 async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
