@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from server.erasure.domain.person_hash import label_hashes, person_hash
+from server.erasure.domain.speaker_match import IDENTITY_CHARS, selection_hash
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _lineage, _speakers
@@ -244,35 +245,58 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
             "frozen": True,
             "frozen_by": "pinned",
             "source_uri": seeded["planning"],
+            "source_class": "",
+            "scrub_only": False,
+            "kept": False,
         }
     ]
     assert block["decisions_naming"] == [
-        {"memory_id": seeded["rollout_id"], "namespace": ns, "outcome": f"Cy Park: {ROLLOUT}"}
+        {
+            "memory_id": seeded["rollout_id"],
+            "namespace": ns,
+            "outcome": f"Cy Park: {ROLLOUT}",
+            "source_class": "",
+            "by_field": False,
+            "kept": False,
+        }
     ]
     assert seeded["demo_id"] not in json.dumps(answer)
     assert (block["decisions_outside_scope"], block["mentions"]) == (0, 1)
-    # One marker, each document listed, each decision found, and the run hashes of each
-    # document that holds a run of the person's words.
+    # The person, the matched ids, each document and decision and the runs of words.
     runs = kinds.count("preview_runs")
     assert 0 < runs <= sum(1 for d in docs.values() if d["turns"])
     assert [k for k in kinds if k != "preview_runs"] == sorted(
-        ["preview_namespace"]
+        ["preview_namespace", "preview_person", "preview_person_keys", "preview_ids"]
         + ["preview_doc"] * len(docs)
         + ["preview_derived"] * (len(block["decisions_quoting"]) + len(block["decisions_naming"]))
     )
     rows = {(kind, key): json.loads(value) for kind, key, value in record.result_rows}
     assert list(rows[("preview_namespace", "")]) == ["at"]
-    # Each listed document's row holds what the answer lists of it, as hashes.
-    assert {k: v for (kind, k), v in rows.items() if kind == "preview_doc"} == {
-        uri: {
-            "rev": d["revision"],
-            "deleted": d["deleted"],
-            "held": d["on_hold"],
-            "matched": label_hashes(org, d["matched_names"]),
-            "turns": [{"hash": h} for h in d["turn_sha256s"]],
-        }
-        for uri, d in docs.items()
+    assert rows[("preview_person_keys", "")] == {"keys": []}
+    assert rows[("preview_ids", "")] == {
+        "ids": [
+            {k: match[k] for k in ("kind", "id_sha256", "step")} for match in block["matched_ids"]
+        ]
     }
+    assert {key for kind, key in rows if kind == "preview_doc"} == set(docs)
+    for uri, doc in docs.items():
+        # The answer sorts hashes. The record keeps the turns in source order.
+        value = rows[("preview_doc", uri)]
+        turns = value["turns"]
+        assert sorted(t["hash"] for t in turns) == doc["turn_sha256s"]
+        ids = {t["id"] for t in turns}
+        assert len(ids) == len(turns)
+        assert all(len(i) == IDENTITY_CHARS and int(i, 16) >= 0 for i in ids)
+        assert value == {
+            "rev": doc["revision"],
+            "deleted": doc["deleted"],
+            "held": doc["on_hold"],
+            "matched": label_hashes(org, doc["matched_names"]),
+            "turns": [
+                {"hash": t["hash"], "label": selection_hash(org, "Ana Ruiz"), "id": t["id"]}
+                for t in turns
+            ],
+        }
     derived = [v for (kind, _k), v in rows.items() if kind == "preview_derived"]
     assert sorted((v["basis"], v["state"], v["namespace"]) for v in derived) == [
         ("names", "listed", ns),
