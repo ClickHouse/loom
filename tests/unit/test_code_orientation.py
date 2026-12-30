@@ -762,3 +762,34 @@ async def test_tour_follows_external_implementations_once_in_edge_order() -> Non
     assert "test" not in targets
     assert "stub" in targets and "sink" in targets
     assert len(sites) == 5
+
+
+def test_full_tour_leads_with_the_public_chain_without_repeating_it() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    paths = ["src/index.ts", "src/store.ts", "src/log.ts"]
+    rows = [
+        dict(path=path, symbol_id=name, qualified_name=name, name=name, start_line=1, end_line=6)
+        for path, name in zip(paths, ["save", "insert", "record"], strict=True)
+    ]
+    sites = [
+        dict(path=row["path"], line=2, from_symbol_id=row["name"], to_symbol_id=dst)
+        for row, dst in zip(rows[:2], ["insert", "record"], strict=True)
+    ]
+    lines = tour.render(
+        paths[:1],
+        (),
+        paths,
+        [],
+        rows,
+        sites,
+        {s["name"]: s for s in rows},
+        [],
+        {paths[0]: {1: "export function save() {", 2: "return insert()"}},
+        Counter(),
+    )
+    lead = lines[lines.index("### Main paths") + 1]
+    assert "save:1-6" in lead and "2→insert" in lead and "2→record" in lead
+    assert sum("save:1-6" in line for line in lines) == 1

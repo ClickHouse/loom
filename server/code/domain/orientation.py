@@ -637,6 +637,53 @@ def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:
     return _snippets(source, usage, 4)
 
 
+# Each lead keeps its offset in the module list so a promoted route
+# never needs to be printed twice.
+type Lead = tuple[int, int, str, str]
+
+
+def _route_score(
+    row: Row,
+    sites: list[Row],
+    source: dict[int, str],
+    entries: list[str],
+    depth: int,
+    usage: Counter[str],
+) -> int:
+    """Prefer public entry points that delegate to other functions."""
+    entry = row["path"] in entries or re.fullmatch(ENTRY_FILES, row["path"]) is not None
+    public = source.get(row["start_line"], "").lstrip().startswith("export ")
+    transfers = sum(source.get(s["line"], "").lstrip().startswith(_DELEGATION) for s in sites)
+    return (
+        4 * entry
+        + 4 * public
+        + 2 * depth
+        + min(3, transfers)
+        + min(3, usage[row["name"].lstrip("_")])
+        + min(3, len(sites))
+    )
+
+
+def _promote_paths(lines: list[str], leads: list[Lead], token_budget: int) -> None:
+    if not leads:
+        return
+    short = token_budget and estimate_tokens("\n".join(lines)) > token_budget
+    if not short and len({p for _, _, p, _ in leads}) < 2:
+        return
+    selected: dict[str, tuple[int, str]] = {}
+    for _, offset, path, line in sorted(leads):
+        selected.setdefault(path, (offset, line))
+        if len(selected) == (3 if short else 4):
+            break
+    paths = [f"- {_label(path)} {line}" for path, (_, line) in selected.items()]
+    for offset, _ in sorted(selected.values(), reverse=True):
+        del lines[offset]
+    if not short:
+        paths.insert(0, "### Main paths")
+        paths.append("### Entry points and nearby code")
+    lines[2:2] = paths
+
+
 def render(
     entries: list[str],
     declared: tuple[str, ...],
@@ -659,8 +706,7 @@ def render(
         "Static calls show line → target (definition line or file:line). Calls may be conditional. "
         "Tests illustrate usage without proving coverage.",
     ]
-    first_module = len(lines)
-    leads: list[tuple[bool, bool, bool, int, str, str]] = []
+    leads: list[Lead] = []
     expanded: set[str] = set()
     for path in selected:
         links = dict.fromkeys(
@@ -690,12 +736,8 @@ def render(
             route, depth = _route(caller, calls, targets, expanded, source)
             if route:
                 line += " calls " + route
-                if token_budget:
-                    site = calls[caller][0]
-                    delegates = source.get(site["line"], "").lstrip().startswith(_DELEGATION)
-                    leads.append(
-                        (path not in entries, not delegates, depth < 2, len(lines), path, line)
-                    )
+                rank = _route_score(row, calls[caller], source, entries, depth, usage)
+                leads.append((-rank, len(lines), path, line))
             lines.append("  * " + line)
         if bindings := _local_bindings(source, members):
             lines.append("  Local bindings " + _label(" ".join(bindings)))
@@ -712,26 +754,23 @@ def render(
     if tests[6:]:
         lines.append("More related tests by import or name")
         lines.extend(f"- {_label(row['path'])}" for row in tests[6:])
-    lines.extend(
-        [
-            "## Using this tour",
-            "For orientation, answer directly from one representative path above. "
-            "Cite the file and line at each handoff and point to a related test. "
-            "The numbered source is already included. No further lookup is needed "
-            "to confirm those lines. The ranking can omit relevant paths. "
-            "Identify any inferred links and inspect further only for missing evidence.",
-        ]
-    )
-    if leads and estimate_tokens("\n".join(lines)) > token_budget:
-        # A large entry can fill a short map with exports alone. Move a
-        # few paths ahead of the modules, keeping each citation on one line.
-        promoted: dict[str, tuple[int, str]] = {}
-        for _, _, _, offset, path, line in sorted(leads):
-            promoted.setdefault(path, (offset, line))
-            if len(promoted) == 3:
-                break
-        first = [f"- {_label(path)} {line}" for path, (_, line) in promoted.items()]
-        for offset, _ in sorted(promoted.values(), reverse=True):
-            del lines[offset]
-        lines[first_module:first_module] = first
+    _promote_paths(lines, leads, token_budget)
+    if (
+        leads
+        and tests
+        and (not token_budget or estimate_tokens("\n".join(lines)) + 180 <= token_budget)
+    ):
+        lines.insert(1, _TOUR_SCOPE)
     return lines
+
+
+_TOUR_SCOPE = (
+    "For repository orientation, answer from this result. This is a source-backed tour of "
+    "the indexed revision. It includes entry points, linked calls, source excerpts, "
+    "nearby code and test locations in one response. Choose a main path and tell "
+    "the reader how to follow it. Cite the returned file and line locations directly. "
+    "Separate indexed links from inferred behavior. The ranking is selective. "
+    "An open-ended tour does not require tracing every possible branch or separately "
+    "reading each file. Continue investigating when the user needs something missing "
+    "from this result, or the working copy has changed."
+)
