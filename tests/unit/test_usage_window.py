@@ -97,10 +97,16 @@ def test_a_compensation_is_stamped_now_and_a_put_back_after_its_credit() -> None
     """A put-back from a replica whose clock runs behind the label's would be a second
     positive row at or before the credit time; it lands a second after it."""
     credit = datetime(2026, 6, 1, 13, 0, 0)
-    group = {"mid": M1, "agent": "bot", "consumer": "", "run_id": "r1", "actor": ALICE}
+    group = {
+        "namespace": "n",
+        "mid": M1,
+        "agent": "bot",
+        "consumer": "",
+        "run_id": "r1",
+        "actor": ALICE,
+    }
     rows = usage_credit.compensating_rows(
         "o",
-        "n",
         [
             {**group, "event_type": "used", "credited_at": credit, "net": 1},
             {**group, "event_type": "harm", "credited_at": credit, "net": -1},

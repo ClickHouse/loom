@@ -222,6 +222,7 @@ def _located(mid: str, key: str, **over: Any) -> dict[str, Any]:
     return {
         "memory_key": key,
         "mid": mid,
+        "namespace": "n",
         "version": 1,
         "content_sha256": "ab" * 32,
         "agent": "a",
@@ -341,7 +342,7 @@ async def test_unread_usage_is_not_zero_usage(
 
     # A harm report read from the counters blocks; a use ends the wait.
     mid = _ROWS[0]["mid"]
-    out = await listing(_ROWS[:1], usage=[{"mid": mid, "used": 3, "harm": 1}])
+    out = await listing(_ROWS[:1], usage=[{"namespace": "n", "mid": mid, "used": 3, "harm": 1}])
     [row] = out.proposals
     assert (row.ready, row.advice) == ("accept", "")
     assert [r.code for r in row.advice_reasons] == ["policy_ready", "harm_reported"]

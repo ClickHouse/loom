@@ -300,6 +300,111 @@ for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
   );
 }
 
+test("a long copy destination wraps inside the dialog at phone and desktop widths", async ({ page }) => {
+  const namespace = "w".repeat(128);
+  const grant = mineAs("writer")[0];
+  await installApi(page, {
+    claims: [NAMESPACE, namespace],
+    savedNamespace: NAMESPACE,
+    mine: [grant, { ...grant, namespace }],
+  });
+  await installSkills(page, {
+    ...newServer(),
+    held: {
+      name: "deploy-notes",
+      description: "How this team deploys.",
+      revision: 1,
+      content: TEXT,
+      author: "author@example.com",
+      published: 1,
+      history: [],
+    },
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Actions for deploy-notes" }).click();
+  await page.getByRole("menuitem", { name: "Copy to namespace…" }).click();
+  const dialog = page.getByRole("dialog", { name: /Copy deploy-notes/ });
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    const dialogWidth = await dialog.evaluate((el) => el.clientWidth);
+    await dialog.getByLabel("Destination namespace").click();
+    const choice = page.locator(`[cui-select-item][data-value="${namespace}"]`);
+    await expect(choice).toBeVisible();
+    await expect(choice).toHaveText(namespace);
+    await expect
+      .poll(() => choice.evaluate((row) => row.getBoundingClientRect().width))
+      .toBeLessThanOrEqual(dialogWidth);
+    await expect
+      .poll(() =>
+        choice.evaluate((row) => {
+          const box = row.getBoundingClientRect();
+          return (
+            box.left >= -1 &&
+            box.right <= innerWidth + 1 &&
+            box.height > 40 &&
+            [row, ...row.querySelectorAll("*")].every(
+              (el) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).overflowX === "visible",
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(choice).toHaveCount(0);
+  }
+});
+
+test("the open skill filters show the full choices at phone and desktop widths", async ({ page }) => {
+  const namespace = "engineering-production-operations-support";
+  await installApi(page, {
+    claims: [namespace],
+    savedNamespace: namespace,
+    mine: [{ ...mineAs("writer")[0], namespace }],
+  });
+  await installSkills(page);
+  await page.goto("/skills");
+  const scope = page.getByRole("button", { name: "Namespace", exact: true });
+  const state = page.getByRole("button", { name: "State", exact: true });
+  await expect(scope).toContainText(namespace);
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    for (const trigger of [scope, state]) {
+      await trigger.click();
+      const options = page.locator("[cui-select-item]");
+      await expect(options).toHaveCount(trigger === scope ? 2 : 4);
+      await expect(options.first()).toBeVisible();
+      await expect
+        .poll(
+          () =>
+            options.evaluateAll((rows) =>
+              rows
+                .filter((row) => {
+                  const box = row.getBoundingClientRect();
+                  return (
+                    box.left < -1 ||
+                    box.right > innerWidth + 1 ||
+                    [...row.querySelectorAll("*")].some(
+                      (el) => getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1,
+                    )
+                  );
+                })
+                .map((row) => row.textContent),
+            ),
+          { message: "No clipped choices at " + width + "px" },
+        )
+        .toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(options).toHaveCount(0);
+    }
+  }
+  await page.getByRole("button", { name: "Browse all namespaces" }).click();
+  await expect(scope).toContainText("All namespaces");
+  await expect(scope).toBeFocused();
+});
+
 test("the mixed skill count leaves room for the search and filters in a long namespace", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 850 });
   const namespace = "engineering-production-operations-support";
