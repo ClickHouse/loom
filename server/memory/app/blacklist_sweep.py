@@ -305,10 +305,14 @@ async def sweep_pattern(
     where, params = sweep_where(pattern_type, scope, namespace)
     params.update({"org": org, "pat": pattern, "lim": int(limit) + 1})
     scoped = namespace if scope == "namespace" else None
-    # Each match is judged by the caller's label scope: one it may not read is removed
-    # too, and never answered or announced.
+    # Each match is judged by the caller's label scope on `loom.memory`, so its own rows
+    # of a set read on its own rows are answered: one it may not read is removed too, and
+    # never answered or announced, and so is a version an open publication request lets
+    # in, which a sweep's report of the namespace's matches does not name.
     reader = await label_scope.scope(org, None if scoped is None else [scoped])
-    served = label_scope.namespaces_sql(reader, params)
+    served = label_scope.namespaces_sql(
+        label_scope.without_requested(reader), params, table="loom.memory"
+    )
     # The rows the match reads: the namespace's and its derived shadow's (`sweep_where`).
     await pg_validation.admit(
         org, None if scoped is None else naming.key_names(scoped), owed=pg_memory.MEMORY_ROW

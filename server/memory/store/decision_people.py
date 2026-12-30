@@ -6,7 +6,9 @@ and their sources).
 A row a person's tag stays on until it is deleted counts, whether or not it is served now
 (an expired row, one whose stated end passed, a superseded one): a read that serves
 decisions applies its own liveness to the keys. A row the caller's labels do not admit
-counts for no one but a caller they admit (`label_scope`)."""
+counts for no one but a caller they admit (`label_scope`), rendered on `loom.memory`, so
+the caller's own rows of a set read on its own rows count; as a listing of the
+namespaces' decisions it counts no version an open publication request lets in."""
 
 from __future__ import annotations
 
@@ -60,7 +62,8 @@ async def tagged(
         "after_key": after[1],
         "lim": limit,
     }
-    sql = await label_scope.filled(_NAMING, params, org=org, targets=namespaces)
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    sql = label_scope.fill(_NAMING, label, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         Tagged(str(r["namespace"]), str(r["memory_key"]), tuple(sorted(r["matched"]))) for r in rows

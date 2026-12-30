@@ -211,7 +211,10 @@ async def search_profile(
     embedder: Any = None,
 ) -> list[dict[str, Any]]:
     """The profile leg's hits for `query` over `namespaces`, inside the read
-    `scope` (the located keys bound every later statement)."""
+    `scope` (the located keys bound every later statement), under the request's label
+    scope rendered on each table it reads, as the other legs render it: the caller's own
+    rows of a set read on its own rows, and no version an open publication request lets
+    in, which no search serves."""
     from server.settings import settings
 
     if ch is None:
@@ -224,16 +227,16 @@ async def search_profile(
     # (profile rows are a handful per namespace; the consistent read is ~10 ms
     # and runs beside the search's vector legs).
     with own_write_reads():
-        label = await label_scope.scope(org, namespaces)
+        label = label_scope.without_requested(await label_scope.scope(org, namespaces))
         params: dict[str, Any] = {"org": org, "lim": 200}
-        names = label_scope.key_sql(label, params)
+        names = label_scope.key_sql(label, params, table="loom.memory")
         located = await ch.query_all(
             profile_locate_sql(names, scope_and(scope, params)), params=params
         )
         if not located:
             return []  # the common case: no profile, no fetch, no embed
         fetch: dict[str, Any] = {"org": org, "keys": [_ident(r) for r in located]}
-        where = f" AND {label_scope.namespaces_sql(label, fetch)}"
+        where = f" AND {label_scope.namespaces_sql(label, fetch, table='loom.memory')}"
         rows = list(await ch.query_all(profile_fetch_sql(where), params=fetch) or [])
     if not rows:
         return []
@@ -278,7 +281,10 @@ async def _similarities(
         "qv": [float(x) for x in qv],
     }
     vecs = await ch.query_all(
-        profile_vectors_sql(label_scope.namespaces_sql(label, params)), params=params
+        profile_vectors_sql(
+            label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")
+        ),
+        params=params,
     )
     sims: dict[Ident, float] = {}
     settled: set[Ident] = set()  # fresh, or a re-embed already queued

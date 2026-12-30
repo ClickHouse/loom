@@ -4,7 +4,9 @@ that cite a section of one of its documents.
 A decision mined from a document (`loom decisions extract`, or any `decision.record`
 that names the section) carries `source_resource_id = knowledge:<namespace>/<uri>#<section>`.
 The statement filters on (org, namespace), the prefix of loom.memory's sort key, reads
-FINAL, and takes the request's label scope and the caller's read `scope`.
+FINAL, and takes the request's label scope and the caller's read `scope`. The scope is
+rendered on `loom.memory`, which names the writer, so the caller's own rows of a set read
+on its own rows count; a count reads no version an open publication request lets in.
 """
 
 from __future__ import annotations
@@ -62,7 +64,9 @@ async def decisions_by_document(
         "proposed_tag": PROPOSED_TAG,
     }
     attested = attested_sql()
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT arrayFirst(

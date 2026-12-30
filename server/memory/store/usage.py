@@ -573,10 +573,14 @@ async def live_memories_by_key(
     """One row per live memory_key of `keys` inside `scope`, all of it from the key's newest
     copy: memory_id, memory_type, agent, user_id and session_id. A key is shared by every
     session's copy of the fact, and a run's credit is one use. Only rows the request's label
-    condition admits take credit."""
+    condition admits take credit: on `loom.memory`, the caller's own rows of a set read on
+    its own rows too, and no version an open publication request lets in, which a holder
+    reviews and no run uses."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

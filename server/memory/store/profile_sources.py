@@ -222,7 +222,9 @@ async def profile_row(
     ch: _CHClient | None = None,
 ) -> dict[str, Any] | None:
     """The user's live structured profile row; None when the worker built none, or
-    it expired or was redacted."""
+    it expired or was redacted. Read under the request's label condition on `loom.memory`;
+    a profile is built for its user's reads, not the point read an open publication
+    request names, so it reads no requested version."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -230,7 +232,9 @@ async def profile_row(
         "label": label,
         "actor": WORKER_ACTOR,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     row: dict[str, Any] | None = await ch.query_one(
         f"""
         SELECT toString(memory_id) AS memory_id, version, value, tags, valid_at,

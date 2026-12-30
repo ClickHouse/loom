@@ -56,7 +56,15 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
 
     async def _types() -> list[dict[str, Any]]:
         counted: dict[str, Any] = {"org": input.org}
-        names = await label_scope.where(counted, org=input.org, targets=[input.namespace])
+        # A count of the namespace's rows, the caller's own rows of a set read on its own
+        # rows among them; no version an open publication request lets in.
+        names = await label_scope.where(
+            counted,
+            org=input.org,
+            targets=[input.namespace],
+            table="loom.memory",
+            requested=False,
+        )
         return await ch.query_all(
             f"""
             SELECT memory_type, count() AS n

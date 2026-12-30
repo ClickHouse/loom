@@ -667,8 +667,16 @@ async def supersede_session_procedures(
             "tag": session_tag(sid),
         }
         # The namespace and the derived shadow rows the request reads, as memory.delete
-        # resolves each key over both names.
-        names = await label_scope.where(params, org=session["org"], targets=[session["namespace"]])
+        # resolves each key over both names: its own rows of a set read on its own rows
+        # too, and no version an open publication request lets in, since the read picks
+        # rows to delete, not rows to serve.
+        names = await label_scope.where(
+            params,
+            org=session["org"],
+            targets=[session["namespace"]],
+            table="loom.memory",
+            requested=False,
+        )
         rows = await ch.query_all(
             f"""
             SELECT DISTINCT memory_key, agent, user_id, session_id

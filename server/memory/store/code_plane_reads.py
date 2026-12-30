@@ -127,7 +127,10 @@ async def _in_scope(
     an absolute path ending in either) or by a code link of the trunk. A bare file name
     names none of a module's files for sure, so it is not read. Every filter sits after
     FINAL, so it judges each key's merged row, the request's namespace condition among
-    them; the links, which hold no label column, take the namespace names alone."""
+    them; the links, which hold no label column, take the namespace names alone. The
+    condition is rendered on `loom.memory`, so the caller's own rows of a set read on its
+    own rows are read, and, as a read beside a code answer, no version an open publication
+    request lets in."""
     params: dict[str, Any] = {
         "org": org,
         "ns": trunk,
@@ -135,9 +138,9 @@ async def _in_scope(
         "exact": exact,
         "prefix": prefix,
     }
-    label = await label_scope.scope(org, [trunk])
-    names = label_scope.namespaces_sql(label, params)
-    linked = label_scope.key_sql(label, params)
+    label = label_scope.without_requested(await label_scope.scope(org, [trunk]))
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    linked = label_scope.key_sql(label, params, table="loom.memory")
     rows = f"""
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND {names}
@@ -216,18 +219,21 @@ async def undecided_pr_decisions(
     serves, so that list of the tag's undecided rows shows every row counted. Reads no
     row text. The names prune before the merge, and the request's namespace condition
     judges each key's merged row: one statement per piece of the names that a form field
-    carries (`label_scope.pieces`), under that piece's scope."""
+    carries (`label_scope.pieces`), under that piece's scope, rendered on `loom.memory` with
+    no version an open publication request lets in, as a count."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for piece in label_scope.pieces(namespaces):
         params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
-        label = await label_scope.scope(org, piece)
+        label = label_scope.without_requested(await label_scope.scope(org, piece))
+        key = label_scope.key_sql(label, params, table="loom.memory")
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
         rows = await ch.query_all(
             f"""
             SELECT namespace, count() AS n FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+            PREWHERE org = {{org:String}} AND {key}
               AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
-            WHERE {label_scope.namespaces_sql(label, params)}
+            WHERE {names}
               AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
               AND tombstoned_at IS NULL AND {served_status_sql()}
             GROUP BY namespace

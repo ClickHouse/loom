@@ -70,7 +70,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory"
+    )
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,

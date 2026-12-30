@@ -2663,10 +2663,16 @@ request's writer (`LabelScope.own_actor`), on a read that names the memory table
 a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
 either spelling of an anonymous user or session, and a key's point-write chunk, stored
 under the key's own session, matches by its agent, user and key alone. Every other read
-leaves its rows out. An answer that could not be verified, a check that fails and a
-process with no check installed admit nothing, and an unverified answer marks the reply
-the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for
-the rows it serves, and checks only the items it loaded: in order, a set it has not loaded
+leaves its rows out. So every label-scoped read of one of those three tables names it, its
+read of the names alone (`key_sql`, `read_names`) included, which without the table prunes
+a shadow that only those rows, or a requested version, are read in; an `argMax` read that
+tests the condition after its grouping selects the newest version's writer
+(`/*newest_writer*/`) beside its label columns. `tests/unit/test_memory_label_table.py`
+fails for a read of one of them that names no table and is not listed there. An answer
+that could not be verified, a check that fails and a process with no check installed admit
+nothing, and an unverified answer marks the reply the server's. A request loads at most
+`LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
+the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
 sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
@@ -4405,10 +4411,15 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
-and `memory.dedup_list`, report on the namespace's rows too, and list no requested
-version. The triples are read once per request (`namespace_labels.requested_rows`), and
-each open request is checked again against the holder's grants, lists and sources before
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
+`memory.dedup_list`, report on the namespace's rows too, and list no requested version.
+Neither do `memory.inspect`, the curator's and the mentor's reads, a namespace's summary,
+taxonomy and tuning reads, `memory.ask`'s lookups, `memory.aggregate`, nor a read that
+picks rows to delete, to check a write against, or to cite as evidence. The Review queue's
+conflict list and counts, and a duplicate's lineage read by its key, serve the holder the
+requested version as a point read does. The triples are read once per request
+(`namespace_labels.requested_rows`), and each open request is checked again against the
+holder's grants, lists and sources before
 it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
 reading the row while the request stays open. A caller named in no request issues no
 statement for them: the org's open requests by holder are one value of the grant cache

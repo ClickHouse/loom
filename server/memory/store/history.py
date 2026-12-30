@@ -238,8 +238,17 @@ async def list_history(
     # client wrote has a history too; each row names its writer.
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
+    # Both carry the writer, so the condition is rendered as on `loom.memory`: the caller's
+    # own versions of a set read on its own rows are listed. A history serves no version an
+    # open publication request lets in (`label_scope.REQUESTED_TABLES`).
     params: dict[str, Any] = {}
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where(
+        params,
+        org=identity.org,
+        targets=[identity.namespace],
+        table="loom.memory",
+        requested=False,
+    )
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""

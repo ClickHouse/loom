@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core.ch import get_client
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, without_requested
 from server.embedding.embedder import served_model_label
 from server.identity.app.registration import namespace_retention_days
 from server.insights.api.models_mentor import (
@@ -133,13 +133,16 @@ async def _conflict_backlog(
     org: str, namespace: str, scope: LabelScope | None
 ) -> dict[str, dict[str, int]]:
     """The namespace's conflicted rows by resolver state and source, counted under the
-    caller's label scope (`svc.brief_scope`); none, noted, when it did not resolve."""
+    caller's label scope (`svc.brief_scope`) as the brief's other counts read it, with no
+    version an open publication request lets in; none, noted, when it did not resolve."""
     from server.memory.app.conflicts_ops import conflict_backlog
 
     if scope is None:
         degradations.partial("mentor.brief", "backlog_unread", LabelScopeUnresolved())
         return {}
-    split = await conflict_backlog(org, namespace, label=scope, ch=get_client(), op="mentor.brief")
+    split = await conflict_backlog(
+        org, namespace, label=without_requested(scope), ch=get_client(), op="mentor.brief"
+    )
     return split or {}
 
 

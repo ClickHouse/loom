@@ -105,7 +105,7 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tombstoned_at IS NULL, version) AS head_live,
        argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated/*newest_label*/
+       max(updated_at)                        AS last_updated/*newest_label*//*newest_writer*/
 FROM loom.memory
 WHERE org = {{org:String}}
   AND /*key*/
@@ -132,7 +132,10 @@ async def locate_repo_keys(
     of a memory id's text, `uuid_prefix`), only keys whose memory id starts with one.
     No `FINAL`, so the `tags` bloom filter skips granules; a later version that dropped
     the tag is caught by the caller's head check. A key whose newest tagged version the
-    request's label condition leaves out is not located. Raises `LocateTooBroad` past
+    request's label condition leaves out is not located. The condition is rendered on
+    `loom.memory`, so the caller's own rows of a set read on its own rows are located
+    by the newest version's writer (`/*newest_writer*/`); as a listing it locates no
+    version an open publication request lets in. Raises `LocateTooBroad` past
     `memory_instructions_locate_max_rows_to_read` rows read."""
     params: dict[str, Any] = {"org": org, "repo": repo_tag, "cap": cap}
     prefix_clause = ""
@@ -140,7 +143,8 @@ async def locate_repo_keys(
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    sql = label_scope.fill(sql, label, params, table="loom.memory")
     rows = await _query_located(sql, params, ch)
     return [
         Located(

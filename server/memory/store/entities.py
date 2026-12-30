@@ -446,7 +446,9 @@ async def held_entity_spellings(
     joins the entity filter and matches no row, which costs a share of the entity boost
     and never a result, and the read stays on the `entities` skip index without a merge.
     For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves."""
+    row the request may not read holds matches no row the search serves. The names are
+    those the search legs read on the vectors (`label_scope.OWN_ACTOR_KEYS`), a shadow
+    whose sets are read on the caller's own rows among them."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
@@ -462,6 +464,7 @@ async def held_entity_spellings(
         params,
         org=org,
         targets=namespaces,
+        table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
