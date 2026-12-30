@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from itertools import groupby
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
 _LINES = 96
 _BYTES = 4800
+_CALL = re.compile(r"([\w$.:]+)\s*\(")
 
 
 class ReadingRange(NamedTuple):
@@ -238,10 +240,16 @@ def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> No
     for routine, guards in checks.items():
         for words in guards.values():
             for word in words:
-                if word[0].isalpha():
-                    owners[word].add(routine)
-    names = _mentions(question, {word for word, rs in owners.items() if len(rs) > 1})
+                owners[word].add(routine)
+    # Only words can identify a routine. Other evidence, including numbers,
+    # can still require a second routine.
+    lexical = {word: rs for word, rs in owners.items() if word[0].isalpha()}
+    names = _mentions(question, {word for word, rs in lexical.items() if len(rs) > 1})
     named = [r for r in routines if _routine_name(r) in names]
+    # A call can refer to an indirect binding with no name on its syntax node.
+    calls = set(_CALL.findall(question))
+    if calls and (len(named) != 1 or calls != {_routine_name(named[0])}):
+        return None
     if named:
         if len(named) > 1 or not _words(_routine_name(named[0])):
             return None
@@ -251,10 +259,11 @@ def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> No
         rows = set(checks[only])
     else:
         distinct = {term: next(iter(rs)) for term, rs in owners.items() if len(rs) == 1}
-        if len(distinct) < 2 or len(set(distinct.values())) != 1:
+        terms = distinct.keys() & lexical.keys()
+        if len(terms) < 2 or len(set(distinct.values())) != 1:
             return None
         only = next(iter(distinct.values()))
-        rows = {i for i, words in checks[only].items() if words & distinct.keys()}
+        rows = {i for i, words in checks[only].items() if words & terms}
     if len(rows) < 2 or any(rows.issubset(w.lines) for w in windows):
         return None
     return only

@@ -209,6 +209,10 @@ def test_separate_routines_with_distinct_checks_keep_both_bodies(question: str) 
             "def notify(receipt):\n    return receipt.expired, receipt.pending\n",
         ),
         (
+            "How does process() handle expired and pending items? How does notify() use an empty receipt?",
+            "notify = lambda receipt: receipt.empty\n",
+        ),
+        (
             "How does process() handle expired and pending items? How does run() use an empty receipt?",
             "def run(receipt):\n    return receipt.empty\n",
         ),
@@ -238,16 +242,47 @@ def test_a_separately_requested_helper_stays_in_view(question: str, helper: str)
     assert set(range(55, 55 + helper.count("\n"))) <= selected
 
 
-@pytest.mark.parametrize("body", ["{ if (receipt.empty) { cancel(); } }", "receipt.empty"])
-def test_an_arrow_function_competes_with_a_named_routine(body: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "helper"),
+    [
+        ("notify", "const notify = (receipt) => { if (receipt.empty) { cancel(); } };"),
+        ("notify", "const notify = (receipt) => receipt.empty;"),
+        ("helpers.notify", "const helpers = { notify: (receipt) => receipt.empty };"),
+        ("notify", "module.exports.notify = (receipt) => receipt.empty;"),
+        ("$notify", "function $notify(receipt) { return receipt.empty; }"),
+    ],
+)
+def test_an_explicit_call_keeps_a_helper_across_binding_forms(name: str, helper: str) -> None:
     source = (
         "function process(items) {\n  if (items.expired) discard(items);\n"
         + "  prepare();\n" * 48
         + "  if (items.pending) enqueue(items);\n}\n"
-        f"const notify = (receipt) => {body};\n"
+        + helper
+        + "\n"
     )
-    question = "How does process() handle expired and pending items? How does notify() use an empty receipt?"
-    assert 53 in _selected({"jobs.ts": source}, question)["jobs.ts"]
+    both = f"How does process() handle expired and pending items? How does {name}() use an empty receipt?"
+    single = f"How does {name}() report expired and pending items with empty receipts?"
+    for question in (both, single):
+        assert 53 in _selected({"jobs.ts": source}, question)["jobs.ts"]
+
+
+@pytest.mark.parametrize(
+    ("question", "field"),
+    [
+        ("How does process() deal with 401 and 429 responses? Where is 503 checked?", "status"),
+        ("How does process() deal with 401 and 429? What about 503?", "status"),
+        ("How is response status 401 or 429 checked? Where is 503?", "code"),
+    ],
+)
+def test_distinct_numeric_conditions_keep_both_routines(question: str, field: str) -> None:
+    source = (
+        "def process(response):\n    if response.status == 401:\n        reject()\n"
+        + "    prepare()\n" * 48
+        + "    if response.status == 429:\n        pause()\n"
+        f"\ndef fallback(other):\n    if other.{field} == 503:\n        reschedule()\n"
+    )
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    assert {1, 2, 3, 52, 53, 55, 56, 57} <= selected
 
 
 def test_a_shared_condition_word_only_names_a_helper_when_marked_as_code() -> None:
