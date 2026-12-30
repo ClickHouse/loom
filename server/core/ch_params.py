@@ -193,6 +193,19 @@ def one_of[T](
     return _joined(terms, "OR"), params
 
 
+def one_of_set[T](
+    column: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """`one_of` as a set the statement reads when it runs: `column IN (SELECT
+    arrayJoin({name:Array(of)}))`, a longer list bound in the same parameters and joined
+    with `arrayConcat`. ClickHouse folds `IN` over an empty list parameter to false when it
+    plans the statement, and then reads no column the term names; a subquery's set is not
+    known then, so the statement reads `column` whether the list is empty or not."""
+    terms, params = _terms(values, name, of, "")
+    listed = terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"
+    return f"{column} IN (SELECT arrayJoin({listed}))", params
+
+
 def one_of_by_statement[T](
     column: str, values: Sequence[T], name: str, *, of: str = "String"
 ) -> Iterator[tuple[str, dict[str, list[T]]]]:

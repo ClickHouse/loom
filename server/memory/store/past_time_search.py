@@ -51,7 +51,6 @@ from server.memory.store.past_time import (
     _key_id,
     _reduction_params,
     _state,
-    unkept_and,
 )
 
 # A whole-second column's time had not come by the record bound: the rule's test of an
@@ -132,7 +131,7 @@ def as_of_set(
     out. As in the list's reduction, a key whose head version holds rows that differ
     passes the head test untested, and the caller judges it over the versions it reads
     with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
-    it does not read (`past_time.unkept_and`), so another person's kept version is no
+    it does not read (`label_scope.unkept_and`), so another person's kept version is no
     head, delete or `high` version of a key: each leg reads the head version it ranks
     under the whole condition."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
@@ -144,7 +143,7 @@ def as_of_set(
     if search.exclude_keys:
         where += " AND memory_key NOT IN {exclude_keys:Array(String)}"
         params["exclude_keys"] = list(search.exclude_keys)
-    where += unkept_and(label, search.query.namespace, params) + _UNFENCED
+    where += label_scope.unkept_and(label, search.query.namespace, params) + _UNFENCED
     tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
     passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
