@@ -2063,11 +2063,12 @@ and shared duplicate selection by phrase completion.
    window rows' new parents are read once, after the last window read. The same read dates
    a chunk whose session has no digest and names its class, so stage 2 joins no parent
    side: a chunk takes the newest `temporal_anchor` and `valid_at` over the live heads of
-   its parent's key under any identity, the classes those heads store and whether one is
-   an `external` head no attestation covers, as the ClickHouse statement takes them over
-   the key's rows. A chunk is served under the copied class of those classes and of its
-   own trace (`provenance.chunk_class`), and `memory.ask`'s probation holds it when that
-   key holds such a head, whatever class it names (`probation.is_probationary`).
+   its parent's key inside the read's agent, user, session and run bounds, the classes
+   those heads store and whether one is an `external` head no attestation covers, as the
+   ClickHouse statement takes them over the key's rows inside those bounds. A chunk is
+   served under the copied class of those classes and of its own trace
+   (`provenance.chunk_class`), and `memory.ask`'s probation holds it when that key holds
+   such a head there, whatever class it names (`probation.is_probationary`).
 
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with

@@ -444,13 +444,20 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
 
 
 def _identity_kwargs(search_input: Any) -> dict[str, Any]:
-    """The identity arguments of the memory_repo completion reads."""
+    """The identity arguments of the memory_repo reads memory.ask runs beside its searches
+    (the identifier reads, the completion reads and the read of an added chunk's parent
+    classes): the scope, the agent, the user, the session and the session set its search
+    input reads under, so each serves rows of the session the search serves and of no
+    other. The session and the session set are read off the input itself: an input that
+    holds neither field fails instead of reading every session."""
     return {
         "org": getattr(search_input, "org", ""),
         "namespace": getattr(search_input, "namespace", ""),
         "scope": getattr(search_input, "scope", "private"),
         "agent": getattr(search_input, "agent", "*"),
         "user_id": getattr(search_input, "user_id", None),
+        "session_id": search_input.session_id,
+        "session_ids": list(search_input.session_ids),
     }
 
 

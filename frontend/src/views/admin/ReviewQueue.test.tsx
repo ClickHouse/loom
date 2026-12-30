@@ -4362,7 +4362,13 @@ describe("ReviewQueue", () => {
       if (missing === "hidden" || missing === "capped") {
         expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
       } else {
-        const list = missing === "both" ? "" : missing === "links" ? " (links and kinds)" : " (change requests)";
+        // A list is named as the tab heads it.
+        const list =
+          missing === "both"
+            ? ""
+            : missing === "links"
+              ? " (Kinds and links Loom suggested)"
+              : " (Changes agents ask for)";
         expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent(
           `Counts unavailable for Suggestions${list}. Open the list to check for work.`,
         );
