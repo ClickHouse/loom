@@ -195,11 +195,45 @@ Future reads follow the destination mirror. Turns with missing source
 copies, unselected dependencies or private labels tied to a session or bot
 stay behind. Check `conversations_with_items` in the export report.
 
+### Defer turns with extra destination readers
+
+With a version 9 bundle, add `--defer-wider-access` to both the plan
+and apply commands for `instance merge` or `instance import`. The plan
+counts restricted turns whose destination documents have extra reader
+grants. Apply imports the other eligible records and leaves those turns
+in the bundle. A missing or changed document still stops the import.
+
+An apply that leaves turns pending exits with code `3` and reports
+`turns_deferred`. Keep the private bundle, map and work directory. Keep
+the source and destination content unchanged until the transfer finishes.
+Correct the destination permissions upstream, sync the mirror, then plan
+and apply the same bundle again. For a bundle fetched by `instance merge`,
+use `instance import --bundle <work>/bundle --map <work>/map.yaml` to
+reuse the saved files. Review the new digest before applying. The retry
+keeps earlier messages and imports the remaining turns under the
+destination's restrictions. Remove the saved files once you verify the
+completed transfer.
+
 ### Wait for an erasure in progress
 
-`instance export`, `instance merge --from-env` and `instance absorb --as-org`
-stop immediately if a selected org has unfinished erasures. Add
-`--wait-for-erasures 300` to wait up to five minutes before copying.
+Use `--namespace` with local `instance export` or `instance merge --from-env`
+to export unaffected namespaces while an erasure elsewhere in the same
+org runs. Remote `instance.export` and `instance merge --from URL` check
+the whole org because the source stores the bundle.
+
+Local exports check the selected namespaces and the accounts their
+grants and ownership bring along. They also check every namespace
+named by an exported memory label. A namespace, namespace
+list or session erasure must name only other ordinary namespaces. A user
+or speaker erasure, an unreadable scope or a reserved name still stops the
+export. A whole-org export or rename requires every erasure to finish.
+
+By default the command stops immediately on an unfinished request that
+can affect the transfer. For `instance export`, `instance merge --from-env`
+or `instance absorb --as-org`, add
+`--wait-for-erasures 300` to wait up to five minutes. If the export finds
+an affected account or label later, it discards the partial bundle, uses
+the remaining time to wait and starts the copy again.
 The command only checks progress. Leave the source worker running so it
 can finish the erasure. For a rename, use the wait on a `--live` pass
 and stop the source before the final pass. A timeout stops the transfer.
@@ -240,7 +274,11 @@ sensitivity retries. Pending owner claims expire during a rename. Use
 Loom can move address history, directory identities, participant keys and
 completed email-only speaker erasures when it can verify every identifier
 against a verified account or alias, a linked sign-in address or a
-verified discussion participant.
+verified discussion participant. A pending alias, password account or
+unverified participant can supply an address when its exact identifier
+already appears in source address history, the identity directory, a
+suppression or a completed receipt. The rename leaves the verification
+state unchanged. It grants no access based on that match.
 For person keys, pass `--source-secret-file` on both runs. Both deployments
 must already hold readable entity keys. The destination uses its own key
 and the destination org name for future matches.
@@ -545,7 +583,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 ## Procedure
 
-1. Finish the source's erasures: the export refuses while one has not completed. It also
+1. Finish the source's erasures that can reach the
+   [selected namespaces](#wait-for-an-erasure-in-progress). The export also
    refuses in these cases. The first two are checked before it writes and again after
    its last read, and reported in one refusal that names every selected namespace holding
    either, then what it found there:
@@ -573,8 +612,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
 2. Stop writes to the source, and let the work it queued finish: captures waiting in the
    capture inbox (`SELECT count() FROM loom.capture_inbox WHERE org = 'acme'` reads 0),
    document ingestions, memory extraction and webhook deliveries. The bundle holds the
-   rows at the moment each section is read. An erasure requested while the export reads
-   refuses the export at its end, which removes what it wrote. One the source runs after
+   rows at the moment each section is read. A new erasure that can reach the exported
+   rows stops the export at its final check and removes the partial bundle.
+   An erasure the source runs after
    the export does not reach the bundle: export again, or run the same erasure on the
    target once the import finishes.
 3. Export, on the source:

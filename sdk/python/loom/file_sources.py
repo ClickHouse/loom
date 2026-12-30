@@ -1032,9 +1032,9 @@ def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -
     """Word ranking reads the checkout only for a request that no strict check claims. The
     spelling check needs the same read and runs before a claim."""
     pair = file_passages.actions(query)
-    covered = (pair is not None or bool(_aligned_question(query))) and file_passage_links.covers(
-        paths
-    )
+    covered = (
+        pair is not None or bool(_aligned_question(query)) or bool(file_passages.questions(query))
+    ) and file_passage_links.covers(paths)
     if pair and covered and file_spelling_pairs.reported(pair[0]):
         return True
     ranks = covered or (len(paths) >= 2 and bool(_report_question(query)))
@@ -2681,6 +2681,13 @@ class SourceCatalog:
             ),
         )
         if len(selected) < 2:
+            if selected and context:
+                doc = next(d for d in self._passage_docs if d.path == selected[0])
+                if doc.header and not all(
+                    file_passage_terms.body_mentions(doc, distinct - observed)
+                    for distinct in (first - second, second - first)
+                ):
+                    return ()
             return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]
         # A repeated subject may be the only reason both questions score.
@@ -2728,7 +2735,11 @@ class SourceCatalog:
         question = "" if pair else _report_question(query)
         aligned = "" if paths or pair or question else _aligned_question(query)
         if not (pair or question or aligned):
-            return paths
+            parts = file_passages.questions(query) if not paths else None
+            if not parts or _claimed(query, self.catalog):
+                return paths
+            owner = file_passage_terms.agreed_owner(self._passage_docs, parts, _digest)
+            return _locations(query, (owner,), same_owner=True) if owner else ()
         if pair and (spelling := self._spelling_paths(pair)) is not None:
             return spelling
         # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.

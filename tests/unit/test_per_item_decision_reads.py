@@ -1789,6 +1789,47 @@ async def test_a_per_item_decision_end_is_shown_at_its_collections_address(
     assert got == {stored: None}
 
 
+async def test_a_per_item_decision_end_notes_its_governing_item_as_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real `admit`. Fails when a link end of a per-item decision the caller is
+    admitted to, which a links answer serves under the collection's name alone
+    (`item_links_read._decision_end`), is not noted as a read of the item it governs from:
+    a write drawn from the answer would then reach people that item's list does not
+    admit. A refused one notes nothing."""
+    from server.core import request_work
+    from server.core.label_scope import ItemRef
+    from server.knowledge.app import source_documents
+    from server.knowledge.domain.addresses import decision_address
+    from server.memory.app import decision_ends
+    from server.memory.app.decision_ends import DecisionEnd
+
+    async def of_namespace(org: str, namespace: str, refs: Any) -> dict[str, DecisionEnd]:
+        return {a: DecisionEnd(MIRROR, "Use the column store", "derived") for a in refs}
+
+    monkeypatch.setattr(decision_ends, "_of_namespace", of_namespace)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    _mirror_of(monkeypatch)
+    seen = _checked_plan(monkeypatch)
+    per_item_scope.bind(DASHBOARD)
+    stored = decision_address(MIRROR, KEY)
+    homes = {MIRROR: COLLECTION}
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served() as served:
+        got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
+    end = got[stored]
+    assert end is not None and end.access == decision_mirror.PER_ITEM
+    assert served.items == {ItemRef(MIRROR, ITEM)}
+
+    async def refused(plan: Any, collection: str, copies: Any) -> list[Any]:
+        seen.checked.append(plan)
+        return []
+
+    monkeypatch.setattr(source_documents, "admitted_copies", refused)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served() as served:
+        got = await decision_ends.resolve(ORG, [COLLECTION], [stored], mirrors=homes)
+    assert got == {stored: None} and served.items == set()
+
+
 # --- the collection's mirror --------------------------------------------------------------
 
 

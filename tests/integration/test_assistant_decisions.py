@@ -56,6 +56,15 @@ async def test_answer_reads_per_item_without_option(
             AccessList(owner="source-owner"),
             public_uri=f"gdrive:{word}",
         )
+        # An answer reads the namespace on its asker's live grant there.
+        admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="ops")
+        for subject in ("source-owner", "outsider"):
+            granted = await client.post(
+                "/v1/grants.create",
+                json={"org": org, "namespace": namespace, "subject": subject, "role": "viewer"},
+                headers={"Authorization": f"Bearer {admin}"},
+            )
+            assert granted.status_code == 200, granted.text[:400]
         read = await scripted.run_case(
             client,
             monkeypatch,
@@ -66,8 +75,10 @@ async def test_answer_reads_per_item_without_option(
             namespaces=[],
             headers=protected,
         )
-        (found,) = read.results("loom_search")
-        assert copy.public_uri in json.dumps(found), found
+        # The search the server plans from the question, then the model's own.
+        searches = read.results("loom_search")
+        assert len(searches) == 2, searches
+        assert all(copy.public_uri in json.dumps(found) for found in searches), searches
         (cited,) = read.checked["citations"]
         assert (cited["kind"], cited["verified"]) == ("doc", True), cited
 
@@ -81,8 +92,10 @@ async def test_answer_reads_per_item_without_option(
             namespaces=[],
             headers=protected,
         )
-        (found,) = unread.results("loom_search")
-        shown = json.dumps(found)
-        assert copy.public_uri not in shown and "ferry timetable" not in shown, found
-        assert withheld_count(found) == 0, found
+        searches = unread.results("loom_search")
+        assert len(searches) == 2, searches
+        for found in searches:
+            shown = json.dumps(found)
+            assert copy.public_uri not in shown and "ferry timetable" not in shown, found
+            assert withheld_count(found) == 0, found
         assert unread.checked["citations"] == []

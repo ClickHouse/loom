@@ -355,7 +355,9 @@ async def handle_conflicts_list(
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
     # Each row's trust fields, joined with its record's class
-    # (`decision_trust.class_with_people`), read under the name its row is stored in.
+    # (`decision_trust.class_with_people`), read under the name its row is stored in. A
+    # high row, listed without its value, takes no people, no check flag and no class of
+    # its record: the listing writes no audit row.
     await _page_trust(
         input.org, list(zip(out_rows, served, strict=True)), wanted_trust_fields(input.fields)
     )

@@ -137,9 +137,13 @@ def meetings(monkeypatch: pytest.MonkeyPatch, *, hours: int = 49) -> Meetings:
         store.streams.append(url)
         yield Body(len(AUDIO), "audio/mp4")
 
-    monkeypatch.setattr(
-        source_ops, "credential_of", lambda src, *, warn=True: '{"account_id": "a"}'
-    )
+    opened = source_ops.credential_of
+
+    def credential_of(src: Any, *, warn: bool = True) -> Any:
+        """The store's credential for a recording source; any other source's own."""
+        return '{"account_id": "a"}' if src.kind == "recording" else opened(src, warn=warn)
+
+    monkeypatch.setattr(source_ops, "credential_of", credential_of)
     monkeypatch.setattr(recording, "zoom_token", token)
     monkeypatch.setattr(recording, "zoom_instances", instances)
     monkeypatch.setattr(recording, "zoom_recording", found)

@@ -42,6 +42,8 @@ DEMO = "Then the demo moves to Monday morning so that support can join."
 REPLY = "Works for me, I will book the large room for the demo then."
 STAGING = "I can start with the staging cluster next sprint if nobody objects."
 LATER = "The staging cluster needs two more nodes before the load test runs."
+# The terms the worker declares: outside senders' bodies are stored.
+CONTRACT = {"terms": {"storage": "allowed", "outside_bodies": "allow"}}
 START = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 _ROWS = (
     "SELECT content FROM loom.documents"
@@ -115,7 +117,8 @@ def test_a_person_erasure_reaches_every_thread_of_a_mail_source(
     shared = _box("help")
     ben = {"name": "Ben Ortiz", "email": shared}  # the mailbox, later found to be Ben's
     _assigned(base, host, org, shared)
-    _end(base, worker, org, _claimed(base, worker, org), mailbox_evidence=[_evidence(shared)])
+    first = _claimed(base, worker, org)
+    _end(base, worker, org, first, mailbox_evidence=[_evidence(shared)], contract=CONTRACT)
     turn = _next(base, worker, writer, org)
     both = _thread(
         base, worker, org, turn, shared, "conv-a", [(ANA, SHIP), (ben, DEMO), (CY, REPLY)]

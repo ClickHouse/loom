@@ -71,6 +71,8 @@ async def _read(ctx: SearchContext, reach: asyncio.Task[_Reach]) -> taken_up.Nam
             raise NoRoom("no free ClickHouse pool slots")
         # A note is the person's own, whichever of their agents saved it.
         nested = taken_up.nested_context(ctx, private_tag=private_notes.tag(to.team), agent="*")
+        # The section reports its own legs: the answer's coverage describes the team's read.
+        nested = replace(nested, reports_vector_legs=False)
         nested, checked = await type_check.widen(nested, [to.home])
         if checked.skipped:
             return taken_up.NamespaceHits(untyped=to.home)

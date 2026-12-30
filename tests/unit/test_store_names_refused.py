@@ -701,6 +701,8 @@ _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
     "server/auth/audience_label.py",
+    # a carried turn's items are mirrored documents, bound to the destination's one live mirror
+    "server/cli/instance_mirrored.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     # the mirror registry has no index by mirror name, so a creation check looks a name up
     # there only when it has a mirror's form; every name is looked up in the namespace
@@ -719,6 +721,12 @@ _MIRROR_ONLY = {
     # does not check; one stored elsewhere is served only from a namespace the export
     # authorized or the gate's admin check admits, and neither admits a code store
     "server/erasure/app/person_export.py",
+    # a decision stored in a mirror rests on one listed item: its owner is written and
+    # served only as that item's list admits the person, a review's text is drawn from that
+    # item alone, and its reviewers are those the list admits; a code store holds no memory
+    "server/memory/app/decision.py",
+    "server/memory/app/decision_review.py",
+    "server/memory/app/decision_trust.py",
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",  # the privacy mark of a scope that names a mirror
     # a scope's steps erase the mirrors the registry holds for its namespaces; a mirror
@@ -796,6 +804,9 @@ _MIRROR_ONLY = {
     "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
+    # a mirror's leg ranks its decisions before the caller's access list filters them, so the
+    # warnings of that leg stay out of the answer; a code store holds no decision
+    "server/memory/app/search/handler.py",
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror

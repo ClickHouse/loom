@@ -257,6 +257,7 @@ async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: 
             "kind": "",
             "source_kind": "notion",
             "credential_mode": "shared",
+            "access": "mirrored",
             "source_id": native_id,
             "owner_subject": OWNER,
             "worker_subject": "",

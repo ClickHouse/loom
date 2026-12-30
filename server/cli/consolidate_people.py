@@ -93,7 +93,7 @@ def _participants(raw: str) -> list[dict[str, Any]]:
     return people
 
 
-def _contacts(src: Store, org: str) -> Iterator[str]:
+def _contacts(src: Store, org: str, *, referenced: set[str] | None = None) -> Iterator[str]:
     # Use the same verified account and alias rows as the directory. A
     # password account alone does not vouch for the address it names.
     verified = VERIFIED_EMAIL_SQL
@@ -109,6 +109,29 @@ def _contacts(src: Store, org: str) -> Iterator[str]:
     for (email,) in _rows(src, org, "sso_links FINAL", "email", "linked = 1"):
         if email.strip():
             yield email
+
+    def matches(address: str) -> bool:
+        # An unproved address can translate an existing identifier. It never
+        # establishes the account owner or changes the alias's verification.
+        return bool(
+            referenced
+            and address.strip()
+            and not account_address_refusal(address.strip())
+            and person_hash.person_hash(org, "email", address) in referenced
+        )
+
+    if referenced:
+        for table, column, predicate in (
+            ("person_aliases FINAL", "address", "state = 'pending'"),
+            (
+                "namespaces FINAL",
+                "contact_email",
+                "active AND password_hash != '' AND contact_email != ''",
+            ),
+        ):
+            for (address,) in _rows(src, org, table, column, predicate):
+                if matches(address):
+                    yield address
     for raw, keyed in _rows(
         src, org, "discussion_turns", "participants, notEmpty(person_keys)", "participants != '[]'"
     ):
@@ -116,7 +139,11 @@ def _contacts(src: Store, org: str) -> Iterator[str]:
             if not keyed and p.get("person_keys"):
                 raise move_ch.MoveRefused("discussion_turns: participant keys missing from the row")
             email = p.get("email")
-            if p.get("email_verified") is True and isinstance(email, str) and email.strip():
+            if (
+                isinstance(email, str)
+                and email.strip()
+                and (p.get("email_verified") is True or matches(email))
+            ):
                 yield email
 
 
@@ -152,13 +179,19 @@ class People:
             "scope_type = 'speaker' AND status = 'completed'",
         ):
             scope = scopes.read_speaker_scope(raw)
-            if scope and scope.hashed:
-                self.completed.add(str(rid))
-            if scope and scope.hashed and scope.preview_id:
+            if not scope or not scope.hashed:
+                continue
+            self.completed.add(str(rid))
+            contacts.update(dict.fromkeys(scope.emails, ""))
+            if scope.preview_id:
                 for key in (str(rid), scope.preview_id):
                     wanted[key] = sorted(scope.emails)
-                contacts.update(dict.fromkeys(scope.emails, ""))
-        for email in _contacts(src, org):
+        referenced = set(contacts)
+        for table in ("person_address_history", "org_identity_people"):
+            referenced.update(h for (h,) in _rows(src, org, table, "address_sha256"))
+        for (hashes,) in _rows(src, org, "speaker_suppressions", "email_sha256"):
+            referenced.update(hashes)
+        for email in _contacts(src, org, referenced=referenced):
             self.add(org, target, email)
             address = person_hash.person_hash(org, "email", email)
             if address in contacts:

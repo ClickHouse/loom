@@ -1430,7 +1430,11 @@ document's episodes (`document_marks.history_reads`, newest `opened_at` first, a
 erasure of the open key) is served closed `interrupted` at its last change, naming no
 one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
 mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
-closed episode with `closed` taken from the last part its close closed, and no note.
+closed episode with `closed` taken from the last part its close closed, and no note. The
+report reads no episode and no ended edge of a document stored in a derived shadow, whose
+mark rows carry no label, and serves its open marks alone (`marks_for`'s `open_only`); it
+also reads the target's episodes and ended edges when a write moved the document from
+there (`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 

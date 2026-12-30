@@ -696,7 +696,8 @@ async def _handle_memory_list(
 async def _page_trust(input: MemoryListInput, pairs: list[tuple[_MemoryListEntry, Any]]) -> None:
     """Set the trust fields of a page's entries (`apply_page_trust`), with no check flags
     on a per-item decision: a list reads no quoted document, so none of its words is known
-    said in the item it governs from (`decision_mirror.withhold_words`)."""
+    said in the item it governs from (`decision_mirror.withhold_words`). A 'high' decision,
+    listed without its value, takes no people and no check flag there."""
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     for entry, _row in pairs:
         if entry.access:
@@ -1519,7 +1520,8 @@ async def _score_entries(
     code_states: bool,
 ) -> list[_MemoryListEntry]:
     """The score list's entries, each with its label (`labels.view_of`), a decision's with
-    its trust fields and, with `code_states`, each with the state of the code it is
+    its trust fields, without its people and check flags when it is 'high'
+    (`apply_page_trust`), and, with `code_states`, each with the state of the code it is
     linked to."""
     lapses: labels.Lapses = {}
     entries = [

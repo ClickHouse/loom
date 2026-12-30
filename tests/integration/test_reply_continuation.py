@@ -1020,13 +1020,13 @@ def test_a_past_time_read_held_as_passages_pages_each_passage_once(tenant: Tenan
     """Fails when a read at a past time answered as the passages of an earlier ingestion
     serves a passage twice or never across its pages, or answers `lines` or `chars`."""
     uri = "doc://rota"
-    first = _outline_document(30).replace("tide", "ebb")
+    first = _outline_document(45).replace("tide", "ebb")
     tenant.post("knowledge.add", source_uri=uri, title="Rota", content=first)
     _quiet_instant()
     tenant.post("knowledge.upsert", source_uri=uri, title="Rota", content=_outline_document(5))
     body = {"source_uri": uri, "revision": 1}
     full, budget = _budget(tenant, "knowledge.get", body)
-    assert full["as_recorded"] == "identified" and len(full["passages"]) == 31
+    assert full["as_recorded"] == "identified" and len(full["passages"]) == 46
     pages = _walk(tenant, "knowledge.get", body, budget)
     assert len(pages) >= 3
     assert _items(pages, "passages") == full["passages"]
