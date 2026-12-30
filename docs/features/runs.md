@@ -1204,8 +1204,8 @@ served by the same rule: none while your labels may hide a row of the namespace,
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
 `run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
-its report's keys by the same rule, so a key you are not served is left out of its report
-too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+its report's keys and the memory items its receipts name by the same rule
+([what is not listed](#what-is-not-listed)). `run.list` judges every key of a
 page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
 names no field, as the SDKs' default does: one statement for the keys, a read of the derived
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
@@ -1655,7 +1655,9 @@ list it counts the items the run was served (`returned`, `reported` and `reporte
 those its agent reported using, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
-run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
+run's namespace alone. When the answer names `stored_keys_unread` in `degraded`, it says
+above the list that the memories read and reported were not read this time and lists the
+rest. A memory's key opens the memory in the namespace that holds it; a
 document's opens it on the Documents page only when the Runs page's namespace holds it,
 since the Documents page reads that namespace.
 
@@ -1760,6 +1762,18 @@ answers without the session's reads while a rolling upgrade lasts
   `loom.read_receipts_private`, which the list does not read, and so does any other
   answer for each item it carried under a reserved name, such as a derived shadow's
   ([the private store](../architecture/read-receipts.md#the-private-store)).
+- **A memory key your labels hide.** A receipt and a report name a key, whoever read it,
+  and not which row. A memory item, and a key of the run's report with its version and its
+  `misled` and `likely_used` marks, is listed only while you read every row stored at the
+  key, and none of a namespace where your labels may hide a row
+  ([labels](../architecture/labels.md)). A key left out answers as if the run was never
+  served it and never reported it, takes no place in the 500 items, and a request whose
+  every receipt is of such a key answers `found: false`. Under the Postgres memory authority the
+  call first waits for ClickHouse once. When that wait fails, the judgment of the keys does
+  not end within the op's latency budget, or the receipts hold more than 10,000 items or
+  name, with the report, more than 10,000 keys, no memory item and no reported key is
+  listed and `degraded` names `stored_keys_unread`; documents, skills and catch-up
+  positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.

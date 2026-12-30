@@ -2736,10 +2736,8 @@ report it stores (`memories_used`, `misled`, `likely_used`), which name no row, 
 and leaves the keys not served out of `recalled_keys`, its `recalled` count, the row's
 metadata and those lists, with the version beside each `memories_used` key left out; a row
 whose stored recalled keys are all hidden answers with no `recalled_keys` in its metadata,
-as one that stored none does. `run.reliance` judges the keys of the run's stored report by
-the same rule, in one read whenever it finds the row, and leaves a key not served, with its
-version, out of the report it answers, so a receipt of that key lists it as served
-unreported; the items its receipts name are listed without this rule. `run.list` leaves
+as one that stored none does. `run.reliance` judges the keys of the run's stored report and
+the memory items of its receipts by the same rule (below). `run.list` leaves
 `recalled_keys` out of each row's metadata: nothing reads them from `run.list`, and up to
 500 keys a run would add up to 100,000 keys to the page's read. It judges the report lists
 and the `memories_written` its rows store by the same rule, those the request's `fields`
@@ -2800,6 +2798,39 @@ empty while the check passes too. For a caller served stored keys, the fold, `to
 relied-on orders still count two kinds of key the lists leave out: a key whose rows are no
 longer stored, and a per-item decision's key whose live row a narrowing moved out of the
 namespace into the mirror, which the lists leave out by `live_only`.
+
+`run.reliance` lists the memory items a run's read receipts name, and the keys of the report
+its row stores (`memories_used` with the version beside each, `misled`, `likely_used`), by
+the same rule. A receipt records the key and the revision an answer carried, whoever read
+it, and names no row the reader can be shown to read, so each key is judged as a hit that
+names none, in its item's namespace: the run's own and each other namespace the call names,
+each under its own scope, in one read of each. A key not served answers as one the receipts
+and the report never named: its item, its report entry with the version beside it, its
+`misled` and `likely_used` marks and its `not_recorded` item are left out, and a request id
+whose every receipt under the call's `keys` and without them is of such a key answers
+`found: false`, as one that holds no receipt. The request takes each namespace's label scope
+first, on the request, then waits for Postgres once for every namespace and its shadow, as
+`run.list` does, within what is left of `run.reliance`'s judged latency budget, for every
+run it finds and every request id. The receipt read takes a memory item only in a namespace
+whose scope hides no row, and none once the wait failed (`receipted_items`' `memory_in`), so
+a memory item of any other namespace holds no place in the read's bound or the answer's cut.
+It takes up to 10,000 items (`STORED_KEYS_JUDGED_MAX`), and the answer's cut of 500 items
+follows the judgment, so the items listed and `truncated` follow the keys the caller is
+served alone. The receipt reads and the judgment are private work, since the bytes they read
+include those of the items left out, and the judgment runs within what is left of the
+budget, at least 100 ms. When the wait fails, the judgment runs past its time, its key read
+answers more rows than its keys' ceiling, or the receipts and the report name more than
+10,000 keys, no memory item and no report key is listed and `degraded` names
+`stored_keys_unread`; the other items are still listed. A receipt read that answers more
+than 10,000 items is read again without memory items, so the other items listed and
+`truncated` do not follow how many memory items there were. Whether the memory items answer
+unread follows the wait, the number of items and keys and the namespace's rows, never which
+keys are hidden, and a caller whose scope may hide a row reads no memory item and gets no
+such note. The receipt read stays under the caller-shaped ceilings, which count every
+receipt of the run, those of hidden keys included, so whether it is refused with 422 follows
+the run's receipts as a whole. With `include_content` each listed revision's text is read
+through its history's own label check.
+
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
 anything, so a count that fails writes nothing and its retry starts clean; a close the

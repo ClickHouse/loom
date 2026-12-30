@@ -13,6 +13,10 @@ export const REQUEST_LINK = "What this request served";
 export const LOOK_FOR_REQUEST = "Look for a request with this id";
 export const REQUEST_LOADING = "Loading what this request served";
 export const REQUEST_NOTHING = "This request served nothing that was recorded, or nothing that you may list.";
+/** What a list of a run's or a request's reads says when the server did not read the memories
+ *  in it (`relianceMemoriesUnread`). */
+export const MEMORIES_UNREAD =
+  "The memories read and reported were not read this time and are not listed. Try again in a moment.";
 export const REQUEST_FAILED = "The request could not be read.";
 export const RETRY = "Retry";
 export const REQUEST_RELEASE_BEHIND =

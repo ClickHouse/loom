@@ -1564,18 +1564,25 @@ class RunRelianceItem(BaseModel):
 
 class RunRelianceOutput(AudienceEcho):
     # False when the namespace holds no run with this id, or no receipt of the request
-    # id that is the caller's to list; `items` is then empty.
+    # id that is the caller's to list and that `items` may list; `items` is then empty.
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a
     # version the record holds for the item), `not_recorded` (reported, no record: not a
     # mismatch). Reported items first, in the order reported; then the others, last
-    # served first.
+    # served first. A memory item, and a key of the run's report with its `misled` and
+    # `likely_used` marks, only while every row stored at the key is one you read, and
+    # none of a namespace where your labels may hide a row; a key left out is listed as
+    # one never served or reported. No memory item and no reported key when ClickHouse
+    # lagged behind Postgres past the request's wait or the wait found Postgres down or
+    # busy, the judgment of the keys did not end within the op's budget, or the receipts
+    # hold more than 10,000 items or name, with the report, more than 10,000 keys
+    # (`degraded` names `stored_keys_unread`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all (200 with `include_content`), and 32
-    # recorded (content hash, version) pairs of each: those of the version its report
-    # names, then the highest. A version read with and without its hash is two pairs,
+    # most recently, of those it lists, 500 recorded items in all (200 with
+    # `include_content`), and 32 recorded (content hash, version) pairs of each: those of
+    # the version its report names, then the highest. A version read with and without its hash is two pairs,
     # and a receipt that names no revision is one: an item past its 32 pairs can list
     # fewer than 32 versions, or every version the record holds. `keys` reaches an item
     # a cut answer left out.

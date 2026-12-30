@@ -574,6 +574,17 @@ export interface RunRelianceResponse {
   ignored_args?: string[];
   // What the answer covers. Absent from a server a release behind.
   coverage?: Coverage | null;
+  // Why the answer may leave something out (`relianceMemoriesUnread`).
+  degraded?: string[];
+}
+
+/** Whether run.reliance answered without the memories the run read and reported: it did not
+ *  judge their keys against the reader's labels (its wait for ClickHouse failed, the
+ *  judgment ran past the op's budget, or the run named more than 10,000 items or keys), so
+ *  no memory item and no reported key is listed (`run.reliance: stored_keys_unread` in
+ *  `degraded`). Documents, skills and catch-up positions are still listed. */
+export function relianceMemoriesUnread(out: RunRelianceResponse): boolean {
+  return (out.degraded ?? []).some((note) => note.includes(STORED_KEYS_UNREAD));
 }
 
 /** What a run was served, at which revisions, and what its agent reported using, in

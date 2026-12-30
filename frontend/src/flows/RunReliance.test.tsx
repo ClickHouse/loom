@@ -86,6 +86,8 @@ const CUT_NOTE =
   "This list is cut: it keeps every reported item, the items read most recently, and the newest revisions of each.";
 const EMPTY =
   "No read is on record for this run, and the agent reported no memory it used. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
+const MEMORIES_UNREAD =
+  "The memories read and reported were not read this time and are not listed. Try again in a moment.";
 const SESSION_NOTE =
   "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
 // An MCP session's run id, as a run opened in that session stores it in its metadata.
@@ -516,6 +518,28 @@ describe("RunReliance", () => {
     expect(await screen.findByText(EMPTY)).toBeInTheDocument();
     expect(screen.getByText(STANDING)).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  // Fails when an answer whose memories the server did not read draws as a run that read and
+  // reported no memory, or lists its other items with no word that the memories are missing.
+  it("says the memories were not read when the server did not judge them", async () => {
+    const unread = { degraded: ["run.reliance: stored_keys_unread (ProjectionBehindError: ClickHouse is behind)"] };
+    getRunReliance.mockResolvedValue(answer([], unread));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await screen.findByText(MEMORIES_UNREAD)).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    cleanup();
+    const guide = item({ kind: "document", key: "file:///guide.md", revisions: [{ versions: ["3"] }] });
+    getRunReliance.mockResolvedValue(answer([guide], unread));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await rowOf("file:///guide.md");
+    expect(screen.getByText(MEMORIES_UNREAD)).toBeInTheDocument();
+    // An answer that read them says nothing of it.
+    cleanup();
+    getRunReliance.mockResolvedValue(answer([guide]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await rowOf("file:///guide.md");
+    expect(screen.queryByText(MEMORIES_UNREAD)).toBeNull();
   });
 
   it("a run the namespace does not hold says so", async () => {
