@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -100,11 +102,11 @@ def _stored(fake: _FakeCH, row: dict[str, Any], *reads: list[dict[str, Any]]) ->
 
 
 def _answered(
-    h: Any, caplog: pytest.LogCaptureFixture, **body: Any
+    h: Any, caplog: pytest.LogCaptureFixture, *, reasons: bool = False, **body: Any
 ) -> tuple[dict[str, Any], tuple[int, int, int], list[Any], list[str]]:
     """What run.reliance of `o/n` answers for `body`, the statements, rows and bytes it
-    counts on its request, the records it logs and the notes its `degraded` lists, the
-    instant its coverage names held still."""
+    counts on its request, the records it logs and the notes its `degraded` lists, without
+    their reasons unless `reasons`, the instant its coverage names held still."""
     from server.core import request_work
     from server.observability import degradations
     from server.tasks.app import run_as_served
@@ -123,7 +125,7 @@ def _answered(
         request_work._current.set(None)
     logged = [(r.name, r.levelno, r.getMessage()) for r in caplog.records]
     counted = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
-    return out, counted, logged, [note.split(" (")[0] for note in notes]
+    return out, counted, logged, [note if reasons else note.split(" (")[0] for note in notes]
 
 
 class _NoLogs:
@@ -429,6 +431,29 @@ def _unread_by(monkeypatch: pytest.MonkeyPatch, h: Any, case: str) -> None:
         monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", 3)
 
 
+def _run_read(case: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The row of a run that read a document and memory items, and those items: four for
+    `items`, and for `keys` a report that names four keys, past the bound `_unread_by`
+    sets."""
+    row = _report_row(["ci:a"], [V], [], [])
+    memory = [_item("ci:a", 1)]
+    if case == "items":
+        memory += [_item(f"ci:{n}", -n) for n in range(3)]
+    elif case == "keys":
+        row = _report_row(["ci:a"], [V], ["ci:b"], ["ci:c", "ci:d"])
+    return row, memory
+
+
+def _unread_reads(case: str, memory: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """What the receipt reads of `_run_read`'s run answer once its memory items answer
+    unread for `case`: behind Postgres the read takes no memory item, and past the bound
+    of items it is read again without them."""
+    reads = [[DOC]] if case == "behind" else [[*memory, DOC]]
+    if case == "items":
+        reads.append([DOC])
+    return reads
+
+
 @pytest.mark.parametrize("case", ["behind", "past-ceiling", "slow", "items", "keys"])
 def test_run_reliance_coverage_names_the_memory_items_it_left_unread(
     ledger, monkeypatch, case
@@ -439,27 +464,138 @@ def test_run_reliance_coverage_names_the_memory_items_it_left_unread(
     out. The same run, judged, answers complete."""
     fake, _, h = ledger
     _counted_judgment(monkeypatch, set())
-    row = _report_row(["ci:a"], [V], [], [])
-    memory = [_item("ci:a", 1)]
-    if case == "items":
-        memory += [_item(f"ci:{n}", -n) for n in range(3)]
-    elif case == "keys":
-        row = _report_row(["ci:a"], [V], ["ci:b"], ["ci:c", "ci:d"])
+    row, memory = _run_read(case)
     _stored(fake, row, [*memory, DOC])
     judged, *_ = _answered(h, _NoLogs(), run_id="r1")
     assert judged["coverage"]["complete"] is True
     assert UNREAD_GAP not in judged["coverage"]["gaps"]
     _unread_by(monkeypatch, h, case)
-    reads = [[DOC]] if case == "behind" else [[*memory, DOC]]
-    if case == "items":
-        reads.append([DOC])
-    _stored(fake, row, *reads)
+    _stored(fake, row, *_unread_reads(case, memory))
     out, _, _, notes = _answered(h, _NoLogs(), run_id="r1")
     assert _listed(out) == [("n", "docs://guide", "returned")]
     assert notes == ["run.reliance: stored_keys_unread"]
     assert out["coverage"]["complete"] is False
     assert UNREAD_GAP in out["coverage"]["gaps"]
     assert "memory items are left out" in out["coverage"]["summary"]
+
+
+def _dashboard_bounds() -> list[str]:
+    """The reason texts by which the dashboard reads a `stored_keys_unread` note as a bound
+    another try does not change (`UNREAD_BOUNDS` in `frontend/src/api/runs.ts`)."""
+    source = (Path(__file__).parents[2] / "frontend/src/api/runs.ts").read_text()
+    declared = re.search(r"const UNREAD_BOUNDS = \[(.*?)\];", source, re.S)
+    assert declared, "frontend/src/api/runs.ts declares no UNREAD_BOUNDS"
+    return re.findall(r'"([^"]+)"', declared.group(1))
+
+
+@pytest.mark.parametrize(
+    ("case", "bounds"),
+    [
+        ("items", ["past the bound of"]),
+        ("keys", ["past the bound of"]),
+        ("past-ceiling", ["KeyRowsPastCeiling"]),
+        ("behind", []),
+        ("slow", []),
+    ],
+)
+def test_the_reason_of_an_unread_note_tells_the_dashboard_a_bound_from_a_retry(
+    ledger, monkeypatch, case, bounds
+) -> None:
+    """Fails when the reason of the `stored_keys_unread` note run.reliance answers stops
+    matching the texts the dashboard reads it by (`UNREAD_BOUNDS` in
+    `frontend/src/api/runs.ts`), which decide whether it advises another try: a run past
+    the bound of items or of keys, and a key read past its rows' ceiling, which another
+    try meets again, name one of those texts; a failed wait for Postgres and a judgment
+    past its time, which another try may pass, name none."""
+    fake, _, h = ledger
+    _counted_judgment(monkeypatch, set())
+    row, memory = _run_read(case)
+    _unread_by(monkeypatch, h, case)
+    _stored(fake, row, *_unread_reads(case, memory))
+    _, _, _, notes = _answered(h, _NoLogs(), reasons=True, run_id="r1")
+    [note] = notes
+    assert note.startswith("run.reliance: stored_keys_unread (")
+    assert [bound for bound in _dashboard_bounds() if bound in note] == bounds
+
+
+def test_a_request_whose_every_receipt_past_the_bound_is_a_memory_item_answers_found_false(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.reliance by request id, narrowed by `keys` to receipts all hidden
+    from the caller, finds the request, or answers it without the note and the coverage
+    gap, when the read of every receipt of the request, which tells whether it holds any,
+    is past the bound of items and holds memory items alone: those answer unread, so they
+    do not find the request, and the answer says its memory items were left out."""
+    fake, _, h = ledger
+    _counted_judgment(monkeypatch, HIDDEN)
+    monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", 3)
+
+    async def label(org: str, namespace: str, request_id: str) -> Any:
+        return runs_store.request_label(request_id, admin=[namespace], own_subjects=[]), False
+
+    monkeypatch.setattr(h, "_request_label", label)
+    every = [_item(f"ci:{n}", -n) for n in range(4)]
+    fake.all += [[_item("secret:read", 1)], every, []]
+    out, _, _, notes = _answered(h, _NoLogs(), request_id="q1", keys=["secret:read"])
+    assert out["found"] is False
+    assert notes == ["run.reliance: stored_keys_unread"]
+    assert out["coverage"]["complete"] is False
+    assert UNREAD_GAP in out["coverage"]["gaps"]
+    reads = [(params["memory_in"], params["lim"]) for params in _receipt_reads(fake)]
+    assert reads == [(["n"], 4), (["n"], 4), ([], runs_store.DERIVED_LIMIT + 1)]
+
+
+@pytest.mark.parametrize("case", ["past-ceiling", "slow"])
+def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
+    ledger, monkeypatch, case
+) -> None:
+    """Fails when run.reliance of a run read in two namespaces fails, lists a memory item
+    of either, or leaves the other namespace's judgment running past the answer, when one
+    namespace's judgment passes its keys' ceiling, or runs past what is left of the op's
+    budget, while the other's is in flight: the namespaces are judged side by side under
+    one deadline, so the first to answer unread cancels the rest, and the answer names
+    `stored_keys_unread` and its coverage gap."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.search_types import KeyRowsPastCeiling
+
+    fake, _, h = ledger
+    in_flight = asyncio.Event()
+    cut: list[str] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> Any:
+        if namespace == "team" and case == "past-ceiling":
+            await in_flight.wait()
+            raise KeyRowsPastCeiling("1 key answered more than 20000 label rows")
+        in_flight.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cut.append(namespace)
+            raise
+        return await _none_hidden(org, namespace, keys)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    if case == "slow":
+        monkeypatch.setattr(h, "judged_budget_ms", lambda *_, **__: 0)
+        monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
+    # What was cut once the op answered, before the event loop's end cancels what is left.
+    at_answer: list[list[str]] = []
+    handle = h.handle_run_reliance
+
+    async def handled(input: RunRelianceInput) -> Any:
+        out = await handle(input)
+        at_answer.append(sorted(cut))
+        return out
+
+    monkeypatch.setattr(h, "handle_run_reliance", handled)
+    team = _item("ci:b", 2, namespace="team")
+    _stored(fake, _report_row(["ci:a"], [V], [], []), [_item("ci:a", 1), team, DOC])
+    with _readable(h, "team"):
+        out, _, _, notes = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
+    assert _listed(out) == [("n", "docs://guide", "returned")]
+    assert notes == ["run.reliance: stored_keys_unread"]
+    assert UNREAD_GAP in out["coverage"]["gaps"]
+    assert at_answer == [["n"] if case == "past-ceiling" else ["n", "team"]]
 
 
 def test_run_reliance_coverage_names_no_unread_gap_where_the_labels_may_hide_a_row(

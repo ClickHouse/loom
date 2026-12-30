@@ -91,7 +91,7 @@ const MEMORIES_RETRY = `${MEMORIES_UNREAD} Try again in a moment.`;
 // The gap a coverage names when the memories were not judged, and the sentence that says it.
 const UNREAD_GAP = { kind: "memory", reason: "stored_keys_unread" } as const;
 const UNREAD_SUMMARY =
-  "Receipts as recorded now in namespace team: incomplete: memory items are left out: they could not be checked against access.";
+  "Receipts as recorded now in namespace team: incomplete: memory items are left out, as they could not be checked against access.";
 const SESSION_NOTE =
   "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
 // An MCP session's run id, as a run opened in that session stores it in its metadata.

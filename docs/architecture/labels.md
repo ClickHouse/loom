@@ -2946,10 +2946,10 @@ no row holds now and a per-item decision's key whose live row is in the mirror. 
 `namespaces` and `keys` near 5,000 items or keys, such a caller can roughly count a run's
 keys of those two kinds, and a run past a bound answers its memory items unread. That
 residual is accepted, as `run.list`'s is. A caller whose scope may hide a row is handed no
-memory item there, and the bound gives it no such note. The receipt read stays under the caller-shaped ceilings, which count every
-receipt of the run, those of hidden keys included, so whether it is refused with 422 follows
-the run's receipts as a whole. With `include_content` each listed revision's text is read
-through its history's own label check.
+memory item there, and the bound gives it no such note. The receipt read stays under the
+caller-shaped ceilings, which count every receipt of the run, those of hidden keys included,
+so whether it is refused with 422 follows the run's receipts as a whole. With
+`include_content` each listed revision's text is read through its history's own label check.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
