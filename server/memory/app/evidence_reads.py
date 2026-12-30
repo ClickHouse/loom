@@ -214,7 +214,9 @@ async def _source_memories(
     if not src_ids:
         return {}
     src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-    in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        src_params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     src_rows = await ch.query_all(
         "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
         "source_class FROM loom.memory FINAL "

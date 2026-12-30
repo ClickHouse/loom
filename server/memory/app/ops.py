@@ -643,7 +643,7 @@ async def handle_memory_agents_list(
         SELECT DISTINCT agent
         FROM loom.memory_embeddings{final}
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, params)}
+          AND {label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")}
           AND tombstoned_at IS NULL
         ORDER BY agent
         """,
