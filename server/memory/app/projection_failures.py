@@ -1030,11 +1030,8 @@ async def _retry_belief_sources(
     )
     # Rows stored apart are linked by the ids their failure names: another user's row of
     # the same key in that namespace is not theirs to link.
-    ids = (
-        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-        if failure.projection == BELIEF_SOURCES_APART
-        else None
-    )
+    named = {str(mid) for mid in failure.payload.get("memory_ids") or ()}
+    ids = named if failure.projection == BELIEF_SOURCES_APART else None
     links = [
         (str(row["memory_key"]), str(row["memory_id"]))
         for row in rows
@@ -1052,6 +1049,10 @@ async def _retry_belief_sources(
         support_type="extracted_from",
         ch=ch,
     )
+    # A write not yet published when its link failed names its rows' ids: the next retry
+    # links the ones ClickHouse does not hold yet.
+    if ids is None and not named <= {mid for _, mid in links}:
+        raise ValueError("a memory of the belief-source retry is not in ClickHouse yet")
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:

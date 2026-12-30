@@ -1459,7 +1459,9 @@ declaration: each entry sends its own.
   request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
   order. A 5xx fails the call once the batch and every other key's writes alone have
   ended, the later entries of its key unwritten; a retry with the same entries restates
-  them.
+  them. A write alone that is committed but not yet published stops no other entry: the
+  call answers its `PUBLICATION_PENDING` once all are written
+  ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or

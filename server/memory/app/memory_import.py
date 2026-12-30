@@ -15,6 +15,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
+from server.core.pg_lease import PublicationPending
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_bulk import (
     BLACKLISTED,
@@ -124,7 +125,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             len(unknown),
             unknown[:5],
         )
-    answers, labelled = await _write(input, keys, first, skip)
+    answers, labelled, unpublished = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
         outcome, reason, held_by, message, _ = answers[key]
@@ -146,6 +147,8 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
+    if unpublished is not None:  # a refusal that forbids a retry: the links are in
+        raise unpublished
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
     out = _output(
@@ -210,10 +213,10 @@ async def _write(
     keys: list[str],
     first: dict[str, int],
     skip: dict[str, Reason],
-) -> tuple[dict[str, _Answer], dict[str, LabelSet]]:
+) -> tuple[dict[str, _Answer], dict[str, LabelSet], PublicationPending | None]:
     """Key → the answer of the first entry of its text: skipped with its `skip` reason,
-    or written through memory.bulk_set, each entry labelled first; and key → the label
-    computed for its entry."""
+    or written through memory.bulk_set, each entry labelled first; key → the label computed
+    for its entry; and the refusal of a write committed but not yet published."""
     answers: dict[str, _Answer] = {}
     pending: list[int] = []
     for key, i in first.items():
@@ -223,13 +226,13 @@ async def _write(
         else:
             pending.append(i)
     if not pending:
-        return answers, {}
+        return answers, {}, None
     # The source exports in any order, and under newest_wins the later of two statements
     # of one attribute in a batch retires the earlier: oldest first, an undated one as said now.
     now = naive_utc_now()
     entries = input.entries
     pending.sort(key=lambda i: entries[i].valid_at or now)  # stable
-    bulk, found = await write_labelled(
+    bulk, found, unpublished = await write_labelled(
         _bulk_input(input, [(entries[i], keys[i]) for i in pending]),
         op=MEMORY_IMPORT,
         dry_run=input.dry_run,
@@ -246,9 +249,10 @@ async def _write(
         answers[key] = _entry_outcome(
             key, result, bulk.identity_duplicates.get(key), proposed=key in proposed
         )
-    return answers, {
+    labelled = {
         keys[i]: label for i, label in zip(pending, found, strict=True) if label is not None
     }
+    return answers, labelled, unpublished
 
 
 def _entry_outcome(

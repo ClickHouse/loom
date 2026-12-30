@@ -511,7 +511,8 @@ async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
     row is stored, a new version of a kept row with other content or another label set
     withdraws the row's open publication requests (`publish_requests.withdraw_on_revision`),
     but a disclosure's copy leaves those to its target for the disclosure to close as
-    published."""
+    published. A write not yet published raises its refusal with the result as its `answer`,
+    for a caller with other writes to make."""
     out = await settled(w, step)
     if w.inserted:
         from server.memory.app import publish_requests
@@ -522,6 +523,8 @@ async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
             w.memory_row,
             published_to=w.input.namespace if w.input._disclosed is not None else "",
         )
+    if isinstance(w.pending, pg_lease.PublicationPending):
+        return pg_lease.answered(out, w.pending)
     if w.pending is not None:
         raise w.pending
     return out

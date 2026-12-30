@@ -374,8 +374,8 @@ async def _set_record_from_messages(
     apart_links = _apart_links(written, apart, input.user_id)
     evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
+    read, by_id = _links_to_make(written, own_keys, published=unpublished is None)
     try:
-        read, by_id = _links_to_make(written, own_keys, published=unpublished is None)
         belief_source_links = await _link_written_memories_to_evidence(
             input, read, evidence_ids, known_links=by_id, apart_links=apart_links
         )
@@ -386,7 +386,7 @@ async def _set_record_from_messages(
             projection="memory_belief_sources",
             error=e,
             memory_keys=own_keys,  # a retry reads the rows of its keys under the target
-            payload={"evidence_ids": evidence_ids},
+            payload=_link_retry(evidence_ids, by_id),
         )
     # The typed record follows the row: none for an unchanged entry (version 0), and none
     # for a row stored apart, which `memory_records`, keyed by namespace alone, would serve
@@ -420,7 +420,8 @@ async def _set_record_from_messages(
                     "record_schema_fields": sorted(str(k) for k in (record_schema or {}).keys())
                 },
             )
-    _end_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs), unpublished)
+    _account_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs))
+    _raise_unpublished(unpublished)
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
@@ -570,7 +571,7 @@ async def _project_extraction(
                 projection="memory_belief_sources",
                 error=e,
                 memory_keys=own_keys,
-                payload={"evidence_ids": evidence_ids},
+                payload=_link_retry(evidence_ids, by_id),
             )
             return 0
 
@@ -907,9 +908,7 @@ async def _set_from_messages(
     try:
         with traced("extract.pipeline", steps=len(steps)):
             state = await run_pipeline(steps, state)
-    except BaseException as e:
-        if not isinstance(e, ExtractionError):
-            raise
+    except ExtractionError as e:
         raise HTTPException(
             status_code=502,
             detail={"code": "EXTRACTION_FAILED", "message": str(e)},
@@ -932,7 +931,8 @@ async def _set_from_messages(
 
     _ing_clock.finish()
 
-    _end_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs), state.unpublished)
+    _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
+    _raise_unpublished(state.unpublished)
     return MemorySetFromMessagesOutput(
         written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
@@ -1173,6 +1173,13 @@ def _links_to_make(
     return [k for k in keys if k not in stored], [(k, stored[k]) for k in keys if k in stored]
 
 
+def _link_retry(evidence_ids: list[str], by_id: list[tuple[str, str]]) -> dict[str, Any]:
+    """The payload of a failed evidence link: its evidence and, for rows not yet published,
+    their ids, which the retry waits for."""
+    waiting = {"memory_ids": [mid for _, mid in by_id]} if by_id else {}
+    return {"evidence_ids": evidence_ids, **waiting}
+
+
 def _kept_user(withheld: Withheld | None) -> str:
     """The user a result row's answer keeps it for (`withheld.kept_in`); '' for none."""
     return withheld.kept_in.user_id if withheld is not None and withheld.kept_in else ""
@@ -1268,18 +1275,11 @@ def _extract_cache_fields(state: Any) -> dict[str, Any]:
     }
 
 
-def _end_build(
-    tokens_in: int,
-    tokens_out: int,
-    written: int,
-    messages: int,
-    unpublished: pg_lease.PublicationPending | None,
-) -> None:
-    """Account the build, then raise the refusal of a batch committed but not yet
-    published: all that follows its write is done."""
-    _account_build(tokens_in, tokens_out, written, messages)
-    if unpublished is not None:
-        raise unpublished
+def _raise_unpublished(refusal: pg_lease.PublicationPending | None) -> None:
+    """Raise the refusal of rows committed but not yet published, if any: called once all
+    that follows their write is done."""
+    if refusal is not None:
+        raise refusal
 
 
 def _account_build(tokens_in: int, tokens_out: int, written: int, messages: int) -> None:

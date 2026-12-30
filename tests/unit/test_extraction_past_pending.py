@@ -6,7 +6,7 @@ before the refusal is answered, each failure recorded as after a published write
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,15 +18,21 @@ from server.memory.api.models_bulk import (
     _BulkSetEntry,
     _BulkSetResult,
 )
-from server.memory.app import bulk_labels, bulk_set
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+from server.memory.app import bulk_labels, bulk_set, projection_failures, set_commit, write
 from server.memory.app.extract import handler
+from server.memory.app.memory_import import handle_memory_import
+from server.memory.domain.import_keys import import_key
 from tests.unit.test_bulk_entry_labels import (  # noqa: F401 — fixtures
     _input,
     calls,
     computed,
+    item_read,
 )
 from tests.unit.test_bulk_set_locks import _input as _locks_input
 from tests.unit.test_bulk_set_locks import _StubCH, wire  # noqa: F401 — a fixture
+from tests.unit.test_memory_import import _input as _import
+from tests.unit.test_memory_import import _StoreCH, harness  # noqa: F401 — a fixture
 
 STORED = [
     _BulkSetResult(memory_key="home", memory_id="m1", version=3),
@@ -53,6 +59,7 @@ class _Steps:
         self.links: list[tuple[list[str], list[tuple[str, str]]]] = []
         self.parents: list[str] = []
         self.failures: list[str] = []
+        self.payloads: list[dict[str, Any]] = []
         self.raises = ""
 
     def step(self, name: str) -> Any:
@@ -70,8 +77,9 @@ class _Steps:
         await self.step("links")()
         return 1
 
-    async def failure(self, _input: Any, *, projection: str, **_: Any) -> None:
+    async def failure(self, _input: Any, *, projection: str, payload: Any, **_: Any) -> None:
         self.failures.append(projection)
+        self.payloads.append(payload)
 
 
 @pytest.fixture
@@ -162,6 +170,8 @@ async def test_a_step_that_fails_is_recorded_whether_the_batch_was_published(
             await handler.handle_memory_set_from_messages(_request())
     assert sorted(steps.ran) == ["chunks", "links", "summary"]
     assert steps.failures == [projection]
+    if step == "links":  # the retry waits for the row ClickHouse does not hold yet
+        assert steps.payloads[0].get("memory_ids") == (None if published else ["m1"])
 
 
 async def test_a_record_batch_links_and_projects_its_record_then_answers_the_refusal(
@@ -200,45 +210,167 @@ async def test_a_refusal_with_no_answer_runs_no_later_step(
     assert steps.ran == []
 
 
-async def test_a_labelled_call_writes_its_entries_alone_past_a_pending_batch(
-    monkeypatch: pytest.MonkeyPatch,
-    calls: Any,  # noqa: F811
-) -> None:
-    async def batch(input: Any, **_: Any) -> Any:
-        rows = [_BulkSetResult(memory_key=e.memory_key, version=1) for e in input.entries]
-        raise _pending(MemoryBulkSetOutput(written=rows))
+def _rows(*keys: str) -> MemoryBulkSetOutput:
+    return MemoryBulkSetOutput(written=[_BulkSetResult(memory_key=k, version=1) for k in keys])
 
-    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
-    body = _input(
-        {"memory_key": "plain", "value": "one"},
-        {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
+
+def _alone(version: int = 2, **fields: Any) -> Any:
+    """What memory.set would have answered for a row stored alone."""
+    return MemorySetOutput(
+        memory_id="m-alone", version=version, memory_type="semantic", status="active", **fields
     )
-    with pytest.raises(PublicationPending) as told:
-        await bulk_labels.write_labelled(body, op="memory.set_from_messages")
-    out, found = told.value.answer
-    assert [b.memory_key for b in calls.alone] == ["labelled"]
-    assert [(r.memory_key, r.version) for r in out.written] == [("plain", 1), ("labelled", 2)]
-    assert len(found) == 2
 
 
-async def test_an_entry_alone_that_fails_leaves_the_pending_batchs_refusal(
+PLAIN = {"memory_key": "plain", "value": "one"}
+LABELLED = {"memory_key": "labelled", "value": "two", "labels": ["r1"]}
+LATER = {"memory_key": "labelled", "value": "three", "labels": ["r1"]}
+
+
+@pytest.mark.parametrize("batch_pending", [True, False])
+@pytest.mark.parametrize("alone_pending", [True, False])
+async def test_a_labelled_call_writes_every_entry_past_one_not_yet_published(
     monkeypatch: pytest.MonkeyPatch,
     calls: Any,  # noqa: F811
+    batch_pending: bool,
+    alone_pending: bool,
 ) -> None:
-    """The caller is told that the batch committed, not the later entry's error."""
-
-    async def batch(_input: Any, **_: Any) -> Any:
-        raise _pending(MemoryBulkSetOutput(written=[_BulkSetResult(memory_key="plain", version=1)]))
-
+    batch = AsyncMock(
+        side_effect=_pending(_rows("plain")) if batch_pending else None, return_value=_rows("plain")
+    )
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    if alone_pending:
+        calls.raises["labelled"] = _pending(_alone())
+    wrote = await bulk_labels.write_labelled(_input(PLAIN, LABELLED, LATER), op="memory.bulk_set")
+    assert [b.value for b in calls.alone] == ["two", "three"]
+    keys = [(r.memory_key, r.version) for r in wrote.out.written]
+    assert keys == [("plain", 1), ("labelled", 2), ("labelled", 2)]
+    assert (wrote.unpublished is not None) == (batch_pending or alone_pending)
+
+
+@pytest.mark.parametrize("answer", [None, _rows("plain")])
+async def test_an_entry_that_was_never_stored_is_not_answered_as_committed(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Any,  # noqa: F811
+    answer: Any,
+) -> None:
+    """The refusal forbids a retry, which is what stores the entry: its own error is raised."""
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=_pending(answer)))
     calls.raises["labelled"] = RuntimeError("down")
-    body = _input(
-        {"memory_key": "plain", "value": "one"},
-        {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
+    with pytest.raises(RuntimeError, match="down"):
+        await bulk_labels.write_labelled(_input(PLAIN, LABELLED), op="memory.bulk_set")
+
+
+@pytest.mark.parametrize("lost", ["batch", "alone"])
+async def test_a_refusal_that_does_not_know_its_result_is_raised_after_every_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Any,  # noqa: F811
+    lost: str,
+) -> None:
+    batch = AsyncMock(
+        side_effect=PublicationPending() if lost == "batch" else None, return_value=_rows("plain")
+    )
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    if lost == "alone":
+        calls.raises["labelled"] = PublicationPending()
+    with pytest.raises(PublicationPending):
+        await bulk_labels.write_labelled(_input(PLAIN, LABELLED, LATER), op="memory.bulk_set")
+    assert [b.value for b in calls.alone] == ["two", "three"]
+
+
+async def test_the_op_answers_the_refusal(monkeypatch: pytest.MonkeyPatch, calls: Any) -> None:  # noqa: F811
+    refusal = _pending(_rows("plain"))
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=refusal))
+    with pytest.raises(PublicationPending) as told:
+        await bulk_labels.handle_memory_bulk_set_op(_input(PLAIN, LABELLED))
+    assert told.value is refusal and [b.value for b in calls.alone] == ["two"]
+
+
+async def test_an_extractions_facts_written_alone_are_named_past_a_pending_one(
+    item_read: Any,  # noqa: F811
+) -> None:
+    """A fact the call's items attribute is written alone and stored apart: its row is linked
+    by the id its result names, so the result is kept."""
+    item_read.raises["one"] = _pending(_alone())
+    out, apart, unpublished = await bulk_labels.write_extracted(
+        _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
+        attributed=True,
+    )
+    assert unpublished is item_read.raises["one"] and apart == {"one", "two"}
+    assert [(r.memory_key, r.memory_id) for r in out.written] == [("one", "m-alone"), ("two", "m1")]
+
+
+async def test_a_single_write_not_yet_published_carries_its_whole_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: Any,  # noqa: F811
+) -> None:
+    """The answer a bulk write reads for an entry it wrote alone has what memory.set adds
+    once the row is stored: the row itself and what its chunk step did."""
+    harness(_StoreCH())
+
+    async def unpublished(*_: Any) -> None:
+        raise PublicationPending
+
+    monkeypatch.setattr(set_commit, "_insert_row_and_vector", unpublished)
+    body = MemorySetInput(
+        org="o", namespace="n", agent="a", memory_key="k", value="Lisbon", wait_for_verdict=True
     )
     with pytest.raises(PublicationPending) as told:
-        await bulk_labels.write_labelled(body, op="memory.set_from_messages")
-    assert told.value.answer is None
+        await write.handle_memory_set(body)
+    answer = told.value.answer
+    assert answer._row["memory_key"] == "k" and answer.memory_id == answer._row["memory_id"]
+    assert told.value.to_detail() == PublicationPending().to_detail()
+
+
+async def test_an_import_links_its_categories_then_answers_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: Any,  # noqa: F811
+) -> None:
+    ch = _StoreCH(registry={"pets": "cat-1"})
+    harness(ch)
+    real = bulk_set.handle_memory_bulk_set
+
+    async def batch(input: Any, **options: Any) -> Any:
+        raise _pending(await real(input, **options))
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    with pytest.raises(PublicationPending):
+        await handle_memory_import(_import({"value": "Dog is Biscuit.", "category": "pets"}))
+    links = ch.rows_for("loom.memory_categories")
+    assert [(r["memory_key"], r["category_id"]) for r in links] == [
+        (import_key("Dog is Biscuit."), "cat-1")
+    ]
+
+
+@pytest.mark.parametrize(("held", "waits"), [(["m1"], True), (["m1", "m2"], False)])
+async def test_a_failed_link_is_tried_again_until_every_row_is_published(
+    monkeypatch: pytest.MonkeyPatch, held: list[str], waits: bool
+) -> None:
+    """ClickHouse may hold one row of the call and not yet the other: the retry links the
+    first, and fails so that the next links the second."""
+    linked: list[tuple[str, str]] = []
+
+    async def link(*, memory_links: Any, **_: Any) -> None:
+        linked.extend(memory_links)
+
+    monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", link)
+    rows = [{"memory_key": f"k-{m}", "memory_id": m} for m in held]
+    failure = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="a",
+        projection="memory_belief_sources",
+        memory_keys=["k-m1", "k-m2"],
+        payload={"evidence_ids": ["ev-1"], "memory_ids": ["m2"]},
+    )
+    retry = projection_failures._retry_belief_sources(
+        cast(Any, failure), ch=SimpleNamespace(query_all=AsyncMock(return_value=rows))
+    )
+    if waits:
+        with pytest.raises(ValueError, match="not in ClickHouse yet"):
+            await retry
+    else:
+        await retry
+    assert linked == [(f"k-{m}", m) for m in held]
 
 
 async def test_a_pending_batch_carries_its_answer_and_sends_none_of_it(

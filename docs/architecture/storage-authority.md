@@ -1336,11 +1336,21 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started. A caller told not to repeat a write must not lose what follows it:
-`memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary and
-typed record before it answers so, and records one that fails for the repair loop as it does
-after a published batch, and a `memory.bulk_set` or `memory.import` whose other entries are
-written one at a time for their labels writes those too. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+started.
+
+A caller told not to repeat a write must not lose what follows it, so an op that answers
+`PUBLICATION_PENDING` does its other work first:
+
+- `memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary,
+  typed record, user corrections and link suggestions. A step that fails is handled as it
+  is after a published batch.
+- `memory.bulk_set` and `memory.import` write the entries that are written one at a time for
+  their labels, and `memory.import` links its categories.
+
+An entry that fails with a 5xx answers its own error instead, since a retry with the same
+entries restates the committed ones.
+
+A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
 `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows and search
 documents only after it

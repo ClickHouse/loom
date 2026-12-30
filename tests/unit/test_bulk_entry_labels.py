@@ -186,7 +186,7 @@ def _head(
 
 
 async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) -> None:
-    out, found = await bulk_labels.write_labelled(
+    out, found, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "plain", "value": "one"},
             {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
@@ -220,7 +220,7 @@ async def test_a_plain_entry_over_a_labelled_head_is_written_alone(calls: Calls)
         "hidden-shadow": [_head("c", 7), _head("c~derived", 3)],
         "plain-head": [_head("c", 4)],
     }
-    out, found = await bulk_labels.write_labelled(
+    out, found, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "labelled-head", "value": "one"},
             {"memory_key": "hidden-shadow", "value": "two"},
@@ -245,7 +245,7 @@ async def test_a_plain_entry_over_a_version_hidden_from_the_writer_is_written_al
         "hidden-head": [_head("c", 4, hidden=True)],
         "served-head": [_head("c", 6)],
     }
-    out, found = await bulk_labels.write_labelled(
+    out, found, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "hidden-head", "value": "one"},
             {"memory_key": "served-head", "value": "two"},
@@ -261,7 +261,7 @@ async def test_a_plain_entry_over_a_version_hidden_from_the_writer_is_written_al
 async def test_every_entry_of_a_key_written_alone_is_written_alone_in_order(
     calls: Calls,
 ) -> None:
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "k", "value": "first", "labels": ["r1"]},
             {"memory_key": "other", "value": "plain"},
@@ -297,7 +297,7 @@ async def test_keys_are_written_alone_at_once_and_each_keys_entries_in_order(
     monkeypatch.setattr(write, "handle_memory_set", slowed)
     keys = ["slow", *(f"k{i}" for i in range(6)), "slow"]
     calls.answers = dict.fromkeys(keys, {"conflict_verdict": "conflict"})
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             *({"memory_key": k, "value": f"{k}-{i}", "labels": ["r1"]} for i, k in enumerate(keys))
         ),
@@ -379,7 +379,7 @@ async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run
     monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
     monkeypatch.setattr(labels, "_evidence", read_nothing)
     monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
-    out, found = await bulk_labels.write_labelled(
+    out, found, _ = await bulk_labels.write_labelled(
         _input({"memory_key": "k", "value": "one"}), op="memory.import", dry_run=dry_run
     )
     assert ([r.conflict_verdict for r in out.written], found) == (["derivation_required"], [None])
@@ -393,7 +393,7 @@ async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(
     answers every dry run with, which an import reads as a key that holds the text already
     where the real run writes it, or answers a merge with an id."""
     calls.answers = {"merge": {"conflict_verdict": "merge", "memory_id": "m-peer"}}
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(*({"memory_key": k, "value": k, "labels": ["r1"]} for k in ("new", *calls.answers))),
         op="memory.bulk_set",
         dry_run=True,
@@ -424,7 +424,7 @@ async def test_a_dry_run_answers_a_pinned_key_or_peer_as_the_write_refuses_it(
 
     async def run(dry_run: bool) -> MemoryBulkSetOutput:
         entries = ({"memory_key": k, "value": k, "labels": ["r1"]} for k in calls.pinned)
-        out, _ = await bulk_labels.write_labelled(
+        out, _, _ = await bulk_labels.write_labelled(
             _input(*entries), op="memory.bulk_set", dry_run=dry_run
         )
         return out
@@ -479,7 +479,7 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
         "duplicate": {"conflict_verdict": "duplicate", "status": "duplicate"},
         "retyped": {"retyped_from": "procedural"},
     }
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(*({"memory_key": k, "value": k, "labels": ["r1"]} for k in calls.answers)),
         op="memory.bulk_set",
     )
@@ -509,7 +509,7 @@ async def test_an_entry_written_alone_answers_its_notes_and_counts_its_types(
         return out
 
     monkeypatch.setattr(write, "handle_memory_set", typed)
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {
                 "memory_key": "labelled",
@@ -550,7 +550,7 @@ async def test_the_lists_name_the_batchs_and_the_alone_entries_in_request_order(
     calls.raises = {"c": ChecksRequiredError([held])}
     # `a` and `c` are written alone, `b` and `d` by the batch.
     entries = ({"memory_key": k, "value": k, "labels": ["r1"] if k in "ac" else []} for k in "abcd")
-    out, _ = await bulk_labels.write_labelled(_input(*entries), op="memory.bulk_set")
+    out, _, _ = await bulk_labels.write_labelled(_input(*entries), op="memory.bulk_set")
     assert out.proposed == ["a", "b", "d"]
     assert out.conflicted == ["a", "b", "d"]
     assert [(h.memory_key, h.content_sha256) for h in out.skipped_checks_required] == [
@@ -703,7 +703,7 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(calls: Calls) ->
     calls.raises = {
         "over-quota": QuotaExceededError("memories", 10, 10, 1, "2026-01-01T00:00:00+00:00")
     }
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "plain", "value": "one"},
             {"memory_key": "over-quota", "value": "two", "labels": ["r1"]},
@@ -742,7 +742,7 @@ async def test_the_kept_limit_answers_one_reason_whichever_settle_reaches_it(
         return await entry_label(ctx, declared, **kw)
 
     monkeypatch.setattr(labels, "entry_label", wide)
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "own", "value": "one", "labels": ["wide"]},
             {"memory_key": "revised", "value": "two", "labels": ["r1"]},
@@ -765,7 +765,7 @@ async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
     labelled = [
         {"memory_key": f"k{i}", "value": "v", "labels": ["r1"]} for i in range(labels.ALONE_MAX)
     ]
-    out, found = await bulk_labels.write_labelled(
+    out, found, _ = await bulk_labels.write_labelled(
         _input(
             *labelled,
             {"memory_key": "plain", "value": "p"},
@@ -805,7 +805,7 @@ async def test_an_entry_refused_before_a_write_counts_rejected_once(
         return label
 
     monkeypatch.setattr(labels, "file_under_person", file_under_person)
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "plain", "value": "one"},
             {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
@@ -833,13 +833,13 @@ async def test_a_refused_entry_names_only_mcp_fields_over_mcp(
     calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(labels, "call_transport", lambda: "mcp")
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input({"memory_key": "refused", "value": "one", "labels": ["refused"]}),
         op="memory.bulk_set",
     )
     assert out.written[0].next == "send labels"
     monkeypatch.setattr(labels, "call_transport", lambda: "http")
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input({"memory_key": "refused", "value": "one", "labels": ["refused"]}),
         op="memory.bulk_set",
     )
@@ -857,7 +857,7 @@ async def test_a_field_the_write_alone_drops_is_named_only_when_set(calls: Calls
         "temporal_confidence": 0.0,
         "topics": [],
     }
-    out, _ = await bulk_labels.write_labelled(
+    out, _, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "set", "value": "two", "labels": ["r1"], **unset, "topics": ["x"]},
             {"memory_key": "unset", "value": "three", "labels": ["r1"], **unset},
@@ -888,7 +888,7 @@ async def test_a_call_option_the_write_alone_skips_is_named(
     monkeypatch.setattr(settings, "memory_extract_value_updates", setting)
     entry = {"memory_key": "labelled", "value": "two", "labels": ["r1"], "topics": ["x"]}
     body = MemoryBulkSetInput(org="acme", namespace="c", agent="a", entries=[entry], **call)
-    out, _ = await bulk_labels.write_labelled(body, op="memory.bulk_set")
+    out, _, _ = await bulk_labels.write_labelled(body, op="memory.bulk_set")
     assert out.written[0].next == f"stored alone for its label, without {said}"
 
 

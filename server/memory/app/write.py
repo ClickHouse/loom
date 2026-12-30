@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, label_scope, org_quota, pg
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -1473,6 +1473,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    except pg_lease.PublicationPending as e:
+        if e.answer is not None:  # read by a bulk write that made this one alone
+            _answer_stored(e.answer, w, pin_step)
+        raise
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
