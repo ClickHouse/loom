@@ -934,9 +934,11 @@ such a response was written from
 ([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
 hit is no raw turn for this rule: a call that prints one stays cached. A hit that carries
 no key of a memory row (an entity summary, a computed row, a typed record or a session
-passage with no parent memory) is listed under its own key: a delete by a memory's key
-finds a row written from such a hit through the other rows of its window, and the row
-otherwise leaves with its TTL.
+passage with no parent memory) is listed under its own key: a `user_id` erasure deletes the
+rows that list the key of a row it deletes, in the step that deletes that row
+([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
+memory's key (`memory.redact`) finds a row written from such a hit through the other rows
+of its window, the row otherwise leaving with its TTL.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

@@ -1,8 +1,9 @@
 """Legal holds on content namespaces without stores (server/knowledge/app/content_holds.py,
 server/knowledge/domain/content_holds.py): a namespace's holds as its shard statements bind
 them, a mirror's and unreadable holds, the hold rule's statement, the hold key's wrap
-subkey, the read of held versions' document keys, and the release leg's place in the source
-governance worker.
+subkey, the read of held versions' document keys, and the release leg: its place in the
+source governance worker, the failures it notes and the start of its read of the holds let
+go.
 tests/integration/test_content_holds_pg.py runs them on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
+import random
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -41,12 +43,14 @@ from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import hold_keys, pg_legal_holds
 from server.knowledge.store import shard_holds as shard_store
 from server.knowledge.workers import source_governance
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
 SOURCE = uuid.UUID("11111111-2222-4333-8444-555555555555")
+FOREVER = float("inf")
 
 
 def _hold(hold_no: int, *targets: Target, state: str = "active") -> dict[str, Any]:
@@ -270,6 +274,117 @@ async def test_a_hold_let_go_on_a_namespace_being_moved_waits_for_a_later_pass(
     result = content_holds.Released()
     await content_holds._let_go("acme", "team", 1, result)
     assert result.left and result.holds == 0
+
+
+class _LetGo:
+    """The holds with a key and no active record, and the orgs whose hold rule fails."""
+
+    def __init__(self) -> None:
+        self.keys: list[tuple[str, str, int]] = []
+        self.fails: set[str] = set()
+        self.limits: list[int] = []
+
+
+@pytest.fixture
+def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
+    """The stores a release pass reads and writes, in memory: each hold covers one content
+    namespace, its owner's."""
+    f = _LetGo()
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def read_let_go(_conn: Any, limit: int, start: int) -> list[tuple[str, str, int]]:
+        # As the store's statement: key order from the hold `start` picks, wrapping round.
+        f.limits.append(limit)
+        stored = sorted(f.keys)
+        at = start % len(stored) if stored else 0
+        return (stored[at:] + stored[:at])[:limit]
+
+    async def covered(org: str, owner: str) -> list[Entry]:
+        return [Entry(**{**TEAM.__dict__, "org": org, "namespace": owner})]
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(
+        org: str, namespace: str, buckets: Any, *, entry: Any = None
+    ) -> AsyncIterator[list[Any]]:
+        yield []
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        return content_holds.Holds(entry.namespace)
+
+    async def apply_rule(entry: Entry, holds: content_holds.Holds) -> int:
+        if entry.org in f.fails:
+            raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
+        return 1
+
+    async def delete_hold(_conn: Any, org: str, namespace: str, hold_no: int) -> None:
+        f.keys.remove((org, namespace, hold_no))
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "transaction", connection)
+    monkeypatch.setattr(hold_keys, "let_go", read_let_go)
+    monkeypatch.setattr(hold_keys, "delete_hold", delete_hold)
+    monkeypatch.setattr(content_holds, "_covered", covered)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_holds, "apply_rule", apply_rule)
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
+    return f
+
+
+async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    let_go.fails = {"acme"}
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.erased, result.failed) == (1, 1, ["acme/team/H-1"])
+    assert noted == ["content hold release"] and let_go.keys == [("acme", "team", 1)]
+    # The key of the hold that failed stays, so the next call reads the hold.
+    let_go.fails = set()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.holds, again.failed) == (1, []) and let_go.keys == []
+    assert noted == ["content hold release"]
+
+
+async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    monkeypatch.setattr(settings, "content_hold_release_page", 4)
+    monkeypatch.setattr(content_holds.secrets, "randbits", random.Random(7).getrandbits)
+    stuck = [("acme", "team", n) for n in range(1, 5)]
+    let_go.keys = [*stuck, *(("zeta", "docs", n) for n in range(1, 4))]
+    let_go.fails = {"acme"}
+    passes = 0
+    while let_go.keys != stuck:
+        passes += 1
+        assert passes <= 8, "the random start never reached every hold that can be let go"
+        result = content_holds.Released()
+        await content_holds.release_holds(result, FOREVER)
+        # A pass reads one page, whatever the holds it leaves in place.
+        assert result.left and result.holds + len(result.failed) <= 4
+    assert let_go.limits == [4] * passes
+
+
+async def test_the_read_of_the_holds_let_go_sends_its_limit_and_its_start() -> None:
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            return [{"org": "acme", "namespace": "team", "hold_no": 3}]
+
+    assert await hold_keys.let_go(Conn(), 100, 2**62) == [("acme", "team", 3)]
+    [(sql, args)] = sent
+    assert args == (100, 2**62)
+    # Those from the start first (false sorts first), then from the first key.
+    assert sql.rstrip().endswith("ORDER BY n < $2::bigint % total, n\nLIMIT $1")
 
 
 # -- a step's keys -------------------------------------------------------------------------
