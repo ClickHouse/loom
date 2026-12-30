@@ -1038,24 +1038,72 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     reads, ana, monkeypatch
 ):
     """memory.get serves Ana her kept version of a decision when it is newer than the
-    shared one: stored in the shadow, its label holding her kept entry. Fails when the
-    read offers or refuses her any review action on it: decision.review acts on the
-    shared version and checks the hash she sends against the shared version's, so each
-    hashed action would answer 409 on every try, and her review would never land on the
-    row the read served. Fails too when it names its owner who left, whom a correction of
-    the shared version replaces."""
+    shared one: stored in the shadow, its label holding her kept entry, while the shared
+    version holds a pending revision, its active record a people lead (an owner named by a
+    field) and its owner tag a person who left. Fails when the read offers or refuses her
+    any review action on the kept row, serves the revision on it, or names a kind it waits
+    for, the people lead and the owner who left among them: decision.review acts on the
+    shared version alone, so an offer judged from the kept row's own facts and the records
+    under its own name could offer what decision.review refuses, such as a confirm to a
+    person whose confirmation of the shared version stands, and a correction of the shared
+    version replaces the owner."""
     _shadow_reads(monkeypatch, writes=True)
     row = _decision(tags=["decision:owner:k1"])
-    reads.active = [_active(row, {"outcome": "Ship on Monday"})]
+    body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
+    reads.active = [_active(row, body)]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
-    shared = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    shared = await _one(row, with_actions=True)
     assert shared.review_actions == SHOWN
-    assert shared.review_kinds == ["proposed_revision", "owner_inactive"]
+    assert shared.review_kinds == ["proposed_revision", "people_lead", "owner_inactive"]
+    assert shared.proposed_revision is not None
     kept = {**row, "namespace": SHADOW, "input_namespaces": [label_scope.kept_entry("ana")]}
     t = await _one(kept, with_actions=True)
     assert (t.review_actions, t.review_refusals, t.review_refusal_text) == ([], {}, {})
     assert (t.caller_participant, t.caller_review) == (False, "")
-    assert "owner_inactive" not in (t.review_kinds or [])
+    assert (t.review_kinds, t.proposed_revision) == ([], None)
+    assert t.confirmation.state == "unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces_rows(
+    reads, ana, monkeypatch
+):
+    """A labelled write moved a mined decision into the namespace's derived shadow while a
+    privacy removal has its remaining sources stating its version again. Its edges, its
+    active record and that re-derivation stay under the namespace's key, where the
+    extractor writes them and decision.review reads them. The meeting that stated its text
+    flags a number in it, a later meeting restates it, and a third source was folded past
+    the lineage cap. Fails when the read looks for them under the shadow's key: it would
+    offer confirm and reject, which decision.review refuses as `rederiving`, serve no owner
+    though the review queue lists the decision for it, and speak by no source; or, with
+    the speaking edge found, when the text's check flags or the folded count are looked
+    for there, which would serve no flag and no folded source."""
+    from dataclasses import replace
+
+    from tests.unit.test_decision_trust import LATER, QUOTE, _edge, _facts, _flag, _key, _row
+
+    _shadow_reads(monkeypatch, writes=True)
+    row = {**_row(ns="team", cite="knowledge:team/zoom://m#Weekly"), **_HEAD_COLUMNS}
+    flag = _flag(field="outcome", quote_index=None)
+    stating = _edge(row, doc_ns="team", check_flags=(flag,))
+    restated = _edge(row, doc_ns="team", uri="zoom://n", quotes=(LATER,))
+    folded = _edge(row, doc_ns="team", uri="zoom://f", quotes=())
+    reads.edges[_key(row)] = [
+        replace(restated, said_at=LATER.said_at, stance="restates"),
+        replace(stating, said_at=QUOTE.said_at, stance="states"),
+        replace(folded, said_at=QUOTE.said_at, stance="folded"),
+    ]
+    reads.facts[("team", "zoom://m")] = _facts()
+    body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
+    reads.active = [_active(row, body, rid="r-beta-date")]
+    reads.rederiving[_key(row)] = {"r-beta-date"}
+    t = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
+    assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
+    assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"
+    assert t.review_kinds == ["unconfirmed", "people_lead"]
+    assert [(f.field, f.text) for f in t.check_flags] == [("outcome", "18")]
+    assert t.lineage_folded == 1
 
 
 @pytest.mark.asyncio

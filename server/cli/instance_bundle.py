@@ -42,6 +42,20 @@ FORMAT = "loom-instance-bundle"
 VERSION = 4
 # An older reader would accept the heads while ignoring their revisions.
 HISTORY_VERSION = 5
+ACTIVITY_VERSION = 6
+ACTIVITY_SECTIONS = frozenset({"turns", "todos"})
+
+
+def carries_history(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("version") == HISTORY_VERSION or (
+        manifest.get("version") == ACTIVITY_VERSION and manifest.get("with_memory_history") is True
+    )
+
+
+def sections(version: int) -> frozenset[str]:
+    return SECTIONS | ACTIVITY_SECTIONS if version == ACTIVITY_VERSION else SECTIONS
+
+
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20
@@ -99,6 +113,7 @@ class BundleWriter:
 
     out: Path
     with_memory_history: bool = False
+    with_activity: bool = False
     _sections: dict[str, _Section] = field(default_factory=dict)
     _originals: int = 0
 
@@ -153,7 +168,12 @@ class BundleWriter:
 
     def finish(self, meta: Mapping[str, Any]) -> dict[str, Any]:
         """Write the manifest, which marks the bundle complete, and return it."""
-        if missing := sorted(SECTIONS - set(self._sections)):
+        version = HISTORY_VERSION if self.with_memory_history else VERSION
+        required = SECTIONS
+        if self.with_activity:
+            version = ACTIVITY_VERSION
+            required = SECTIONS | ACTIVITY_SECTIONS
+        if missing := sorted(required - set(self._sections)):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
         sections = {}
         for name, s in sorted(self._sections.items()):
@@ -161,7 +181,8 @@ class BundleWriter:
             sections[name] = {"file": s.file, "rows": s.rows, "bytes": size, "sha256": sha}
         manifest = {
             "format": FORMAT,
-            "version": HISTORY_VERSION if self.with_memory_history else VERSION,
+            "version": version,
+            **({"with_memory_history": self.with_memory_history} if self.with_activity else {}),
             **meta,
             "sections": sections,
             "originals": self._originals,
@@ -238,7 +259,7 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
     """Unpack a bundle's tar (`pack`'s, or `tar -C <bundle> -cf <file> .`) into `dest`, an
     absent or empty directory, writing only a bundle's own files, each once and 0600: a
     member of another name or kind refuses the tar. `Bundle.open` then checks them."""
-    files = {MANIFEST} | {f"{s}.jsonl.gz" for s in SECTIONS}
+    files = {MANIFEST} | {f"{s}.jsonl.gz" for s in SECTIONS | ACTIVITY_SECTIONS}
     BundleWriter(dest)  # `dest` absent or empty, 0700, with its originals directory
     try:
         with tarfile.open(fileobj=stream, mode="r|") as tar:
@@ -296,7 +317,9 @@ def _shaped(m: dict[str, Any]) -> bool:
     """Whether a manifest holds, in the types an export writes, every field a reader of the
     bundle reads: one a reader would fail on part way is refused when it opens instead. Its
     namespaces are of its orgs, as every export writes them."""
-    if m.get("version") == HISTORY_VERSION:
+    if m.get("version") == ACTIVITY_VERSION and not isinstance(m.get("with_memory_history"), bool):
+        return False
+    if carries_history(m):
         counts = m.get("counts")
         if not isinstance(counts, dict) or not all(
             isinstance(names, dict)
@@ -355,10 +378,10 @@ class Bundle:
             raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
-        if manifest.get("version") not in (VERSION, HISTORY_VERSION):
+        if manifest.get("version") not in (VERSION, HISTORY_VERSION, ACTIVITY_VERSION):
             raise BundleError(
-                f"the bundle is version {manifest.get('version')}; this build reads {VERSION} "
-                f"and {HISTORY_VERSION}"
+                f"the bundle is version {manifest.get('version')}; this build reads {VERSION}, "
+                f"{HISTORY_VERSION} and {ACTIVITY_VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):
@@ -368,9 +391,10 @@ class Bundle:
         for org in manifest["orgs"]:  # which an erasure read takes as a parameter
             if reason := org_refusal(org):
                 raise BundleError(f"the bundle's {MANIFEST} names {quoted(org)}: {reason}")
-        if missing := sorted(SECTIONS - set(manifest["sections"])):
+        required = sections(manifest["version"])
+        if missing := sorted(required - set(manifest["sections"])):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
-        if other := sorted(set(manifest["sections"]) - SECTIONS):
+        if other := sorted(set(manifest["sections"]) - required):
             raise BundleError(f"the bundle holds sections no export writes: {', '.join(other)}")
         for name, s in manifest["sections"].items():
             file = f"{name}.jsonl.gz"
@@ -406,7 +430,7 @@ class Bundle:
                 if not isinstance(record, dict):
                     raise BundleError(f"section {name!r} holds a record that is not a JSON object")
                 if name == "memories":
-                    if self.manifest["version"] == HISTORY_VERSION:
+                    if carries_history(self.manifest):
                         revisions = record.get("revisions")
                         if not isinstance(revisions, list) or not all(
                             isinstance(r, dict) for r in revisions

@@ -1246,6 +1246,28 @@ async def test_the_worklist_lists_the_shadow_decisions_the_queue_serves(
     assert _ids(await _list()) == [e.ref for e in entries]
 
 
+async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources_restate(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision whose row a labelled write stored in the derived shadow, while a privacy
+    removal has its remaining sources stating its version again: the re-derivation is kept
+    under the namespace's key. Fails when the `memory_key` view reads it under the shadow's
+    key, so the row offers confirm and reject that decision.review refuses as
+    `rederiving`."""
+    mid = _shadow_decision(queue, monkeypatch, READ_SET)
+    row = queue.heads[mid]
+    stored = (NS, row.agent, row.user_id, row.session_id, row.memory_key)
+
+    async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+        return {k: {"rec-1"} for k in keys if k == stored}
+
+    monkeypatch.setattr(decision_trust.decision_rederivations, "pending_of", pending_of)
+    queue.writer = True
+    (served,) = (await _list(memory_key=row.memory_key)).rows
+    assert served.review_actions == []
+    assert served.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
+
+
 @pytest.mark.parametrize("read", ["records", "heads"])
 async def test_a_failed_records_or_heads_read_fails_the_request(queue: _Queue, read: str) -> None:
     queue.add(1)

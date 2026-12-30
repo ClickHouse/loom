@@ -573,6 +573,30 @@ async def test_a_write_stored_apart_that_would_be_a_draft_is_refused(
     assert (ran, world.rules_read) == ([], [{NS}])
 
 
+async def test_no_draft_is_held_under_the_shadow(world: World) -> None:
+    """A write stored in the shadow, a person's kept one included, that the review would
+    hold as a draft is refused 403 `review_required`, judged by the target's rules; the
+    same write over the target's document is held. So every draft is stored in the
+    target, whose publish writes the draft's own namespace, and `knowledge.inspect` keys a
+    published draft's change note to the target's revision of that number. Fails when a
+    draft is held under the shadow."""
+    world.review = "agent_drafts"
+    stamp = {"actor": AGENT, "agent": "writer", "user_id": "-", "session_id": "-"}
+
+    async def verdict(namespace: str) -> str:
+        body = KnowledgeUpsertInput(
+            org=ORG, namespace=namespace, source_uri=URI, content="new text"
+        )
+        head = _doc(namespace, 1)
+        return await writes._verdict("knowledge.upsert", body, stamp, head, None, None, None)
+
+    with pytest.raises(AuthInsufficientError) as refused:
+        await verdict(SHADOW)
+    assert refused.value.extra == {"reason": "review_required", "refused_action": "upsert"}
+    assert await verdict(NS) == "draft"
+    assert world.rules_read == [{NS}, {NS}]
+
+
 async def test_a_published_write_removes_an_older_document_under_the_other_name(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

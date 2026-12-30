@@ -611,3 +611,18 @@ def test_every_non_coding_connection_reads_the_first_call_rule_at_initialize(
     rules = mcp_primer._initialize_rules(toolset, None)
     assert "first in a task" in rules
     assert ("On a remember/save/store intent" in rules) != ("read-only" in rules)
+
+
+def test_only_a_persons_writable_connection_gets_project_sharing() -> None:
+    person = principal("writer", service_account=False)
+
+    def prompt(toolset: str) -> str:
+        return asyncio.run(
+            mcp_primer._initialize_instructions(person, toolset, schema_profile="plugin")
+        )
+
+    assert "project_rule_id" in prompt("coding")
+    assert "project_rule_id" not in prompt("readonly")
+    assert "project_rule_id" not in asyncio.run(
+        mcp_primer._initialize_instructions(CALLER, "coding", schema_profile="plugin")
+    )

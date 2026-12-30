@@ -635,6 +635,21 @@ def _key(row: Row) -> MemoryKey:
     )
 
 
+def _stored_key(row: Row) -> MemoryKey:
+    """The key a decision's edges, active record, re-derivations and proposals are stored
+    under: its namespace's, whichever name holds its row, since a labelled write moves the
+    row into the derived shadow and back and the extractor writes under the namespace
+    alone (`decision_proposals.stored_key`). A live row under each name shares them."""
+    return decision_proposals.stored_key(_key(row))
+
+
+def _kept(row: Row) -> bool:
+    """Whether `row` is a person's kept version, which keeps the decision's id beside the
+    shared version and is its person's own (`label_scope.holds_kept`): decision.review
+    acts on the shared version alone, so a kept one waits for no review and offers none."""
+    return label_scope.holds_kept(_field(row, "input_namespaces") or ())
+
+
 def _mined_key(key: MemoryKey) -> bool:
     """Whether `key` is under the extractor's identity."""
     return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
@@ -1137,7 +1152,10 @@ async def trust_fields(
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
     )
-    own = {mid: versions.edge(mid, _key(r), edges.get(_key(r), [])) for mid, r in mined.items()}
+    own = {
+        mid: versions.edge(mid, _stored_key(r), edges.get(_stored_key(r), []))
+        for mid, r in mined.items()
+    }
     # A row whose citation was not read is left out rather than read as a document.
     edgeless = {
         mid: cites[mid]
@@ -1165,7 +1183,9 @@ async def trust_fields(
         elif edge is not None:
             out[mid] = _edge_fields(edge, quoted.facts, readable)
             # The current row's sources, as the placement folds them.
-            out[mid].lineage_folded = folded_count(own_edges(mid, edges.get(_key(mined[mid]), [])))
+            out[mid].lineage_folded = folded_count(
+                own_edges(mid, edges.get(_stored_key(mined[mid]), []))
+            )
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
         if mid in out:
@@ -1310,7 +1330,7 @@ def _set_check_flags(
     judged by the edge that stated its text, with the recording `files` of its meeting."""
     for mid, edge in own.items():
         if edge is not None and mid in out:
-            key = _key(mined[mid])
+            key = _stored_key(mined[mid])
             stating = versions.edge(mid, key, edges.get(key, []), stated=True)
             t = out[mid]
             t.check_flags = check_flags_out(edge, stating, t.confirmation, files=files)
@@ -1416,17 +1436,19 @@ async def _records_round(
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
     `served_addresses`): one record read per namespace, side by side, then the address
-    lookup, all within `timeout_s`. A decision whose record was not found is absent. A
-    record read that fails, or runs past its bound, finds none and names `decision_trust:
-    people_unread` in `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
-    a name alone an owner the list of its item no longer admits
+    lookup, all within `timeout_s`. Each is read under the key it is stored under
+    (`_stored_key`), and a live row under each name takes it. A decision whose record was
+    not found is absent. A record read that fails, or runs past its bound, finds none and
+    names `decision_trust: people_unread` in `degraded`; an address lookup that does serves
+    no address (`decision_people: person_unread`). A per-item decision, read in a mirror,
+    serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
-    by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
+    by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}
     for r in decisions:
-        ns, agent, user_id, session_id, key = _key(r)
-        by_ns.setdefault(ns, {})[(agent, user_id, session_id, key)] = str(_field(r, "memory_id"))
+        ns, agent, user_id, session_id, key = _stored_key(r)
+        at = by_ns.setdefault(ns, {}).setdefault((agent, user_id, session_id, key), [])
+        at.append(str(_field(r, "memory_id")))
     names = sorted(by_ns)
     try:
         found = await asyncio.gather(
@@ -1446,9 +1468,10 @@ async def _records_round(
     mirrored: dict[str, dict[str, ActiveRecord]] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
-            mid = by_ns[ns].get((*rec.identity, rec.memory_key))
-            if mid is not None:
+            mids = by_ns[ns].get((*rec.identity, rec.memory_key), [])
+            if mids:
                 active[(ns, *rec.identity, rec.memory_key)] = rec.record_id
+            for mid in mids:
                 held[mid] = ActiveRecord.of(rec)
                 if is_mirror_name(ns):
                     mirrored.setdefault(ns, {})[mid] = held[mid]
@@ -1504,10 +1527,13 @@ async def _proposal_round(
     that fails leaves every revision out and names `decision_trust: proposals_unread` in
     `degraded`. A live row of the identity under the namespace and one under its derived
     shadow each take the revision stored under the namespace's key
-    (`decision_proposals.stored_key`)."""
+    (`decision_proposals.stored_key`); a person's kept version takes none, since a
+    revision is proposed over the shared version (`_kept`)."""
     by_ns: dict[str, dict[MemoryKey, list[str]]] = {}
     for r in decisions:
-        key = decision_proposals.stored_key(_key(r))
+        if _kept(r):
+            continue
+        key = _stored_key(r)
         by_ns.setdefault(key[0], {}).setdefault(key, []).append(str(_field(r, "memory_id")))
     names = sorted(by_ns)
     try:
@@ -1669,14 +1695,10 @@ async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
     """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
     decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
     removed: a row carrying an owner tag of a departed person's key, as the queue's
-    `owner_inactive` kind lists it. A person's kept version of a decision is never one: a
-    correction rewrites the shared version, as the queue's arm reads it
-    (`store.sql.SHARED_ROW_SQL`). The directory is read only when an open row carries an
+    `owner_inactive` kind lists it. The directory is read only when an open row carries an
     owner tag; a read that fails answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
     for r in rows:
-        if label_scope.holds_kept(_field(r, "input_namespaces") or ()):
-            continue
         tags = {str(t) for t in _field(r, "tags") or ()}
         ends = (as_aware_utc(_field(r, "expires_at")), as_aware_utc(_field(r, "valid_to")))
         if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, *ends):
@@ -1704,9 +1726,10 @@ async def _set_kinds(
     settles it (`reviewing`: a writer of its namespace, or of a per-item decision's
     collection, or a person who took part in its item) an open decision whose owner left,
     and a per-item decision whose owner its item's list no longer admits (`unadmitted`):
-    any other reader is not shown who left."""
+    any other reader is not shown who left. A person's kept version waits for none
+    (`_kept`), and the directory is not read for one."""
     left = await owners_left(
-        org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing]
+        org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing and not _kept(r)]
     )
     for r in decisions:
         mid = str(_field(r, "memory_id"))
@@ -1724,7 +1747,7 @@ async def _set_kinds(
                     owner_unadmitted=mid in unadmitted and mid in reviewing and mid not in left,
                 )
             )
-            if status == "active"
+            if status == "active" and not _kept(r)
             else []
         )
 
@@ -1886,11 +1909,10 @@ async def _apply_reviews(
                 for rec in records
             ]
         mined = t.origin in MINED_ORIGINS
-        kept = label_scope.holds_kept(_field(r, "input_namespaces") or ())
         if (
             row_docs is not None
             and reviews.roles_read
-            and not kept
+            and not _kept(r)
             and (not mined or (mid in row_docs and rederiving is not None))
         ):
             _offer(
@@ -2003,14 +2025,19 @@ async def rederiving_of(
     """The memory ids of the mined decisions among `rows` whose remaining sources are
     stating a version again after a privacy removal; None when the read failed, and a
     mined decision then offers no review action, on a trust read (`_apply_reviews`) as on
-    the review queue's page. `timeout_s` bounds the read: past it the read failed."""
-    keys = {_key(r): str(_field(r, "memory_id")) for r in rows if is_mined(r)}
+    the review queue's page. Each is read under the key its rows are stored under
+    (`_stored_key`), as decision.review reads it. `timeout_s` bounds the read: past it the
+    read failed."""
+    keys: dict[MemoryKey, list[str]] = {}
+    for r in rows:
+        if is_mined(r):
+            keys.setdefault(_stored_key(r), []).append(str(_field(r, "memory_id")))
     try:
-        found = await _bounded(decision_rederivations.pending_of(org, keys), timeout_s)
+        found = await _bounded(decision_rederivations.pending_of(org, list(keys)), timeout_s)
     except Exception as e:  # noqa: BLE001 — a failed read degrades the flag, never the read
         degradations.partial("decision_trust", "rederiving_unread", e)
         return None
-    return frozenset(keys[k] for k in found)
+    return frozenset(mid for k in found for mid in keys.get(k, ()))
 
 
 async def _read_round(
@@ -2025,8 +2052,9 @@ async def _read_round(
 ) -> tuple[dict[MemoryKey, list[LineageEdge]], CitedDocs]:
     """The edges of the extractor's rows and, for their quotes and their participants, the
     `CitedDocs` of the documents `cited` names (namespace -> source uris), read side by
-    side; a failed read answers empty."""
-    keys = [_key(r) for r in mined.values()]
+    side; a failed read answers empty. The edges are read, and keyed, under the key each
+    row is stored under (`_stored_key`), where the extractor writes them."""
+    keys = list(dict.fromkeys(_stored_key(r) for r in mined.values()))
     edges, docs = await asyncio.gather(
         _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s),
         _bounded(
