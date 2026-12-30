@@ -47,11 +47,12 @@ import httpx
 import pytest
 
 from server.core import cell_triggers
-from tests.integration._cell_each_fleet import _cell_env, _register, child, private_file, tls_pair
+from tests.integration._cell_each_fleet import _cell_env, _register, child
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._ports import free_port
 from tests.integration._resources import ch_client_from_env, ch_target
 from tests.integration._spawn import ROOT, loom_server
+from tests.integration._tls_pair import private_file, tls_pair
 
 ROWS = int(os.environ.get("LOOM_MOVE_ROWS", "2000"))
 _CHECKED = {"loom.tenancy_checked": "on"}

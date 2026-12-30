@@ -754,6 +754,31 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_refuses(
     assert op.world.records == [] and op.writes == []
 
 
+@pytest.mark.parametrize("admin", [True, False])
+async def test_a_confirmer_past_the_spellings_read_refuses_the_review_by_the_callers_role(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """Fails when decision.review of a decision whose earlier confirmer is past the
+    spellings read answers a caller with the admin role on its namespace anything but 409
+    `too_many_spellings`, or a writer without it anything but the retryable 503, or
+    stores a record or writes the attestation."""
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return admin if role >= Role.ADMIN else True
+
+    monkeypatch.setattr(dr, "row_reach", row_reach)
+    op.world.heads[MID] = _attested_before_records()
+    op.world.erasure = "past_bound"
+    with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
+        await _review(BEN)
+    detail = e.value.to_detail()
+    if admin:
+        assert detail["reason"] == "too_many_spellings" and "retry_after_s" not in detail
+    else:
+        assert detail["retry_after_s"] == 2 and "reason" not in detail
+    assert op.world.records == [] and op.writes == []
+
+
 async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdraw(
     op: _Op,
 ) -> None:

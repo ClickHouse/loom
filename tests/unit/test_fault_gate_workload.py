@@ -1,6 +1,7 @@
 """The fault gate's client (scripts/gates/testsupport/fault_gate/workload.py): the token
 each request carries, what an answer says when none came, how long its search check waits
-for a write, and which writes an erasure stops."""
+for a write, which writes an erasure stops, and that the admin org is placed before it
+creates an org."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import oracle, rungs, schedule, workload
 from scripts.gates.testsupport.fault_gate.deployment import (
     ROOT,
@@ -1128,3 +1130,29 @@ def test_the_gate_finds_the_sdk_on_its_own() -> None:
     argv = [sys.executable, "-m", "scripts.gates.fault_gate", "--help"]
     done = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
+
+
+def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
+    """A platform admin's request places no org, so one with the org's own token comes
+    first; a refusal says what the server said."""
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        sent.append(op)
+        if len(sent) < 3:
+            return httpx.Response(200, json={})
+        detail = {"code": "FORBIDDEN", "message": "not placed here"}
+        return httpx.Response(403, json={"detail": detail})
+
+    async def run() -> None:
+        wl = Workload(7, {"A": "http://a"}, tmp_path)
+        wl.client.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        runner: Any = SimpleNamespace(
+            wl=wl, d=SimpleNamespace(servers={"A": SimpleNamespace(url="http://a")})
+        )
+        await fault_gate._run(runner, ())
+
+    with pytest.raises(GateError, match="FORBIDDEN.*not placed here"):
+        asyncio.run(run())
+    assert sent == ["namespace.list", "org.create", "org.create"]

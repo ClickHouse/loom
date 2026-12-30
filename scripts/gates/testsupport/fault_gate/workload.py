@@ -88,7 +88,7 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
-    # The client's exception when no answer came (status 0).
+    # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
     # The request never left the client, so no server has it.
     unsent: bool = False
@@ -215,6 +215,7 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            str(detail.get("message") or ""),
             retryable=detail.get("retryable") is True,
         )
 
