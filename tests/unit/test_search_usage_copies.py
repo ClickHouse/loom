@@ -2,11 +2,10 @@
 
 A person's kept version stored under the identity of the shared row keeps the shared row's
 memory id, in the namespace's derived shadow, beside the shared row in the namespace. The
-ledger records a credit under the name its writer addressed, the namespace or the shadow,
-so a credit is matched to the served row of the name it was recorded under. One recorded
-under the namespace's name counts for a row of its shadow only when that row is not a
-kept version, whose id is the shared row's. So neither copy's credits show on the other's
-hit: each reader is answered as if the copy it does not read were missing."""
+ledger records a credit under the name the credited row is stored in, so a credit counts
+for the served row of its id under the name it was recorded under, and for no other. So
+neither copy's credits show on the other's hit: each reader is answered as if the copy it
+does not read were missing, under ClickHouse and under the Postgres authority alike."""
 
 from __future__ import annotations
 
@@ -24,9 +23,11 @@ from tests.unit.test_search_requested_versions import (
     ORG,
     SHADOW,
     SHARED_SET,
+    Head,
     _credit,
     _memory_row,
     fact_hit,
+    heads_read,
     usage,
 )
 
@@ -121,34 +122,40 @@ async def test_a_shared_hit_counts_none_of_a_kept_versions_credits(
     assert (counters["used_count"], counters["harm_count"]) == (1, 0)
 
 
-async def test_a_labelled_row_counts_the_credits_recorded_under_its_namespace(
+async def test_a_labelled_row_counts_only_the_credits_recorded_under_its_shadow(
     reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row of the shadow that is not a kept version owns its id, so the credits an
-    outcome recorded under the namespace's name count on its hit, beside those recorded
-    under the shadow's."""
+    """A credit under the namespace's name of a labelled row's id is the namespace's row's
+    of that id, which another reader can read in place of the labelled row. Fails when it
+    counts on the labelled row's hit beside those recorded under the shadow."""
     credits = (_credit(Y, "used", 3), _credit(Y, "evidence", 1, SHADOW))
     ((counters,), _statements) = await usage(monkeypatch, [fact_hit("k2", SHADOW)], OTHER, *credits)
-    assert (counters["used_count"], counters["evidence_count"]) == (3, 2)
+    assert (counters["used_count"], counters["evidence_count"]) == (0, 2)
 
 
-async def test_the_postgres_heads_read_names_each_kept_versions_id(
+async def test_under_postgres_a_shared_hit_counts_none_of_a_kept_versions_credits(
     reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the heads' usage read under the Postgres authority does not answer which
-    ids are a kept version's: the match would then give a credit recorded under the
-    namespace's name to a person's kept version."""
-    from server.core import pg
-    from server.memory.store import pg_memory
+    """Under the Postgres authority the heads answer each (namespace, key) its live ids
+    (`pg_memory.usage_rows`), and the ledger is read in ClickHouse. Fails when a credit is
+    matched to a hit by target and id: the kept version's credits under the shadow, which
+    the reader does not read, show on the reader's hit of the shared row, read beside
+    another row of the shadow."""
+    heads = (
+        Head(NS, "k", X, 0, "a" * 64),
+        Head(SHADOW, "k2", Y, SHARED_SET, "c" * 64),
+        Head(SHADOW, "k", X, KEPT_SET, "b" * 64),
+    )
 
-    calls: list[tuple[str, tuple[object, ...]]] = []
+    def hits() -> list:  # type: ignore[type-arg]
+        return [fact_hit("k", NS), fact_hit("k2", SHADOW)]
 
-    async def fetch(sql: str, *args: object) -> list[object]:
-        calls.append((sql, args))
-        return []
-
-    monkeypatch.setattr(pg, "fetch", fetch)
-    await pg_memory.usage_rows(ORG, [NS], ["k"])
-    ((sql, args),) = calls
-    assert "AS kept_mids" in sql and "jsonb_array_elements_text(c.row->'input_namespaces')" in sql
-    assert label_scope.PERSON_ENTRY_PREFIX in args and label_scope.KEPT_SUFFIX in args
+    own = (_credit(X, "used", 1), _credit(Y, "evidence", 1, SHADOW))
+    kept_own = (_credit(X, "used", 4, SHADOW), _credit(X, "harm", 2, SHADOW))
+    heads_read(monkeypatch, *heads)
+    served = await usage(monkeypatch, hits(), *own, *kept_own)
+    heads_read(monkeypatch, *heads[:2])
+    missing = await usage(monkeypatch, hits(), *own)
+    assert served == missing
+    ((counters, other), _statements) = served
+    assert (counters["used_count"], counters["harm_count"], other["evidence_count"]) == (1, 0, 2)

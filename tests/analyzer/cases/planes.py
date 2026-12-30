@@ -493,7 +493,6 @@ _HANDLER_ROWS = rows_by_substring(
                 "id": _UUID,
                 "memory_key": "k1",
                 "namespace": NS,
-                "input_namespaces": [],
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",

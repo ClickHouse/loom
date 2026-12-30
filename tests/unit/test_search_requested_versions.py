@@ -2,7 +2,9 @@
 (`label_scope.without_requested`): such a version is read by its id alone, so its holder's
 search answers as if it were missing. The legs' label scope (`retrieval.label.labelled`)
 holds no requested version, nor do the reads of a hit's usage counters, in ClickHouse
-(`payload._usage_rows`) or under the Postgres authority (`pg_memory.usage_rows`).
+(`payload._usage_rows`) or under the Postgres authority (`pg_memory.usage_rows`, read here
+through a fake of the heads that serves a version only when the read binds what admits
+it).
 
 The fixture: a namespace's derived shadow holds a shared row of a label set the holder
 reads and, under another user of the same key, a person's kept version of a set the
@@ -13,7 +15,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
+from uuid import UUID
 
 import pytest
 
@@ -23,7 +26,6 @@ from server.memory.app.retrieval import pool
 from server.memory.app.retrieval.label import labelled
 from server.memory.app.search import payload
 from server.memory.domain.search_types import RowKey
-from server.memory.store import pg_memory
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 from tests.unit.test_memory_search_service import _q
 
@@ -72,16 +74,17 @@ def _memory_row(
     session: str = "-",
     entries: tuple[str, ...] = (),
     removed: tuple[str, ...] = (),
+    status: str = "active",
 ) -> str:
-    """A live `loom.memory` row of agent `bot`, carrying the label entries `entries` and
-    the removals `removed`."""
+    """A live `loom.memory` row of agent `bot` in `status`, carrying the label entries
+    `entries` and the removals `removed`."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, version, memory_id, label_set_id, content_sha256, pinned, "
-        "evidence_count, reinforcement_count, input_namespaces, reach_removed) VALUES "
+        "evidence_count, reinforcement_count, input_namespaces, reach_removed, status) VALUES "
         f"('{ORG}', '{namespace}', 'bot', '{user}', '{session}', '{key}', 'semantic', "
         f"'{value}', 1, '{memory_id}', {label_set}, '{sha}', {pinned}, {evidence}, "
-        f"{reinforcement}, {list(entries)}, {list(removed)})"
+        f"{reinforcement}, {list(entries)}, {list(removed)}, '{status}')"
     )
 
 
@@ -93,14 +96,16 @@ def _credit(memory_id: str, event_type: str, count: int, namespace: str = NS) ->
     )
 
 
+# Each row's credits, recorded under the shadow it is stored in.
+SHARED_CREDITS = (_credit(SHARED_ID, "used", 1, SHADOW),)
+KEPT_CREDITS = (_credit(KEPT_ID, "used", 4, SHADOW), _credit(KEPT_ID, "harm", 2, SHADOW))
 SHARED_ROWS = (
     _memory_row(SHADOW, "-", SHARED_ID, SHARED_SET, "a" * 64, "shared", evidence=2),
-    _credit(SHARED_ID, "used", 1),
+    *SHARED_CREDITS,
 )
 KEPT_ROWS = (
     _memory_row(SHADOW, "pat", KEPT_ID, KEPT_SET, KEPT_SHA, "kept", pinned=1, evidence=7),
-    _credit(KEPT_ID, "used", 4),
-    _credit(KEPT_ID, "harm", 2),
+    *KEPT_CREDITS,
 )
 USAGE_TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_reinforcement"))
 
@@ -126,6 +131,62 @@ async def usage(
     return [vars(h) for h in hits], len(ch.answers)
 
 
+class Head(NamedTuple):
+    """A live head the Postgres authority holds."""
+
+    namespace: str
+    memory_key: str
+    memory_id: str
+    label_set: int
+    sha: str
+    pinned: int = 0
+    evidence: int = 1
+
+
+def _admits(head: Head, args: tuple[Any, ...]) -> bool:
+    """Whether the label term `label_scope.where_pg` bound as `args` admits `head`: a
+    target's head when the target is named, a shadow's when the shadow is named with the
+    head's set beside it, and a requested version when its id and content hash are both
+    bound."""
+    bound = args[2:]
+    if any(isinstance(a, list) and head.namespace in a for a in bound):
+        return True
+    if any(
+        name == head.namespace and isinstance(sets, list) and head.label_set in sets
+        for name, sets in zip(bound, bound[1:], strict=False)
+    ):
+        return True
+    ids = {x for a in bound if isinstance(a, list) for x in a if isinstance(x, UUID)}
+    hashes = {x for a in bound if isinstance(a, list) for x in a if isinstance(x, str)}
+    return UUID(head.memory_id) in ids and head.sha in hashes
+
+
+def heads_read(monkeypatch: pytest.MonkeyPatch, *heads: Head) -> None:
+    """Under the Postgres authority, `pg.fetch` answers the usage read
+    (`pg_memory.usage_rows`) from `heads`: one row per (namespace, key) of the heads the
+    bound label term admits."""
+
+    async def fetch(_sql: str, *args: Any) -> list[dict[str, Any]]:
+        groups: dict[tuple[str, str], list[Head]] = {}
+        for h in heads:
+            if h.memory_key in args[1] and _admits(h, args):
+                groups.setdefault((h.namespace, h.memory_key), []).append(h)
+        return [
+            {
+                "namespace": ns,
+                "memory_key": key,
+                "mids": [h.memory_id for h in rows],
+                "pinned": max(h.pinned for h in rows),
+                "evidence_count": max(h.evidence for h in rows),
+                "reinforcement_base": 1,
+            }
+            for (ns, key), rows in groups.items()
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+
+
 async def _usage(monkeypatch: pytest.MonkeyPatch, *rows: str) -> tuple[list[dict[str, Any]], int]:
     """The usage counters on the holder's hit of the shared row."""
     return await usage(monkeypatch, [fact_hit("k", SHADOW)], *rows)
@@ -145,23 +206,22 @@ async def test_a_hits_usage_counts_no_version_only_a_request_admits(
     assert (counters["used_count"], counters["harm_count"], counters["pinned"]) == (1, 0, False)
 
 
-async def test_the_postgres_usage_read_names_no_requested_version(
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_under_postgres_a_hits_usage_counts_no_version_only_a_request_admits(
     holder: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the heads' usage read under the Postgres authority binds the requested
-    version's term: its holder's search would sum that version's counters too."""
-    calls: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetch(sql: str, *args: Any) -> list[Any]:
-        calls.append((sql, args))
-        return []
-
-    monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_memory.usage_rows(ORG, [NS], ["k"]) == []
-    ((sql, args),) = calls
-    assert [SHARED_SET] in args  # the shadow's readable set is still read
-    assert "c.memory_id, " not in sql and "unnest(" not in sql
-    assert not any(isinstance(a, list) and (KEPT_SHA in a or KEPT_SET in a) for a in args)
+    version's term: the heads then answer the kept version's id beside the shared row's,
+    and its pin and its ledger credits are summed onto the shared row's hit."""
+    shared = Head(SHADOW, "k", SHARED_ID, SHARED_SET, "a" * 64, evidence=2)
+    requested = Head(SHADOW, "k", KEPT_ID, KEPT_SET, KEPT_SHA, pinned=1, evidence=7)
+    heads_read(monkeypatch, shared, requested)
+    served = await _usage(monkeypatch, *SHARED_CREDITS, *KEPT_CREDITS)
+    heads_read(monkeypatch, shared)
+    missing = await _usage(monkeypatch, *SHARED_CREDITS)
+    assert served == missing
+    (counters,), _statements = served
+    assert (counters["used_count"], counters["harm_count"], counters["pinned"]) == (1, 0, False)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

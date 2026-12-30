@@ -361,9 +361,9 @@ async def test_the_quarantine_counts_the_rejections_inside_the_window(
     N = 365, those of ten days back stay, and with no retention both count."""
     old, new = _ago(400), _ago(10)
     await _rows(kept, ("rejection", 2, old, old, ""), ("rejection", 3, new, new, ""))
-    assert await usage.rejection_count("o", "n", M1, kept=False, ch=kept) == 3
+    assert await usage.rejection_count("o", "n", M1, ch=kept) == 3
     retention(0)
-    assert await usage.rejection_count("o", "n", M1, kept=False, ch=kept) == 5
+    assert await usage.rejection_count("o", "n", M1, ch=kept) == 5
 
 
 # ---- the recalculation after N is set ----

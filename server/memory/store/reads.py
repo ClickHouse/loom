@@ -3828,13 +3828,11 @@ async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
     """`_overlay_usage_totals` for rows of one org, in one statement: each row's own
-    credits (`usage_counters.credit_owners`)."""
+    credits, those of its id under the name it is stored in."""
     if not rows:
         return rows
     totals = await usage_totals_of_rows(
-        rows[0].org,
-        [(r.namespace, str(r.memory_id), label_scope.holds_kept(r.input_namespaces)) for r in rows],
-        ch=ch,
+        rows[0].org, [(r.namespace, str(r.memory_id)) for r in rows], ch=ch
     )
     return [
         r.model_copy(
@@ -3845,28 +3843,26 @@ async def overlay_usage_totals_many(
 
 
 async def usage_totals_of_rows(
-    org: str, rows: Sequence[tuple[str, str, bool]], *, ch: _CHClient | None = None
+    org: str, rows: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """The summed usage totals of `rows`, each given as (stored namespace, memory id,
-    whether it is a kept version), by (namespace, memory id), as `usage_counters.raised`
-    takes them: the credits that count for each row (`usage_counters.credit_owners`). None
-    when the read fails (noted as `memory: usage_totals_unread`)."""
+    """The summed usage totals of `rows`, each given as (stored namespace, memory id), by
+    that pair, as `usage_counters.raised` takes them: the credits recorded under the pair.
+    Empty when the read fails (noted as `memory: usage_totals_unread`)."""
     if not rows:
         return {}
-    owners = usage_counters.credit_owners((ns, mid, kept, (ns, mid)) for ns, mid, kept in rows)
     try:
         totals = await (ch or _default_client()).query_all(
             usage_counters.TOTALS_BY_NAME,
             params={
                 "org": org,
-                "nss": usage_counters.credit_names(ns for ns, _m, _k in rows),
-                "ids": sorted({mid for _ns, mid, _k in rows}),
+                "nss": sorted({ns for ns, _mid in rows}),
+                "ids": sorted({mid for _ns, mid in rows}),
             },
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
         return {}
-    return usage_counters.owned_totals(totals, owners)
+    return usage_counters.owned_totals(totals, {(ns, mid): (ns, mid) for ns, mid in rows})
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

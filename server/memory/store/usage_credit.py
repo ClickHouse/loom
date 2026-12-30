@@ -14,9 +14,8 @@ the usage window (`usage.USAGE_WINDOW`).
 
 A label is recorded under the name its row is stored in: a labelled row's under its
 namespace's derived shadow, and, by a build before every writer did so, under the
-namespace's own name (`usage_counters.credit_owners`). A read of a namespace's labels reads
-both names (`naming.key_names`), and a compensation goes under the name of the label it
-cancels.
+namespace's own name. A read of a namespace's labels reads both names
+(`naming.key_names`), and a compensation goes under the name of the label it cancels.
 """
 
 from __future__ import annotations
@@ -29,11 +28,10 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import usage_counters
 from server.core.ch_names import split_table
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
-from server.core.naming import key_names
+from server.core.naming import is_shadow, key_names, target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.usage import (
     EVIDENCE_EVENT,
@@ -171,16 +169,21 @@ async def reported_kinds(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], set[str]]:
     """The kinds of label that still count under the run for each of `rows`, given as
-    (stored namespace, memory id, whether it is a kept version), by (namespace, memory id):
-    those of the names that count for it (`usage_counters.credit_owners`), whichever op
-    wrote them, read sequentially consistent so a report sent twice counts once whichever
-    replica answers."""
+    (stored namespace, memory id, whether it is a kept version), by (namespace, memory id),
+    whichever op wrote them, read sequentially consistent so a report sent twice counts
+    once whichever replica answers. A row's labels are those of its id under its name. A
+    kept version's are also those of its id under its target's name: it keeps the shared
+    row's id, and a build that recorded every label under the namespace's name put a kept
+    version's there, so a report that build labelled is not labelled again in the shadow."""
     from server.core.ch import sequential_reads
 
     listed = list(rows)
     if not listed:
         return {}
-    owners = usage_counters.credit_owners((ns, mid, kept, (ns, mid)) for ns, mid, kept in listed)
+    owners = {(ns, mid): (ns, mid) for ns, mid, _kept in listed}
+    for ns, mid, kept in listed:
+        if kept and is_shadow(ns):
+            owners.setdefault((target_of(ns), mid), (ns, mid))
     with sequential_reads():
         found = await (ch or _default_client()).query_all(
             f"""
@@ -192,13 +195,15 @@ async def reported_kinds(
             """,
             params={
                 "org": org,
-                "nss": usage_counters.credit_names(ns for ns, _m, _k in listed),
-                "ids": sorted({mid for _ns, mid, _k in listed}),
+                "nss": sorted({ns for ns, _mid in owners}),
+                "ids": sorted({mid for _ns, mid in owners}),
                 "run_id": run_id,
                 "kinds": list(RETRACTABLE_EVENT_TYPES),
                 **usage_window_params(),
             },
         )
+    # The two lists match every pairing of a name and an id; a pair `owners` lacks is
+    # another row's.
     kinds: dict[tuple[str, str], set[str]] = {}
     for r in found:
         owner = owners.get((str(r["namespace"]), str(r["mid"])))
@@ -242,8 +247,7 @@ def compensating_rows(
     org: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:
     """One event of -net per group, under the group's own keys and name, at `ts` now. Its
-    arrival
-    moves the totals' `bumped_at`, so the usage fold re-folds the memory; the fold
+    arrival moves the totals' `bumped_at`, so the usage fold re-folds the memory; the fold
     takes the memory's last activity from its credits' `credited_at`, never from a
     compensation, nor from the positive row that puts back an over-cancel. That put-back
     is stamped at least a second after its credit time, so only the label is a positive

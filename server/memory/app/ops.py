@@ -15,7 +15,7 @@ from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
-from server.core.naming import named
+from server.core.naming import is_shadow, named
 from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
@@ -115,7 +115,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     memory_id = str(row.memory_id)
     # Every credit is recorded under the name the row is stored in, a labelled row's
     # derived shadow, so a kept version's is told apart from the shared row's of its id.
-    stored, kept = row.namespace, label_scope.holds_kept(row.input_namespaces)
+    stored = row.namespace
     # The label belongs to the run the transport bound this request to, if any, and to
     # the caller's principal: `run.retract_credit` cancels it by either.
     run_id, actor = current_ledger_run(), label_actor()
@@ -178,21 +178,32 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            rejections = await rejection_count(input.org, stored, memory_id, kept=kept, ch=ch)
+            rejections = await rejection_count(input.org, stored, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
                 leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
-                # The row resolved above, as the authority holds it.
+                # The row resolved above, as the authority holds it, under the name it is
+                # stored in. A shadow's copies of the identity's key can carry labels the
+                # reporter does not read, and each person's kept version of a shared row
+                # keeps that row's id, so there only the served row, by its id and label
+                # set, is rejected: the outcomes counted are its own.
+                served = (memory_id, int(row.label_set_id or 0)) if is_shadow(stored) else None
+
+                def skips(copy: Any) -> bool:
+                    if served and (str(copy.memory_id), int(copy.label_set_id or 0)) != served:
+                        return True
+                    return refuses_retirement(copy) or leaves(copy)
+
                 try:
                     rejected = await reject_by_identity(
                         input.org,
-                        input.namespace,
+                        stored,
                         row.agent,
                         row.user_id,
                         row.memory_key,
                         f"auto-quarantine: {rejections} negative outcomes",
-                        skip=lambda copy: refuses_retirement(copy) or leaves(copy),
+                        skip=skips,
                         ch=ch,
                     )
                     # Only if the named row itself was rejected: a lock or a delete since
@@ -204,7 +215,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
     # The evidence count memory.get serves: the row's raised to its usage totals.
-    totals = await memory_repo.usage_totals_of_rows(input.org, [(stored, memory_id, kept)], ch=ch)
+    totals = await memory_repo.usage_totals_of_rows(input.org, [(stored, memory_id)], ch=ch)
     raised = usage_counters.raised(
         {"evidence_count": row.evidence_count}, totals.get((stored, memory_id))
     )

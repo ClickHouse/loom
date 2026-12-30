@@ -297,14 +297,10 @@ async def retract_credit(
             )
 
     def memories(*kinds: str) -> int:
-        # A group below zero is an over-cancel put back, not a credit retracted.
-        return len(
-            {
-                (str(g["namespace"]), str(g["mid"]))
-                for g in groups
-                if g["event_type"] in kinds and g["net"] > 0
-            }
-        )
+        # A group below zero is an over-cancel put back, not a credit retracted. A memory
+        # with labels under both names (a build before stored-name credits wrote the
+        # namespace's) is one memory.
+        return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
         memories=memories(*usage_credit.RETRACTABLE_EVENT_TYPES),

@@ -1170,20 +1170,31 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     ]
 
 
-async def _reinforce_restated(
-    state: WorkflowState, memory_ids: list[str], names: dict[str, str]
-) -> None:
+def _one_row_per_id(near: list[list[Any]]) -> list[list[Any]]:
+    """`near` with every row of a memory id read as the first row of that id: the verifier
+    names a stored row by its id alone, and a kept version keeps the id of the shared row
+    beside it, which two reads racing a write could serve to two facts."""
+    first: dict[str, Any] = {}
+    for rows in near:
+        for r in rows:
+            first.setdefault(str(r.memory_id), r)
+    return [
+        list({str(r.memory_id): first[str(r.memory_id)] for r in rows}.values()) for rows in near
+    ]
+
+
+async def _reinforce_restated(state: WorkflowState, rows: list[tuple[str, str]]) -> None:
     """Reinforce: one `evidence` usage event on each stored row a dropped fact
-    restated, as a merge at the write records, under the name the row is stored in
-    (`names`, by id, of the rows the verifier was shown). Fail-open."""
+    restated, each given as (the name it is stored in, its memory id), as a merge at the
+    write records. Fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in dict.fromkeys(memory_ids):
+    for namespace, memory_id in dict.fromkeys(rows):
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=state.org,
-                namespace=names.get(memory_id) or state.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=state.agent,
@@ -1241,7 +1252,7 @@ async def _step_verify_durable(
         return state
     from server.memory.app import durability_verifier
 
-    near = await _stored_neighbours(state, facts)
+    near = _one_row_per_id(await _stored_neighbours(state, facts))
     # Only a session capture's user turn decides an idea (`_adopts`): a trajectory replay is
     # shown no speaker and no undecided row. The verifier reads each fact's speaker
     # (`durability_verifier._role` reads `source_role`).
@@ -1269,10 +1280,10 @@ async def _step_verify_durable(
     )
     adopting, kept, dropped = _route_decides(state, result)
     state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
+    # Each restated row under the name it is stored in, a labelled row's derived shadow.
+    stored_in = {str(r.memory_id): str(r.namespace) for rows in near for r in rows}
     await _reinforce_restated(
-        state,
-        [f["_stored"] for f in dropped if "_stored" in f],
-        {str(r.memory_id): str(r.namespace) for rows in near for r in rows},
+        state, [(stored_in[f["_stored"]], f["_stored"]) for f in dropped if "_stored" in f]
     )
     state.extracted_facts = [_clean(f) for f in kept] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in

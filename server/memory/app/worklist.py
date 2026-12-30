@@ -671,15 +671,9 @@ async def _rows(
     # version leaves the list and stays in its kind's count. Each row is checked under the
     # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    # Each row's `used` and `harm`: the credits recorded under the name it is stored in, and
-    # those an earlier build recorded under the target's (`usage_counters.credit_owners`).
-    credited = await usage.usage_totals_of(
-        org,
-        [
-            (str(r["namespace"]), str(r["id"]), label_scope.holds_kept(r["input_namespaces"]))
-            for r in kept
-        ],
-    )
+    # Each row's `used` and `harm`: the credits recorded under its id and the name it is
+    # stored in.
+    credited = await usage.usage_totals_of(org, [(str(r["namespace"]), str(r["id"])) for r in kept])
     items: list[Listed] = []
     for r in kept:
         used, harm, _ = credited.get((str(r["namespace"]), str(r["id"])), (0, 0, 0))

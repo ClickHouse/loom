@@ -33,7 +33,7 @@ from pydantic import ValidationError
 from server.assistant.app import feedback as feedback_app
 from server.assistant.store import feedback as feedback_store
 from server.auth import agents, field_access, namespace_labels
-from server.core import ch_params, label_scope
+from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.field_classes import Declaration, Held
@@ -178,7 +178,6 @@ def _row(kind: str, n: int, *, total: int = 1, served: int = 0, **kw: Any) -> di
         "id": _id(n),
         "memory_key": f"k{n}",
         "namespace": "n",
-        "input_namespaces": [],
         "agent": "bot",
         "user_id": "-",
         "session_id": "-",
@@ -4191,9 +4190,9 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
 ) -> None:
     """A row of the derived shadow keeps the namespace it is stored in: the Postgres
     authority's head check looks it up there, so it stays listed, and the reply names the
-    target. Its `used` and `harm` are the credits recorded under the shadow and those an
-    earlier build recorded under the target (`usage_counters.credit_owners`). Fails when
-    the ranking answer names each row's namespace as the target, which drops the row."""
+    target. Its `used` and `harm` are the credits recorded under the shadow alone: one
+    recorded under the target is a target row's of its id. Fails when the ranking answer
+    names each row's namespace as the target, which drops the row."""
     shadow = _row("proposal", 4, namespace="n~derived")
 
     async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
@@ -4217,7 +4216,7 @@ def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in
     out = _run()
     assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
         ("conflict", _id(1), 0, 0),
-        ("proposal", _id(4), 2, 1),
+        ("proposal", _id(4), 2, 0),
     ]
     assert out.namespace == "n"
     [read] = ch.statements(USAGE)
@@ -4231,8 +4230,7 @@ def test_a_kept_versions_credit_counts_on_its_own_row_and_not_the_shared_one(
     worklist can list both. Each counts the credits recorded under the name it is stored
     in, and the kept version none recorded under the target's. Fails when the totals are
     matched to a row by its id alone: one row would show the other's use and harm."""
-    entries = [label_scope.kept_entry("pat")]
-    kept = _row("proposal", 1, namespace="n~derived", input_namespaces=entries)
+    kept = _row("proposal", 1, namespace="n~derived")
     usage = [
         {"namespace": "n", "mid": _id(1), "used": 5, "harm": 0},
         {"namespace": "n~derived", "mid": _id(1), "used": 3, "harm": 2},

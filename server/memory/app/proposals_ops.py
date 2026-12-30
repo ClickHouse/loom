@@ -316,7 +316,7 @@ async def _read_proposals(
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
-        used, harm, evidence = (usage or {}).get(_stored_id(r, input.namespace), (0, 0, 0))
+        used, harm, evidence = (usage or {}).get(_stored_id(r), (0, 0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
@@ -619,10 +619,10 @@ async def _name_same_text(
         p.same_text_total = max(count - 1, len(p.same_text_keys))
 
 
-def _stored_id(row: dict[str, Any], namespace: str) -> tuple[str, str]:
-    """(the name a page row is stored in, its memory id): the request's namespace for a row
-    whose read carried no name."""
-    return str(row.get("namespace") or namespace), str(row["mid"])
+def _stored_id(row: dict[str, Any]) -> tuple[str, str]:
+    """(the name a page row is stored in, a labelled row's derived shadow, its memory id):
+    the pair its usage credits are recorded under."""
+    return str(row["namespace"]), str(row["mid"])
 
 
 async def _usage_counts(
@@ -631,12 +631,8 @@ async def _usage_counts(
     """(used, harm, evidence) per row (`_stored_id`) from its own usage totals
     (`usage_totals_of`); None when unreadable (the listing never fails on a counter, and an
     unread counter is not a zero)."""
-    stored = [
-        (*_stored_id(r, namespace), label_scope.holds_kept(r.get("input_namespaces") or ()))
-        for r in rows
-    ]
     try:
-        return await usage_totals_of(org, stored, ch=ch)
+        return await usage_totals_of(org, [_stored_id(r) for r in rows], ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)

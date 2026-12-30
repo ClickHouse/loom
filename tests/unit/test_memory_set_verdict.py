@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as mem_handlers
-from server.core import usage_counters
+from server.core import label_scope, usage_counters
 from server.memory.api.models_common import (
     UNLINKED_NOT_YOURS,
     MemorySetPeer,
@@ -523,6 +523,36 @@ async def test_the_answer_holds_the_stored_row_for_in_process_callers(monkeypatc
     assert "_row" not in out.model_dump()
     dry = await write_mod.handle_memory_set(_input(dry_run=True))
     assert dry.noop is True and dry._row == {}
+
+
+def _kept_version() -> MemoryRow:
+    """The writer's kept version of `_existing_row`: in the derived shadow, under the shared
+    row's identity and id."""
+    return _existing_row().model_copy(
+        update={
+            "namespace": "personal~derived",
+            "input_namespaces": [label_scope.kept_entry("pat")],
+            "label_set_id": 7,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_merge_bumps_the_shared_row_when_the_writer_holds_a_kept_version_of_it(
+    monkeypatch,
+) -> None:
+    """The write, stored in the namespace, merged into the shared row it is judged beside,
+    and the read back of the row merged into answers the writer's kept version of it.
+    Fails when the evidence takes the name of that read: the kept version would be
+    reinforced by a write that restated the shared row."""
+    verdict = ConflictResult(
+        verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
+    )
+    _ch, calls = _wire(monkeypatch, verdict, existing_by_id=_kept_version())
+    out = await write_mod.handle_memory_set(_input())
+    assert out.conflict_verdict == "merge" and out.memory_id == _PEER_ID
+    bumps = [(u["namespace"], u["memory_id"], u["event_type"]) for u in calls.usage]
+    assert bumps == [("personal", _PEER_ID, "evidence")]
 
 
 @pytest.mark.asyncio
