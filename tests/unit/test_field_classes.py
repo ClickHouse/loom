@@ -4,7 +4,6 @@ hidden values overlap in a text."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from itertools import pairwise
 from pathlib import Path
@@ -186,6 +185,13 @@ _RUNNING_TEXT = f"\u62c5\u5f53\u306f{_UNSPACED_VALUE}\u3067\u3059"
         ),
         pytest.param(
             "ACME-70",
+            "\u0e81ACME-70\u0e81",
+            f"\u0e81{MASKED}\u0e81",
+            (1, 8),
+            id="between Lao letters",
+        ),
+        pytest.param(
+            "ACME-70",
             "\uff76ACME-70\uff76",
             f"\uff76{MASKED}\uff76",
             (1, 8),
@@ -224,11 +230,43 @@ def test_a_spelling_is_found_beside_a_character_of_a_script_written_without_spac
     assert (m.text, m.cuts, m.classes) == (masked, (cut,), {"customer_id"})
 
 
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        pytest.param(0x0E00, 0x0EFF, id="Thai and Lao"),
+        pytest.param(0x1000, 0x109F, id="Myanmar"),
+        pytest.param(0x1780, 0x17FF, id="Khmer"),
+        pytest.param(0x3040, 0x30FF, id="hiragana and katakana"),
+        pytest.param(0x31F0, 0x31FF, id="katakana phonetic extensions"),
+        pytest.param(0x3400, 0x4DBF, id="Han ideographs, extension A"),
+        pytest.param(0x4E00, 0x9FFF, id="Han ideographs"),
+        pytest.param(0xA9E0, 0xA9FF, id="Myanmar, extended B"),
+        pytest.param(0xAA60, 0xAA7F, id="Myanmar, extended A"),
+        pytest.param(0xF900, 0xFAFF, id="Han compatibility ideographs"),
+        pytest.param(0xFF66, 0xFF9F, id="half-width katakana"),
+        pytest.param(0x20000, 0x3FFFF, id="Han ideographs outside the basic plane"),
+    ],
+)
+def test_a_spelling_is_found_beside_the_first_and_the_last_letter_or_digit_of_each_such_script(
+    first: int, last: int
+) -> None:
+    """Each range of code points of the scripts written without spaces between words is
+    held at its first and its last letter or digit: a spelling stands on whole words
+    between two of either."""
+    chars = [chr(p) for p in range(first, last + 1) if chr(p).isalnum()]
+    assert chars
+    for char in (chars[0], chars[-1]):
+        m = _terms("ACME-70").mask(f"{char}ACME-70{char}")
+        assert (m.text, m.cuts) == (f"{char}{MASKED}{char}", ((1, 8),))
+
+
 def test_a_spelling_that_begins_or_ends_on_no_word_character_needs_no_word_edge_there() -> None:
     m = _terms("ACME-").mask("about ACME-NORTH")
     assert (m.text, m.cuts) == (f"about {MASKED}NORTH", ((6, 11),))
     m = _terms("-NORTH").mask("about ACME-NORTH")
     assert (m.text, m.cuts) == (f"about ACME{MASKED}", ((10, 16),))
+    # Nor does the part of a value a text begins with, where the part ends on none.
+    assert _terms("ACME-").mask("ME-NORTH", cut=Cut.START).text == f"{MASKED}NORTH"
 
 
 def test_the_longest_spelling_wins_where_one_holds_another() -> None:
@@ -246,8 +284,9 @@ def test_a_window_that_begins_or_ends_inside_a_value_masks_the_fragment() -> Non
 
 def test_a_window_that_begins_or_ends_inside_a_value_of_such_a_script_masks_the_fragment() -> None:
     """A cut side reads the word edge of a whole spelling: the part of a value the text
-    begins or ends with is masked beside a character of a script written without spaces
-    between words, whichever of the two the part is spelled in."""
+    begins or ends with is masked where the part meets the rest of the text at a
+    character of a script written without spaces between words, in the part or beside
+    it."""
     terms = _terms(_UNSPACED_VALUE)
     begins = terms.mask("\u7a7a\u5546\u4e8b\u3067\u3059", cut=Cut.BOTH)
     assert begins.text == f"{MASKED}\u3067\u3059"
@@ -256,6 +295,11 @@ def test_a_window_that_begins_or_ends_inside_a_value_of_such_a_script_masks_the_
     terms = _terms("ACME-70")
     assert terms.mask("ME-70\u69d8", cut=Cut.BOTH).text == f"{MASKED}\u69d8"
     assert terms.mask("\u9867\u5ba2ACM", cut=Cut.BOTH).text == f"\u9867\u5ba2{MASKED}"
+    # A part spelled in such a script, with a letter beside it.
+    assert (
+        _terms(_UNSPACED_VALUE).mask("\u7a7a\u5546\u4e8bCEO", cut=Cut.BOTH).text == f"{MASKED}CEO"
+    )
+    assert _terms(_UNSPACED_VALUE).mask("PM\u67b6\u7a7a\u5546", cut=Cut.BOTH).text == f"PM{MASKED}"
 
 
 def test_a_fragment_is_masked_only_on_a_side_the_text_was_cut_on() -> None:
@@ -334,7 +378,9 @@ def test_a_text_with_more_such_characters_than_can_be_set_aside_reads_masked_who
     without spaces between words than there are private-use characters to set them aside
     to reads `masked` whole, one range counted under the class of the longest spelling it
     holds. A text with one such character fewer is masked by its occurrences, and a text
-    that holds no spelling is returned as given."""
+    that holds no spelling is returned as given. A private-use character the text holds
+    is one fewer to set aside to: the text with one such character fewer reads `masked`
+    whole where it holds one."""
     han = [chr(point) for point in (*range(0x4E00, 0xA000), *range(0x20000, 0x20000 + 116_477))]
     assert len(han) == 137_469
     customer = frozenset({"customer_id"})
@@ -344,6 +390,7 @@ def test_a_text_with_more_such_characters_than_can_be_set_aside_reads_masked_who
     assert terms.mask(f"{most} ACME-70") == MaskedText(
         f"{most} {MASKED}", ((137_469, 137_476),), customer
     )
+    assert terms.mask(f"\ue000{most} ACME-70") == MaskedText(MASKED, ((0, 137_477),), customer)
     assert terms.mask(over) == MaskedText(over)
 
 
@@ -479,7 +526,10 @@ def _overlapping(draw: st.DrawFn) -> tuple[list[tuple[str, str]], str]:
 
 
 def _is_word(char: str) -> bool:
-    return re.fullmatch(word_edges.WORD, char) is not None
+    """Whether `char` is a word character: a letter, a digit or an underscore, and
+    neither of the two characters of a script written without spaces between words that
+    `_PIECE` and `_PART_CHARS` hold."""
+    return char not in "\u67b6\u306f" and (char.isalnum() or char == "_")
 
 
 def _inside_a_word(text: str, at: int) -> bool:
@@ -550,6 +600,62 @@ def test_a_mask_and_a_citation_check_read_one_word_edge(drawn: tuple[str, str]) 
     assert bool(m.cuts) == bool(token), (value, text, m)
     if token:
         assert m.cuts[0][0] == token_start(token), (value, text, m)
+
+
+_PART_CHARS = "ab7-\u00e9\u67b6\u306f"
+
+
+@st.composite
+def _a_part_on_a_cut_side(draw: st.DrawFn) -> tuple[str, Cut, str]:
+    """A value that is its own compared form, a cut side and a text cut inside the value
+    there: it begins with the last characters of the value, or ends with its first ones,
+    at least MIN_TERM_CHARS of them and not all, with up to four more characters beside
+    them."""
+    value = draw(st.text(_PART_CHARS, min_size=MIN_TERM_CHARS + 1, max_size=6))
+    assume(value == compared_text(value))
+    side = draw(st.sampled_from([Cut.START, Cut.END]))
+    n = draw(st.integers(MIN_TERM_CHARS, len(value) - 1))
+    beside = draw(st.text(_PART_CHARS, max_size=4))
+    text = value[-n:] + beside if side is Cut.START else beside + value[:n]
+    return value, side, text
+
+
+@_GENERATED
+@given(_a_part_on_a_cut_side())
+def test_a_part_on_a_cut_side_is_masked_unless_it_meets_the_text_inside_a_word(
+    drawn: tuple[str, Cut, str],
+) -> None:
+    """On a cut side the longest part of a value the text begins or ends with there is
+    replaced, of the parts that meet the rest of the text at a place not inside a word
+    (`word_edges.INSIDE_A_WORD`). With no such part, nothing is replaced on that side but
+    a whole-word occurrence of the value."""
+    value, side, text = drawn
+    n = len(text)
+    m = Terms.of([("customer_id", value)]).mask(text, cut=side)
+    whole = list(_whole_words(value, text))
+    lengths = range(MIN_TERM_CHARS, len(value))
+    if side is Cut.START:
+        ends = [
+            q
+            for q in lengths
+            if text.startswith(value[-q:]) and not word_edges.INSIDE_A_WORD.match(text, q)
+        ]
+        if ends:
+            assert any(a == 0 and b >= max(ends) for a, b in m.cuts), (value, text, m)
+        else:
+            assert all(a > 0 for a, _ in m.cuts) or any(a == 0 for a, _ in whole), (value, text, m)
+    else:
+        starts = [
+            p
+            for p in range(n)
+            if n - p in lengths
+            and text.endswith(value[: n - p])
+            and not word_edges.INSIDE_A_WORD.match(text, p)
+        ]
+        if starts:
+            assert any(a <= min(starts) and b == n for a, b in m.cuts), (value, text, m)
+        else:
+            assert all(b < n for _, b in m.cuts) or any(b == n for _, b in whole), (value, text, m)
 
 
 async def test_a_read_masks_as_one_the_values_of_an_item_that_overlap_and_counts_the_class_of_each(
@@ -656,6 +762,40 @@ async def test_a_read_finds_a_value_beside_a_character_of_a_script_written_witho
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, beside)], "fetch")
     assert (m.text, m.cuts, world.reads) == (beside, (), [])
+
+
+async def test_a_read_finds_a_value_in_a_passage_whose_compared_form_put_letters_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage whose stored words hold, beside a value, a sign that the
+    compared form spells as letters, or as characters of a script written without spaces
+    between words, does not read `masked` in place of the value with the rest of the
+    passage as it is, counted once."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], "ACME-", ns="a")
+    world.value(item[1], "ACME-70", ns="a")
+
+    (m,) = await field_masking.masked_texts(
+        "org-a",
+        [(item, "about ACME-kg now")],
+        "corrections",
+        cut_from=[[(0, 17, "about ACME-\u338f now")]],
+    )
+
+    assert (m.text, m.cuts) == (f"about {MASKED}kg now", ((6, 11),))
+    assert world.counted == [("customer_id", "corrections", 1)]
+    (m,) = await field_masking.masked_texts(
+        "org-a",
+        [(item, "about ACME-70\u30a2\u30d1\u30fc\u30c8 now")],
+        "corrections",
+        cut_from=[[(0, 21, "about ACME-70\u3300 now")]],
+    )
+    assert (m.text, m.cuts) == (f"about {MASKED}\u30a2\u30d1\u30fc\u30c8 now", ((6, 13),))
+    assert world.counted[1:] == [("customer_id", "corrections", 1)]
 
 
 @pytest.mark.parametrize(
