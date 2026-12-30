@@ -904,10 +904,12 @@ def test_the_docs_namespace_and_the_release_set_answer_as_they_did(
         _entry("code-w-elsewhere", "Acme/w", "26.9", org="elsewhere", git_dir="/e/w"),
     ]
     monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
-    docs = _was_docs_namespaces(entries)
+    # The one entry with a remote, whose URL gives no id, hosts its own.
+    docs = _was_docs_namespaces([c for c in entries if not c.git_remote])
     for c in entries:
-        assert repo_scope.trunk_namespace_of(c.org, c.namespace) == docs[(c.org, c.repo)]
-        assert memory_links.trunk_namespace(c.org, c.namespace) == docs[(c.org, c.repo)]
+        host = c.namespace if c.git_remote else docs[(c.org, c.repo)]
+        assert repo_scope.trunk_namespace_of(c.org, c.namespace) == host
+        assert memory_links.trunk_namespace(c.org, c.namespace) == host
         assert (
             backport.resolve_branches(c.org, c.namespace, [])
             == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
