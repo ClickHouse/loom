@@ -38,7 +38,7 @@ from server.memory.app.retrieval.graph import (
     fetch_graph_neighbors,
     fetch_triple_matched_memories,
 )
-from server.memory.app.retrieval.key_axis import key_axis_auto_cached
+from server.memory.app.retrieval.key_axis import key_axis_auto_served
 from server.memory.app.retrieval.pool import chunk_share
 from server.memory.app.retrieval.retry import _is_empty_block_column_error
 from server.memory.app.retrieval.search import vector_search, vector_search_trace
@@ -62,7 +62,7 @@ __all__ = [
     "fetch_session_summaries",
     "fetch_temporal_diff",
     "fetch_triple_matched_memories",
-    "key_axis_auto_cached",
+    "key_axis_auto_served",
     "summary_entities_present",
     "vector_search",
     "vector_search_trace",

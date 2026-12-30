@@ -163,16 +163,17 @@ async def _trim_pool(
         )
 
 
-def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
+async def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
     """The chunk rows the bounded lift moved, and which way the key axis went, in the reply's
-    `retrieval_work`. An automatic decision is named without the share that decided it: the
-    share counts rows of the namespace its caller may not be served."""
+    `retrieval_work`. An automatic decision is the one the search took for its caller
+    (`key_axis_auto_served`), named without the share that decided it: the share counts
+    rows of the namespace its caller may not be served."""
     # How many chunk rows the assembler's bounded lift moved
     # (`chunk_parent_lift` in score_components); absent when none.
     _bounded = sum(1 for h in ctx.all_hits if "chunk_parent_lift" in (h.score_components or {}))
     if _bounded:
         ctx.actual_work["chunk_lift_bounded"] = int(_bounded)
-    from server.memory.app.retrieval import key_axis_auto_cached
+    from server.memory.app.retrieval import key_axis_auto_served
 
     ka_req = getattr(input, "key_axis", None)
     if ka_req is not None:
@@ -180,10 +181,11 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
     else:
         ka_mode = settings_obj.memory_search_key_axis
         if ka_mode == "auto":
-            first_ns = str(list(ctx.namespaces)[0]) if ctx.namespaces else ""
-            decided = key_axis_auto_cached(input.org, first_ns, settings_obj)
-            if decided is not None:
-                ctx.actual_work["key_axis"] = "on" if decided else "off"
+            if ctx.namespaces:
+                first_ns = str(list(ctx.namespaces)[0])
+                decided = await key_axis_auto_served(input.org, first_ns, settings_obj)
+                if decided is not None:
+                    ctx.actual_work["key_axis"] = "on" if decided else "off"
         else:
             ctx.actual_work["key_axis"] = ka_mode
 
@@ -331,7 +333,7 @@ async def _assemble_final_hits(
         ctx.actual_work["diversify_session_cap"] = int(per_session_cap)
     # The key axis and the chunk lift in `retrieval_work`.
     try:
-        _ledger_key_axis(ctx, input, _asm_settings)
+        await _ledger_key_axis(ctx, input, _asm_settings)
     except Exception:  # noqa: BLE001 — diagnostics only
         pass
     ctx.actual_work["summary_cap"] = summary_cap

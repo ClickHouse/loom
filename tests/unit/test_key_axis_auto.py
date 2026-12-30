@@ -205,10 +205,19 @@ async def test_concurrent_cold_misses_wait_on_one_probe() -> None:
 @pytest.mark.asyncio
 async def test_the_probe_runs_outside_the_searchs_context() -> None:
     """Every search of the namespace reads the probe's answer: it carries its own tag, the
-    org's quota key and no search's deadline."""
+    org's quota key and no search's deadline. It reads rows the search's caller may not be
+    served, so its statement counts in no figure of the search that waits on it: the bound
+    bag the ledger row and the `ch` part of `Server-Timing` sum stays at zero, while the
+    same summary noted by the search itself counts."""
     from server.core import ch as ch_mod
+    from server.core import ch_request_cost
+    from server.core.request_work import RequestWork, bind, http_owner
+    from server.transport.http import server_timing_header
 
     seen: dict[str, Any] = {}
+    summary = SimpleNamespace(
+        summary={"read_rows": 30204, "read_bytes": 462696, "elapsed_ns": 25_000_000}
+    )
 
     class _Seen(_CH):
         async def query_all(
@@ -219,12 +228,18 @@ async def test_the_probe_runs_outside_the_searchs_context() -> None:
                 tag=ch_mod.current_query_tag(),
                 timeout=ch_mod.statement_timeout_var.get(),
             )
+            ch_request_cost.note_result_summary(summary)  # as the client does per statement
             return await super().query_all(sql, params)
 
+    bag = RequestWork()
     ch_mod.set_quota_key("clickhouse:alice")
     ch_mod.set_query_tag("memory.search req-1")
-    with ch_mod.statement_timeout(0.5):
+    with http_owner({}), bind(bag), ch_mod.statement_timeout(0.5):
         await key_axis_auto("clickhouse", "ns", ch=_Seen(0.5), settings_obj=_settings())
+        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_elapsed_ms) == (0, 0, 0.0)
+        assert "ch;" not in server_timing_header(40, narrowed=False)
+        ch_request_cost.note_result_summary(summary)
+        assert bag.ch_statements == 1 and "ch;" in server_timing_header(40, narrowed=False)
     assert ch_mod.current_query_tag() == "memory.search req-1"
     assert seen == {"quota": "clickhouse:", "tag": "memory.key_axis_probe", "timeout": 0.0}
 
@@ -271,7 +286,8 @@ async def test_a_failed_refresh_keeps_the_share_it_was_to_replace() -> None:
     assert degradations.current() == [] and ch.calls == 1
 
 
-def test_the_reply_names_the_decision_and_never_the_share() -> None:
+@pytest.mark.asyncio
+async def test_the_reply_names_the_decision_and_never_the_share() -> None:
     """The probe's share counts every live row of the namespace, rows the caller is not
     served included (another user's under an `own_user` token, a row its labels hide). The
     reply's `retrieval_work` names which way the key axis went and not the share, which
@@ -282,47 +298,94 @@ def test_the_reply_names_the_decision_and_never_the_share() -> None:
     s = _settings()
     ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.0613, ""), fresh_s=600)
     ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
-    _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
     assert ctx.actual_work == {"key_axis": "off"}
     s.memory_search_key_axis_auto_reuse_share = 0.05
-    _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
     assert ctx.actual_work == {"key_axis": "on"}
 
 
+def _caller(read_scope: str) -> Any:
+    """The caller of a search: a viewer token reading the whole namespace, or one pinned to
+    alice and bound to `read_scope` (`own_user`, `own_session`)."""
+    from contextlib import ExitStack
+
+    from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+    from tests.unit.principals import acting_as, principal
+
+    stack = ExitStack()
+    if read_scope == "namespace":
+        auth = principal("viewer")
+        stack.enter_context(acting_as(auth))
+        return stack
+    auth = principal("viewer", read_scope=read_scope, read_user_id="alice")
+    session = "s1" if read_scope == "own_session" else None
+    stack.enter_context(acting_as(auth))
+    stack.enter_context(read_filters_bound(auth, ReadFilters(read_scope, "alice", session)))
+    return stack
+
+
+async def _labelled(monkeypatch: pytest.MonkeyPatch, scope: Any) -> SearchQuery:
+    """`_q("ns")` as a search loads it, under the label scope `scope`, which every
+    `label_scope.scope` of the request answers."""
+    from server.core import label_scope
+    from server.memory.app.retrieval.label import labelled
+
+    async def load(org: str, targets: Any) -> Any:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return await labelled(_q("ns"))
+
+
 @pytest.mark.asyncio
-async def test_the_probe_counts_in_no_figure_of_the_search_that_waits_on_it() -> None:
-    """The first search of a namespace waits on the probe, which reads rows its caller may
-    not be served. The probe's statement counts in no `ch` part of that search's
-    `Server-Timing` (the bound bag) and carries no request id, in `log_comment` or
-    `query_id`, that would join it to the request's ledger row. The same summary noted by
-    the search itself does count. Fails when the probe runs in the search's context."""
-    from server.core import ch as ch_mod
-    from server.core import ch_request_cost
-    from server.core.request_work import RequestWork, bind, http_owner
-    from server.transport.http import server_timing_header
+@pytest.mark.parametrize(
+    ("read_scope", "unheld"),
+    [("own_user", ()), ("own_session", ()), ("namespace", ("acme:people-1",))],
+    ids=["own-user", "own-session", "removal-not-held"],
+)
+async def test_a_caller_whose_read_hides_rows_of_the_namespace_decides_off_and_starts_no_probe(
+    monkeypatch: pytest.MonkeyPatch, read_scope: str, unheld: tuple[str, ...]
+) -> None:
+    """A caller bound below the namespace, or one whose label scope leaves out rows of the
+    namespace itself, is decided off with no probe, whatever the probe would say or has
+    said: a row it cannot read could move the share across the threshold, so a writer who
+    holds the share there would learn from the decision whether such a row holds a key it
+    writes. The reply names the decision it took. Fails when the probe decides for it."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app.search.assemble import _ledger_key_axis
 
-    sent: list[dict[str, Any]] = []
-    summary = SimpleNamespace(
-        summary={"read_rows": 30204, "read_bytes": 462696, "elapsed_ns": 25_000_000}
-    )
+    s, ch = _settings(), _CH(0.9)
+    scope = LabelScope(targets=("ns",), unheld={"ns": unheld} if unheld else {})
+    with _caller(read_scope):
+        q = await _labelled(monkeypatch, scope)
+        assert await resolve_key_axis(q, ch=ch, settings_obj=s) is False
+        assert ch.calls == 0 and ms._PROBES._running == {}
+        ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.9, ""), fresh_s=600)
+        assert await resolve_key_axis(q, ch=ch, settings_obj=s) is False
+        ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
+        await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    assert ctx.actual_work == {"key_axis": "off"}
+    assert ch.calls == 0
 
-    class _Summed(_CH):
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            sent.append(ch_mod.statement_settings(sql))
-            ch_request_cost.note_result_summary(summary)  # as the client does per statement
-            return await super().query_all(sql, params)
 
-    bag = RequestWork()
-    with http_owner({}), bind(bag), ch_mod.query_tag("memory.search req-123"):
-        ch = _Summed(0.5)
-        assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=_settings()) is True
-        assert ch.calls == 1
-        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_elapsed_ms) == (0, 0, 0.0)
-        assert "ch;" not in server_timing_header(40, narrowed=False)
-        ch_request_cost.note_result_summary(summary)
-        assert bag.ch_statements == 1 and "ch;" in server_timing_header(40, narrowed=False)
-    ((settings_sent,),) = [sent]
-    assert settings_sent["log_comment"] == "memory.key_axis_probe"
-    assert "req-123" not in str(settings_sent.get("query_id") or "")
+@pytest.mark.asyncio
+async def test_a_reader_of_every_row_keeps_the_probes_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who reads the whole namespace and every row of it is decided by the probe,
+    which counts only rows that caller reads, whatever else its label scope lets in: here
+    the label sets of the namespace's derived shadow. Fails when the fixed decision reaches
+    a reader the probe could not mislead."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app.search.assemble import _ledger_key_axis
+
+    s, ch = _settings(), _CH(0.9)
+    scope = LabelScope(targets=("ns",), shadows={"ns~derived": (7,)})
+    with _caller("namespace"):
+        q = await _labelled(monkeypatch, scope)
+        assert await resolve_key_axis(q, ch=ch, settings_obj=s) is True
+        ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
+        await _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    assert ctx.actual_work == {"key_axis": "on"}
+    assert ch.calls == 1

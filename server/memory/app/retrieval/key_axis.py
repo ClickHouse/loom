@@ -2,10 +2,12 @@
 embedding. A deployment setting, a request override, or an automatic
 per-namespace probe of key reuse cached per process here.
 
-The probe reads every live row of the target namespace, whatever the caller who started it
-may read: the share is a property of how the namespace names its keys, decided once for
-every reader of it. It runs in a context of its own, so it counts in no figure of the
-search that waits on it, and the reply names the decision, never the share
+The probe reads every live row of the target namespace, so only a request that reads every
+one of them is decided by it (`reads_every_row`). Any other request is decided off and never
+waits on the probe: a row it cannot read could move the share across the threshold, and a
+writer holding the share there would learn whether such a row holds a key it writes. The
+probe runs in a context of its own, so it counts in no figure of the search that waits on
+it, and the reply names the decision, never the share
 (docs/architecture/labels.md#the-key-axis-probe).
 """
 
@@ -19,10 +21,14 @@ import math
 import time
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.identity.app.request_scope import request_narrowed
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
+from server.memory.domain.search_sql import label_of
 from server.memory.domain.search_types import SearchQuery
 from server.observability import degradations
 
@@ -54,15 +60,37 @@ def _decide(share: float | None, settings_obj: Any) -> bool:
     return key_axis_from_reuse(share, float(settings_obj.memory_search_key_axis_auto_reuse_share))
 
 
+def reads_every_row(label: LabelScope, namespace: str) -> bool:
+    """Whether the current request reads every row of `namespace` the probe counts: its read
+    scope is the whole namespace (no `own_user` or `own_session` bound, no token pinned to a
+    user; a scope that does not resolve counts as bound), and its label scope leaves none of
+    the namespace's own rows out (`LabelScope.leaves_out`). The probe counts no row of the
+    derived shadow, so the shadow rows a request reads decide nothing here."""
+    return not request_narrowed() and not label.leaves_out(namespace)
+
+
 def key_axis_auto_cached(org: str, namespace: str, settings_obj: Any | None = None) -> bool | None:
-    """The auto decision for a namespace from its cached share, for the reply's
-    `retrieval_work`; None when no probe has answered yet."""
+    """The auto decision for a namespace from its cached share; None when no probe has
+    answered yet."""
     from server.settings import settings as _default_settings
 
     hit = _KEY_AXIS_AUTO.get((str(org), str(namespace)))
     if hit is None:
         return None
     return _decide(hit[1], _default_settings if settings_obj is None else settings_obj)
+
+
+async def key_axis_auto_served(
+    org: str, namespace: str, settings_obj: Any | None = None
+) -> bool | None:
+    """The auto decision a search of `namespace` took for the current request, for the
+    reply's `retrieval_work`: off for a request that does not read every row of it, else the
+    cached share's decision; None when no probe has answered yet. The request's scope of the
+    namespace is the one its search loaded (`label_scope.scope` answers from the request's
+    memo)."""
+    if not reads_every_row(await label_scope.scope(org, [namespace]), namespace):
+        return False
+    return key_axis_auto_cached(org, namespace, settings_obj)
 
 
 async def key_axis_auto(
@@ -134,8 +162,10 @@ async def _probe_key_reuse(
 
 
 async def resolve_key_axis(q: SearchQuery, *, ch: Any, settings_obj: Any | None = None) -> bool:
-    """The request's `key_axis` when given; else the deployment mode: on,
-    off, or auto (per namespace)."""
+    """The request's `key_axis` when given; else the deployment mode: on, off, or auto. Auto
+    is the probe's decision for a request that reads every row of the namespace
+    (`reads_every_row`), and off, with no probe, for any other: no row it cannot read moves
+    that decision."""
     if q.key_axis is not None:
         return bool(q.key_axis)
     from server.settings import settings as _default_settings
@@ -144,6 +174,6 @@ async def resolve_key_axis(q: SearchQuery, *, ch: Any, settings_obj: Any | None 
     mode = _s.memory_search_key_axis
     if mode == "on":
         return True
-    if mode == "off":
+    if mode == "off" or not reads_every_row(label_of(q), q.namespace):
         return False
     return await key_axis_auto(q.org, q.namespace, ch=ch, settings_obj=_s)
