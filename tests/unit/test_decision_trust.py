@@ -230,7 +230,7 @@ def reads(monkeypatch):
             {m: list(state.records[m]) for _ns, m in pairs if m in state.records}, frozenset()
         )
 
-    async def guidance_heads(keys):
+    async def guidance_heads(keys, *, label=None):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
     async def active_decision_records(org, ns, keys):
@@ -526,7 +526,7 @@ async def test_related_and_timeline_decisions_carry_their_origin(reads, monkeypa
 
     asked: list[Any] = []
 
-    async def guidance_heads(keys):
+    async def guidance_heads(keys, *, label=None):
         asked.extend(keys)
         return {
             (ORG, *_key(r)): {

@@ -7,7 +7,9 @@ Each run of a shard, on its writer service:
 
 1. reads every namespace's `placement` row: an `active` one whose directory row names it
    is masked from its watermark, and a `dropping` one no directory row names any more (its
-   erasure gave the name a fresh id) is dropped whole. The pass reads no legal holds: a
+   erasure gave the name a fresh id), or, on a pooled shard, one of an org being deleted
+   (its deletion's content key step set it `dropping`), is dropped whole; an org deletion
+   drops a dedicated shard's database instead. The pass reads no legal holds: a
    hold never keeps an erased or withdrawn version, and of a superseded or deleted one the
    run deletes only its index rows;
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
@@ -49,11 +51,14 @@ from server.core import ch, content_directory, content_placement, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
 from server.erasure.store import content_passes as store
+from server.erasure.store import org_deletions
 from server.erasure.store.content_passes import (
     COMPACTION,
     DROPPING,
     EVIDENCE,
     MASKING,
+    RETIRED_DELETED,
+    RETIRED_SUPERSEDED,
     TRAINING,
     Window,
 )
@@ -96,7 +101,8 @@ class Result:
 @dataclass(frozen=True)
 class Placements:
     """The namespaces of a shard: the `active` ones a directory row names, and the
-    `dropping` ones no directory row names."""
+    `dropping` ones no directory row names or, on a pooled shard, of an org being
+    deleted."""
 
     active: list[Entry]
     dropped: list[Placed]
@@ -157,17 +163,23 @@ async def run(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-async def placements(c: ch.ContentShardClient) -> Placements:
-    """The namespaces of the shard behind `c` a pass works on (step 1)."""
+async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Placements:
+    """The namespaces of the shard behind `c` a pass works on (step 1), on a `pooled` one
+    the `dropping` namespaces of the orgs being deleted among those it drops."""
     placed = [p for p in await content_placement.every(c) if p.state in ("active", DROPPING)]
     by_org: dict[str, list[Placed]] = defaultdict(list)
     for p in placed:
         by_org[p.org].append(p)
+    deleting = set()
+    if pooled and (ending := sorted({p.org for p in placed if p.state == DROPPING})):
+        deleting = set(await org_deletions.retired_orgs(ending))
     active: list[Entry] = []
     dropped: list[Placed] = []
     for org, rows in sorted(by_org.items()):
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
-        dropped += [p for p in rows if p.state == DROPPING and p.ns_id not in entries]
+        dropped += [
+            p for p in rows if p.state == DROPPING and (p.ns_id not in entries or org in deleting)
+        ]
         active += [
             entries[p.ns_id]
             for p in rows
@@ -217,7 +229,8 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     c = await content_directory.writer_client(shard_id)
     # Rows below a `dropped` row that a run cut short after its insert left.
     await _forget_below(c, await store.dropped_below(c))
-    found = await placements(c)
+    shard = await content_directory.get_shard(shard_id)
+    found = await placements(c, pooled=shard.kind == "pooled")
     marks = await store.marks(c, [MASKING, TRAINING])
     lag_s = orphan_lag_s()
     masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.active]
@@ -277,11 +290,13 @@ async def mask_shard(shard_id: int, result: Result) -> None:
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
-    """Each of `entries`' masking, compaction and evidence watermarks at the epoch, for a
-    namespace a restore brought back: its first masking run stages the ended versions of
-    every head the restore left, whenever they were written, and the compaction pass looks
-    at every erased head again, so an erasure whose earlier rows the backup caught before
-    their mask is found by its erased head."""
+    """Each of `entries`' masking, compaction, evidence and retired-version purge
+    watermarks at the epoch, for a namespace a restore brought back: its first masking run
+    stages the ended versions of every head the restore left, whenever they were written,
+    the compaction pass looks at every erased head again, so an erasure whose earlier rows
+    the backup caught before their mask is found by its erased head, and the purge looks
+    at every superseded or deleted head again, so a version it had purged that the restore
+    brought back leaves again."""
     await store.write_marks(
         c,
         [
@@ -294,7 +309,7 @@ async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None
                 NO_NONCE,
             )
             for e in entries
-            for pass_ in (MASKING, COMPACTION, EVIDENCE)
+            for pass_ in (MASKING, COMPACTION, EVIDENCE, RETIRED_SUPERSEDED, RETIRED_DELETED)
         ],
     )
 

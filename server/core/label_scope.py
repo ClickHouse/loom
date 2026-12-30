@@ -405,7 +405,7 @@ def newest_label(order: str = "version") -> str:
 # The writer of a group's newest version of `loom.memory`, the one table that names it
 # (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
 # condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
-# term tests it.
+# term tests it, as `fill` renders it at `/*newest_writer*/`.
 NEWEST_WRITER: Final = (
     f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
 )
@@ -1866,12 +1866,13 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
-# or by the column after a colon), and `/*label_columns*/` for the columns themselves. A
-# place named like one of them that `fill` does not render (`/*<name>_label*/`,
-# `/*newest_<name>*/`) is its statement's own filler's, to render before `fill`: left in, it
-# would stay a comment, and the statement would fail to parse or read past the condition.
+# or by the column after a colon), `/*newest_writer*/` for its writer (`NEWEST_WRITER`), and
+# `/*label_columns*/` for the columns themselves. A place named like one of them that `fill`
+# does not render (`/*<name>_label*/`, `/*newest_<name>*/`) is its statement's own
+# filler's, to render before `fill`: left in, it would stay a comment, and the statement
+# would fail to parse or read past the condition.
 _PLACE: Final = re.compile(r"/\*(label_columns|newest_\w+|\w+_label|label|key)(?::(\w+))?\*/")
-_FILLED: Final = frozenset({"label_columns", "newest_label", "label", "key"})
+_FILLED: Final = frozenset({"label_columns", "newest_label", "newest_writer", "label", "key"})
 
 
 def fill(
@@ -1890,10 +1891,14 @@ def fill(
     `m`. A select list whose outer level or `HAVING` tests the condition carries the label
     columns it tests only while the condition reads them (`reads_labels`), so a scope with
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
-    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
-    `/*label_columns*/` the columns of the row itself, which take no alias: a place that
-    names one raises ValueError, as does a place named like these that `fill` does not
-    render (`_PLACE`). `table` renders both places as `namespaces_sql` does."""
+    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`),
+    `/*newest_writer*/` the writer of the newest version (`NEWEST_WRITER`) on a `table`
+    that names its writer (`OWN_ACTOR_COLUMNS`), which an own-row term of the condition
+    tests in the `HAVING`, and `/*label_columns*/` the columns of the row itself. The last
+    two take no column or alias: a place that names one raises ValueError, as do
+    `/*newest_writer*/` on a table that names no writer and a place named like these that
+    `fill` does not render (`_PLACE`). `table` renders both places as `namespaces_sql`
+    does."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
@@ -1903,6 +1908,8 @@ def fill(
                 raise ValueError(f"{place[0]}: a place its statement's own filler renders")
             if kind == "label_columns" and arg:
                 raise ValueError(f"{place[0]}: the row's own label columns take no alias")
+            if kind == "newest_writer" and (arg or table not in OWN_ACTOR_COLUMNS):
+                raise ValueError(f"{place[0]}: no column, on a table that names its writer")
             if kind in ("label", "key"):
                 render = namespaces_sql if kind == "label" else key_sql
                 rendered[place[0]] = render(
@@ -1912,6 +1919,8 @@ def fill(
                 rendered[place[0]] = ""
             elif kind == "newest_label":
                 rendered[place[0]] = f", {newest_label(arg or 'version')}"
+            elif kind == "newest_writer":
+                rendered[place[0]] = f", {NEWEST_WRITER}"
             else:
                 rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
         return rendered[place[0]]
@@ -2368,6 +2377,28 @@ async def where(
         own_actor=own_actor,
         table=table,
         per_item=per_item,
+    )
+
+
+async def where_stored(
+    params: dict[str, Any],
+    *,
+    org: str,
+    stored: Iterable[str],
+    table: str = "",
+    requested: bool = True,
+) -> str:
+    """`where` for a read of rows at the names they are stored under (`stored`), such as a
+    page's addresses: the scope of those names' targets (`naming.target_of`). A scope built
+    for a derived shadow's own name holds none of its label sets, since the loader reads
+    none for a reserved name, and admits every row of it. The stored names bind the read's
+    addresses alone."""
+    return await where(
+        params,
+        org=org,
+        targets={naming.target_of(n) for n in stored},
+        table=table,
+        requested=requested,
     )
 
 

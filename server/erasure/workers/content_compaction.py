@@ -2,10 +2,11 @@
 authority only: only content shards hold its rows. It holds no lease of its own.
 
 The worker looks every 10 minutes, and a pass over every shard starts once
-`erasure_compaction_interval_hours` after the last one started. The cursor on its status row
-holds that start and the shards whose run failed, so the next lease holder keeps both: each
-look runs the failed shards again until their run goes through. A pass cut short leaves the
-cursor as it was, and the next look starts again.
+`content_compaction_interval_hours` after the last one started; each shard rewrites its
+masked parts once its own compaction bound is due (`server.erasure.domain.compaction_bound`).
+The cursor on its status row holds that start and the shards whose run failed, so the next
+lease holder keeps both: each look runs the failed shards again until their run goes
+through. A pass cut short leaves the cursor as it was, and the next look starts again.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ async def run_pass() -> dict[str, Any]:
     with record_pass(WORKER) as rec:
         now = int(time.time())
         started, failed = _cursor()
-        due = now - started >= settings.erasure_compaction_interval_hours * 3600
+        due = now - started >= settings.content_compaction_interval_hours * 3600
         if not due and not failed:
             pass_context.mark_idle()
             rec.outcome = {"last_pass_started": started}
