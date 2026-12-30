@@ -1279,8 +1279,8 @@ async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str
     caller's (`replay_mirror`). It fails while a delivery still owes ClickHouse the vector
     to copy onto, so a later pass copies onto it. That ends: the delivery is sent, or parked,
     and a parked one is not waited for."""
-    import server.memory.store.pg_memory as pg_memory
     from server.memory.app.expiry import ACTIONS, replay_mirror
+    from server.memory.store import pg_memory
 
     items = failure.payload.get("items")
     if not isinstance(items, list) or not items:
