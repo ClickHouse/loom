@@ -537,17 +537,17 @@ _CUT = "incomplete: the answer was cut at its bound."
 
 
 class _Search:
-    """`knowledge.search` at a time a day before `now`, its legs finding nothing, over
-    the ingestions `unread` stored under the namespace and another embedding model, or
-    over the rows of
-    `tables`, where the statements run for real. Each document is live now under the
-    namespace, or in its derived shadow alone under the label set `in_shadow` names for
-    it, was live then, is unfenced and holds no chunk under today's model unless a case
-    says otherwise: one of `deleted` was deleted since, its head a tombstone read only
-    by a read of deleted heads, and one of `empty` holds no row. `heads_read` lists the addresses of each read of heads under the
-    namespace, `shadow_heads_read` of each under its shadow, and `own_writes` whether
-    each was read as an own write. `postgres` reads under the Postgres authority, with
-    ClickHouse holding what the namespace committed."""
+    """`knowledge.search` at a time a day before `now`, its legs finding nothing, over the
+    ingestions `unread` stored under the namespace and another embedding model, or over
+    the rows of `tables`, where the statements run for real. Each document is live now
+    under the namespace, or in its derived shadow alone under the label set `in_shadow`
+    names for it, was live then, is unfenced and holds no chunk under today's model unless
+    a case says otherwise: one of `deleted` was deleted since, its head a tombstone read
+    only by a read of deleted heads, and one of `empty` holds no row. `heads_read` lists
+    the addresses of each read of heads under the namespace, `shadow_heads_read` of each
+    under its shadow, and `own_writes` whether each was read as an own write. `postgres`
+    reads under the Postgres authority, with ClickHouse holding what the namespace
+    committed."""
 
     def __init__(
         self,
@@ -1515,10 +1515,10 @@ async def test_a_search_at_a_past_time_serves_a_document_stored_in_the_shadow_al
     namespace at `_SHADOWED` and at `plain`. Fails when a reader of the set is not served
     `_SHADOWED`'s hit, judged by its head in the shadow, or `plain`'s; when anything of
     `hidden`, `empty` or `gone` is served, or of the shadow to a reader who may not read
-    it; when the heads of `hidden` and `empty` are read under other names
-    than each other's; or when the restore filed under the namespace marks the shadow's
-    hit restored since, or leaves `plain`'s unmarked; or when a head is read as an own
-    write, outside the search's own consistency."""
+    it; when the heads of `hidden` and `empty` are read under other names than each
+    other's; or when the restore filed under the namespace marks the shadow's hit restored
+    since, or leaves `plain`'s unmarked; or when a head is read as an own write, outside
+    the search's own consistency."""
     from server.knowledge.app import hit_documents
 
     world = _Search(monkeypatch, now)
