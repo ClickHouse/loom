@@ -28257,7 +28257,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       active. A rollback needs no other step. `tests/unit/test_duplicates_not_served.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1099. **A labelled write meets the pinned rows and the conflict peers of the label set its
+1103. **A labelled write meets the pinned rows and the conflict peers of the label set its
       row stores** (no migration, no setting, no wire field;
       `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
       `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among the
