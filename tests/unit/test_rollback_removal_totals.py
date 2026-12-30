@@ -483,6 +483,64 @@ async def test_a_pass_that_fails_before_it_writes_is_audited_as_not_completed(
     assert seen[0] == seen[1]
 
 
+def _keeps_every_key_protected(monkeypatch: pytest.MonkeyPatch, world: _World) -> None:
+    """The pass's apply keeps every key it is handed, as one whose head turned protected
+    since its read, and notes the head's label, as the real apply does; the call's apply
+    writes."""
+    applies = memory_rollback.apply_rollback
+
+    async def _apply(org: str, namespace: str, plan: Any, *, applied: Any, **k: Any) -> None:
+        if not codes_only():
+            return await applies(org, namespace, plan, applied=applied, **k)
+        applied.reinstate_protected += len(plan.reinstate)
+        applied.remove_protected += len(plan.remove)
+        applied.noted(*(world.heads[namespace, a.memory_key] for a in plan.reinstate + plan.remove))
+        return None
+
+    monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["completed", "stopped-after-a-name"])
+async def test_a_pass_that_only_keeps_protected_keys_audits_them_under_their_labels(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    """A pass whose every key turned protected since its read writes none: completed, or
+    stopped by a failed read of the shadow once it kept the namespace's key. Fails when its
+    row is missing, does not count the kept keys in `skipped_protected`, or carries the
+    entry no label scope admits in place of the labels of the rows it kept, so that a row
+    under that entry counts a key, or a reader who reads every kept row is not served it."""
+    world = _world(monkeypatch, hidden=True, scope=_HIDES)
+    _removed(world)
+    _keeps_every_key_protected(monkeypatch, world)
+    kept = [(_NS, _REMOVED)] if stopped else [(_NS, _REMOVED), (_SHADOW, f"{_PREFIX}k")]
+    if stopped:
+        reads = store.rollback_change_rows
+
+        async def _shadow_fails(*a: Any, page: Any = None, **k: Any) -> list[dict[str, Any]]:
+            if page is not None and a[1] == _SHADOW:
+                raise ConnectionError("no replica answered")
+            return await reads(*a, page=page, **k)
+
+        monkeypatch.setattr(store, "rollback_change_rows", _shadow_fails)
+    await _rollback(dry_run=False)
+    assert [(ns, keys) for ns, keys, counted in world.applied if not counted] == []
+    (row,) = [a for a in world.audited if a.get("apart")]
+    assert {k: row[k] for k in ("reinstate", "remove", "left", "skipped_protected")} == {
+        "reinstate": 0,
+        "remove": 0,
+        "left": 0,
+        "skipped_protected": len(kept),
+    }
+    assert row["completed"] is not stopped
+    labels = [audit_label.label_of(world.heads[key]) for key in kept]
+    assert row[audit_label.FIELD] == labels
+    assert audit_label.unread_entry(_NS) not in labels
+    assert await _served([row]) == []
+    reads_every_kept_row = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 2)})
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=reads_every_kept_row))
+    assert await _served([row]) == [row]
+
+
 class _Published:
     """The Postgres side of a publication wait: the revisions ClickHouse lacks, each
     (name, seq, label row or None for a journal row not found), and the markers of those
@@ -700,9 +758,9 @@ async def test_the_call_waits_one_budget_for_both_names_and_the_read_is_not_char
     """The namespace, read whole, owes a revision whose wait ends just inside the budget;
     the read that finds the shadow's revision the caller reads takes a while, and the wait
     for that revision runs out. Fails when the call answers later than one
-    LOOM_PG_PROJECTION_WAIT_MS and that read after it was made: each wait on a budget of its
-    own, or the read taken from the budget, which a namespace with more revisions the
-    caller does not read would make slower."""
+    LOOM_PG_PROJECTION_WAIT_MS and that read after it was made, as each wait on a budget of
+    its own would, or when the read is taken from the budget: revisions the caller does not
+    read make that read slower, so they would shorten the wait."""
     clock = ManualClock(t=1000.0)
     budget_s, read_s = 1.0, 0.25
     published = _Published(monkeypatch, _HOLDS)
@@ -722,15 +780,15 @@ async def test_the_call_waits_one_budget_for_both_names_and_the_read_is_not_char
     ) -> None:
         waits.append((namespace, deadline - clock.t))
         if namespace == _NS:
-            clock.advance(deadline - clock.t - 0.01)
+            clock.advance(max(0.0, deadline - clock.t - 0.01))
             return
-        clock.advance(deadline - clock.t)
+        clock.advance(max(0.0, deadline - clock.t))
         raise ProjectionBehindError("behind")
 
     monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
     monkeypatch.setattr(pg_validation, "wait_searchable", _searchable)
     assert await published.outcome() == ProjectionBehindError.code
-    assert [name for name, _ in waits] == [_NS, _SHADOW]
+    assert waits == [(_NS, pytest.approx(1.0)), (_SHADOW, pytest.approx(0.01))]
     assert clock.t - 1000.0 == pytest.approx(budget_s + read_s)
 
 

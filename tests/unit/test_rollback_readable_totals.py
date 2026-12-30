@@ -791,7 +791,8 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
 ) -> None:
     """Fails when the shutdown drain does not wait for a pass, or leaves one running past
     its wait without a log that names the namespace and the instant and says that the
-    next rollback to that instant finishes it."""
+    next rollback to that instant finishes it, or when the pass it stops before it counts
+    a key leaves no audit row that says it did not complete, served to no reader."""
     world = _world(monkeypatch, hidden=True)
     release = asyncio.Event()
     reads = store.rollback_change_rows
@@ -809,6 +810,15 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
     assert f"namespace.rollback of o/{_NS} to {asked.as_of.isoformat()} stopped" in caplog.text
     assert "the next rollback of the namespace to that instant" in caplog.text
     assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+    (stopped,) = [a for a in world.audited if a.get("apart")]
+    assert {k: stopped[k] for k in ("reinstate", "remove", "left", "completed")} == {
+        "reinstate": 0,
+        "remove": 0,
+        "left": 0,
+        "completed": False,
+    }
+    assert stopped["skipped_protected"] == 0
+    assert stopped[audit_label.FIELD] == [audit_label.unread_entry(_NS)]
     assert await memory_rollback.drain_passes(timeout_s=1.0) == 0
 
     caplog.clear()

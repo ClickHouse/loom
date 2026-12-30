@@ -1085,11 +1085,11 @@ async def _roll_back_apart(
     the pass. What it wrote, how many keys a check left (`left`) and how many turned
     protected since its read are audited with the label of each of those keys' rows and
     heads, so only a reader who reads all of them is served the row (`audit_label.served`).
-    A pass that did not complete and wrote nothing, whatever stopped it (a later call's
-    pass, the wait, a failed read, every page failing, a shutdown), is audited too, with
-    an entry no label scope admits (`audit_label.unread_entry`), so no reader is served
-    it. The rows it writes are noted for no audit row of the request
-    (`audit_label.unnoted`)."""
+    A pass that did not complete and counted no key, written, left or kept, whatever
+    stopped it (a later call's pass, the wait, a failed read, every page failing, a
+    shutdown), is audited too, every count 0, with an entry no label scope admits
+    (`audit_label.unread_entry`), so no reader is served it. The rows it writes are noted
+    for no audit row of the request (`audit_label.unnoted`)."""
     from server.memory.app import blacklist_guard
     from server.observability import audit
 
@@ -1173,13 +1173,18 @@ async def _roll_back_apart(
             error_summary(e),
         )
     finally:
-        wrote = bool(applied.reinstated or applied.removed or applied.left)
-        if wrote or not completed:
-            # A pass that did not complete and wrote nothing leaves every key the call
-            # counted unwritten, and whether it stopped can turn on rows the caller may not
-            # read (their publication, a failed read of them): its row is served to no
-            # reader.
-            labels = applied.labels if wrote else [audit_label.unread_entry(namespace)]
+        counted = any(
+            (
+                applied.reinstated,
+                applied.removed,
+                applied.left,
+                applied.reinstate_protected,
+                applied.remove_protected,
+            )
+        )
+        if counted or not completed:
+            # What stopped it can turn on rows the caller may not read: no reader is served the row.
+            labels = applied.labels if counted else [audit_label.unread_entry(namespace)]
             with _unseen():
                 await audit.emit(
                     event_type="namespace.rollback",

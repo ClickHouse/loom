@@ -2594,27 +2594,27 @@ of the mark was refused, the pass lost its lease, its wait for publication ran o
 pass of a later call that names no key or a shutdown stopped it), under the label of each
 row it wrote, left or kept and of each head it wrote over, left or kept
 (`audit_label.FIELD`). Each count is taken once its batch landed, so a batch a commit
-refused and ran again counts its keys once. A pass that completed and wrote and left
-nothing writes no row. One that did not complete and wrote and left nothing, whatever
-stopped it (the mark of a later call, before its first page or at one, its wait for
-publication, a failed read, a failure of every page, a lost lease or a shutdown), writes a
-row with every count 0 and `completed: false`, whose one label entry is of the shadow with
-no label set (`audit_label.unread_entry`), which no label scope admits, so no reader is
-served it, since what stopped it can turn on rows the caller may not read. Each key it
-writes or leaves has a row the caller does not read among those, so `audit_label.served`
-withholds the row from the caller and serves it only to a reader who reads every one of
-them. The pass's writes are noted for no audit row of the request (`audit_label.unnoted`).
-Under Postgres each revision it writes also leaves a `memory.revision` audit row, labelled
-as the revision is and carrying the request's id, as every rollback write does. That row
-still tells the caller a key created since from one that goes out of its reads: the call's
-tombstone of a key created since commits a revision under the head's label, which the
-caller reads, so it is served that row, while the pass's write of a key that goes out of
-its reads commits one under the label of the version then, which it does not read.
-`memory.history` tells them apart too, on ClickHouse as under Postgres: it judges each
-version by its own label, so the caller is listed the tombstone of a key created since,
-which carries the head's label, and not the pass's write of a key that goes out of its
-reads, which carries the hidden version's. Moving the tombstone into the pass would change
-neither, since its rows would still be served.
+refused and ran again counts its keys once. A pass that completed and counted no key,
+written, left or kept protected, writes no row. One that did not complete and counted
+none, whatever stopped it (the mark of a later call, before its first page or at one, its
+wait for publication, a failed read, a failure of every page, a lost lease or a shutdown),
+writes a row with every count 0 and `completed: false`, whose one label entry is of the
+shadow with no label set (`audit_label.unread_entry`), which no label scope admits, so no
+reader is served it, since what stopped it can turn on rows the caller may not read. Each
+key it writes, leaves or keeps has a row the caller does not read among those, so
+`audit_label.served` withholds the row from the caller and serves it only to a reader who
+reads every one of them. The pass's writes are noted for no audit row of the request
+(`audit_label.unnoted`). Under Postgres each revision it writes also leaves a
+`memory.revision` audit row, labelled as the revision is and carrying the request's id, as
+every rollback write does. That row still tells the caller a key created since from one
+that goes out of its reads: the call's tombstone of a key created since commits a revision
+under the head's label, which the caller reads, so it is served that row, while the pass's
+write of a key that goes out of its reads commits one under the label of the version then,
+which it does not read. `memory.history` tells them apart too, on ClickHouse as under
+Postgres: it judges each version by its own label, so the caller is listed the tombstone
+of a key created since, which carries the head's label, and not the pass's write of a key
+that goes out of its reads, which carries the hidden version's. Moving the tombstone into
+the pass would change neither, since its rows would still be served.
 
 The change read leaves out a key whose head already holds what its version as of the
 instant held: both deletes, or a head that holds every column of that version as a
