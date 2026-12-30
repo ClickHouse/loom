@@ -4555,9 +4555,11 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
   mutation per refusal. A write that fails is dropped: counting never fails the refusal.
   Whether a refusal writes the count, and whose refusals the write carries, depends on what
-  the process refused for other callers, so the write is the refusing request's private
-  work ([query attribution](#query-attribution)): the refused request counts the same
-  whether another caller was refused first.
+  the process refused for other callers, so the refusal does not wait for it: the write
+  runs in a deferred task once the refusal answered, as the refusing request's private
+  work ([query attribution](#query-attribution)), and the refused request's figures and
+  time are the same whether another caller was refused first. The shutdown flush waits up
+  to 5 seconds for the writes still running before it writes what is left.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
@@ -4739,9 +4741,10 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, a refusal's write of its pattern's hit count (`blacklist_guard.note_hit`) and the
-read that fills one of the process caches below, `ch.uncounted_in_request`), it sends no
-`query_id` of Loom's (ClickHouse assigns one), and it records no span. Its
+address and the read that fills one of the process caches below, `ch.uncounted_in_request`),
+it sends no `query_id` of Loom's (ClickHouse assigns one), and it records no span. A
+refusal's write of its pattern's hit count, which runs after the refusal answered
+(`blacklist_guard.note_hit`), is private work of the refusing request too. Private work's
 statements are left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their
 `log_comment` carries no shape digest (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no
 `seq@<site>` (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches

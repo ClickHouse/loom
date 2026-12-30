@@ -38,7 +38,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, naming
+from server.core import background, governance_journal, naming
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now_seconds
@@ -699,12 +699,15 @@ _pending_hits: dict[str, int] = {}
 _hits_written: TtlCache[str, bool] = TtlCache(
     _HIT_FLUSH_INTERVAL_S, name="memory.blacklist_hit_flushes", maxsize=10_000
 )
+# The hit-count writes still running after the refusals that started them answered.
+_hit_writes = background.TaskSet()
 
 
 async def note_hit(pattern_id: str) -> None:
-    """Count one refusal against `pattern_id`. The counter lands in
-    loom.blacklist at most once per `_HIT_FLUSH_INTERVAL_S` per pattern;
-    recording never blocks or fails the refusal it accompanies."""
+    """Count one refusal against `pattern_id`. The counter lands in loom.blacklist at most
+    once per `_HIT_FLUSH_INTERVAL_S` per pattern, written in a task the refusal does not wait
+    for (`_write_hits`): recording never delays or fails the refusal it accompanies, so
+    neither the refusal's figures nor its time tell whether another caller was refused."""
     if not pattern_id:  # a value over the regex budget: no stored pattern refused it
         return
     with _lock:
@@ -713,13 +716,14 @@ async def note_hit(pattern_id: str) -> None:
             return
         _hits_written.put(pattern_id, True)
         n = _pending_hits.pop(pattern_id, 0)
-    await _write_hits(pattern_id, n)
+    _hit_writes.spawn(_write_hits(pattern_id, n), name="blacklist-hit-write")
 
 
 async def _write_hits(pattern_id: str, n: int) -> None:
-    """Add `n` refusals to the pattern's count, as the request's private work
-    (`ch.uncounted_in_request`): whether a refusal writes the count, and how many other
-    refusals the write carries, depends on what the process refused for other callers."""
+    """Add `n` refusals to the pattern's count, as the refusing request's private work
+    (`ch.uncounted_in_request`), also when it runs after the refusal answered: whether a
+    refusal writes the count, and how many other refusals the write carries, depends on
+    what the process refused for other callers."""
     if n <= 0:
         return
     try:
@@ -742,7 +746,10 @@ async def _write_hits(pattern_id: str, n: int) -> None:
 
 
 async def flush_hits() -> int:
-    """Write every coalesced hit count now (shutdown). Returns the patterns written."""
+    """Write every coalesced hit count now (shutdown), once the hit writes still running
+    landed (at most 5 s). Returns the patterns written."""
+    if running := [t for t in _hit_writes if not t.done()]:
+        await asyncio.wait(running, timeout=5.0)
     with _lock:
         pending = dict(_pending_hits)
         _pending_hits.clear()
