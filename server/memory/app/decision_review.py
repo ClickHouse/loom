@@ -2171,8 +2171,9 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _once_a_day(what: str, key: str) -> bool:
-    """Whether to log `what` of `key`, a decision's id or an org: once a day a process."""
-    return _logged.first((what, key, utc_now().date()))
+    """Whether to log `what` of `key`, a decision's id or an org: once a day a process,
+    while the day's keys leave room (`LogOnce`)."""
+    return _logged.first((what, key), _now().date())
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:

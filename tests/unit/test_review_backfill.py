@@ -364,6 +364,57 @@ async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_d
     assert leg.world.records == [] and "backfill_completed_at" not in leg.state
 
 
+def _stuck(leg: _Leg) -> None:
+    """An attested decision whose upgrade record the backfill leaves unstored at each pass,
+    for a confirmer past the spellings read."""
+    leg.heads[("ns", MID)] = _decision(
+        verified_by="human:carol", verified_sha256=SHA, verified_at=T0.replace(tzinfo=None)
+    )
+    leg.attested = {"ns": [MID]}
+    leg.world.erasure = "past_bound"
+
+
+def _stuck_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    lines = (r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    return [line for line in lines if "upgrade records" in line]
+
+
+async def test_a_stuck_backfill_warns_once_more_on_each_later_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the warning of a backfill stuck past the spellings read is logged once
+    for good, at every pass of a later day, or by a date the leg's clock does not read: each
+    day the clock reads logs it once, so a backfill stuck for days stays in the log."""
+    monkeypatch.setattr(dr, "_logged", LogOnce())
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        await leg.run()
+        assert len(_stuck_warnings(caplog)) == 1
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 2
+
+
+async def test_a_day_that_fills_the_logged_keys_does_not_silence_the_next_days_warning(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the keys a process logged on earlier days count against a later day: a
+    process that had logged a thousand keys then logs no stuck backfill until it restarts.
+    The keys past a day's thousandth are not logged that day, and the next day's are."""
+    monkeypatch.setattr(dr, "_logged", LogOnce())
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        assert _stuck_warnings(caplog) == []  # the day's room is used
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1
+
+
 async def test_a_refused_org_and_a_fleet_behind_read_nothing(leg: _Leg) -> None:
     leg.reviewed = [("ns", MID)]
     assert await leg.run(refused=("o",)) == dr.LegCounts()
