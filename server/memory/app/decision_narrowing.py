@@ -119,11 +119,11 @@ class Affected:
 class Narrowed:
     """What a narrowing did with a source's decisions: the keys retired, moved whole into
     the mirror (under the key their part's list origin derives, `_keeper_key`), split, and
-    the keys left with the reason; `unasked`, how many other
-    sources' documents it took off a decision and left unasked to be mined again, those
-    an ask did not reach (`decision_moves.mine_again`) and those of a decision whose purge
-    was not confirmed (`_asks_skipped`); `running` when another run of the source held its
-    lease, and `waiting` when not every live server reads a scoped decision key yet
+    the keys left with the reason; `unasked`, how many other sources' documents it took off
+    a decision and left unasked to be mined again, those an ask did not reach
+    (`decision_moves.mine_again`) and those of a decision whose purge was not confirmed
+    (`_asks_skipped`); `running` when another run of the source held its lease, and
+    `waiting` when not every live server reads a scoped decision key yet
     (`decision_gates.scope_ready`) while a decision holds an edge from the source's
     documents, so this run split nothing and each such decision waits for a later one."""
 
@@ -413,7 +413,7 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
             return "none", left
         forks[part.origin] = fork_key
     if keeper is not None:
-        left = await _move_keeper(change, read, keeper, seen, held)
+        left = await _move_keeper(change, read, keeper, seen)
         return ("none", left) if left else ("moved", "")
     if not stays:
         left = await _purge_whole(change, read, seen)
@@ -558,6 +558,13 @@ async def _target(
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, mirror, copy_address, copy_address)
     key = under_origin(read.memory_key, scope.list_origin)
+    # Build N-1 put the digest after a key's own suffix (rolling-upgrade rule 1090): a
+    # split it began goes on from its copy there.
+    began = f"{read.memory_key}~{key.rpartition('~')[2]}"
+    if began != key:
+        earlier = await _read_target(org, mirror, began)
+        if not earlier.empty and _copy_of(part, wanted, earlier):
+            return earlier
     fork_key, _ = await recorded_key(org, key, scope)
     target = await _read_target(org, mirror, fork_key)
     # `recorded_key` chose the disambiguated key: a live record is there, or the
@@ -588,12 +595,21 @@ async def _copied_before(
     change: _Change, read: _Read, part: Part, held: Mapping[str, KindRecord]
 ) -> _Target | None:
     """The mirror's decision of `part` (`_target`) when an earlier run left a copy of the
-    part there (`_copy_of`); None for none."""
+    part there (`_copy_of`); None for none, and None for the decision's own move into the
+    mirror that an earlier run began (`_move_keeper`): its rows keep the decision's memory
+    id and its records their ids, which a copied part never does, so the move goes on from
+    them rather than a copy taking them, which would refuse, keep or purge a decision
+    whose rows are the move's."""
     wanted = _wanted(part, held)
     if wanted is None:
         return None
     target = await _target(change, read, part, wanted)
-    return target if target.copies and _copy_of(part, wanted, target) else None
+    if not target.copies or not _copy_of(part, wanted, target):
+        return None
+    moved = target.head is not None and str(target.head.memory_id) == str(read.head.memory_id)
+    if moved or any(c.record_id in held for c in target.copies):
+        return None
+    return target
 
 
 async def _fork(
@@ -799,21 +815,20 @@ def _copied_edge(
     )
 
 
-async def _move_keeper(
-    change: _Change, read: _Read, keeper: str, seen: _Seen, held: Mapping[str, KindRecord]
-) -> str:
-    """The decision moved whole into the mirror as the part of `keeper`, with its memory
-    id, every memory version (a writer's own edit among them) and every row a move
-    carries (`decision_moves.move`), at the key that part's list origin derives
-    (`_keeper_key`), each link another decision holds to it then naming it there, and
-    everything another document gave it taken off first under the review lease the move's
-    copy holds (`_strip_others`), so nothing mining writes meanwhile goes with it. The
-    other sources' documents among them, whose edges are
-    gone, are then asked to be mined again (`decision_moves.mine_again`), whether the move
-    is done or stopped at its copy, but not while its purge is unconfirmed, which would
-    run beside what that mining places: those are counted (`_asks_skipped`), as are those
-    an ask did not reach. '' or why it stopped (`busy`, `changed`, or the move's
-    reason)."""
+async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -> str:
+    """The decision moved whole into the mirror as the part of `keeper`, with its memory id,
+    every memory version (a writer's own edit among them) and every row a move carries
+    (`decision_moves.move`), at the key that part's list origin derives (`_keeper_key`),
+    each link another decision holds to it then naming it there, and everything another
+    document gave it taken off first under the review lease the move's copy holds
+    (`_strip_others`), so nothing mining writes meanwhile goes with it. The other sources'
+    documents among them, whose edges are gone, are then asked to be mined again
+    (`decision_moves.mine_again`), whether the move is done or stopped at its copy, but not
+    while its purge is unconfirmed, which would run beside what that mining places: those
+    are counted (`_asks_skipped`), as are those an ask did not reach. A move `refused` at a
+    key another decision took since `_keeper_key` read it, before the move's lease, is
+    `busy` instead, for the next run to move it to the key it reads then. '' or why it
+    stopped (`busy`, `changed`, or the move's reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -822,12 +837,13 @@ async def _move_keeper(
         theirs.extend(dropped)
         return left
 
+    to_key = await _keeper_key(change, read, keeper)
     moved = await decision_moves.move(
         change.org,
         read.memory_key,
         from_store=change.collection,
         to_store=change.mirror,
-        to_key=await _keeper_key(change, read, keeper, held),
+        to_key=to_key,
         set_keys={"scope": copy_address, "origin_item": copy_address},
         before_copy=before_copy,
     )
@@ -838,38 +854,43 @@ async def _move_keeper(
             change.org, change.collection, read.memory_key, theirs
         )
         change.unasked.update(missed)
+    if moved.left == "refused" and await _keeper_key(change, read, keeper) != to_key:
+        return "busy"
     return moved.left
 
 
-async def _keeper_key(
-    change: _Change, read: _Read, keeper: str, held: Mapping[str, KindRecord]
-) -> str:
-    """The key the decision moves to as the part of `keeper` (`_move_keeper`), whose
-    records the collection holds as `held`: the decision's key under the part's list
-    origin (`under_origin`), the key a mining of the item's copy derives, so no key of the
-    whole collection names a decision of the mirror. That key disambiguated by the part's
-    scope (`disambiguated`) instead, as `_target` places a copied part, while another
-    decision holds the key: in the mirror, as the decision the mirror mined from the copy
-    may, or in the collection, a per-item decision a widening moved there; and once a move
-    an earlier run began wrote there, found by the decision's memory id or record ids, so
-    a repeat lands on it."""
-    org, mirror = change.org, change.mirror
+async def _keeper_key(change: _Change, read: _Read, keeper: str) -> str:
+    """The key the decision moves to as the part of `keeper` (`_move_keeper`): the
+    decision's key under the part's list origin (`under_origin`), the key a mining of the
+    item's copy derives, so no key of the whole collection names a decision of the mirror.
+    That key disambiguated by the part's scope (`disambiguated`) instead, as `_target`
+    places a copied part, while another decision holds the key: in the mirror, as the
+    decision the mirror mined from the copy may, or in the collection, a per-item decision
+    a widening moved there; and once a move an earlier run began wrote there, so a repeat
+    lands on it. What the mirror holds at either key is the decision's own when a memory
+    id or a record id there is one the collection's key holds, in any version or state
+    (`purge_store.incarnations`, `purge_store.record_ids`), as `decision_moves` finds a
+    move's strays."""
+    org, mirror, collection = change.org, change.mirror, change.collection
     copy_address = change.copy_address(keeper)
-    scope = item_scope(change.collection, mirror, copy_address, copy_address)
+    scope = item_scope(collection, mirror, copy_address, copy_address)
     key = under_origin(read.memory_key, scope.list_origin)
     beside = disambiguated(key, scope)
-    mine, ours = {str(read.head.memory_id)}, set(held)
-    ids, recs = await asyncio.gather(
+    ids, recs, own_ids, own_recs = await asyncio.gather(
         purge_store.incarnations(org, mirror, [key, beside]),
         purge_store.record_ids(org, mirror, [key, beside]),
+        purge_store.incarnations(org, collection, [read.memory_key]),
+        purge_store.record_ids(org, collection, [read.memory_key]),
     )
+    mine = own_ids.get(read.memory_key, set()) | {str(read.head.memory_id)}
+    ours = own_recs.get(read.memory_key, set())
     if ids.get(beside, set()) & mine or recs.get(beside, set()) & ours:
         return beside
     if ids.get(key, set()) - mine or recs.get(key, set()) - ours:
         return beside
     if key != read.memory_key:
         with own_write_reads():
-            there = await active_record(org, change.collection, SCHEMA_NAME, key, ch=get_client())
+            there = await active_record(org, collection, SCHEMA_NAME, key, ch=get_client())
         if there is not None:
             return beside
     return key

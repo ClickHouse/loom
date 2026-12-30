@@ -1,23 +1,22 @@
 """The ClickHouse statements of a mined decision moved from one store of its collection to
 the other (`server/memory/app/decision_moves.py`): the read of the decisions a source's
-documents hold edges to, the read of the keys whose copy already landed, the reads of what
-a move copies through a writer's own path (versions, embeddings, chunks, proposals), and
-the copies no other writer owns, each an `INSERT ... SELECT` of the source namespace's rows
-with the namespace and the key replaced (the key a move writes the decision at, its own but
-for a narrowing's, under its list origin) and every other column kept, the memory id among
-them; and,
-for a narrowing's copy of some versions into a new decision of the mirror, its review
+documents hold edges to, the read of the keys whose copy already landed, the reads of what a
+move copies through a writer's own path (versions, embeddings, chunks, proposals), and the
+copies no other writer owns, each an `INSERT ... SELECT` of the source namespace's rows with
+the namespace and the key replaced (the key a move writes the decision at, its own but for a
+narrowing's, under its list origin) and every other column kept, the memory id among them;
+and, for a narrowing's copy of some versions into a new decision of the mirror, its review
 records under the copy's id and key, the reason and note kept only on a record about the
 copy's own versions, and the read of the key's versions that, with its records, tells a
 writer's own edit apart.
 
 Each copy reads its rows in an inner query, so the replaced namespace never stands in for
 the stored one in its filter, and is counted first: a copy whose insert wrote fewer rows
-than the count is named, and the move stops before the source is purged. Each copy is
-keyed: the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on
-the rows it wrote, and the review records, a plain `MergeTree`, are copied only where the
-target holds no review of that id. The edges are copied last, in one statement, so a target
-that holds the decision's edges holds every other copied row too."""
+than the count is named, and the move stops before the source is purged. Each copy is keyed:
+the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on the
+rows it wrote, and the review records, a plain `MergeTree`, are copied only where the target
+holds no review of that id. The edges are copied last, in one statement, so a target that
+holds the decision's edges holds every other copied row too."""
 
 from __future__ import annotations
 

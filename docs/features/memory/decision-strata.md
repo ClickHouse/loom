@@ -76,12 +76,15 @@ figure, the stored report's or any caller's. A narrowing takes a decision of the
 namespace's own documents out of the namespace into the mirror under an item's key, with
 its edges and review records: whole, with its id, or a part of it copied under a new id
 ([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). An
-item drawn before then names the decision at the key it left, where no store holds it: it
-is listed to no one, counted in `hidden_items`, not claimed, and its review counts in no
-figure. The decision in the mirror is a per-item decision drawn from the mirror, whose
-item names the namespace's document it was first said in: it is listed, and its review is
-read and counts, in `precision_reviewed` and in a report's answer, only for a caller the
-list of the item it governs from admits, never in the stored report.
+item drawn before then names the decision at the key it left. A decision that moved whole
+and kept its key, as a decision of an item's key does when narrowed back to that item (one
+a widening brought into the namespace), is read in the mirror at that key, and is listed
+and counted as the decision in the mirror is below. Any other such item names a key and id
+no store holds: it is listed to no one, counted in `hidden_items`, not claimed, and its
+review counts in no figure. The decision in the mirror is a per-item decision drawn from
+the mirror, whose item names the namespace's document it was first said in: it is listed,
+and its review is read and counts, in `precision_reviewed` and in a report's answer, only
+for a caller the list of the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the

@@ -783,14 +783,13 @@ async def _remove_held_strays(
 ) -> set[str]:
     """Purge from the target what a move copied of the decisions `memory_ids` (key -> its
     memory id) that the source still holds under that id (`_strays`), at the key the move
-    writes each at (`_at`): a move that stopped before the source's deletes ran. The
-    caller holds the review leases `leased` names,
-    those of `memory_ids` among them. A target head past the source's version, a write
-    made there since the copy, keeps its rows, as does one written while the purge waits
-    for its fence (`decision_purge.HeadsMoved`). The purge is called again while a key is
-    not confirmed, until `until` (`_purge`). The keys whose copy is left: their removal
-    not confirmed, or, on a failure, logged, every key of `memory_ids`. A later widening
-    finds such a copy again by its rows or its edges."""
+    writes each at (`_at`): a move that stopped before the source's deletes ran. The caller
+    holds the review leases `leased` names, those of `memory_ids` among them. A target head
+    past the source's version, a write made there since the copy, keeps its rows, as does
+    one written while the purge waits for its fence (`decision_purge.HeadsMoved`). The purge
+    is called again while a key is not confirmed, until `until` (`_purge`). The keys whose
+    copy is left: their removal not confirmed, or, on a failure, logged, every key of
+    `memory_ids`. A later widening finds such a copy again by its rows or its edges."""
     try:
         heads = await _heads(org, from_store, memory_ids)
         held = {k: i for k, i in memory_ids.items() if k in heads and str(heads[k].memory_id) == i}
@@ -1119,16 +1118,15 @@ async def _purge(
     held: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
 ) -> tuple[set[str], set[str]]:
-    """The decision purge of each of `memory_keys` in `namespace`, a move's source side or
-    a copy's removal at its target, called again while some are not yet confirmed (its
+    """The decision purge of each of `memory_keys` in `namespace`, a move's source side or a
+    copy's removal at its target, called again while some are not yet confirmed (its
     mutations are never awaited), until `until`. `moved_to`: the store that holds each
     decision once its rows here are gone, at the key `renamed` names for it (its own for
-    none), where a link another decision holds to it names it again (None for none: the
-    link is dropped). `held`: the head version of each key
-    the caller read under the review leases it holds (`leased`, memory ids), at which the
-    purge finds its head or deletes nothing of it (`decision_purge.purge_keys`). The keys
-    confirmed, and those whose head moved before any of their deletes ran: a write since
-    the read."""
+    none), where a link another decision holds to it names it again (None for none: the link
+    is dropped). `held`: the head version of each key the caller read under the review
+    leases it holds (`leased`, memory ids), at which the purge finds its head or deletes
+    nothing of it (`decision_purge.purge_keys`). The keys confirmed, and those whose head
+    moved before any of their deletes ran: a write since the read."""
     left = sorted(memory_keys)
     confirmed: set[str] = set()
     stale: set[str] = set()

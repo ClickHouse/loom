@@ -450,6 +450,52 @@ def test_a_move_under_another_key_lands_there_and_the_links_to_it_follow(
     ]
 
 
+def test_a_long_values_chunks_move_under_the_session_of_the_key_they_move_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a chunk moved under another key keeps the session, parent key or
+    `source_url` its old key derives, which a read of the new key's chunks by its session
+    (`set_chunk_session_id`) never finds, or when a `source_url` that is no session's is
+    rewritten. Every other column is kept."""
+    from server.memory.domain.set_chunk_session import set_chunk_session_id
+
+    old, new = set_chunk_session_id(KEY), set_chunk_session_id(NEW_KEY)
+    held = [
+        {"namespace": MIRROR, "session_id": old, "parent_memory_key": KEY, "source_url": old},
+        {"namespace": MIRROR, "session_id": old, "parent_memory_key": KEY, "source_url": "u"},
+    ]
+    written: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def no_documents(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def chunk_rows(org: str, namespace: str, memory_key: str, **_k: Any) -> list[Any]:
+        assert (namespace, memory_key) == (MIRROR, KEY)
+        return [{**r, "chunk_index": i, "content": f"part {i}"} for i, r in enumerate(held)]
+
+    async def insert(_client: Any, table: str, rows: list[dict[str, Any]]) -> None:
+        written.append((table, rows))
+
+    m = decision_moves
+    monkeypatch.setattr(m.store, "embedding_rows", no_documents)
+    monkeypatch.setattr(m.store, "chunk_rows", chunk_rows)
+    monkeypatch.setattr(m, "insert_content_rows", insert)
+    asyncio.run(m._copy_search(ORG, KEY, from_store=MIRROR, to_store=COLLECTION, to_key=NEW_KEY))
+    ((table, rows),) = written
+    assert table == "loom.memory_chunks"
+    assert rows == [
+        {
+            "namespace": COLLECTION,
+            "session_id": new,
+            "parent_memory_key": NEW_KEY,
+            "source_url": url,
+            "chunk_index": i,
+            "content": f"part {i}",
+        }
+        for i, url in enumerate([new, "u"])
+    ]
+
+
 def test_a_repeat_after_a_failed_purge_copies_only_what_is_missing(world: _World) -> None:
     """Fails when a purge that raised is taken for one whose deletes never ran, which would
     remove the copy while the source may be gone, or when the move repeated after it
