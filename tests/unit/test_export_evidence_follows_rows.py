@@ -516,6 +516,7 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         1,
         "",
         "",
+        0,
     )
     rest = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(

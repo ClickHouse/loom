@@ -43,7 +43,7 @@ from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import AuthInsufficientError, CursorInvalidError
-from server.core.naming import is_shadow, named
+from server.core.naming import is_shadow, named, shadow_name_sql
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -105,8 +105,10 @@ def _decode_cursor(cursor: str) -> ChunkAddress | None:
         parts = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
         if not isinstance(parts, list):
             raise ValueError
-        sid, idx, owner, sha = parts
-        return str(sid), int(idx), str(owner), str(sha)
+        sid, idx, owner, sha, apart = parts
+        if apart not in (0, 1):
+            raise ValueError
+        return str(sid), int(idx), str(owner), str(sha), int(apart)
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         # Returning page one can keep a client paging forever across different builds.
         raise CursorInvalidError(
@@ -291,9 +293,12 @@ def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
         int(row["chunk_index"]),
         str(row["import_user_id"]),
         _text(row.get("content_sha256")),
+        int(is_shadow(str(row["namespace"]))),
     )
 
 
+# Whether a chunk is stored in the derived shadow, the last field of its `ChunkAddress`.
+_APART = shadow_name_sql()
 # A chunk's position under the name it is stored in: its namespace, session and index.
 type Position = tuple[str, str, int]
 
@@ -314,7 +319,7 @@ def _links_of(row: dict[str, Any], admitted: dict[Position, set[str]]) -> list[L
     at the position that name no chunk count too: an older build wrote an import's links
     so, and a capture one of a chunk that copies no turn. Their hash is their last writer's
     alone, and only writes with no label columns store them there."""
-    session, index, owner, sha = _chunk_at(row)
+    session, index, owner, sha, _ = _chunk_at(row)
     ns = str(row["namespace"])
     if owner:
         return [(ns, session, index, owner, sha)]
@@ -337,9 +342,10 @@ async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any])
 async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
-    """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer and hash,
-    each with its links to the keys the caller reads a row of, read under the name the chunk
-    is stored in (a labelled chunk's in the derived shadow)."""
+    """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer, hash
+    and whether the chunk is stored in the derived shadow (`ChunkAddress`), each with its
+    links to the keys the caller reads a row of, read under the name the chunk is stored in
+    (a labelled chunk's in the derived shadow)."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
@@ -351,10 +357,13 @@ async def _export_chunks(
         clauses, bound = list(where), {**params, "lim": size}
         if after is not None:
             clauses.append(
-                "(session_id, chunk_index, import_user_id, toString(content_sha256)) > "
-                "({c_sid:String}, {c_idx:UInt32}, {c_owner:String}, {c_sha:String})"
+                "(session_id, chunk_index, import_user_id, toString(content_sha256),"
+                f" {_APART}) > ({{c_sid:String}}, {{c_idx:UInt32}}, {{c_owner:String}},"
+                " {c_sha:String}, {c_apart:UInt8})"
             )
-            bound.update(c_sid=after[0], c_idx=after[1], c_owner=after[2], c_sha=after[3])
+            bound.update(
+                c_sid=after[0], c_idx=after[1], c_owner=after[2], c_sha=after[3], c_apart=after[4]
+            )
         return await ch.query_all(
             f"""
             SELECT session_id, chunk_index, import_user_id, content_sha256, content, agent, user_id,
@@ -363,7 +372,7 @@ async def _export_chunks(
             FROM loom.memory_chunks FINAL
             WHERE {" AND ".join(clauses)}
             ORDER BY session_id ASC, chunk_index ASC, import_user_id ASC,
-                     toString(content_sha256) ASC
+                     toString(content_sha256) ASC, {_APART} ASC
             LIMIT {{lim:UInt32}}
             """,
             params=bound,

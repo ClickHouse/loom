@@ -106,8 +106,12 @@ def import_link_rows(chunks: list[tuple[dict[str, Any], list[str]]]) -> list[dic
     return rows
 
 
-# A user-bound import can name the same session and index as a capture or another import.
-type ChunkAddress = tuple[str, int, str, str]
+# A chunk's place in an export's pages: its session, index, bound importer and hash, and
+# 1 when it is stored in the derived shadow. A user-bound import can name the same session
+# and index as a capture or another import, and the same text imported with and without a
+# label is stored twice under those four, once in the target and once in the shadow. The
+# last field tells the two apart without naming the shadow in the page's cursor.
+type ChunkAddress = tuple[str, int, str, str, int]
 # A chunk's address under the name it is stored in, its session, index, bound importer
 # and hash: a labelled chunk and its links are stored in the derived shadow, where the
 # target's chunk of the same address is not theirs. An empty hash addresses the links at

@@ -28070,7 +28070,118 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1098. **An evidence import labels the chunks it stores from its runs' reads**
+1098. **An audit row names a removed, excluded or retired document by a keyed hash of its
+      address** (no migration; a stored form: audit subject fields, output fields of
+      `audit.list` and `audit.mirror_purges` and the `args` of a `loom.agent_events` row;
+      wire change: `audit.mirror_purges`, new on N by rule 1091, takes `document`). N's
+      `knowledge.document.removed`, `.deferred`, `.purged` and `.rewritten` rows and its
+      `erasure.hold_wait.finished` row hold `address_hmac`, and its
+      `knowledge.source.exclude` row, the `knowledge.delete` row of a listed source
+      retirement outside a mirror and that of a released hold hold `address_hmacs` (and
+      `released_hmacs` on an exclusion, for the entries let back in that the list held): the
+      HMAC of `[org, namespace, sha256]`, where the sha256 is the address's `address_sha256`
+      hex, under a key derived from the root secret and the label `document-audit`
+      (`removal_audit.address_hmac`, [audit rows and pass
+      ids](source-governance.md#audit-rows-and-pass-ids)); an operator who holds the root
+      secret computes it offline over the sha256 hex with that key. A sync's retirement of
+      one document (`source_sync.retire`) names the address in `source_uri` on both builds.
+      N-1 writes the same rows with the address's sha256 in `address_sha256`,
+      `address_sha256s` and `released_sha256s`, the last for every address an exclusion was
+      sent to let back in. N's document check (`audit.list` with `document`) hashes the
+      address it is given both ways on the server, the keyed hash in the namespace, and
+      matches both forms; `audit.mirror_purges` with `document` does the same in each of the
+      namespace's mirrors, each address the value may name taken with the source id a stored
+      address ends in, or else with the id of every source of the namespace of the link's
+      kind (of every source for a value of no source kind's link form), as a mirror stores a
+      native source's copy at `<address>#<source id>` (no link finds a worker source's copy,
+      stored at an address the server builds), and answers only the hashes its page's rows
+      matched on. N's day check (`document_source` with `document_day`) takes the hashes the
+      day's `.removed` and `.deferred` rows hold, in either form, and computes the keyed
+      hash of each sha256 among them with no other read, 100 transcripts at most, so it
+      reads the purge and the released hold's delete N writes of a document whose row N-1
+      wrote. Both checks answer `document_hmacs` beside `document_sha256s`, and
+      `document_sha256_of`, the sha256 of the address each keyed hash names. N's dashboard
+      and `loom audit document` group and word a row by either form and pair a row of one
+      form with a row of the other through `document_sha256_of`, so a day's rows of one
+      transcript make one group and a purge row takes its source from the removal row of its
+      own address, never from that of another address the checked value names. A day's check
+      does not read a row N-1 wrote during the rollout about a document whose `.removed` or
+      `.deferred` row N wrote. N-1 matches only the sha256 fields, so a check that lands on
+      N-1 does not find N's rows. N-1's dashboard and `loom audit document` read only the
+      sha256 fields and ignore `document_hmacs` and `document_sha256_of`: on N's rows a
+      day's check draws no group, a purge row takes no source, and an exclusion row that let
+      the document back in reads as its exclusion. Both builds share the root secret. A
+      rotation of it gives every address another keyed value: an address check matches no
+      keyed row written before it, and a day's check, which reads the values the day's rows
+      hold, misses the rows written after it about a document removed or deferred before it.
+      An absorb from another installation copies the team's rows as stored, keyed under the
+      team's root secret: the team runs the document checks it needs on its own deployment
+      before the absorb, and N's absorb plan says so. N also marks the `add` and `remove` of
+      `knowledge.source.exclude` and the `document` of `audit.list` and of
+      `audit.mirror_purges` `LEDGER_HIDDEN`, as rule 712 marks its fields, so the `args` of
+      N's ledger row of such a call and their digest keep none of them, and those of an
+      `audit.list` call no argument the op does not declare; N-1 keeps them, and a row N-1
+      wrote keeps its digest. A rollback leaves N's rows stored, found by N's check once N
+      serves again. `tests/unit/test_document_audit_hash.py`,
+      `tests/unit/test_audit_document_filter.py`, `tests/unit/test_audit_mirror_purges.py`,
+      `tests/unit/test_source_exclusions.py`,
+      `tests/unit/test_document_verdict_fixtures.py`,
+      `tests/unit/test_sdk_audit_command.py`, `frontend/src/views/admin/auditGroups.test.ts`
+      and `frontend/src/views/admin/CheckDocument.test.tsx` check both forms, and
+      `tests/unit/test_ledger_keyed_args.py` the marks; the mixed-version gate does not
+      check this rule.
+
+1099. **A `memory.ask` caches no response written from an entity summary and stores no
+      precedent over a hit that quotes a memory whose key no hit of its window has, a
+      derived aggregate names the memories whose facts it lists, and `memory.redact`
+      counts the cached answers and precedents of its own namespace** (no migration; no
+      wire field removed; a cache row and a precedent row keep their shape). On N a hit is
+      listed in a cache row (`window_keys` of `loom.llm_response_cache`) under its own key
+      and under the keys of the memories it quotes, as its leg read them: a chunk's parent
+      memory (`parent_memory_key`), the memories a session digest compressed, the memory a
+      current-state observation repeats and the memories whose derived facts a derived
+      aggregate lists (`derived_from`). A derived aggregate is a count, a sum or a date
+      span over derived facts, and lists the object, amount and date of up to eight of
+      them; a sum also prints the unit of the first fact that carries one, and names that
+      fact's memory. N serves those keys in `derived_from` of a hit of a digest, of an
+      observation and of a derived aggregate, the one field an ask reads them from,
+      wherever the hit is served (`memory.search`, the `results` of `memory.ask`,
+      `search.query`), and names in each item of `derived_aggregate` the memory its fact
+      was read from (`memory_key`). N-1 serves an empty `derived_from` there and no
+      `memory_key` on an item, so during the upgrade a client reads the keys or none by
+      the replica that answers, and `context.pack`, which prints no observation, prints
+      `derived_from=` on a digest's and an aggregate's line on N alone. An entity summary
+      restates memories and carries none of their keys: on N a model call of the ask that
+      prints one runs outside the cache, as does one that prints memory rows while the ask
+      has published no key. A hit that neither quotes nor restates a memory row (the
+      interval between two event dates, which prints the dates alone, and a typed record
+      or a session passage with no parent memory) is listed under its own key on both
+      builds. A precedent (`loom.memory_ask_precedents`) lists each hit of its window
+      under the hit's own key alone on both builds, since the read that serves a precedent
+      compares that list with the fresh window. N stores no precedent for a window that
+      holds an entity summary, or a hit that quotes a memory under another key (a chunk
+      with a parent memory, a digest of memories it names, an observation, a derived
+      aggregate) while no hit of the window has that memory's key. N-1 stores a precedent
+      for such a window, caches the responses of an ask whose window holds an entity
+      summary, and lists a derived aggregate in a cache row under its own key alone. A
+      user erasure and `memory.redact` delete a cache row and a precedent by the keys they
+      list, by the same predicates on both builds, and neither a call's cache key nor a
+      precedent's key changes, so each build reads, serves and deletes the rows the other
+      stored. A delete by a memory's key finds such a row of N-1 only through the other
+      keys the row lists, on either build; otherwise the row expires by its table's TTL,
+      at a merge once 7 days (a cache row) or 30 days (a precedent) have passed since it
+      was written. `cache_rows_deleted` and `precedent_rows_deleted` of `memory.redact`
+      count on N the deleted rows of the redacted memory's own namespace (the `memory.ask`
+      responses and precedents asked there and the `code.ask` answers written from its
+      memory) and on N-1 every deleted row of the org; the delete is the same statement on
+      both. No operator step is needed. After a rollback N-1 stores what it stored before,
+      and serves and deletes the rows N stored by the keys they list; a rollback needs no
+      step. `tests/unit/test_ask_cache_window_keys.py`,
+      `tests/unit/test_profile_redaction.py` and
+      `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
+      gate does not check this rule.
+
+1100. **An evidence import labels the chunks it stores from its runs' reads**
       (`533_import_chunks_apart_gate.sql`, a migration with no statement;
       `label_scope.IMPORT_CHUNKS_MIGRATION`; no wire field added or removed;
       `memory.import_evidence` answers 422 `derived_from_mirror`, `person_entry_user` and
@@ -28078,46 +28189,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row gains the label fields; the text of the export's chunk link read, of memory.ask's
       reads of the turns a chunk copies and of a user erasure's chunk and chunk link
       predicates changes, the export reads the hashes of the chunks with no user its caller
-      admits at each position it serves, and the link of an imported chunk with no user
-      stores the first half of the chunk's hash as its `evidence_id`). N stores a chunk
-      whose label names a namespace or a person in the target's derived shadow with its
-      label set, once every live build stores labels, and checks it against the target's
-      refusals as well as the shadow's. N-1 stores every imported chunk in the target with
-      no label, so while both serve, one import is stored for every reader of the target or
-      for its label's readers alone by the replica that serves it. N reads a served chunk's
-      links under the name the chunk is stored in, and writes the link of an imported chunk
-      with no user, in the target too, with the first half of the chunk's hash as its
-      `evidence_id`, which keeps each chunk's links apart under the table's sort key
-      (`chunk_links.chunk_link_id`). It names and holds back a chunk with no user by the
-      links of each chunk with no user its caller admits at its position, and in the target
-      by the links there that name no chunk as well, as N-1 writes an import's. N-1 names a
-      chunk with no user in the target by every link at its position, N's among them, and
-      reads links in the target alone, so it exports a chunk N stored in a shadow linked to
-      no key, or to the keys of the target's chunk at its address, and judges its hold by
-      those. N-1's other reads of `evidence_id` take N's value for a turn's id: memory.ask's
-      probation finds no turn of that id and holds nothing by it, though for a chunk whose
-      row stores no class at that position it then reads every turn id of the namespace
-      (`lookups.held_by_copied_turns`), where N leaves such a link out of both reads
-      (`lookups._NAMES_A_TURN`), and a person erasure's read of the chunks that copy a turn
-      matches no such link (`apart_turns`). A user erasure N runs matches a chunk stored
-      with no user, and its links, under the target of its name against the user's keys
-      under the targets of theirs: a chunk in a shadow whose parent row lies in the target,
-      and a chunk in the target whose parent row lies in the shadow, are deleted, and N's
-      census counts both. N-1's saga and census match such a chunk under its own name alone,
-      and its saga deletes the user's rows last (`memory.retire`), so a later saga finds no
-      key to match it by. As N-1 names a chunk in the target by every link at its position,
-      a chunk N stored there with a removal would name and hold, for a reader the removal
-      hides it from, the chunk that reader is served there. N therefore stores a chunk with
-      no user under a label, in a shadow or in the target with a removal, only once
-      `instances.fleet_at_cached` says every live process runs migration 533; before that it
-      refuses such an import 503 `rollout_incomplete`, with `retryable: true`, before it
-      stores anything (`evidence_transfer._refuse_unbound_labelled`), so no such chunk
-      exists while N-1 serves. A chunk bound to a user is matched by that user and named by
-      its own links on either build. N-1's erasure also leaves a chunk with no user in the
-      target whose parent row a label stored in the shadow; N stores such a chunk with no
-      label, as N-1 does, so the gate does not wait for it. A rollback below migration 533
-      is refused by `loom doctor --rollback-to` while `loom.memory_chunks` holds an imported
-      chunk with no user under a label, in a derived shadow or in the target with a removal
+      admits at each position it serves, the link of an imported chunk with no user stores
+      the first half of the chunk's hash as its `evidence_id`, and the export's chunk cursor
+      gains a field). N stores a chunk whose label names a namespace or a person in the
+      target's derived shadow with its label set, once every live build stores labels, and
+      checks it against the target's refusals as well as the shadow's. N-1 stores every
+      imported chunk in the target with no label, so while both serve, one import is stored
+      for every reader of the target or for its label's readers alone by the replica that
+      serves it. N reads a served chunk's links under the name the chunk is stored in, and
+      writes the link of an imported chunk with no user, in the target too, with the first
+      half of the chunk's hash as its `evidence_id`, which keeps each chunk's links apart
+      under the table's sort key (`chunk_links.chunk_link_id`). It names and holds back a
+      chunk with no user by the links of each chunk with no user its caller admits at its
+      position, and in the target by the links there that name no chunk as well, as N-1
+      writes an import's. N pages an export's chunks by session, index, importer, hash and
+      whether the chunk is stored in the shadow (`chunk_links.ChunkAddress`): the same text
+      imported with a label and without one is stored at the same four in the target and in
+      the shadow, and a page that ends on one copy leaves the other to the next. Each build
+      answers the other's chunk cursor 422 `CURSOR_INVALID`, so a client paging one export
+      across both builds starts it again rather than skip a chunk; N-1's own pages, by the
+      four alone, page past the second copy. N-1 names a chunk with no user in the target by
+      every link at its position, N's among them, and reads links in the target alone, so it
+      exports a chunk N stored in a shadow linked to no key, or to the keys of the target's
+      chunk at its address, and judges its hold by those. N-1's other reads of `evidence_id`
+      take N's value for a turn's id: memory.ask's probation finds no turn of that id and
+      holds nothing by it, though for a chunk whose row stores no class at that position it
+      then reads every turn id of the namespace (`lookups.held_by_copied_turns`), where N
+      leaves such a link out of both reads (`lookups._NAMES_A_TURN`), and a person erasure's
+      read of the chunks that copy a turn matches no such link (`apart_turns`). A user
+      erasure N runs matches a chunk stored with no user, and its links, under the target of
+      its name against the user's keys under the targets of theirs: a chunk in a shadow
+      whose parent row lies in the target, and a chunk in the target whose parent row lies
+      in the shadow, are deleted, and N's census counts both. N-1's saga and census match
+      such a chunk under its own name alone, and its saga deletes the user's rows last
+      (`memory.retire`), so a later saga finds no key to match it by. As N-1 names a chunk
+      in the target by every link at its position, a chunk N stored there with a removal
+      would name and hold, for a reader the removal hides it from, the chunk that reader is
+      served there. N therefore stores a chunk with no user under a label, in a shadow or in
+      the target with a removal, only once `instances.fleet_at_cached` says every live
+      process runs migration 533; before that it refuses such an import 503
+      `rollout_incomplete`, with `retryable: true`, before it stores anything
+      (`evidence_transfer._refuse_unbound_labelled`), so no such chunk exists while N-1
+      serves. A chunk bound to a user is matched by that user and named by its own links on
+      either build. N-1's erasure also leaves a chunk with no user in the target whose
+      parent row a label stored in the shadow; N stores such a chunk with no label, as N-1
+      does, so the gate does not wait for it. A rollback below migration 533 is refused by
+      `loom doctor --rollback-to` while `loom.memory_chunks` holds an imported chunk with no
+      user under a label, in a derived shadow or in the target with a removal
       (`rollback_import_chunks`): N-1 would leave one in a shadow, and its links, when it
       erases the user whose row of its parent key lies in the target, and pass its census,
       and would name and hold a chunk in the target by the links of one a removal hides.

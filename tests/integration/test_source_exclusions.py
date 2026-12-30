@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from tests.integration._eventually import wait_until
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
@@ -162,12 +162,12 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
         "remove": 0,
         "excluded": 1,
         "retired": 1,
-        "address_sha256s": [address_sha256(uri)],
-        "released_sha256s": [],
+        "address_hmacs": [address_hmac(org, HOME, uri)],
+        "released_hmacs": [],
         "reason": "other",
     }
     assert audited["knowledge.delete"]["reason"] == "excluded"
-    assert audited["knowledge.delete"]["address_sha256s"] == [address_sha256(uri)]
+    assert audited["knowledge.delete"]["address_hmacs"] == [address_hmac(org, HOME, uri)]
     assert uri not in " ".join(str(row[1]) for row in rows)
 
     # The next turn's upload of the document stores nothing, under a status a worker

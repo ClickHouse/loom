@@ -1,15 +1,15 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals, rows whose label carries items (below the release whose writes keep a row's
-items, too) or link target checks that carry removals exist, below the release that
-leaves a kept version beside the shared one while such a pair exists, below the release
-that reads a source's disclosure option while a source turned it off, and below the
-releases that hold a conversation turn or a capture's turns in a derived shadow while one is
-held there, and below the release that erases an import's chunks stored with no user in a
-shadow while one is stored there; it warns while per-item reads an older build cannot erase
-are held or a bot keeps contexts apart, and never passes on a store it could not read. The
-registered bots and the blocks come from the store that holds them, and a writer's age from
-ClickHouse's clock."""
+removals, rows whose label carries items (below the release whose writes keep a row's items,
+too) or link target checks that carry removals exist, below the release that leaves a kept
+version beside the shared one while such a pair exists, below the release that reads a
+source's disclosure option while a source turned it off, and below the releases that hold a
+conversation turn or a capture's turns in a derived shadow while one is held there, and
+below the release that erases an import's chunks stored with no user in a shadow while one
+is stored under a label, in a shadow or in the target with a removal; it warns while
+per-item reads an older build cannot erase are held or a bot keeps contexts apart, and never
+passes on a store it could not read. The registered bots and the blocks come from the store
+that holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -100,7 +100,8 @@ class FakeCH:
         # Whether a conversation turn carries a label set, and a capture's evidence row or
         # chunk is stored in a shadow.
         self.turns, self.capture_turns = turns, capture_turns
-        # Whether an import's chunk is stored with no user in a shadow.
+        # Whether an import's chunk is stored with no user under a label: in a shadow, or
+        # in the target with a removal.
         self.import_chunks = import_chunks
         self.line_reads: list[str] = []
         self.question_lines = question_lines

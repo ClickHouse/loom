@@ -57,8 +57,11 @@ leave those turns behind and pass their census, so the check refuses while an ev
 row or a capture's raw-turn chunk is stored in a shadow. Below the release that erases the
 chunks an evidence import stores with no user in a derived shadow
 (`label_scope.IMPORT_CHUNKS_MIGRATION`) a build's user erasure leaves such a chunk whose
-parent row lies in the target, and its links, and passes its census, so the check refuses
-while such a chunk is stored. Every line reads with the deployment's credentials:
+parent row lies in the target, and its links, and passes its census, and it names a chunk
+with no user in the target by every link at its session and index, so one a removal hides
+names and holds the one beside it; the check refuses while an imported chunk with no user
+is stored under a label, in a shadow or in the target with a removal. Every line reads with
+the deployment's credentials:
 ClickHouse, and the registered bots, the memory and document rows not yet delivered to
 ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
 the tasks, the unsent task events and the source registry from Postgres under the Postgres
