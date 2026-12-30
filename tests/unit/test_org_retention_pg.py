@@ -215,7 +215,7 @@ def _serve_set(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(retention_admission, "admit", admit)
     monkeypatch.setattr(retention_admission, "applies_by", applies_by)
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-    monkeypatch.setattr(org_retention, "caller", lambda _org: "admin")
+    monkeypatch.setattr(org_retention, "caller", lambda _org: "retention-editor")
     monkeypatch.setattr(org_retention, "get_client", lambda: NO_CH)
     return admitted
 
@@ -239,7 +239,7 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     assert first["retention_changed_at"] > EPOCH and first["retention_changed_at"].tzinfo is UTC
     assert first["retention_changed_at"].microsecond % 1000 == 0  # the column's precision
     read = await org_retention.handle_org_retention(OrgRetentionInput(org="acme"))
-    assert read.retention_days == 90 and read.updated_by == "admin"
+    assert read.retention_days == 90 and read.updated_by == "retention-editor"
     assert read.retention_changed_at == first["retention_changed_at"]
 
     # A lowering keeps the last lengthening's time, a lengthening the last lowering's, and

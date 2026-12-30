@@ -392,7 +392,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(org_retention, "_refuse_unsupported", no_refusal)
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-    monkeypatch.setattr(org_retention, "caller", lambda _org: "admin")
+    monkeypatch.setattr(org_retention, "caller", lambda _org: "retention-editor")
     monkeypatch.setattr(org_retention, "get_client", lambda: None)
     monkeypatch.setattr(org_retention.repo, "org_row", org_row)
     monkeypatch.setattr(org_retention.repo, "insert_org_row", insert_org_row)
@@ -403,7 +403,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
     )
     (row,) = written
     assert set(row) == set(columns("org_retention"))
-    assert row["updated_by"] == "admin"
+    assert row["updated_by"] == "retention-editor"
     assert out.retention_days == 30 and row["retention_changed_at"] == row["updated_at"]
     assert out.changed is True
     # 0 -> 30 days keeps rows for less than forever: a lowering, not a lengthening.
