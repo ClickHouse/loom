@@ -4829,16 +4829,17 @@ tombstoned one included.
   head moved since the claims' read or one ClickHouse does not hold, or the `conflict`
   naming the head as the caller is served it for an entry that sends `expected_revision`.
   A head that stays so refuses no other entry. Holds the store cannot read (503
-  `HOLDS_UNREADABLE`) and an unfinished erasure that may reach the namespace refuse the
-  whole call, since no removal there could pass: met at that commit, they refuse it with
-  no row, draft or tombstone stored; met while each head is removed alone, they refuse it
-  with no row or draft stored, and the heads removed alone before stay removed, as after a
-  single write that removed them. Right before the store, what each deleted document then
-  at an entry's address left there, a head the batch removed or one deleted before, ends
-  as under a single write, every such document's in one wave
-  (`writes._hidden_lineage_ended`); rows known not to have landed write those
-  `derived_from` edges back, except at an address whose head moved, whose version holds
-  it. A source worker's batch decides over each head as read, its conflicts too.
+  `HOLDS_UNREADABLE`) and an unfinished erasure that may reach the namespace (503 worded
+  as the write's own store words it, as under a single write) refuse the whole call, since
+  no removal there could pass: met at that commit, they refuse it with no row, draft or
+  tombstone stored; met while each head is removed alone, they refuse it with no row or
+  draft stored, and the heads removed alone before stay removed, as after a single write
+  that removed them. Right before the store, what each deleted document then at an entry's
+  address left there, a head the batch removed or one deleted before, ends as under a
+  single write, every such document's in one wave (`writes._hidden_lineage_ended`); rows
+  known not to have landed write those `derived_from` edges back, except at an address
+  whose head moved, whose version holds it. A source worker's batch decides over each head
+  as read, its conflicts too.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

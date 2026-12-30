@@ -49,7 +49,7 @@ from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, h
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import document_drafts
+from server.knowledge.store import document_drafts, erasure_hold
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
@@ -466,18 +466,23 @@ def test_a_guarded_entry_whose_head_moved_at_its_removal_answers_the_conflict_of
 # refusal of a removal.
 _NAMESPACE_WIDE: dict[str, tuple[type[LoomServerError], Callable[[str], LoomServerError]]] = {
     "holds unread": (HoldsUnreadableError, lambda uri: HoldsUnreadableError("cut off")),
-    "erasure unfinished": (ErasureUnfinished, lambda uri: ErasureUnfinished("an erasure runs")),
+    "erasure unfinished": (
+        ErasureUnfinished,
+        lambda uri: ErasureUnfinished("A document delete waits", whole_namespace=True),
+    ),
 }
 
 
 def _refused_for_the_namespace(why: str, e: pytest.ExceptionInfo[LoomServerError]) -> None:
     """`e` is a single write's answer to its removal meeting the refusal `why`: 503
-    `HOLDS_UNREADABLE` worded as the write's own hold check, or the erasure's refusal as
-    raised."""
+    `HOLDS_UNREADABLE` worded as the write's own hold check, or the erasure's 503 worded
+    as the write's own store words it, as at an address with no such document."""
     if why == "holds unread":
         assert e.value.status_code == 503 and "couldn't check legal holds" in str(e.value)
     else:
-        assert str(e.value) == "an erasure runs"
+        unfinished = erasure_hold.write_refused(whole_namespace=True)
+        assert (e.value.status_code, str(e.value)) == (503, str(unfinished))
+        assert isinstance(e.value, ErasureUnfinished) and e.value.whole_namespace
 
 
 @pytest.mark.parametrize("why", list(_NAMESPACE_WIDE))

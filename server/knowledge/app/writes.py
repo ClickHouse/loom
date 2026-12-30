@@ -5837,8 +5837,9 @@ async def _removed_unserved(
     erased since is gone with its erasure, as `_remove_unserved` takes it; of several,
     DocumentErased raises, which one went not being known. Holds the store cannot read
     (503 HOLDS_UNREADABLE, worded as the write's own hold check) and an unfinished erasure
-    that may reach the namespace (ErasureUnfinished) raise, as from a single write's
-    removal (`_head_after_removing_unserved`): no removal there could pass."""
+    that may reach the namespace (ErasureUnfinished, worded as the write's own store words
+    it, as at an address with no such document) raise, as from a single write's removal
+    (`_remove_landed_over`): no removal there could pass."""
     uris = [d.source_uri for d in docs]
     try:
         # No audit row of the request takes the label of a document left behind.
@@ -5849,6 +5850,8 @@ async def _removed_unserved(
         pass  # committed: the lanes publish it
     except HoldsUnreadableError as e:
         raise HoldsUnreadableError(unreadable_message("retag")) from e
+    except ErasureUnfinished as e:  # the delete's wording would name a removal
+        raise erasure_hold.write_refused(whole_namespace=e.whole_namespace) from None
     except DocumentErased:
         if len(docs) > 1:
             raise
