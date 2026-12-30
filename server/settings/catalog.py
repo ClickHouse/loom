@@ -4857,8 +4857,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604_800, ge=3600
     )
-    # Changes one read of such a source's permission feed takes before their copies' lists
-    # are written and the feed moves past them; a turn reads on while its time lasts.
+    # One read of such a source's permission feed takes changes from each corpus the source
+    # reads (Drive: each shared drive item's, and the account's own for its other items), up
+    # to 1,000 a request, until more than an even share of this many are in: at most that
+    # share and 1,000 more from each corpus. Their copies' lists are then written and the
+    # feed moves past them; a turn reads on while its time lasts.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
