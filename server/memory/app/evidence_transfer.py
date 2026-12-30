@@ -319,8 +319,8 @@ def _links_of(row: dict[str, Any], admitted: dict[Position, set[str]]) -> list[L
     if owner:
         return [(ns, session, index, owner, sha)]
     hashes = sorted(admitted.get((ns, session, index), set()) | {sha})
-    named = [(ns, session, index, "", h) for h in hashes]
-    return named if is_shadow(ns) else [*named, (ns, session, index, "", "")]
+    by_hash = [(ns, session, index, "", h) for h in hashes]
+    return by_hash if is_shadow(ns) else [*by_hash, (ns, session, index, "", "")]
 
 
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
@@ -642,16 +642,21 @@ async def _chunk_label(
     return label, handles.pop()
 
 
-async def _refuse_unbound_apart(
+async def _refuse_unbound_labelled(
     label: LabelSet, chunks: list[EvidenceChunk], user: str | None
 ) -> None:
     """503 `rollout_incomplete`, before anything is stored, for a call that would store a
-    chunk with no user in the target's derived shadow (`label.stored_apart`) while a live
-    replica is older than `label_scope.IMPORT_CHUNKS_MIGRATION`: that replica's user erasure
-    matches such a chunk, and its links, under the shadow's name alone, so it would leave
-    one whose parent row lies in the target and pass its census. A user-bound chunk is
-    erased by its user on every build, and a chunk stored in the target is matched there."""
-    if not label.stored_apart or all(named(user or c.user_id or "-") for c in chunks):
+    chunk with no user under a label while a live replica is older than
+    `label_scope.IMPORT_CHUNKS_MIGRATION`. In the target's derived shadow
+    (`label.stored_apart`), that replica's user erasure matches such a chunk, and its links,
+    under the shadow's name alone, so it would leave one whose parent row lies in the target
+    and pass its census. In the target with a removal (`label.reach_removed`), it names a
+    chunk with no user by every link at its position, so a chunk the removal hides from a
+    reader would name and hold the one that reader is served. A user-bound chunk is erased
+    by its user and named by its own links on every build, and an unlabelled one is a row
+    of the target for every reader of it."""
+    labelled = label.stored_apart or bool(label.reach_removed)
+    if not labelled or all(named(user or c.user_id or "-") for c in chunks):
         return
     if not await instances.fleet_at_cached(label_scope.IMPORT_CHUNKS_MIGRATION):
         raise machines.rollout_refusal(stored_nothing=True)
@@ -837,7 +842,7 @@ async def handle_memory_import_evidence(
     input: MemoryImportEvidenceInput,
 ) -> MemoryImportEvidenceOutput:
     """memory.import_evidence: the call's chunks under the label of what its runs read
-    (`_chunk_label`), computed first, so a refusal stores nothing (`_refuse_unbound_apart`
+    (`_chunk_label`), computed first, so a refusal stores nothing (`_refuse_unbound_labelled`
     too), and kept on the input for the audit row (`import_audit_subject`); then its
     digests, which take none."""
     from server.embedding import get_embedder
@@ -853,7 +858,7 @@ async def handle_memory_import_evidence(
     out.skipped += len(input.chunks) - len(sendable)
     if sendable:
         input._label, chunk_user = await _chunk_label(input, sendable, importer_user)
-        await _refuse_unbound_apart(input._label, sendable, chunk_user)
+        await _refuse_unbound_labelled(input._label, sendable, chunk_user)
         if chunks := await _chunks_with_hold(input, sendable, out):
             await _write_chunks(input, chunks, chunk_user, input._label, embedder, now, out)
 

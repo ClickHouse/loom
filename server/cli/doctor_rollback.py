@@ -347,10 +347,12 @@ _SHADOW_TURNS = (
     f"SELECT 1 FROM loom.memory_chunks WHERE {naming.shadow_name_sql()}"
     f" AND startsWith(source_url, '{CAPTURE_SOURCE}') LIMIT 1"
 )
-# An imported chunk stored with no user in a derived shadow: only a labelled evidence
-# import stores one there, under the source an import stores (`okf_evidence.imported_trace`).
-_SHADOW_IMPORTS = (
-    f"SELECT 1 FROM loom.memory_chunks WHERE {naming.shadow_name_sql()} AND user_id = '-'"
+# An imported chunk stored with no user under a label: in a derived shadow, or in the
+# target with a removal. Only a labelled evidence import stores one, under the source an
+# import stores (`okf_evidence.imported_trace`).
+_LABELLED_IMPORTS = (
+    "SELECT 1 FROM loom.memory_chunks"
+    f" WHERE ({naming.shadow_name_sql()} OR notEmpty(reach_removed)) AND user_id = '-'"
     f" AND startsWith(source_url, '{OKF_TRACE_PREFIX}') LIMIT 1"
 )
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
@@ -916,23 +918,26 @@ def _capture_turns_line(query: Query) -> Line:
 
 
 def _import_chunks_line(query: Query) -> Line:
-    """FAIL while an imported chunk is stored with no user in a derived shadow: a build
-    below `IMPORT_CHUNKS_MIGRATION` matches such a chunk, and its links, under the shadow's
-    name alone, so its user erasure leaves one whose parent row lies in the target and
-    passes its census. The table is in ClickHouse under either memory authority."""
+    """FAIL while an imported chunk is stored with no user under a label. A build below
+    `IMPORT_CHUNKS_MIGRATION` matches such a chunk in a derived shadow, and its links, under
+    the shadow's name alone, so its user erasure leaves one whose parent row lies in the
+    target and passes its census; and it names a chunk with no user in the target by every
+    link at its position, so one a removal hides from a reader names and holds the one that
+    reader is served. The table is in ClickHouse under either memory authority."""
     try:
-        held = bool(query(_SHADOW_IMPORTS, {}))
+        held = bool(query(_LABELLED_IMPORTS, {}))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_import_chunks", FAIL, f"could not read the imported chunks: {e}")
     if not held:
-        return ("rollback_import_chunks", PASS, "no imported chunk is stored apart with no user")
+        return ("rollback_import_chunks", PASS, "no imported chunk with no user is labelled")
     return (
         "rollback_import_chunks",
         FAIL,
-        "an evidence import stored chunks with no user in a derived shadow, and a build below "
-        f"migration {IMPORT_CHUNKS_MIGRATION} leaves such a chunk and its links behind when it "
-        "erases the user whose row of the chunk's parent key lies in the target, and passes "
-        "its census. Roll forward instead.",
+        "an evidence import stored chunks with no user under a label, and a build below "
+        f"migration {IMPORT_CHUNKS_MIGRATION} leaves one in a derived shadow, and its links, "
+        "behind when it erases the user whose row of the chunk's parent key lies in the "
+        "target, and passes its census, and names a chunk in the target by the links of one "
+        "a removal hides at its session and index. Roll forward instead.",
     )
 
 

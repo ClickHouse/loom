@@ -4993,10 +4993,12 @@ Follow its lines:
   those sessions first, which deletes both, or roll forward instead.
 - `rollback_import_chunks`, below the release that erases the chunks an evidence import
   stores with no user in a derived shadow (migration 532), fails while `loom.memory_chunks`
-  holds an imported chunk with no user in a derived shadow: the older build's user erasure
-  matches such a chunk, and its links, under the shadow's name alone, so it leaves one
-  whose parent row lies in the target and passes its census. Its read waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
+  holds an imported chunk with no user under a label, in a derived shadow or in its target
+  with a removal: the older build's user erasure matches a chunk in a shadow, and its
+  links, under the shadow's name alone, so it leaves one whose parent row lies in the
+  target and passes its census, and it names a chunk in the target by every link at its
+  session and index, so a chunk a removal hides names and holds the one beside it. Its
+  read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

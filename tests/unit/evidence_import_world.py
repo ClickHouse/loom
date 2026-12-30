@@ -2,7 +2,7 @@
 table and answers that no deletion refuses a text, an embedder that answers `VECTOR` for
 each text, a blacklist that refuses a text holding `SECRET`, a caller whose runs read
 nothing, so its chunks take no label (`test_import_evidence_label.py` computes one), and a
-fleet whose every replica erases an import's chunks stored apart with no user
+fleet whose every replica erases and names an import's labelled chunks with no user
 (`label_scope.IMPORT_CHUNKS_MIGRATION`); any other mark reads as it would.
 
     from tests.unit.evidence_import_world import wired as wired  # the fixture

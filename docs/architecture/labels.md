@@ -1773,12 +1773,15 @@ again is stored for that namespace's readers alone:
   422 `label_too_wide`. A record or label state that cannot be read refuses it 503
   `derivation_pending`, and a label that names or drops a namespace while a live build does
   not store labels refuses it 503 `rollout_incomplete`, as any labelled write is refused.
-- A call that would store a chunk with no user in the shadow is refused 503
-  `rollout_incomplete`, with `retryable: true`, while a live build is older than
-  `label_scope.IMPORT_CHUNKS_MIGRATION` (`evidence_transfer._refuse_unbound_apart`,
-  `instances.fleet_at_cached`): that build's user erasure matches such a chunk under the
-  shadow's name alone and would leave it. `loom doctor --rollback-to` refuses a rollback
-  below that migration while such a chunk is stored (`rollback_import_chunks`).
+- A call that would store a chunk with no user under a label, in the shadow or in the
+  target with a removal, is refused 503 `rollout_incomplete`, with `retryable: true`,
+  while a live build is older than `label_scope.IMPORT_CHUNKS_MIGRATION`
+  (`evidence_transfer._refuse_unbound_labelled`, `instances.fleet_at_cached`): that
+  build's user erasure matches a chunk in the shadow under the shadow's name alone and
+  would leave it, and it names a chunk in the target by every link at its session and
+  index, so a chunk a removal hides would name and hold the one beside it.
+  `loom doctor --rollback-to` refuses a rollback below that migration while such a chunk
+  is stored (`rollback_import_chunks`).
 
 Nothing is stored in any of these cases.
 

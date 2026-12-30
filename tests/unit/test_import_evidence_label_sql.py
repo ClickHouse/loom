@@ -13,7 +13,10 @@ the shadow with no user is the same row, and follows the same predicates."""
 
 from __future__ import annotations
 
+import hashlib
+import uuid
 from collections.abc import Collection
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +221,41 @@ async def test_a_link_that_names_no_chunk_names_the_target_chunk_at_its_position
     assert [set(c.memory_keys) for c in page.chunks] == [{"vault_door", "ledger"}]
     held = await _export(stored_in_target, monkeypatch, high={"ledger"})
     assert (held.chunks, held.held_high) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "label_set_id"), [(NS, 0), (SHADOW, VAULT.label_set_id)], ids=["target", "shadow"]
+)
+async def test_two_captures_chunks_at_one_position_are_each_named_and_held_by_both(
+    tmp_path: Path,
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+    label_set_id: int,
+) -> None:
+    """Two capture requests of session s1 each cut a chunk 0, of their own text, linked to
+    a key through a turn of their own, which the caller admits alike. Fails when either
+    chunk is exported without the other's key, or held back by its own key alone: a
+    request numbers its chunks from 0, so a chunk with no user was named and held by every
+    capture link at its session and index, and is by those of every chunk there the caller
+    admits."""
+    ch = KeptCH(tmp_path, ddl_less_vector_codec("memory_chunks"), ddl("memory_chunk_sources"))
+    at = {"org": ORG, "namespace": namespace, "agent": "a", "session_id": "s1", "chunk_index": 0}
+    stamp = {"created_at": datetime(2026, 1, 1, 9, 0, 0)}
+    for text, key in ((TEXT, "vault_door"), (OTHER_TEXT, "attic_key")):
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        chunk = {"user_id": "-", "content": text, "content_sha256": sha, "parent_memory_key": key}
+        capture = {"source_url": "memory.set_from_messages:s1", "source_class": "extracted"}
+        vector = {"embedding": [0.5, 0.5], "embedding_dim": 2, "label_set_id": label_set_id}
+        await ch.insert("loom.memory_chunks", [{**at, **chunk, **capture, **vector, **stamp}])
+        turn = {"memory_key": key, "evidence_id": str(uuid.uuid4())}
+        await ch.insert(SOURCES_TABLE, [{**at, "content_sha256": sha, **turn, **stamp}])
+    page = await _export(ch, monkeypatch)
+    both = {"vault_door", "attic_key"}
+    assert {c.content: set(c.memory_keys) for c in page.chunks} == {TEXT: both, OTHER_TEXT: both}
+    for key in both:
+        held = await _export(ch, monkeypatch, high={key})
+        assert (held.chunks, held.held_high) == ([], 2), key
 
 
 @pytest.mark.parametrize(

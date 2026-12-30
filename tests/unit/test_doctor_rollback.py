@@ -125,7 +125,7 @@ class FakeCH:
             return [{"1": 1}] if self.turns else []
         if sql == doctor_rollback._SHADOW_TURNS:
             return [{"1": 1}] if self.capture_turns else []
-        if sql == doctor_rollback._SHADOW_IMPORTS:
+        if sql == doctor_rollback._LABELLED_IMPORTS:
             return [{"1": 1}] if self.import_chunks else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
@@ -235,16 +235,18 @@ def test_a_target_that_erases_an_imports_chunks_apart_checks_nothing_more() -> N
 def test_below_the_import_chunks_release_an_imports_chunk_apart_fails(target: int) -> None:
     """A build whose user erasure matches an imported chunk with no user, and its links,
     under the shadow's name alone would leave one whose parent row lies in the target and
-    pass its census. Nothing else is read for a target that erases a capture's turns."""
+    pass its census, and one that names a chunk in the target by every link at its position
+    would name it by the links of one a removal hides. Nothing else is read for a target
+    that erases a capture's turns."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True, import_chunks=True)
     lines = _lines(target, ch)
     assert list(lines) == ["rollback_target", "rollback_import_chunks"]
     grade, detail = lines["rollback_import_chunks"]
     assert grade == FAIL and f"below migration {IMPORT_CHUNKS_MIGRATION}" in detail
-    assert ch.sent == [doctor_rollback._SHADOW_IMPORTS]
+    assert ch.sent == [doctor_rollback._LABELLED_IMPORTS]
     assert _lines(target, FakeCH())["rollback_import_chunks"] == (
         PASS,
-        "no imported chunk is stored apart with no user",
+        "no imported chunk with no user is labelled",
     )
     unread = _lines(target, FakeCH(broken="FROM loom.memory_chunks"))
     grade, detail = unread["rollback_import_chunks"]
@@ -261,7 +263,7 @@ def test_below_the_capture_turns_release_a_captures_turn_in_a_shadow_fails(targe
     assert list(lines) == ["rollback_target", "rollback_capture_turns", "rollback_import_chunks"]
     grade, detail = lines["rollback_capture_turns"]
     assert grade == FAIL and f"below migration {CAPTURE_TURNS_MIGRATION}" in detail
-    assert ch.sent == [doctor_rollback._SHADOW_TURNS, doctor_rollback._SHADOW_IMPORTS]
+    assert ch.sent == [doctor_rollback._SHADOW_TURNS, doctor_rollback._LABELLED_IMPORTS]
     assert _lines(target, FakeCH())["rollback_capture_turns"] == (
         PASS,
         "no capture's turns are stored in a shadow",
@@ -306,28 +308,33 @@ def test_the_capture_turns_read_finds_a_captures_turn_in_a_shadow_alone(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.parametrize(
-    ("namespace", "user", "source", "found"),
+    ("namespace", "user", "source", "removed", "found"),
     [
-        ("eng", "-", "okf:import", False),
-        ("eng~derived", "u1", "okf:import", False),
-        ("eng~derived", "-", "memory.set_from_messages:s1", False),
-        ("eng~derived", "-", "okf:import", True),
+        ("eng", "-", "okf:import", "", False),
+        ("eng~derived", "u1", "okf:import", "", False),
+        ("eng", "u1", "okf:import", "'hb#0:everyone'", False),
+        ("eng~derived", "-", "memory.set_from_messages:s1", "", False),
+        ("eng~derived", "-", "okf:import", "", True),
+        ("eng", "-", "okf:import", "'hb#0:everyone'", True),
     ],
-    ids=["target", "user-bound", "capture", "no-user-import"],
+    ids=["target", "user-bound", "user-bound-removal", "capture", "no-user-import", "removal"],
 )
-def test_the_import_chunks_read_finds_an_imports_no_user_chunk_in_a_shadow_alone(
-    namespace: str, user: str, source: str, found: bool
+def test_the_import_chunks_read_finds_an_imports_labelled_no_user_chunk_alone(
+    namespace: str, user: str, source: str, removed: str, found: bool
 ) -> None:
-    """Fails when the read counts an imported chunk in the target or one bound to a user,
-    which every build's user erasure matches, or a capture's chunk; or misses an imported
-    chunk with no user in a derived shadow, which an older build's user erasure leaves."""
+    """Fails when the read counts an unlabelled imported chunk in the target or one bound to
+    a user, which every build erases and names by its own links, or a capture's chunk; or
+    misses an imported chunk with no user in a derived shadow, which an older build's user
+    erasure leaves, or one carrying a removal in the target, whose links an older build
+    names another chunk at its position by."""
     seed = (
-        "INSERT INTO loom.memory_chunks"
-        " (org, namespace, agent, user_id, session_id, content, content_sha256, source_url)"
-        f" VALUES ('acme', '{namespace}', 'a', '{user}', 's1', 'text', '{'0' * 64}', '{source}')"
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, content,"
+        " content_sha256, source_url, reach_removed) VALUES"
+        f" ('acme', '{namespace}', 'a', '{user}', 's1', 'text', '{'0' * 64}', '{source}',"
+        f" [{removed}])"
     )
     tables = [ddl_less_vector_codec("memory_chunks")]
-    rows = clickhouse_local.run([*tables, seed], doctor_rollback._SHADOW_IMPORTS, {})
+    rows = clickhouse_local.run([*tables, seed], doctor_rollback._LABELLED_IMPORTS, {})
     assert len(rows) == found
 
 
