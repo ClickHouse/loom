@@ -2763,9 +2763,9 @@ admin's takes another person's, the standing mark among the records the answer f
 mark the admin cannot read is never its target. A withdraw reopens the decision only where
 no other mark stands among every record (`decision_review._reopens_now`), so a newer mark
 the caller cannot read stays and keeps it `rejected`. A withdraw sent again answers whether
-it reopened the decision from the version its record was made on, read in the history under
-the caller's label scope, or under the Postgres memory authority in the journal while its
-publication is owed (`decision_review._reopened_by`). Those reads also take the next
+it reopened the decision from the version its record was made on, read under the caller's
+label scope, in the history or, under the Postgres memory authority, in the journal while
+its publication is owed (`decision_review._reopened_by`). Those reads also take the next
 record's `at`, whether a confirmation stands to clear (`review_state.stands_at`, which
 decides the `cleared` record and `memory.verify`'s answer to a revoke), and the count of the
 decision's records a review is refused `review_history_full` past. The trust read answers by

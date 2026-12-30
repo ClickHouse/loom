@@ -1200,8 +1200,9 @@ async def test_the_status_of_a_version_is_read_at_the_row_s_own_key(
     """The namespace and its derived shadow hold the same key, id and version 150 with
     different statuses, as a person's kept version keeps the shared row's id at the same
     key under the other name (`shadow_decision`, on clickhouse-local): each row's read
-    answers its own. Fails when the statement matches the key and id under every name the
-    label condition reads, which answers one row's status for both."""
+    answers its own. Version 160 is stored under the namespace alone, and the shadow row's
+    read of it answers nothing. Fails when the statement matches the key and id under
+    every name the label condition reads, which answers the other row's status."""
     head, kept = await shadow_decision(monkeypatch, tmp_path)
     ident = {"org": "o", "agent": head.agent, "user_id": "-", "session_id": "-"}
     ident |= {"memory_key": head.memory_key, "memory_id": MID}
@@ -1211,10 +1212,52 @@ async def test_the_status_of_a_version_is_read_at_the_row_s_own_key(
         [
             {**ident, **content, "namespace": head.namespace, "label_set_id": 7},
             {**ident, **content, "namespace": "ns", "label_set_id": 0, "status": "rejected"},
+            {**ident, **content, "namespace": "ns", "label_set_id": 0, "version": 160},
         ],
     )
     other = head.model_copy(update={"namespace": "ns", "label_set_id": 0})
     assert [await dr.status_at_version(r, 150) for r in (head, other)] == ["active", "rejected"]
+    assert [await dr.status_at_version(r, 160) for r in (head, other)] == ["", "active"]
+
+
+@pytest.mark.parametrize(
+    ("journal", "delivered", "status"),
+    [("rejected", None, "rejected"), (None, {"status": "rejected"}, "rejected"), (None, None, "")],
+    ids=["journal", "below_the_floor", "neither"],
+)
+async def test_under_postgres_a_version_the_journal_lacks_is_read_from_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+    journal: str | None,
+    delivered: dict[str, Any] | None,
+    status: str,
+) -> None:
+    """Under the Postgres memory authority the journal answers a version's status first;
+    a version it no longer holds, below its namespace's floor, is read from ClickHouse's
+    history, and one neither holds answers nothing. Fails when a journal miss answers
+    nothing without reading ClickHouse, or when ClickHouse is read where the journal
+    answered."""
+    asked: list[tuple[Any, str, int]] = []
+    sent: list[dict[str, Any]] = []
+
+    async def status_at_version(key: Any, memory_id: str, version: int) -> str | None:
+        asked.append((key, memory_id, version))
+        return journal
+
+    class _History:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            sent.append(params)
+            return delivered
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "status_at_version", status_at_version)
+    row = _decision()
+    assert await history.status_at_version(row, 100, ch=_History()) == status
+    assert asked == [(("o", "ns", row.agent, "-", "-", row.memory_key), MID, 100)]
+    assert [(p["ns"], p["version"]) for p in sent] == ([] if journal else [("ns", 100)])
 
 
 async def test_under_postgres_a_version_s_status_is_read_from_the_journal_under_the_label_condition(
