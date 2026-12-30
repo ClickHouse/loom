@@ -93,7 +93,9 @@ async def test_names_moved_changed_and_removed_code(monkeypatch) -> None:
     text = note.content_excerpt
     assert "[m1]: `DB::Reader::read` is now at src/new.cpp" in text
     assert "[m2]" in text and "changed" in text and "docs/gone.md" in text
+    assert "memory [m3] is about docs/gone.md, which the code index no longer has" in text
     assert "DB::Reader::read, which the code index" not in text
+    assert note.derived_from == ["m1", "m2", "m3"]
 
 
 @pytest.mark.asyncio
@@ -203,28 +205,34 @@ async def test_only_the_hits_the_search_left_unread_are_read(monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_the_note_carries_the_key_of_the_memory_of_each_line(monkeypatch) -> None:
-    """The note prints one line for `m1`, whose code moved, and one for `m2`, whose code
-    changed, and none for `m3`: its link stands where it was written, and its other link
-    is in a repository the caller cannot read. The hit carries the keys of its two lines
-    in their order (`derived_from`), and a cached model response of an ask lists the note
-    under them. Fails when the hit carries no key of a memory a line names, or the key of
-    a memory no line names."""
+    """The note prints one line for `m2`, whose code changed, one for `m1`, whose code
+    moved, and one for `m4`, whose code was renamed or removed, and none for `m3`: its
+    link stands where it was written, and its other link is in a repository the caller
+    cannot read. The hit carries the keys of its three lines in the order of the lines
+    (`derived_from`), and a cached model response of an ask lists the note under them.
+    Fails when the hit carries no key of a memory a line names, the key of a memory no
+    line names, or the keys in another order than the lines."""
     _links(
         monkeypatch,
-        [_head(k) for k in ("m1", "m2", "m3")],
+        [_head(k) for k in ("m1", "m2", "m3", "m4")],
         [
             _link("m1", "moved", prev="src/old.cpp"),
             _link("m2", "changed"),
             _link("m3", "fresh"),
             _link("m3", "missing", cns="code-secret"),
+            _link("m4", "unresolved"),
         ],
     )
-    note = await ma._annotate_stale_code_memories([_mem("m1"), _mem("m2"), _mem("m3")], _IN)
+    pool = [_mem("m2"), _mem("m1"), _mem("m3"), _mem("m4")]
+    note = await ma._annotate_stale_code_memories(pool, _IN)
     assert note is not None
     lines = note.content_excerpt.split("\n- ")[1:]
-    assert [line.split("]")[0] for line in lines] == ["memory [m1", "memory [m2"]
-    assert note.derived_from == ["m1", "m2"]
-    assert synthesis._quoted_keys(note) == ["m1", "m2"]
+    assert [line.split("]")[0] for line in lines] == ["memory [m2", "memory [m1", "memory [m4"]
+    assert lines[2] == (
+        "memory [m4] is about DB::Reader::read, which was renamed or removed: find it again"
+    )
+    assert note.derived_from == ["m2", "m1", "m4"]
+    assert synthesis._quoted_keys(note) == ["m2", "m1", "m4"]
 
 
 @pytest.mark.asyncio

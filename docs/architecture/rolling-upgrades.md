@@ -28167,8 +28167,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       The note is one hit of the ask's pool (`code:staleness`), written from the code
       links of the memories among the pool's first eight rows before the window is cut and
       served in no response; it carries the keys of the up to eight lines it prints. N
-      serves those keys in `derived_from` of a hit of a digest, of an observation and of a
-      derived aggregate, the one field an ask reads them from, wherever the hit is served
+      serves the keys a digest, an observation and a derived aggregate carry in
+      `derived_from`, the one field an ask reads them from, wherever the hit is served
       (`memory.search`, the `results` of `memory.ask`, `search.query`), and names in each
       item of `derived_aggregate` the memory its fact was read from (`memory_key`). N-1
       serves an empty `derived_from` there and no `memory_key` on an item, so during the
