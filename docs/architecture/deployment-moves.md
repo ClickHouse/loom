@@ -14,12 +14,12 @@ keeps every identifier, hash chain, key, token and timestamp, so nothing has to 
 re-keyed or re-signed, and the copy can be checked row for row. The alternatives each lose
 something:
 
-| Alternative                                                                                    | Cost                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | map subjects to the target's accounts and optionally carry memory revisions into fresh namespaces on ClickHouse alone. Runs, tasks and conversations stay behind |
-| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                                                   |
-| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                                                   |
-| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                                       |
+| Alternative                                                                                    | Cost                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | map subjects to the target's accounts and optionally carry memory revisions, plain conversation turns and pending tasks on ClickHouse alone |
+| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                              |
+| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                              |
+| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                  |
 
 The move streams each store's rows through the process that runs it, so the source and
 the target never connect to each other, and a Lite directory, a server behind a firewall
@@ -72,13 +72,31 @@ of version 4 refuses this bundle so it cannot silently discard the revisions.
 The exporter takes the contiguous part of the current life that the source's
 history checks allow, stopping at the first withheld or labelled revision.
 The importer maps every revision through the restore row builder with imported
-provenance. The key, memory id and creation instant must match. The head goes
+provenance. The key, memory id and creation instant must match within the
+source group. In a fresh namespace the head goes
 first in one insert into a single partition under the write fences of the key
 and its derived shadow. Both names must still be free. The history view takes
 every version, and only the head schedules embedding and lifecycle work.
 An insert can span several blocks. The apply checks every version against
 the history view, including when a retry finds a matching key held already.
 A partial copy cannot complete the namespace's import.
+
+When a map merges into an existing namespace, the target admits new heads
+through `memory.bulk_set`. The importer adds revisions only for an exact
+live key with no shadow or label. It checks both names with the write fences
+and inserts missing versions into `memory_versions`. Writing an older
+version to the live table could leave it in a different monthly partition
+from the head. Reasserting the destination value first keeps it current if
+the source has a later version. History suppresses repeated states only
+when adjacent on the key's timeline so this reassertion stays visible.
+The check for collisions covers both the key's version and the org-wide
+pair of memory id and version used by redaction.
+
+Bundle version 6 requires the turns and tasks sections and records whether
+the memories carry revisions. `--with-activity` reads only plain turns
+and unclaimed todos in those inboxes. The target imports them through
+`conversation.import` and `task.create`. Thread names, inbox names and
+task idempotency keys include a digest of the source and mapped destination.
 
 ## Versions
 
@@ -470,6 +488,9 @@ instead of replacing:
   per table because a partition key can depend on the org. The copy rewrites
   object paths, revocation keys and queued extraction requests, rebuilds address
   keys, and verifies each audit hash under A before computing the hash under B.
+  Category links follow the catalog's display name. Uploads and their mining
+  spend follow the same namespace-derived id. Reverse link indexes take their
+  keys from verified forward addresses. An unresolved mapping stops the copy.
   Each pass refuses records whose protections depend on the original name, including
   person tags, personal collection names and suppression hashes. The
   [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
