@@ -38,6 +38,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "audit.mirror_purges": ("sdk_method",),
     "audit.reads": (
         "sdk_method",
         "sdk_example",

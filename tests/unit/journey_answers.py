@@ -43,7 +43,7 @@ from pydantic import TypeAdapter
 from server.auth.route_models import WhoamiAnswer
 from server.core.errors import LoomServerError, classified, error_help_link
 from server.insights.app.admin_models import SettingSetOutput, SettingsListOutput
-from server.insights.domain.compliance import MANIFEST_SENTENCES
+from server.insights.domain.compliance import SCOPE_STATEMENT
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ORG = "acme"
@@ -130,7 +130,7 @@ def evidence_pack(section: str, pack: bytes, days: tuple[str, str]) -> tuple[Ans
         "until": until,
         "role": "org_admin",
         "scope": "caller_reach",
-        "scope_statement": MANIFEST_SENTENCES["org_admin"],
+        "scope_statement": SCOPE_STATEMENT,
         "sections": [{"section": section, "bytes": len(pack)}],
         "estimated_bytes": len(pack),
         "max_bytes": 2 * 1024**3,

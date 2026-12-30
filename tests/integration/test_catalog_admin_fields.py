@@ -163,11 +163,10 @@ async def test_a_viewer_reads_no_admin_part_and_a_namespace_admin_reads_all_thre
 
 # Fails when a row its source's turns or operations did not book counts, a row outside
 # the window or the namespace counts, a row's spend splits otherwise than by its model
-# entries (a row with none by whether it called a model), a namespace admin's figure
-# counts a mirror's rows or does not say it leaves them out, or a platform admin's leaves
-# them out.
-async def test_the_spend_sums_the_rows_booked_to_each_source_and_a_mirrors_for_a_platform_admin(
-    served: Any, mint_test_token: Any
+# entries (a row with none by whether it called a model), or a card counts a mirror's rows
+# or does not say it leaves them out.
+async def test_the_spend_sums_the_rows_booked_to_each_source_and_none_of_a_mirrors(
+    served: Any,
 ) -> None:
     from server.core.ch import own_write_reads
     from server.knowledge.domain.access_list import AccessList
@@ -198,11 +197,6 @@ async def test_the_spend_sums_the_rows_booked_to_each_source_and_a_mirrors_for_a
 
     with own_write_reads():
         admin = _named(await _cards(served, person(org, ns, "admin-a", "admin"), body))
-        platform = _named(
-            await _cards(
-                served, mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"]), body
-            )
-        )
         viewer = _named(await _cards(served, person(org, ns, "m", "viewer"), body))
 
     spend = admin["chat"]["cost_30d"]
@@ -215,11 +209,6 @@ async def test_the_spend_sums_the_rows_booked_to_each_source_and_a_mirrors_for_a
         "includes_mirrors": False,
         "window_days": 30,
     }
-    assert platform["chat"]["cost_30d"] == spend
-    private = platform["private"]["cost_30d"]
-    assert private["embedding_usd"] == pytest.approx(0.01 + mirror_embedding)
-    assert private["extraction_usd"] == pytest.approx(0.25)
-    assert private["includes_mirrors"] is True
     # A member the mirror's lists admit is a viewer: no spend, as for any other.
     assert all(card["cost_30d"] is None for card in viewer.values())
 

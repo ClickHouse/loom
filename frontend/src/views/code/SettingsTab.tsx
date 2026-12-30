@@ -173,11 +173,11 @@ function timing(field: Field, s: CodeRepoSettings): string {
 
 type EditableRow = Row & { field: Editable };
 
-function editable(row: Row, s: CodeRepoSettings, operator: boolean): row is EditableRow {
+function editable(row: Row, s: CodeRepoSettings, orgAdmin: boolean): row is EditableRow {
   if (s.source !== "registry" || !["at_once", "next_pass"].includes(s.applies[row.field])) return false;
   switch (row.field) {
     case "org_readable":
-      return operator;
+      return orgAdmin;
     case "access_token_stored":
       return s.remote.startsWith("https://");
     case "depends_on":
@@ -191,7 +191,7 @@ function editable(row: Row, s: CodeRepoSettings, operator: boolean): row is Edit
 function rows(
   of: Row[],
   s: CodeRepoSettings,
-  operator: boolean,
+  orgAdmin: boolean,
   refreshing: boolean,
   edit?: (row: EditableRow) => void,
 ): TableRowType[] {
@@ -222,7 +222,7 @@ function rows(
         label: (
           <div className="flex items-center gap-2 flex-wrap justify-between">
             <span>{timing(r.field, s)}</span>
-            {edit && editable(r, s, operator) && (
+            {edit && editable(r, s, orgAdmin) && (
               <BusyButton
                 busy={refreshing}
                 type="secondary"
@@ -249,13 +249,13 @@ export interface PendingSettings {
 export function SettingsTab({
   id,
   canEdit = false,
-  operator = false,
+  orgAdmin = false,
   initialRefreshAt = null,
   onChanged,
 }: {
   id: CodeId;
   canEdit?: boolean;
-  operator?: boolean;
+  orgAdmin?: boolean;
   initialRefreshAt?: number | null;
   onChanged?: (change: PendingSettings) => void;
 }) {
@@ -353,11 +353,11 @@ export function SettingsTab({
             aria-label={`${title} settings`}
             size="sm"
             headers={HEADERS}
-            rows={rows(of, settings, operator, refreshing, writable ? edit : undefined)}
+            rows={rows(of, settings, orgAdmin, refreshing, writable ? edit : undefined)}
           />
         </section>
       ))}
-      {writable && editing && editable(editing, settings, operator) && (
+      {writable && editing && editable(editing, settings, orgAdmin) && (
         <RepositorySettingEditor
           id={id}
           settings={settings}

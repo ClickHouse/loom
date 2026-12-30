@@ -91,7 +91,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             raise AuthInsufficientError(str(e)) from e
     if await namespace_classification.is_restricted(org, ns):
         raise _restricted()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             "granting a collection to public needs its admin who is also an org admin",
             reason="public_grant_admin",

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from server.auth.authz import unwielded_note
 from server.core.errors import AuthInsufficientError, unverified_class
 from server.core.listed_names import quoted_name, quoted_scope, shown_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
@@ -58,16 +57,12 @@ def _ways_in(subject: str, namespace: str) -> str:
     )
 
 
-def refusal(
-    auth: AuthorizationClaims | None, org: str, namespace: str, *, noted: bool
-) -> dict[str, Any]:
+def refusal(auth: AuthorizationClaims | None, org: str, namespace: str) -> dict[str, Any]:
     """The structured body of a code/tracker access refusal over MCP, made in place of the
-    gate's message. It is the same whether or not the check ran: a restricted code
-    namespace is refused before the grant read that fails, so a different answer would tell
-    it from one that does not exist. `noted`: the refusal says why a `platform_admin` the
-    token holds counts as writer (`authz.wielding_admits`, which tells no namespace's kind
-    to a caller that cannot read it). A mirror's or a code store's name, which no grant
-    admits, keeps the gate's reason and gets no way in."""
+    gate's message. It is the same whether or not the check ran: a restricted code namespace
+    is refused before the grant read that fails, so a different answer would tell it from
+    one that does not exist. A mirror's or a code store's name, which no grant admits, keeps
+    the gate's reason and gets no way in."""
     subject = auth.subject if auth is not None else ""
     where = quoted_scope(org, namespace) if org else quoted_name(namespace)
     if is_reserved_name(namespace):
@@ -81,7 +76,7 @@ def refusal(
             f"{_ways_in(subject, namespace)}."
         )
     return {
-        "error": unwielded_note(msg, noted, auth),
+        "error": msg,
         "code": AuthInsufficientError.code,
         **reason_fields(namespace),
     }

@@ -735,7 +735,7 @@ async def test_an_org_wide_continuation_admits_the_namespaces_its_record_answere
     monkeypatch.setattr(auth_context, "admitted", admit)
     monkeypatch.setattr(docs, "discussion_namespaces", discussion_namespaces)
     monkeypatch.setattr(org_view, "org_wide_view", view)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: True)
     monkeypatch.setattr(ar, "ADDED_LISTED", 1)
     admin = AuthInfo(
         subject="dana",
