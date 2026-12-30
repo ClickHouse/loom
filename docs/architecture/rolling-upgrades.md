@@ -28984,8 +28984,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       holder of an open publication request the version it lets in, where N-1 finds no
       head. N notes the head it serves for the call's audit rows, so a labelled one takes
       its label there and the call's ledger row keeps no argument; N-1 files those rows
-      without the label and keeps the arguments. A rollback needs no step. `tests/unit/test_memory_evidence_op.py`,
-      `tests/unit/test_audit_label_reads.py` and
+      without the label and keeps the arguments. A rollback needs no step.
+      `tests/unit/test_memory_evidence_op.py`, `tests/unit/test_audit_label_reads.py` and
       `tests/unit/test_memory_label_table_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
 

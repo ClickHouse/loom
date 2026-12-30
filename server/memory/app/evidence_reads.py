@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
+from server.core.hashing import hash_text
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -172,9 +173,10 @@ async def _key_head(
     memories carry the extraction's session_id, which a caller auditing a namespace does
     not know. Still inside the read scope and the namespace's label scope. Several
     identities may hold the key: the row a key read with an open axis serves answers
-    (`WILDCARD_KEY_ORDER`). Not `memory_repo.get_many_by_keys`, which leaves out a `high`
-    row past its retention window that memory.evidence serves until the sweep, as its
-    exact read does.
+    (`WILDCARD_KEY_ORDER`). Not `memory_repo.get_many_by_keys`: its non-strong read leaves
+    out a `high` row past its retention window, which memory.evidence serves until the
+    sweep as its exact read does, and its strong read marks a read that feeds a write and
+    on ClickHouse costs a sequentially consistent locate and a second fetch.
 
     Under the Postgres authority the head is the authority's, read with the same axes open
     (`pg_memory.heads_for_identity`), as the exact read takes it there: ClickHouse may not
@@ -204,7 +206,7 @@ async def _key_head(
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
-        "SELECT memory_id, namespace, value, sensitivity, "
+        "SELECT memory_id, namespace, value, sensitivity, content_sha256, "
         "memory_type, agent, user_id, session_id, source_resource_id, source_class, "
         "input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -216,12 +218,12 @@ async def _key_head(
     )
     if not hit:
         return None
-    # Under the row's own name, a derived shadow's included: its trust fields are read from
-    # its key there (`apply_page_trust`), as for a row a key read finds. Its org and key
-    # identify it to the audit rows that name it (`audit_label.note`).
+    # Its org, key and content hash identify it to the audit rows that name it
+    # (`audit_label.note`).
     return {
         **hit[0],
         "memory_id": str(hit[0]["memory_id"]),
+        "content_sha256": hash_text(hit[0]["content_sha256"]),
         "org": input.org,
         "memory_key": input.memory_key,
     }

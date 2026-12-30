@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params, pg
+from server.core import ch_params, pg, request_work
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
@@ -299,6 +299,7 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
 
     head = {
         "memory_id": "mem-1",
+        "content_sha256": "h",
         "namespace": "ns~derived",
         "value": _Row.value,
         "source_class": "",
@@ -338,6 +339,7 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
     class: a copied memory's value is then served unfenced."""
     head = {
         "memory_id": "mem-w",
+        "content_sha256": "h",
         "value": "Rotate the keys yearly.",
         "sensitivity": "",
         "memory_type": "semantic",
@@ -378,6 +380,7 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
     whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
     head = {
         "memory_id": "mem-w",
+        "content_sha256": "h",
         "namespace": "ns~derived",
         "value": "Ship on Fridays.",
         "sensitivity": "",
@@ -438,6 +441,7 @@ class _Authority:
 # capture stored apart beside it there and its link from the row's id.
 _STALE_HEAD = {
     "memory_id": "mem-k",
+    "content_sha256": "h",
     "namespace": "ns~derived",
     "value": "The deploy key rotates yearly.",
     "sensitivity": "",
@@ -521,18 +525,22 @@ async def test_an_open_axis_read_under_the_postgres_authority_serves_no_link_of_
     apart, by the older version's label."""
     authority = _Authority([_AUTHORITY_HEAD], readable={3})
     ch = _open_axis_under_the_authority(monkeypatch, authority)
-    out = await handle_memory_evidence(
-        MemoryEvidenceInput(
-            org="o",
-            namespace="ns",
-            agent="a",
-            user_id=user_id,
-            session_id=session_id,
-            memory_key="k",
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        out = await handle_memory_evidence(
+            MemoryEvidenceInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                user_id=user_id,
+                session_id=session_id,
+                memory_key="k",
+            )
         )
-    )
     assert [(it.evidence_id, it.content) for it in out.items] == []
     assert out == MemoryEvidenceOutput(found=False)
+    # A head the caller is not served is noted for none of its audit rows.
+    assert work.row_labels == {} and not work.labelled_noted
     assert [c[:2] for c in authority.calls] == [(("o", "ns", "a", user_id, session_id), ["k"])]
     # The statements are those of a key with no head: ClickHouse is read for no head and
     # no link, so they do not tell the hidden revision is there.

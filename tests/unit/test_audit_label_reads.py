@@ -138,13 +138,14 @@ async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it
     authority. It is noted as a key read notes the head it serves, so the call's audit
     rows carry its label and its ledger row keeps no argument. Fails when the head is
     served unnoted."""
-    # The columns ClickHouse's read selects, and the authority's head with its org and
-    # content hash beside them.
+    # The columns ClickHouse's read selects, its content hash as the padded bytes of a
+    # FixedString, and the authority's head with its org and its hash as text.
     head: dict[str, Any] = {
         "memory_id": MEMORY_ID,
         "memory_key": "plan",
         "value": "text",
         "sensitivity": "",
+        "content_sha256": b"h1".ljust(64, b"\x00"),
         "memory_type": "semantic",
         "source_resource_id": "",
         "source_class": "",
@@ -152,7 +153,6 @@ async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it
         "session_id": "s1",
         **LABEL,
     }
-    noted = dict(NOTED)
     if authority == "postgres":
         head |= {"org": ORG, "content_sha256": "h1"}
 
@@ -161,8 +161,6 @@ async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "heads_for_identity", heads)
-    else:
-        del noted[(ORG, TARGET, "h1")]  # the read selects no content hash
 
     async def missed(*_: Any, **__: Any) -> None:
         return None
@@ -178,7 +176,7 @@ async def test_the_evidence_reads_open_axis_head_is_noted_as_a_key_read_notes_it
     )
     out = await evidence_reads.handle_memory_evidence(asked)
     assert (out.found, out.memory_id) == (True, MEMORY_ID)
-    assert bag.row_labels == noted
+    assert bag.row_labels == NOTED
     assert request_work.touched_labelled()
 
 
