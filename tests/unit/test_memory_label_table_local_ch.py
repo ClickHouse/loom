@@ -163,7 +163,12 @@ async def test_an_identifier_lookup_finds_the_readers_own_document(
     _install(monkeypatch, reader)
     with block:
         found = await lookups.find_by_identifier(
-            org=ORG, namespace=TARGET, identifiers=["109741"], ch=kept
+            org=ORG,
+            namespace=TARGET,
+            identifiers=["109741"],
+            session_id=None,
+            session_ids=[],
+            ch=kept,
         )
     assert [row["agent"] for row in found] == ["a"]
 
@@ -522,23 +527,29 @@ async def _with_and_without_theirs(
 async def test_the_facts_of_the_whole_history_count_no_other_writers_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
 ) -> None:
-    """Where the namespace's history starts (`retained_from`, a rollback's floor) and
-    whether a time is before it are read by the names alone, which leave out a shadow
-    the reader reads only its own rows of. Fails when they name it, and count the other
-    writer's older row there."""
+    """Where the namespace's history starts (`oldest_version`, a rollback's floor of the
+    namespace's own name) and whether a time is before it are read under the reader's
+    whole condition, each version with its writer: the reader's own row of the shadow
+    counts, and another writer's older row there does not. Fails when the condition names
+    no table, which leaves the reader's own row out, or when the other writer's row
+    counts."""
     target = _target_row(ASKED, agent="t", version=20) | {"memory_key": "'t'"}
-    mine = _row(MINE, actor=WRITER, agent="a", version=30)
+    mine = _row(MINE, actor=WRITER, agent="a", version=15)
     reader, block = own_reader(own)
     _install(monkeypatch, reader)
 
     async def facts(kept: KeptCH) -> Any:
+        label = await label_scope.scope(ORG, [TARGET])
         return (
             await history.earliest_version_in_namespace(ORG, TARGET, ch=kept),
-            await past_time.before_retained_history(
-                ORG, TARGET, 10, scope=WHOLE_NAMESPACE, ch=kept
+            await past_time.oldest_version(
+                ORG, TARGET, label=label, scope=WHOLE_NAMESPACE, ch=kept
             ),
             await past_time.before_retained_history(
-                ORG, TARGET, 25, scope=WHOLE_NAMESPACE, ch=kept
+                ORG, TARGET, 10, label=label, scope=WHOLE_NAMESPACE, ch=kept
+            ),
+            await past_time.before_retained_history(
+                ORG, TARGET, 17, label=label, scope=WHOLE_NAMESPACE, ch=kept
             ),
         )
 
@@ -546,7 +557,7 @@ async def test_the_facts_of_the_whole_history_count_no_other_writers_row(
         without, with_theirs = await _with_and_without_theirs(
             tmp_path, [target, mine], _theirs_older(), facts
         )
-    assert without == (20, True, False)
+    assert without == (20, 15, True, False)
     assert with_theirs == without
 
 

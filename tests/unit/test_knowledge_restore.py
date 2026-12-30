@@ -889,6 +889,25 @@ def test_an_undo_refused_by_another_write_or_an_erasure_still_retires_the_chunks
     assert len(w.inserted) == 2 and w.retired_again == [(41, _AT)]
 
 
+def test_an_undo_an_unfinished_erasure_holds_back_deletes_the_restored_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the undo, which could not read the ledger, leaves the row it wrote back
+    once an unfinished erasure holds its retired row back (ErasureUnfinished): the
+    restored row would serve and outlive the erasure. It goes as the erasure deletes it,
+    with its Postgres commit, and the chunks are retired again."""
+    from server.core.errors import ErasureUnfinished
+
+    w = _World(monkeypatch, _doc())
+    w.undo_error = ErasureUnfinished("held", whole_namespace=True)
+    _failing_second_read(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="ledger down"):
+        _restore()
+    restored, _held = w.inserted
+    assert w.deleted_rows == [restored["version"]] == w.dropped_commits
+    assert w.retired_again == [(41, _AT)]
+
+
 def test_a_write_back_an_erasure_refused_answers_not_restorable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

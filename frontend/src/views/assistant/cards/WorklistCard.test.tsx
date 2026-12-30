@@ -427,6 +427,34 @@ const keysOf = (card: HTMLElement, heading: string) =>
 const listAll = (card: HTMLElement, name = "List all: Conflicts") =>
   within(section(card, "Conflicts")).getByRole("button", { name });
 
+// The suggestions' kind, and `n` of its rows under one memory, each with its own id.
+const SUGGESTED = "Kinds and links Loom suggested";
+const suggestions = (total: number, over: Partial<WorklistKind> = {}) =>
+  kind("link_suggestion", total, { settle_op: "memory.suggestion_decide", settle_role: "writer", ...over });
+const suggested = (n: number): WorklistEntry[] =>
+  Array.from({ length: n }, (_, i) =>
+    entry({
+      kind: "link_suggestion",
+      target_kind: "memory",
+      target_key: "exp/cache-warm",
+      ref: `s-${i + 1}`,
+      state: "pending",
+    }),
+  );
+const COUNT_INCLUDES = "The count includes suggestions that name memories you cannot read or that changed since.";
+/** The cut line of 240 suggestions listed to the limit of List all. */
+const REST_EXCEPT =
+  "Showing the first 100 of 240. Settle these to list the rest, " +
+  "except suggestions that name memories you cannot read or that changed since.";
+
+/** The line under a kind's rows on what its count holds that no list shows; null for none. */
+const unlistedLine = (card: HTMLElement, heading = SUGGESTED) =>
+  section(card, heading).querySelector<HTMLElement>("[data-unlisted]");
+
+/** A kind's rows, by their attribute: a query by role computes every node's. */
+const drawn = (card: HTMLElement, heading = SUGGESTED) =>
+  section(card, heading).querySelectorAll<HTMLElement>("li[data-row]");
+
 /** A stored conversation whose one turn is a worklist card read with `data`. */
 function restore(data: NamespaceWorklist) {
   const stored = storedCard({ op: "namespace.worklist", args: {}, data, readAt: 1 });
@@ -1868,41 +1896,101 @@ describe("Assistant: the worklist card", () => {
   // other words than the Suggestions tab's for those it does not show, when a kind whose
   // rows were cut by the limit says it, or when another kind's count is read as suggestions.
   it("says that the suggestions it counts hold some it cannot list", async () => {
-    const suggested = (ref: string) =>
-      entry({ kind: "link_suggestion", target_kind: "memory", target_key: "exp/cache-warm", ref, state: "pending" });
-    const suggestions = (total: number, over: Partial<WorklistKind> = {}) =>
-      kind("link_suggestion", total, { settle_op: "memory.suggestion_decide", settle_role: "writer", ...over });
-    const HEADING = "Kinds and links Loom suggested";
-    const LINE = /^The count includes suggestions that name memories you cannot read or that changed since\.$/;
-    const hidden = (card: HTMLElement) => section(card, HEADING).querySelector("[data-unlisted]");
     // Three counted and two listed, the kind read whole: one names a memory the caller
     // cannot read. An unknown kind that counts more than it lists says nothing.
     const card = await openWorklist({
       ...WORKLIST,
       kinds: [...WORKLIST.kinds, suggestions(3), kind("audit_note", 2)],
-      entries: [suggested("s-1"), suggested("s-2"), entry()],
+      entries: [...suggested(2), entry()],
     });
-    expect(hidden(card)).toHaveTextContent(LINE);
-    expect(section(card, "Audit note").querySelector("[data-unlisted]")).toBeNull();
+    expect(unlistedLine(card)?.textContent).toBe(COUNT_INCLUDES);
+    expect(unlistedLine(card, "Audit note")).toBeNull();
     expect(await axeViolations(card)).toEqual([]);
 
     // None listed: the same line.
     cleanup();
     resetInsights();
     const none = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, suggestions(2)] });
-    expect(hidden(none)).toHaveTextContent(LINE);
+    expect(unlistedLine(none)?.textContent).toBe(COUNT_INCLUDES);
 
     // Every counted one listed, or the rows cut at the limit: no such line.
     for (const k of [suggestions(2), suggestions(40, { truncated: true })]) {
       cleanup();
       resetInsights();
-      const whole = await openWorklist({
-        ...WORKLIST,
-        kinds: [...WORKLIST.kinds, k],
-        entries: [suggested("s-1"), suggested("s-2")],
-      });
-      expect(hidden(whole)).toBeNull();
+      const whole = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, k], entries: suggested(2) });
+      expect(unlistedLine(whole)).toBeNull();
     }
+  });
+
+  // Fails when a kind the card knows, whose count holds nothing its list does not show, is
+  // read as the suggestions are.
+  it("says nothing of a count above the rows of a change agents ask for", async () => {
+    const asked = (ref: string) =>
+      entry({ kind: "change_request", target_kind: "memory", target_key: `deploy/${ref}`, ref, state: "open" });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("change_request", 3, { settle_op: "memory.change_request_decide", settle_role: "writer" }),
+      ],
+      entries: [asked("m-1"), asked("m-2")],
+    });
+    expect(drawn(card, "Changes agents ask for")).toHaveLength(2);
+    expect(unlistedLine(card, "Changes agents ask for")).toBeNull();
+    expect(card).not.toHaveTextContent("The count includes");
+  });
+
+  // Fails when the line is read off the card's first answer and not the List all answer,
+  // when an answer that ends before the limit it was asked with reads as cut there, or when
+  // one that fills the limit says that settling its rows lists every other one counted.
+  it.each<[string, number, number, string | null, string | null]>([
+    ["lists fewer than it counts", 40, 30, COUNT_INCLUDES, null],
+    ["lists every one it counts", 40, 40, null, null],
+    ["ends before the limit, under a count above it", 240, 37, COUNT_INCLUDES, null],
+    ["fills the limit", 240, 100, null, REST_EXCEPT],
+  ])(
+    "after List all, a suggestions answer that %s",
+    async (_what, total, listed, unlisted, cutAt) => {
+      const card = await openWorklist({
+        ...WORKLIST,
+        kinds: [...WORKLIST.kinds, suggestions(total, { truncated: true })],
+        entries: suggested(10),
+      });
+      // The first answer names no limit: its rows are never read as all the caller may be shown.
+      expect(unlistedLine(card)).toBeNull();
+      expect(cutLine(card, SUGGESTED)?.textContent).toBe(`Showing 5 of ${total}`);
+      vi.mocked(namespaceWorklist).mockResolvedValueOnce({
+        ...WORKLIST,
+        kinds: [suggestions(total, { truncated: total > 100 })],
+        items: [],
+        entries: suggested(listed),
+      });
+      await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
+      await waitFor(() => expect(drawn(card)).toHaveLength(listed));
+      // The limit the card compares the rows with is the one it asked for.
+      expect(vi.mocked(namespaceWorklist).mock.calls[1][1]).toEqual({
+        kinds: ["link_suggestion"],
+        limit: 100,
+        signal: expect.any(AbortSignal),
+      });
+      expect(unlistedLine(card)?.textContent ?? null).toBe(unlisted);
+      expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
+      expect(within(section(card, SUGGESTED)).queryByRole("button", { name: /^(List all|Retry)/ })).toBeNull();
+      // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
+    },
+    20_000,
+  );
+
+  // Fails when a kind with no words for what its count holds beyond its rows is read as the
+  // suggestions are: listed short of the limit, it would show a count above its rows and no
+  // line.
+  it("keeps the cut line of another kind that List all lists short of the limit", async () => {
+    const card = await openWorklist(cut(250));
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce(whole(conflicts(37), { total: 250, truncated: true }));
+    await userEvent.click(listAll(card));
+    await waitFor(() => expect(drawn(card, "Conflicts")).toHaveLength(37));
+    expect(cutLine(card, "Conflicts")?.textContent).toBe("Showing the first 37 of 250. Settle these to list the rest.");
+    expect(unlistedLine(card, "Conflicts")).toBeNull();
   });
 
   // Fails when a suite's row opens another page, another suite or an address that keeps

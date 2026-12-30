@@ -28,6 +28,7 @@ from server.memory.api.models_context_offload import (
 )
 from server.memory.app import offload_heads
 from server.memory.app.search_pages import PAGE_PREFIX
+from server.memory.store import refusals
 from server.memory.store.rows import next_version, version_over
 from server.settings import settings
 
@@ -182,6 +183,9 @@ async def _write_offload(
     uncertain: Callable[[bool], None] | None = None,
 ) -> ContextOffloadOutput:
     raw, sha, blob_key, summary = parked(input, archive=archive)
+    # The offload holds the text: an unfinished erasure that may reach its namespace
+    # refuses it before anything is sent, as it does a working-memory block.
+    await refusals.hold_stored(input.org, input.namespace, what="A context offload")
     now = _now()
     expires = now + timedelta(seconds=int(input.ttl_seconds))
     if uncertain is not None:

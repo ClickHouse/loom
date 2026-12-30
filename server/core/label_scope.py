@@ -1350,17 +1350,6 @@ def without_requested(scope: LabelScope) -> LabelScope:
     return replace(scope, requested={}) if scope.requested else scope
 
 
-def without_own_rows(scope: LabelScope) -> LabelScope:
-    """`scope` with no set read on the reader's own rows alone: no `own_only` set, and no
-    writer, so a request that serves its own per-item rows reads no row of a set that
-    carries items (`_render`). For a statement that tests the names alone (`/*key*/`) for
-    a fact of a namespace's whole history: no term there judges a row's writer, so a
-    shadow only those sets reach would count every writer's rows of it."""
-    if not scope.own_only and not scope.own_actor:
-        return scope
-    return replace(scope, own_only={}, own_actor="")
-
-
 def withheld_scope(scope: LabelScope) -> LabelScope:
     """What the request's audience withheld for their label under `scope`: the rows of the
     sets its caller reads and the audience does not (`LabelScope.withhold`), under the same

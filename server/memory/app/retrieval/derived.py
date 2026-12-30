@@ -96,8 +96,8 @@ async def fetch_derived_aggregate(
     max_items: int = 200,
     agent: str = "*",
     user_id: str | None = None,
-    session_id: str | None = None,
-    session_ids: list[str] | None = None,
+    session_id: str | None,
+    session_ids: list[str],
     rule: PackRule | None = None,
     probation: bool = False,
 ) -> dict[str, Any] | None:
@@ -133,10 +133,11 @@ async def fetch_derived_aggregate(
     multi-token objects, so the term's own spellings join the substring match.
 
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
-    the fact leg's `_build_where` bounds its own: `*` / `-` read across
-    agents, None reads across users / sessions. A read-scoped caller must pass
-    them, or the scalar counts and the items it returns span every user of
-    the namespace.
+    the fact leg's `_build_where` bounds its own (`user_session_bounds`): `*` / `-`
+    read across agents, None reads across users / sessions and an empty set across
+    sessions. The session and the session set are required, so no caller reads
+    every session by leaving them out; a read-scoped caller passes the user too, or
+    the scalar counts and the items it returns span every user of the namespace.
 
     An operand counts only while the memory at its key may hold facts
     (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
@@ -156,15 +157,7 @@ async def fetch_derived_aggregate(
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
-    if session_id is not None:
-        where.append("session_id = {session_id:String}")
-        params["session_id"] = session_id
-    if session_ids:
-        where.append("session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(x) for x in session_ids]
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     # Prefer the canonical IN-list; the scalar fallback is also canonicalized
     # so a direct caller passing only the raw mention still lands on rows.
     if subject_canonical_expanded:

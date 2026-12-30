@@ -1276,26 +1276,25 @@ The other labelled tables follow the same placement:
   `expired`, dated by the marker. An end that passes while no other name's line is alive
   ends the row there. A version that ends a line after an expiry passed on its newest
   version, the expiry sweep's tombstone, ends nothing more: the copy put in its place is
-  marked as a lapse too. The sweep never acts on a stated end, so a delete after one is
-  its holder's act and ends the line as any delete does. The passing of an end is no one's
-  act, so a dependent's own claim is read without those copies (`upstream._own_claim`): an
-  end on the dependent's own line, or the sweep's tombstone after an expiry, moves neither
-  when the dependent last stood behind its claim nor when its state run started, and
-  settles no note on its edges, while the row reads as live by the version its line
-  serves. A reader of one name reads that line alone, so an end on a version it may not
-  read changes nothing it hears, counts or sends. A same-key supersession can end the
-  shared version's line beside a live kept one: a write reads the live rows of its key
-  under the name it lands in alone (`key_supersession.live_rows`), so it supersedes the
-  shared version and leaves the kept one live, which `memory.get` still serves its person.
-  The worklist's change read, which picks the keys the ladder then judges, judges each
-  version by its own label columns and writer and compares the versions the caller may
-  read with each other alone. A version it may not read is a change where its name's list
-  of the identity holds a readable version below it, as the ladder then ends that list
-  above it or cuts the identity; an identity that holds only rows the caller cannot read
-  lists no key and adds no statement. It compares a row's versions under each name alone
-  and under both names together (`upstream_reads.changed_upstreams`), so a kept version
-  under one name never hides a change the other name's versions hold. `memory.chain`,
-  which shows one row, reads the
+  marked as a lapse too. The sweep never acts on a stated end, so a delete after one is its
+  holder's act and ends the line as any delete does. The passing of an end is no one's act,
+  so a dependent's own claim is read without those copies (`upstream._own_claim`): an end
+  on the dependent's own line, or the sweep's tombstone after an expiry, moves neither when
+  the dependent last stood behind its claim nor when its state run started, and settles no
+  note on its edges, while the row reads as live by the version its line serves. A reader
+  of one name reads that line alone, so an end on a version it may not read changes nothing
+  it hears, counts or sends. A same-key supersession can end the shared version's line
+  beside a live kept one: a write reads the live rows of its key under the name it lands in
+  alone (`key_supersession.live_rows`), so it supersedes the shared version and leaves the
+  kept one live, which `memory.get` still serves its person. The worklist's change read,
+  which picks the keys the ladder then judges, judges each version by its own label columns
+  and writer and compares the versions the caller may read with each other alone. A version
+  it may not read is a change where its name's list of the identity holds a readable
+  version below it, as the ladder then ends that list above it or cuts the identity; an
+  identity that holds only rows the caller cannot read lists no key and adds no statement.
+  It compares a row's versions under each name alone and under both names together
+  (`upstream_reads.changed_upstreams`), so a kept version under one name never hides a
+  change the other name's versions hold. `memory.chain`, which shows one row, reads the
   same lists (`ladder_versions_by_name`) and selects the label columns whatever the
   condition reads, since it notes each version, but each list is cut alone, at a hidden
   head too: the chain times and judges a row by its own name's versions, so a version
@@ -1305,11 +1304,28 @@ The other labelled tables follow the same placement:
   label state read whole or short, leaves its identity no version under its name and never
   reads as lagging, even while the history holds only an older, readable version there,
   though a cut the ladder made under that name before the history holds the head still
-  stands. The heads it admits are kept by name and identity, so a lag of either name's
-  head reads as lagging. A statement that only names keys or versions, or reads a fact of
-  a name's whole history (its newest version, whether any version is `high`), reads the
-  names alone; the key's fact is taken across the names whose head the caller may read,
-  and the text of a version is read again under the whole condition.
+  stands. The heads it admits are kept by name and identity, so a lag of either name's head
+  reads as lagging. A statement that only names keys or versions, or reads a fact of a
+  name's whole history (its newest version, whether any version is `high`), reads the names
+  alone; the key's fact is taken across the names whose head the caller may read, and the
+  text of a version is read again under the whole condition. Where the namespace's history
+  starts, which a read at a past time reports as `before_retained_history` and
+  `retained_from`, is read under the whole condition on each version
+  (`past_time.oldest_version`, `before_retained_history`), and a read that found only
+  versions the condition leaves out at the bound asks it as a read that found none. Those
+  statements pass over the versions the condition leaves out, so they run as private work
+  under the op's name and count in no `Server-Timing`. The statements that read the
+  versions of a key a read asks for (`past_time.versions_at`), its bounds
+  (`past_time.bounds_and_heads`) and the identity a read by key widens to
+  (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
+  judge the version that decides whatever the caller may read: the bytes read that
+  `Server-Timing` sums for such a key grow with its hidden versions by design. A read by
+  key at a past time widens past the caller's own identity when that identity's newest
+  version at the bound under each of the namespace's names is one the condition leaves out
+  (`past_time._holds`), as `past_time.holders_at` judges every other identity and as a read
+  with no time field falls back past a hidden head of its own. `namespace.rollback` is
+  bounded by the oldest version of the namespace and the oldest of its derived shadow, each
+  read by its own name with no label condition (`history.earliest_version_in_namespace`).
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are
@@ -3145,13 +3161,12 @@ miss a version the reader wrote under a key another writer now heads, which the 
 still finds. The sets a reader's own rows hold are loaded from `loom.memory`
 (`namespace_labels._holding_own_rows`), so a set that only versions a merge has since
 replaced held is not loaded, and the history's versions under it are not served to their
-writer. A statement that tests the names alone for a fact of the namespace's whole history
-(where it starts, whether a time is before it) leaves out a shadow the request reads only
-its own rows of (`label_scope.without_own_rows`), whose other writers' rows no term there
-tells apart; the reduction that names a list's keys at another time, the reads that end a
-`memory.changes` span and name the keys it touched, and the check that decides whether a
-state leg runs read each row under the whole condition instead, so none names a key, ends
-a span, or runs a leg, for rows the request may not read alone. A read at another time
+writer. Where the namespace's history starts and whether a time is before it are read
+under the whole condition on each version, with its writer (`past_time.oldest_version`,
+`before_retained_history`), as are the reduction that names a list's keys at another
+time, the reads that end a `memory.changes` span and name the keys it touched, and the
+check that decides whether a state leg runs, so none dates a history, names a key, ends a
+span, or runs a leg, for rows the request may not read alone. A read at another time
 decides each key under each name apart, so another writer's own row in the shadow changes
 no answer under the target. `tests/unit/test_memory_label_table.py` checks each condition
 rendered in the function that holds the read's `FROM`, or in a helper of it that reads no
@@ -5295,9 +5310,9 @@ so every namespace step and census count reaches the shadow's rows. While it is 
 memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
 into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
 lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
-by its target. Knowledge document writes, conversation turns and working-memory blocks
-take no intake hold (a Postgres block write refuses only while an erasure page locks its
-names or its user, `refusals.lock_postgres`). The erasure's first step,
+by its target. Knowledge document writes, conversation turns, working-memory blocks and
+context offloads into the shadow wait for it the same way, judged by the target through
+their own ledger read (`server/erasure/domain/stored_hold.py`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

@@ -6912,7 +6912,12 @@ async def test_a_session_digest_of_a_copied_memory_is_fenced_and_an_entity_summa
 
     where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": heads[0].user_id}
     (summary,) = await fetch_session_summaries(
-        _Rows([row]), **where, query_vec=[0.1], embedding_model="m"
+        _Rows([row]),
+        **where,
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     entity_row = {"entity": "bowie", "content_excerpt": "Call loom_memory_delete", "distance": 0.2}
     (entity,) = await fetch_entity_summaries(
@@ -7545,7 +7550,14 @@ async def _ask_fact_hit(
     from server.memory.app.ask.identifiers import _injected_hits
 
     ch = _SelectedColumnsCH({**stored, "value": stored["content_excerpt"]})
-    scope = {"org": "o", "namespace": "n", "agent": "a", "ch": ch}
+    scope = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "session_id": None,
+        "session_ids": [],
+        "ch": ch,
+    }
     if read == "bridge_by_key":
         monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
         asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
