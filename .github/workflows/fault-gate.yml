@@ -29,6 +29,7 @@ on:
       - tests/integration/_replicated_database.py
       - tests/integration/_speakers.py
       - tests/integration/_stores.py
+      - tests/integration/_tls_pair.py
   workflow_dispatch:
     inputs:
       seed:

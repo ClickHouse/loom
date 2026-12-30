@@ -1774,6 +1774,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.list_accessible": ("sdk_method",),
