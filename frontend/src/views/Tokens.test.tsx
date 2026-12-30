@@ -1117,6 +1117,71 @@ describe("the token form", () => {
     expect(registerNamespace).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["missing", "pending", "skip"])("waits for access after a confirmed creation (%s)", async (stage) => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    const input = screen.getByLabelText("New namespace name");
+    const add = screen.getByRole("button", { name: "Create namespace" });
+    await userEvent.type(input, "weekly-review");
+    const pending = row("weekly-review", { status: "pending" });
+    vi.mocked(listMine).mockResolvedValueOnce(stage === "pending" ? [...ROWS, pending] : ROWS);
+    await userEvent.click(add);
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.getByText(/Your access is not listed yet/)).toHaveTextContent("Created weekly-review");
+    await userEvent.type(input, "nightly-bot");
+    expect(add).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    const skip = stage === "skip";
+    const fresh = skip ? ROWS : [...ROWS, row("weekly-review")];
+    vi.mocked(listMine).mockResolvedValue(fresh);
+    await userEvent.click(screen.getByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }));
+    expect(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT)).toBeChecked();
+    expect(listMine).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/Your access is not listed yet/)).not.toBeInTheDocument();
+    expect(input).toHaveValue("nightly-bot");
+    expect(add).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    vi.mocked(listMine).mockResolvedValue([...fresh, row("nightly-bot")]);
+    await userEvent.click(add);
+    expect(await screen.findByRole("checkbox", { name: "Read nightly-bot" }, WAIT)).toBeChecked();
+    const choice = screen.queryByRole("checkbox", { name: "Read weekly-review" });
+    if (skip) expect(choice).toBeNull();
+    else expect(choice).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(2);
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
+  it("does not wait for a personal grant when the name already existed", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "project",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await createNamespaceNamed("project");
+    await waitFor(
+      () =>
+        expect(toast).toHaveBeenCalledWith("project already exists: its settings were changed", "info", {
+          stays: true,
+        }),
+      WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Retry loading namespaces" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Read project" })).toBeNull();
+    await userEvent.type(screen.getByLabelText("New namespace name"), "nightly-bot");
+    expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled();
+  });
+
   it("retries only the membership read after registering a namespace", async () => {
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));

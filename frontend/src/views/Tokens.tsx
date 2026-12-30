@@ -702,36 +702,46 @@ function TokenForm({
   };
   const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
-  const [loadFailure, setLoadFailure] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{ message: string; missingGrant?: boolean } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const membershipRead = useRef(0);
-  const registered = useRef<{ org: string; owner: string; ns: string; created: boolean } | null>(null);
+  const registered = useRef<{ org: string; owner: string; ns: string; created: boolean | undefined } | null>(null);
   const membershipError = (error: unknown) => {
     const saved = registered.current;
-    const prefix = saved ? (saved.created ? `Created ${saved.ns}. ` : `${existedLine(saved.ns)}. `) : "";
+    const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
     setRows(null);
-    setLoadFailure(
-      prefix +
+    setLoadFailure({
+      message:
+        prefix +
         (error === storageBlocked
           ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
           : "Could not load your namespaces. Check your connection and try again."),
-    );
+    });
   };
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
+    const saved = registered.current;
+    const grant = saved && fresh.find((r) => r.namespace === saved.ns && r.status === "active");
+    if (saved?.created && !grant) {
+      // Registration can reach the server before the new grant is visible in the list.
+      forgetShared(`mine:${saved.org}`);
+      setLoadFailure({
+        message: `Created ${saved.ns}. Your access is not listed yet. Retry to include it or stop waiting to keep your previous choices.`,
+        missingGrant: true,
+      });
+      return;
+    }
     setLoadFailure(null);
     setRows(fresh);
-    const saved = registered.current;
     if (!saved) return;
     registered.current = null;
     setAddingNs(false);
     const { ns } = saved;
-    const grant = fresh.find((r) => r.namespace === ns && r.status === "active");
     if (grant) {
       setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: grantRoleOf(fresh, ns) }));
     }
-    if (!saved.created) toast(existedLine(ns), "info", { stays: true });
+    if (saved.created === false) toast(existedLine(ns), "info", { stays: true });
     else toast(grant?.role === "admin" ? `Created ${ns}; you are its admin` : `Created ${ns}`, "ok");
   };
   // The last move of the search order, said to a screen reader (`moveTo`).
@@ -917,7 +927,7 @@ function TokenForm({
       // The write succeeded. Supersede the first read before evicting it. A retry
       // reloads the new grant without repeating the registration.
       membershipRead.current++;
-      registered.current = { org: identity.org, owner, ns, created: answer.created !== false };
+      registered.current = { org: identity.org, owner, ns, created: answer.created };
       forgetShared(`mine:${identity.org}`);
       setLoadFailure(null);
       setRows(null);
@@ -1260,7 +1270,7 @@ function TokenForm({
 
       {loadFailure && (
         <div className="flex flex-wrap items-center gap-2">
-          <Alert role="alert" state="danger" size="small" text={loadFailure} />
+          <Alert role="alert" state="danger" size="small" text={loadFailure.message} />
           <Button
             type="secondary"
             htmlType="button"
@@ -1271,6 +1281,20 @@ function TokenForm({
           >
             Retry loading namespaces
           </Button>
+          {loadFailure.missingGrant && (
+            <Button
+              type="empty"
+              htmlType="button"
+              onClick={() => {
+                registered.current = null;
+                setAddingNs(false);
+                setLoadFailure(null);
+                setLoadAttempt((n) => n + 1);
+              }}
+            >
+              Stop waiting
+            </Button>
+          )}
         </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
