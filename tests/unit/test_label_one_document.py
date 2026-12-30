@@ -35,6 +35,7 @@ from server.core import diagnostics, label_scope, naming, per_item_scope, pg
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     LoomServerError,
@@ -1519,11 +1520,12 @@ async def _upsert_sent(
     holds: list[dict[str, Any]],
     body: KnowledgeUpsertInput,
     routes: Sequence[tuple[str, Any]] = (),
+    raised: list[LoomServerError] | None = None,
 ) -> tuple[dict[str, Any], list[Any]]:
     """The answer of knowledge.upsert of `body` over the documents `pair` with the
     target's `holds`, its refusal's detail for a refusal, in one request, and every
     statement it sent to ClickHouse, which answers a read whose SQL holds a needle of
-    `routes` with its rows."""
+    `routes` with its rows. A refusal is added to `raised` too."""
     from server.core import ch_schema_guard, request_work
     from tests.unit.ch_fake import RecordingCH
 
@@ -1546,6 +1548,8 @@ async def _upsert_sent(
             answer = (await writes.handle_knowledge_upsert_op(body)).model_dump()
         except LoomServerError as e:
             answer = e.to_detail()
+            if raised is not None:
+                raised.append(e)
     return answer, [(c.kind, c.sql, c.params) for c in ch.calls]
 
 
@@ -1562,9 +1566,9 @@ async def test_a_hold_on_a_hidden_document_refuses_a_write_as_a_hidden_kept_vers
     being a person's kept version: both refuse 422 `row_key_held` with one detail, after
     the same statements (the target's holds, read for every write), and before the write
     embeds anything, so neither the answer nor its timing says which. Fails too when a
-    hold on a live document under the other name that the caller is not served, at an
-    address where it is served no live document under the name the write lands in, lets
-    the write through: it refuses the write so too."""
+    hold on a live target document that the caller is not served, under a write that
+    lands in the shadow where it is served no live document, lets the write through: it
+    refuses the write so too."""
     from server.memory.domain.labels import Pair
 
     async def no_embedder(*_: Any, **__: Any) -> Any:
@@ -1603,14 +1607,15 @@ async def test_a_hold_on_a_hidden_document_refuses_a_write_as_a_hidden_kept_vers
 async def test_a_write_with_no_served_head_is_refused_over_a_held_hidden_other_name_document(
     monkeypatch: pytest.MonkeyPatch, probe: str
 ) -> None:
-    """Fails when a labelled write that would remove nothing, a guarded write at a
-    revision the address does not hold (`conflict`) or one judged a draft, answers by a
-    hold on a live document under the other name that its caller is not served, at an
-    address where it is served no live document under the name the write lands in: over
-    a hidden kept version, or a held hidden head under the name it lands in, every write
-    is refused 422 `row_key_held` before anything is stored, so over the held document
-    under the other name it is refused alike, after the same statements (the target's
-    holds, read once). With no hold it answers as it settles."""
+    """Fails when a labelled write landing in the shadow that would remove nothing, a
+    guarded write at a revision the address does not hold (`conflict`) or one judged a
+    draft, answers by a hold on a live target document that its caller is not served,
+    where it is served no live document in the shadow: over a hidden kept version there,
+    or a held hidden head there, every write is refused 422 `row_key_held` before
+    anything is stored, so over the held target document it is refused alike, after the
+    same statements (the target's holds, read once). With no hold it answers as it
+    settles. A write landing in the target, where no kept version is stored, answers as it
+    settles over a held hidden shadow document: a refusal there would say a hold."""
     from server.memory.domain.labels import Pair
     from tests.unit.document_store_fake import DocumentWrites
 
@@ -1627,26 +1632,41 @@ async def test_a_write_with_no_served_head_is_refused_over_a_held_hidden_other_n
         org=ORG, namespace=NS, source_uri=URI, content="new text", title="T", **revision
     )
     hold = [_hold(("document", URI, ""))]
-    # A kept version is stored in the shadow, so this write lands there.
-    _labelled_upsert(monkeypatch)
+    _labelled_upsert(monkeypatch)  # lands in the shadow
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _UNSERVED_EITHER
+
+    monkeypatch.setattr(label_scope, "scope", scope)
     kept = _doc(SHADOW, 1)
     kept_answer, kept_sent = await _upsert_sent(
         monkeypatch, Pair(served=None, hidden=(kept,), live=(kept,), kept_side=(kept,)), [], body
     )
-    # These land in the target, where a write is held as a draft.
-    _labelled_upsert(monkeypatch, apart=False)
-    head = _doc(NS, 1)
+    head = _doc(SHADOW, 1)
     head_answer, head_sent = await _upsert_sent(
         monkeypatch, Pair(served=None, hidden=(head,), live=(head,)), hold, body
     )
-    elsewhere = _doc(SHADOW, 1)
-    pair = Pair(served=None, hidden=(elsewhere,), live=(elsewhere,))
+    target = _doc(NS, 1, removed="r1")
+    store.documents[URI] = target
+    pair = Pair(served=None, hidden=(target,), live=(target,))
     held_answer, held_sent = await _upsert_sent(monkeypatch, pair, hold, body)
     assert kept_answer == head_answer == held_answer == _ROW_KEY_HELD
     assert held_sent == head_sent == kept_sent and len(held_sent) == 1  # the holds alone
-    assert (store.embedder.texts, store.document_inserts, store.documents) == ([], 0, {})
+    assert (store.embedder.texts, store.document_inserts, store.documents) == (
+        [],
+        0,
+        {URI: target},
+    )
     free_answer, _ = await _upsert_sent(monkeypatch, pair, [], body)
     assert free_answer["outcome"] == probe
+    # Landing in the target, the held hidden shadow document decides nothing here.
+    _labelled_upsert(monkeypatch, apart=False)
+    store.documents.clear()
+    shadowed = _doc(SHADOW, 1)
+    over = Pair(served=None, hidden=(shadowed,), live=(shadowed,))
+    for holds in (hold, []):
+        answer, _ = await _upsert_sent(monkeypatch, over, holds, body)
+        assert answer["outcome"] == probe
 
 
 def _guarded(*tags: str) -> KnowledgeUpsertInput:
@@ -1944,6 +1964,7 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
         pytest.param("held", False, id="held-clickhouse"),
         pytest.param("held", True, id="held-postgres"),
         pytest.param("holds unreadable", False, id="holds unreadable-clickhouse"),
+        pytest.param("holds unreadable", True, id="holds unreadable-postgres"),
         pytest.param("held at the tombstone", True, id="held at the tombstone"),
         pytest.param(
             "holds unreadable at the tombstone", True, id="holds unreadable at the tombstone"
@@ -2147,6 +2168,144 @@ async def test_a_hold_placed_since_on_a_served_other_name_document_refuses_befor
     assert reads == [NS, NS]  # before the claim, then under it
     assert (store.documents, store.document_inserts, apart) == ({}, 0, {URI: served})
     assert "removed" not in store.log
+
+
+async def test_a_served_other_name_document_found_only_under_the_claim_goes_once_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a live document under the other name of a write's address that its
+    caller is served, stored there since the write read the address and before its
+    claim, stays beside the published row: the claim's read, over which a hold on it
+    refuses the write 423, decides that the write retires it, as the read before the
+    claim does."""
+    from server.memory.domain.labels import Pair
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch, apart=False)
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _READS_SHADOW
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    store = DocumentWrites(monkeypatch)
+    since = _doc(SHADOW, 1)
+    apart = _shadow_apart(monkeypatch, store, since)
+    _removal_apart(monkeypatch, store)
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+    )
+    # The read before the claim found nothing under either name.
+    answer, _ = await _upsert_sent(monkeypatch, Pair(None, (), ()), [], body)
+    assert answer["outcome"] == "published"
+    stored = store.documents[URI]
+    assert (stored.namespace, stored.content, stored.superseded_at) == (NS, "new text", None)
+    assert apart[URI].superseded_at is not None
+    assert store.log.index("row written") < store.log.index("removed")
+
+
+@pytest.mark.parametrize("when", ["before the claim", "under the claim"])
+async def test_holds_unread_over_a_served_held_other_name_document_refuse_as_the_write_check(
+    monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Fails when holds that cannot be read while a write is refused 423 over a held live
+    document under the other name of its address that its caller is served answer
+    otherwise than the write's own hold check: 503 HOLDS_UNREADABLE worded `retag`, with
+    nothing stored or removed, before the claim and under it."""
+    from server.knowledge.domain.legal_holds import EMPTY, HeldSet
+    from server.memory.domain.labels import Pair
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch, apart=False)
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _READS_SHADOW
+
+    reads: list[str] = []
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        reads.append(namespace)
+        first = len(reads) == 1 and when == "under the claim"
+        return EMPTY if first else HeldSet({"crm": (1,)}, {})
+
+    async def unread(*_: Any) -> Any:
+        raise HoldsUnreadable("the holds store did not answer")
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "_active_holds", unread)
+    store = DocumentWrites(monkeypatch)
+    served = _doc(SHADOW, 1, "source:crm")
+    apart = _shadow_apart(monkeypatch, store, served)
+    _removal_apart(monkeypatch, store)
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+    )
+    answer, _ = await _upsert_sent(monkeypatch, Pair(served, (), (served,)), [], body)
+    assert answer == HoldsUnreadableError(unreadable_message("retag")).to_detail()
+    assert reads == ([NS] if when == "before the claim" else [NS, NS])
+    assert (store.documents, store.document_inserts, apart) == ({}, 0, {URI: served})
+    assert "removed" not in store.log
+
+
+@pytest.mark.parametrize("hidden", ["none", "the head", "under the other name"])
+async def test_an_unfinished_erasure_answers_a_write_over_a_hidden_document_as_an_empty_one(
+    monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """Fails when an unfinished erasure of the target answers a write over a live document
+    at its address that its caller is not served, under the name the write lands in or the
+    other, otherwise than a write at an empty address: the removal of that document under
+    the claim meets the erasure first, and worded as a delete its 503 says the document is
+    there. Each is 503, worded as the write's own store words it, holding the whole
+    namespace back, and stores no row, leaving the hidden document as it was."""
+    from server.erasure.domain import stored_hold
+    from server.knowledge.store import erasure_hold
+    from server.memory.domain.labels import Pair
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch, apart=False)
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _UNSERVED_EITHER
+
+    async def hold(org: str, namespace: str, *, what: str, sessions: Any = (), **_: Any) -> None:
+        """A namespace erasure of the target is unfinished."""
+        erasing = [{"scope_type": "namespace", "scope_value": NS}]
+        stored_hold.refuse_held(erasing, namespace, sessions, what=what)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(erasure_hold, "hold", hold)
+    store = DocumentWrites(monkeypatch)
+    insert = documents_repo.insert_many
+
+    async def held_insert(rows: list[Any], **kw: Any) -> int:
+        """The store's own check, right before the insert."""
+        for ns in dict.fromkeys(str(r["namespace"]) for r in rows):
+            await erasure_hold.hold(ORG, ns, what="A document write")
+        return int(await insert(rows, **kw))
+
+    monkeypatch.setattr(documents_repo, "insert_many", held_insert)
+    apart = _shadow_apart(monkeypatch, store, None)
+    head, other = _doc(NS, 1, removed="r1"), _doc(SHADOW, 1)
+    pair: Pair[DocumentRow] = Pair(None, (), ())
+    if hidden == "the head":
+        store.documents[URI] = head
+        pair = Pair(None, (head,), (head,))
+    elif hidden == "under the other name":
+        apart[URI] = other
+        pair = Pair(None, (other,), (other,))
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+    )
+    raised: list[LoomServerError] = []
+    answer, _ = await _upsert_sent(monkeypatch, pair, [], body, raised=raised)
+    refused = ErasureUnfinished(
+        "A document write waits for an unfinished erasure that may reach it"
+    )
+    assert (answer, raised[0].status_code) == (refused.to_detail(), 503)
+    assert isinstance(raised[0], ErasureUnfinished) and raised[0].whole_namespace
+    assert store.document_inserts == 0
+    assert store.documents.get(URI) == (head if hidden == "the head" else None)
+    assert apart.get(URI) == (other if hidden == "under the other name" else None)
 
 
 async def test_a_rebuild_over_a_hidden_document_under_the_other_name_leaves_it(

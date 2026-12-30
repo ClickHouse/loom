@@ -91,9 +91,9 @@ as a delete of it is (to a namespace admin it names the holds), and 422 `row_key
 when it isn't. A hold placed since the write first read the holds, found in the holds it
 reads under its claim, refuses it there before it stores anything. One that removes
 nothing, an `unchanged` write, a guarded `conflict` or a draft, isn't refused for it,
-unless its caller is served no live document under the name the write lands in: then a
-held document under the other name that it isn't served refuses every write 422
-`row_key_held`, as a person's kept version there does. An ingest job
+unless it lands in the shadow, where a person's kept version is stored, and its caller is
+served no live document there: then a held target document that it isn't served refuses
+every write 422 `row_key_held`, as a hidden kept version does. An ingest job
 whose publish would drop the tag fails with `error_code` `legal_hold`, worded for any
 reader of the job's status.
 

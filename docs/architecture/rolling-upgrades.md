@@ -28838,44 +28838,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (no migration, no setting, no wire field; no stored row changes shape;
       `writes._labelled`, `writes._other_name_held`, `writes._claim_rows`,
       `writes._seen_under_claim`, `writes._head_after_removing_unserved`,
-      `writes._refuse_served_held`, `writes._write_labelled`). A
-      `knowledge.upsert`, or a `knowledge.bulk_add` entry written alone, that publishes a
-      revision under one name of an address, the target or its derived shadow, replaces
-      the live document under the other name. N-1 removes that document once the
-      revision is published, under a second claim of the address, whenever the documents
-      the write read before its claim held one there, served or not; it logs a refused
-      removal and leaves the document beside the published row. N removes a document
-      there that the caller is served the same way. One the caller is not served, which
-      is no kept version, under a write that is not kept, N removes under the write's own
-      claim before the row, as it removes a hidden head under the name the write lands
-      in, and under that claim it reads the other name's address for every write that is
-      not kept, whatever either name holds. When a hold of the target covers the document
-      under the other name, by its address or its source tags, N refuses a write that
-      would remove it before it embeds: 422 `row_key_held` for one the caller is not
-      served, and 423 for one it is served, worded as a delete of it is, the holds named
-      to a namespace admin, where N-1 publishes the write and leaves the held document
-      beside it. A hold on a served one in the holds N reads under the claim refuses the
-      write 423 there, before the row, removing nothing. A write that answers without
-      removing anything, `unchanged`, a guarded `conflict` or a draft, answers as on N-1,
-      unless the caller is served no live document under the name the write lands in:
-      there N refuses every write over a held document under the other name that the
-      caller is not served 422 `row_key_held`, as over a hidden kept version, where N-1
-      answers it. Under the claim N refuses the write, storing no row, when the
-      removal is refused: 422 `row_key_held` for a hold in the holds read under the claim
-      or placed since, 503 `HOLDS_UNREADABLE` for holds the store cannot read, and 409 for
-      a head moved since the claim's read or one ClickHouse does not hold, a `conflict`
-      instead for a write that sends `expected_revision` when that head is under the name
-      it lands in. A removal is not undone: a write over hidden documents under both names
-      whose second removal is refused, or whose row then fails to store, leaves the first
-      removed, and under a hold its retry is refused before the claim, so the first stays
-      removed while the hold stands. While both serve, a write that N-1 stores beside a
-      hidden document under the other name that it could not remove, a held one among
-      them, N refuses; a document N-1 left that way stays until a later write or delete
-      of the address removes it. Both builds claim a source by its target's name, so N's
-      removal under the write's claim and N-1's second claim never run at once. A
-      rollback needs no step, and no operator step is needed.
-      `tests/unit/test_label_one_document.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      `writes._refuse_served_held`, `writes._write_labelled`,
+      `erasure_hold.write_refused`). A `knowledge.upsert`, or a `knowledge.bulk_add` entry
+      written alone, that publishes a revision under one name of an address, the target or
+      its derived shadow, replaces the live document under the other name. N-1 removes
+      that document once the revision is published, under a second claim of the address,
+      whenever the documents the write read before its claim held one there, served or
+      not; it logs a refused removal and leaves the document beside the published row. N
+      removes a document there that the caller is served the same way, when the documents
+      it read before its claim or the address it reads under the claim held one there. One
+      the caller is not served, which is no kept version, under a write that is not kept,
+      N removes under the write's own claim before the row, as it removes a hidden head
+      under the name the write lands in, and under that claim it reads the other name's
+      address for every write that is not kept, whatever either name holds. When a hold of
+      the target covers the document under the other name, by its address or its source
+      tags, N refuses a write that would remove it before it embeds: 422 `row_key_held`
+      for one the caller is not served, and 423 for one it is served, worded as a delete
+      of it is, the holds named to a namespace admin, where N-1 publishes the write and
+      leaves the held document beside it. A hold on a served one in the holds N reads
+      under the claim refuses the write 423 there, before the row, removing nothing. A
+      write that answers without removing anything, `unchanged`, a guarded `conflict` or a
+      draft, answers as on N-1, unless the write lands in the shadow, where a kept version
+      is stored, and the caller is served no live document there: N refuses every such
+      write over a held target document the caller is not served 422 `row_key_held`, as
+      over a hidden kept version, where N-1 answers it. Under the claim N refuses the
+      write, storing no row, when the removal is refused: 422 `row_key_held` for a hold in
+      the holds read under the claim or placed since, 503 `HOLDS_UNREADABLE` for holds the
+      store cannot read, and 409 for a head moved since the claim's read or one ClickHouse
+      does not hold, a `conflict` instead for a write that sends `expected_revision` when
+      that head is under the name it lands in, and 503 for an unfinished erasure that may
+      reach the document, worded as a document write at an address with no such document.
+      A removal is not undone: a write over hidden documents under both names whose second
+      removal is refused, or whose row then fails to store, leaves the first removed, and
+      under a hold its retry is refused before the claim, so the first stays removed while
+      the hold stands. While both serve, a write that N-1 stores beside a hidden document
+      under the other name that it could not remove, a held one among them, N refuses; a
+      document N-1 left that way stays until a later write or delete of the address
+      removes it. Both builds claim a source by its target's name, so N's removal under
+      the write's claim and N-1's second claim never run at once. A rollback needs no
+      step, and no operator step is needed. `tests/unit/test_label_one_document.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

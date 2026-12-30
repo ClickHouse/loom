@@ -467,6 +467,10 @@ class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemR
     # decisions: entries stored but not linked, or still linked to a decision that left,
     # and decisions argument items not merged; the document is stored either way.
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
+    # Whether the published write's claim found a live document under the other name of
+    # its address that its caller is served, which the write retires
+    # (`writes._write_labelled`). Never on the wire.
+    _other_name_served: bool = PrivateAttr(default=False)
 
 
 # The hit fields only a search at a past record time carries.

@@ -191,8 +191,9 @@ class DocumentStore:
         """A delete of `uri` as it lands under the ClickHouse authority: the chunk
         versions stored at that moment and older than its tombstone are retired, then
         the tombstone, newer than `past`, is the source's row. With `elsewhere` it lands
-        on another replica, and the one a load writes to has not received it. A
-        `namespace` held `apart` deletes the document there."""
+        on another replica, and the one a load writes to has not received it. With a
+        `namespace` it deletes the document under that name, in `apart` when held there,
+        and retires that name's chunks alone."""
         stored = self.apart.get(namespace, self.documents)
         held = stored[uri]
         if elsewhere:
@@ -203,7 +204,7 @@ class DocumentStore:
             for c in self.chunks
             if c["source_uri"] == uri
             and c["doc_version"] < version
-            and (namespace not in self.apart or c.get("namespace") == namespace)
+            and (not namespace or c.get("namespace", namespace) == namespace)
         }
         tombstone = {"version": version, "superseded_at": datetime(2024, 5, 1, 10)}
         stored[uri] = held.model_copy(update=tombstone)
