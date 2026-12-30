@@ -22,6 +22,7 @@ from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now, utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     OverloadedError,
@@ -1034,6 +1035,7 @@ async def _write_in_clickhouse(
     # memory_key both stay 'active'. Close the prior validity interval
     # (valid_to := new fact's valid_at, or now() when world-time is unknown) so
     # as-of reads still see it. `pair` is read for every keyed write.
+    hidden: list[str] = []
     if pair is not None:
         with traced("records.supersede"):
             await supersede_active_record(
@@ -1047,9 +1049,13 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
-            # The key's active records under the derived shadow, served or not, go too: the
-            # key has one active record across both names.
-            for name in sorted({r.namespace for r in pair.others(input.namespace)}):
+            # The key's active records under the derived shadow go too: the key has one
+            # active record across both names. Those the caller is not served go once the
+            # record is in, after the answer (`_supersede_hidden`).
+            others = pair.others(input.namespace)
+            served_in = {r.namespace for r in pair.admitted(others)}
+            hidden = sorted({r.namespace for r in pair.hidden_of(others)} - served_in)
+            for name in sorted(served_in):
                 await supersede_active_record(
                     input.org,
                     name,
@@ -1082,6 +1088,7 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
+    _supersede_hidden(input, memory_key, hidden, close_at=input.valid_at or now, version=version)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
@@ -1098,6 +1105,45 @@ async def _write_in_clickhouse(
         key_source=key_source,
         reach_removed=removals,
     )
+
+
+def _supersede_hidden(
+    input: MemoryRecordWriteInput,
+    memory_key: str,
+    names: Sequence[str],
+    *,
+    close_at: datetime,
+    version: int,
+) -> None:
+    """Supersede the writer's active records of `memory_key` under `names`, those the
+    caller is not served, after the answer, as the process's work (`labels.hidden_work`),
+    so the write sends and counts what it does with none: only those below the record
+    written at `version`, so a record written there since stays. A failure is logged and
+    leaves the record active, for the key's next write."""
+
+    async def supersede() -> None:
+        now = naive_utc_now()
+        for name in names:
+            try:
+                await supersede_active_record(
+                    input.org,
+                    name,
+                    input.schema_name,
+                    memory_key,
+                    close_at=close_at,
+                    version=version,
+                    now=now,
+                    identity=_own(input),
+                    below=True,
+                )
+            except Exception as e:  # noqa: BLE001 — the process's work: the key's next write supersedes it
+                log.warning(
+                    "%s: a record the caller is not served stays active: %s",
+                    MEMORY_RECORD_WRITE,
+                    error_summary(e),
+                )
+
+    labels.hidden_work(MEMORY_RECORD_WRITE, len(names), supersede)
 
 
 def _joined(held: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:

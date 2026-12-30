@@ -1542,14 +1542,14 @@ def _init_run_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Versions under the other name that a write's caller is not served, left live because
-    # the process already ran its bound of their tombstones (`labels.supersede_hidden`), by
-    # op: each stays live until the key's next keyed write or delete.
+    # Rows of a key that a write's or delete's caller is not served, left live because the
+    # process already ran its bound of their removals (`labels.hidden_work`), by op: each
+    # stays live until the key's next keyed write or delete.
     _labels_supersede_left_live = meter.create_counter(
         name="loom.labels.supersede_left_live",
         description=(
-            "Hidden versions under the other name left live past the process's bound of "
-            "their tombstones, by op"
+            "Rows a write or delete is not served left live past the process's bound of "
+            "their removals, by op"
         ),
         unit="1",
     )
@@ -4900,13 +4900,13 @@ def count_write_token_run_excluded(op: str) -> None:
 
 
 @public_only
-def count_labels_supersede_left_live(op: str, versions: int) -> None:
-    """Count the hidden versions under the other name one write left live past the bound of
-    their tombstones."""
-    if _labels_supersede_left_live is None or versions <= 0:
+def count_labels_supersede_left_live(op: str, rows: int) -> None:
+    """Count the rows one write or delete is not served that it left live past the bound of
+    their removals."""
+    if _labels_supersede_left_live is None or rows <= 0:
         return
     try:
-        _labels_supersede_left_live.add(versions, attributes={"op": op})
+        _labels_supersede_left_live.add(rows, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

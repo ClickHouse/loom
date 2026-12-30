@@ -1,0 +1,317 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
+"""knowledge.upsert, the working-memory writes and memory.record.write over rows their caller
+is not served (a document at the address under the other name, a block's row under the
+other name, a record of the key under the derived shadow) remove them as the process's
+work after the answer (`labels.hidden_work`), so the request sends, counts and answers
+what the same call over none of them does. The harness is `test_hidden_removals_private`'s:
+each call runs in an HTTP request whose bag counts its statements, and each statement the
+fakes take is noted with whether the request counted it."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+
+from server.core import label_scope, request_work
+from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
+from tests.unit.test_hidden_removals_private import _call, _Running, _same_request
+from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
+from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
+from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
+
+# ------------------------------------------------------------------------ knowledge.upsert
+
+
+async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one_over_none(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a published knowledge.upsert stored in the namespace, whose address holds
+    a document under the derived shadow that the caller is not served, removes that
+    document on the request (the address's claim, the reads of both heads and the
+    tombstone counted for it), or answers, notes or logs otherwise than a write at an
+    address with no such document. The document is still removed once the call's tasks
+    ran."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput, KnowledgeUpsertOutput
+    from server.knowledge.app import writes
+    from server.knowledge.store import documents as documents_repo
+    from server.memory.app import labels as write_labels
+    from server.memory.domain.labels import LabelSet
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False)
+    running = _Running()
+    get_one, delete_found = documents_repo.get_one, writes._delete_found
+
+    async def noted_get_one(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        running.note(f"read {namespace}")
+        return await get_one(org, namespace, uri, **kw)
+
+    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"tombstone {namespace}")
+        return await delete_found(input, namespace, *a, **kw)
+
+    async def unlabelled(*_a: Any, **_kw: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "agent")
+
+    async def revised(org: str, read: LabelSet, *_a: Any, **_kw: Any) -> LabelSet:
+        return read
+
+    async def record_write(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def upsert(body: Any, **_kw: Any) -> KnowledgeUpsertOutput:
+        running.note(f"store {body.namespace}")
+        world.put(docs._doc(body.namespace, 2))
+        return KnowledgeUpsertOutput(
+            doc_id="11111111-1111-1111-1111-111111111111",
+            chunks_created=1,
+            chunks_superseded=0,
+            embedding_model="m",
+            embedding_dim=4,
+            written=True,
+            outcome="published",
+            revision=2,
+        )
+
+    async def audit(**_kw: Any) -> None:
+        running.note("audit")
+
+    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
+    monkeypatch.setattr(writes, "_delete_found", noted_delete)
+    monkeypatch.setattr(write_labels, "label_for_write", unlabelled)
+    monkeypatch.setattr(write_labels, "with_revised_items", revised)
+    monkeypatch.setattr(write_labels, "record_write", record_write)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(writes.audit, "emit_unawaited", audit)
+
+    async def write() -> Any:
+        out = await writes.handle_knowledge_upsert_op(
+            KnowledgeUpsertInput(org=docs.ORG, namespace=docs.NS, source_uri=docs.URI, content="x")
+        )
+        return out.model_dump()
+
+    await _call(running, write, caplog)
+    hidden_document = docs._doc(docs.SHADOW, 1)
+    world.live.clear()
+    world.put(hidden_document)
+    hidden = await _call(running, write, caplog)
+    assert list(world.live) == [docs.NS] and world.acted == [docs.SHADOW]
+    world.live.clear()
+    none = await _call(running, write, caplog)
+    assert hidden.answer == none.answer and hidden.answer["outcome"] == "published"
+    _same_request(hidden, none)
+    assert (f"tombstone {docs.SHADOW}", False) in hidden.sent
+
+
+# ------------------------------------------------------------- working memory, ClickHouse
+
+
+def _noted_ch(monkeypatch: pytest.MonkeyPatch, ch: Any, running: _Running) -> None:
+    insert, query_all = ch.insert, ch.query_all
+
+    async def noted_insert(name: str, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            running.note(f"insert {row['namespace']} {'tombstone' if row['tombstoned_at'] else ''}")
+        await insert(name, rows)
+
+    async def noted_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        running.note("query " + " ".join(sql.split())[:40])
+        return await query_all(sql, params)
+
+    monkeypatch.setattr(ch, "insert", noted_insert)
+    monkeypatch.setattr(ch, "query_all", noted_all)
+
+
+@pytest.mark.parametrize("op", ["set", "delete"])
+async def test_a_block_write_over_a_hidden_row_under_the_other_name_counts_as_one_over_none(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, op: str
+) -> None:
+    """Fails when a working-memory write or delete of a block whose only live row is under
+    the derived shadow and hidden from the caller sends that row's tombstone as a statement
+    the request counts (on a write, a second insert; on a delete, its only one), or answers
+    otherwise than the same call over a block with no row. The row is still tombstoned,
+    above its version, once the call's tasks ran."""
+    from server.memory.api.models_working_memory import (
+        WorkingMemoryDeleteInput,
+        WorkingMemorySetInput,
+    )
+    from server.memory.app import working_memory as wm
+    from tests.unit import test_working_memory_labels as blocks
+
+    caplog.set_level(logging.WARNING)
+    ch = blocks._CH([])
+    blocks._env(monkeypatch, ch, admitted=False)
+    running = _Running()
+    _noted_ch(monkeypatch, ch, running)
+
+    async def call() -> Any:
+        if op == "set":
+            out = await wm.handle_working_memory_set(
+                WorkingMemorySetInput(**blocks.IDENTITY, content="fresh"), label=blocks._label()
+            )
+            return out.model_dump(exclude={"version"})
+        out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**blocks.IDENTITY))
+        return out.model_dump()
+
+    await _call(running, call, caplog)
+    hidden_row = blocks._row(blocks.SHADOW, 9, "secret", entries=blocks.R1)
+    ch.rows = [hidden_row]
+    ch.events.clear()
+    hidden = await _call(running, call, caplog)
+    [tombstone] = [r for r in ch.inserted if r["namespace"] == blocks.SHADOW]
+    assert tombstone["tombstoned_at"] is not None and tombstone["version"] > 9
+    ch.rows = []
+    none = await _call(running, call, caplog)
+    assert hidden.answer == none.answer
+    _same_request(hidden, none)
+    assert (f"insert {blocks.SHADOW} tombstone", False) in hidden.sent
+
+
+# -------------------------------------------------------------- working memory, Postgres
+
+
+@pytest.mark.parametrize("op", ["set", "delete"])
+async def test_under_postgres_a_block_write_over_a_hidden_shadow_row_counts_as_one_over_none(
+    store: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, op: str
+) -> None:
+    """Fails when a working-memory write stored under the namespace, or a delete, of a
+    block whose only row is under the derived shadow and hidden from the caller deletes
+    that row in the request's transaction (a statement a block with no row does not
+    send), or answers otherwise than the same call over no row. The row is still deleted,
+    in a transaction of its own, once the call's tasks ran."""
+    from server.memory.api.models_working_memory import (
+        WorkingMemoryDeleteInput,
+        WorkingMemorySetInput,
+    )
+    from server.memory.app import working_memory as wm
+    from tests.unit import test_working_memory_pg as pgwm
+
+    caplog.set_level(logging.WARNING)
+    pgwm._labelled(monkeypatch)
+    running = _Running()
+    run = store._run
+
+    def noted(sql: str) -> None:
+        running.note(" ".join(sql.split())[:30])
+        run(sql)
+
+    monkeypatch.setattr(store, "_run", noted)
+
+    async def call(key: str) -> Any:
+        if op == "set":
+            out = await wm.handle_working_memory_set(
+                WorkingMemorySetInput(**pgwm.IDENTITY, block_key=key, content="plain"),
+                label=pgwm._label(),
+            )
+            return out.model_dump(exclude={"version", "block_key"})
+        out = await wm.handle_working_memory_delete(
+            WorkingMemoryDeleteInput(**pgwm.IDENTITY, block_key=key)
+        )
+        return out.model_dump(exclude={"block_key"})
+
+    await wm.handle_working_memory_set(
+        WorkingMemorySetInput(**pgwm.IDENTITY, block_key="notes", content="secret"),
+        label=pgwm._label("r1#0"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
+    await _call(running, lambda: call("warm"), caplog)
+    hidden = await _call(running, lambda: call("notes"), caplog)
+    assert pgwm.SHADOW_KEY not in store.rows
+    none = await _call(running, lambda: call("other"), caplog)
+    assert hidden.answer == none.answer
+    _same_request(hidden, none)
+    assert any(what.startswith("DELETE") and not counted for what, counted in hidden.sent)
+
+
+# ---------------------------------------------------------------------- memory.record.write
+
+
+async def test_a_record_write_over_a_hidden_shadow_record_counts_as_one_over_none(
+    table: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a keyed record write, whose key holds an active record under the derived
+    shadow that the caller is not served, supersedes that record as a statement the
+    request counts, or answers otherwise than a write at a key with no such record. The
+    record is still superseded once the call's tasks ran."""
+    from server.memory.app import records
+    from server.memory.store import records as records_store
+    from server.memory.store.records import ActiveRecord
+    from tests.unit import test_record_write_cas as cas
+
+    caplog.set_level(logging.WARNING)
+    running = _Running()
+    supersede, insert = table.supersede, table.insert
+
+    async def active(org: str, namespace: str, schema: str, key: str, **kw: Any) -> list[Any]:
+        running.note("query active records")
+        rows = [
+            r
+            for r in table.rows
+            if (r["schema_name"], r["memory_key"], r["status"]) == (schema, key, "active")
+        ]
+        return [
+            ActiveRecord(
+                r["record_id"],
+                None,
+                r["record_json"],
+                r["created_at"],
+                namespace=r["namespace"],
+                version=r["version"],
+                input_namespaces=tuple(r["input_namespaces"]),
+                label_set_id=r["label_set_id"],
+            )
+            for r in rows
+        ]
+
+    async def noted_supersede(org: str, namespace: str, *a: Any, **kw: Any) -> None:
+        running.note(f"supersede {namespace}")
+        await supersede(org, namespace, *a, **kw)
+
+    async def noted_insert(table_name: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        running.note(f"insert {table_name}")
+        await insert(table_name, rows, **kw)
+
+    hidden_set = label_scope.label_identity(["r1#0"], 0)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        # The shadow's sets were read whole, and the caller reads none of them.
+        loaded = {"notes~derived": frozenset({hidden_set})}
+        return label_scope.LabelScope(targets=targets, loaded=loaded)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(records_store, "active_records_of_key", active)
+    monkeypatch.setattr(records, "supersede_active_record", noted_supersede)
+    monkeypatch.setattr(table, "insert", noted_insert)
+
+    async def write(key: str) -> Any:
+        out = await records.write_record(cas._input(memory_key=key))
+        return out.model_dump(exclude={"record_id", "memory_key"})
+
+    await _call(running, lambda: write("warm"), caplog)
+    table.rows.append(
+        {
+            "org": "acme",
+            "namespace": "notes~derived",
+            "schema_name": "contact",
+            "memory_key": "k",
+            "record_id": "22222222-2222-2222-2222-222222222222",
+            "record_json": "{}",
+            "created_at": None,
+            "status": "active",
+            "version": 9,
+            "valid_to": None,
+            "source_class": "",
+            "input_namespaces": ["r1#0"],
+            "label_set_id": hidden_set,
+        }
+    )
+    hidden = await _call(running, lambda: write("k"), caplog)
+    assert [r["status"] for r in table.rows if r["namespace"] == "notes~derived"] == ["superseded"]
+    none = await _call(running, lambda: write("other"), caplog)
+    assert hidden.answer == none.answer
+    _same_request(hidden, none)
+    assert ("supersede notes~derived", False) in hidden.sent
+    assert request_work.current() is None

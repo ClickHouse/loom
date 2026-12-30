@@ -62,14 +62,16 @@ class NotShared(LookupError):
 @dataclass(frozen=True, slots=True)
 class Share:
     """A share the checks let through: the label the row's next version stores, how its
-    answer reads (`resolved`), the key's versions under the other name it replaces, the
-    label columns the revision stores in place of the kept row's (`columns`; None for a
-    row shared already, which keeps its own), and the cap it stores (`char_limit`): the
-    one the call sends, else the row's own, since a share stores the row as it is."""
+    answer reads (`resolved`), the key's versions under the other name it replaces, those
+    the request is served (`replaced`) and the rest (`hidden`), the label columns the
+    revision stores in place of the kept row's (`columns`; None for a row shared already,
+    which keeps its own), and the cap it stores (`char_limit`): the one the call sends,
+    else the row's own, since a share stores the row as it is."""
 
     label: LabelSet
     resolved: Resolved
     replaced: tuple[MemoryRow, ...]
+    hidden: tuple[MemoryRow, ...]
     columns: Mapping[str, Any] | None
     char_limit: int | None
 
@@ -137,11 +139,12 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     `personal_collection`); its items are within `write_label_max_items` (422
     `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
     from an audience read (422 `audience_person_entry`).
-    Then, over any row, no version it replaces is one a person stands behind, as
-    memory.set refuses (`protection_gate`). The label set the next version of a kept row
-    carries is stored last, before the row. A row that carries items and no kept entry is
-    shared already: the share replaces what the other name still holds of its key, and
-    writes it again under its own label."""
+    Then, over any row, no version it replaces that the request is served is one a person
+    stands behind, as memory.set refuses (`protection_gate`); one it is not served is judged
+    by its own tombstone, after the answer (`finished`). The label set the next version of a
+    kept row carries is stored last, before the row. A row that carries items and no kept
+    entry is shared already: the share replaces what the other name still holds of its key,
+    and writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
     if not (revised.kept or revised.items) or not await labels.serves(input.org, existing):
         raise NotShared()
@@ -161,18 +164,19 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     pair = await labels.key_pair(
         identity_of(existing), existing.memory_key, scope=WHOLE_NAMESPACE, own_actor=own
     )
-    replaced = pair.others(existing.namespace)
+    others = pair.others(existing.namespace)
+    replaced, hidden = pair.admitted(others), pair.hidden_of(others)
     await protection_gate.refuse_early(replaced, "text")
     # A row shared already names no person: its answer is the caller's.
     person = revised.person or labels.request_person()
     resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
     cap = existing.char_limit if input.char_limit is None else input.char_limit
     if not revised.kept:
-        return Share(label, resolved, replaced, None, cap)
+        return Share(label, resolved, replaced, hidden, None, cap)
     if not input.dry_run:
         await labels.record_write(input.org, revised.home, label, actor=own)
     columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
-    return Share(label, resolved, replaced, columns, cap)
+    return Share(label, resolved, replaced, hidden, columns, cap)
 
 
 def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
@@ -189,9 +193,11 @@ def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
 
 
 async def finished(share: Share, op: str) -> dict[str, Any]:
-    """Once the shared version is stored: the key's versions under the other name retired
-    (`labels.supersede_other_name`), and the answer's per-item parts (`answer`)."""
+    """Once the shared version is stored: the key's versions under the other name retired,
+    those the request is not served after the answer, as the process's work
+    (`labels.supersede_hidden`), and the answer's per-item parts (`answer`)."""
     await labels.supersede_other_name(share.replaced, op)
+    labels.supersede_hidden(share.hidden, op)
     return answer(share)
 
 

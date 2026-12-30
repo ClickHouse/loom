@@ -2847,24 +2847,24 @@ _superseding: set[asyncio.Task[Any]] = set()
 
 
 def hidden_work(op: str, rows: int, work: Callable[[], Awaitable[Any]]) -> None:
-    """Run `work()`, the removal of `rows` rows a write or delete by `op` leaves behind
-    that its request is not served (a version under the other name, a block's row, a
-    record), which the same call over none of them never sends, as the process's work
-    after the answer rather than the request's. It is a task the request does not wait
-    for (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
-    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
-    uncounted (`ch.uncounted_in_request`) with a note list of its own
-    (`degradations.scoped`): its statements, under Postgres its commit and the wait for
-    its publication included, count for no request and add nothing to its time, carry the
-    op and no request id in `system.query_log`, and record no span, and no note of it
-    reaches the request's `degraded`. Its log lines, a failure's warning included, are
-    logged once it ends, for the operator. The caller's own write is done first; a crash
-    or a failure before the removal lands leaves the rows live, which reads resolve by
-    the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
-    the rows are left live, with an operator's warning and a count by op
-    (`loom.labels.supersede_left_live`), and `work` is never called. The bound is the
-    process's alone, never the verdict steps' (`set_after_answer.answers_before_verdict`),
-    which a later write would then wait for and answer."""
+    """Run `work()`, the removal of `rows` rows a write or delete by `op` leaves behind that
+    its request is not served (a version or a document under the other name, a block's row,
+    a record), which the same call over none of them never sends, as the process's work
+    after the answer rather than the request's. It is a task the request does not wait for
+    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no request
+    bag bound, so it is no step of the request (`write_trace.timed_step`), and run uncounted
+    (`ch.uncounted_in_request`) with a note list of its own (`degradations.scoped`): its
+    statements, under Postgres its commit and the wait for its publication included, count
+    for no request and add nothing to its time, carry the op and no request id in
+    `system.query_log`, and record no span, and no note of it reaches the request's
+    `degraded`. Its log lines, a failure's warning included, are logged once it ends, for
+    the operator. The caller's own write is done first; a crash or a failure before the
+    removal lands leaves the rows live, which reads resolve by the served one. At most
+    `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it the rows are left live, with
+    an operator's warning and a count by op (`loom.labels.supersede_left_live`), and `work`
+    is never called. The bound is the process's alone, never the verdict steps'
+    (`set_after_answer.answers_before_verdict`), which a later write would then wait for and
+    answer."""
     if not rows:
         return
     loop = asyncio.get_running_loop()

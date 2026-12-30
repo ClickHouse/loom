@@ -203,13 +203,18 @@ def _delete_version_input() -> MemoryDeleteVersionInput:
 async def _delete() -> Any:
     """memory.delete's removal of the key's served version (`_tombstone_key`)."""
     return await handlers._tombstone_key(
-        _head(), [], handlers._ALONE, only_its_chunks=False, kept=False, unserved_gone=False
+        _head(),
+        [],
+        handlers._ALONE,
+        only_its_chunks=False,
+        kept=False,
+        hidden=handlers._Unserved((), _head()),
     )
 
 
 async def _delete_unserved() -> Any:
-    """memory.delete's removal of the versions its caller is not served."""
-    return await handlers._delete_unserved([_head()], _identity())
+    """memory.delete's removal of the versions its caller is not served, after its answer."""
+    return await handlers._delete_unserved([_head()], _identity(), judge=True)
 
 
 async def _delete_unread() -> Any:
@@ -731,12 +736,17 @@ FIRST, SECOND = _head(agent="a1", n=1), _head(agent="a2", n=2)
 
 
 async def _unserved_pair() -> Any:
-    return await handlers._delete_unserved([FIRST, SECOND], _identity())
+    return await handlers._delete_unserved([FIRST, SECOND], _identity(), judge=True)
 
 
 async def _served_with_other_name() -> Any:
     return await handlers._tombstone_key(
-        FIRST, [SECOND], handlers._ALONE, only_its_chunks=False, kept=False, unserved_gone=False
+        FIRST,
+        [SECOND],
+        handlers._ALONE,
+        only_its_chunks=False,
+        kept=False,
+        hidden=handlers._Unserved((), FIRST),
     )
 
 
@@ -794,8 +804,8 @@ async def test_versions_gone_before_a_refused_record_are_judged_and_counted(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the delete of versions its caller is not served, whose first version went
-    before the record of the second was refused, answers that none went or leaves the
-    summaries that cite the key unjudged: the version that went is gone all the same."""
+    before the record of the second was refused, leaves the summaries that cite the key
+    unjudged: the version that went is gone all the same."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     store.outbox_takes = 1
@@ -806,7 +816,7 @@ async def test_versions_gone_before_a_refused_record_are_judged_and_counted(
         judged.append(row.memory_id)
 
     monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
-    assert await _unserved_pair() is True
+    await _unserved_pair()
     assert judged == [FIRST.memory_id]
     assert store.kinds() == ["record", "tombstone"]
 
@@ -815,9 +825,9 @@ async def test_a_cancelled_delete_of_unserved_versions_stays_cancelled(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the delete of versions its caller is not served, cancelled after one
-    version went, judges the summaries in the cancelled task and lets an error of that
-    judging replace the cancel: the delete would answer that a version went and go on to
-    tombstone the caller's kept row in a task being cancelled."""
+    version went (the process stopping while it runs after the answer), judges the
+    summaries in the cancelled task and lets an error of that judging replace the cancel:
+    the task would go on in a process that is stopping."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     _unannounced_followers(monkeypatch)
@@ -879,8 +889,8 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
     """Fails when the delete of versions its caller is not served, stopped after one version
     went, decides whether to judge the summaries by its task's cancel count instead of by
     what stopped it: a cancel in flight is replaced by an error of the judging, so the
-    delete answers that a version went and goes on, or an error after a caught cancel
-    leaves the summaries of the version that went unjudged."""
+    delete goes on, or an error after a caught cancel leaves the summaries of the version
+    that went unjudged."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
     _unannounced_followers(monkeypatch)
@@ -906,7 +916,7 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
             with pytest.raises(asyncio.CancelledError):
                 await _unserved_pair()
         else:
-            assert await _unserved_pair() is True
+            await _unserved_pair()
     finally:
         while task.cancelling():
             task.uncancel()
@@ -938,7 +948,7 @@ async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
 
     monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
     with caplog.at_level(logging.WARNING, logger=handlers.log.name):
-        assert await _unserved_pair() is True
+        await _unserved_pair()
     went_on = ["GovernanceOutboxUnavailable status 503"] if refused else ["RuntimeError"]
     assert _logged(caplog, "not served stay") == went_on
     assert _logged(caplog, "unjudged") == (["RuntimeError"] if refused else [])

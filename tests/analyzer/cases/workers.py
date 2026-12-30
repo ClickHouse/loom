@@ -1028,10 +1028,11 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A kind's record retired with its writer's row and a decision's superseded once none
     of its rows stands (under Postgres a reconcile's, against the writers whose heads the
     authority holds: one, and none, an empty typed array, by the server's send deadline),
-    the record a live decision writer holds, each writer's active kind record, the decision
-    record versions pairs name, the decision keys of runs and the records of ids. Under
-    Postgres the heads answer, here with none, and the versions and records no head holds
-    are read from the history and the projection, with no FINAL."""
+    the record a live decision writer holds, a keyed write's close of its writer's active
+    records at the key, on the request and after its answer, each writer's active kind
+    record, the decision record versions pairs name, the decision keys of runs and the
+    records of ids. Under Postgres the heads answer, here with none, and the versions and
+    records no head holds are read from the history and the projection, with no FINAL."""
     from server.core import rmt_carry
     from server.memory.app import records as record_ops
     from server.memory.store import pg_records, records
@@ -1069,6 +1070,22 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
                 ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded", live=live
             )
         await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        # A keyed record write's close of its writer's active records at the key, and the
+        # close it sends after its answer, of those below the record it wrote.
+        at = datetime(2026, 1, 1, tzinfo=UTC)
+        for below in (False, True):
+            await records.supersede_active_record(
+                ORG,
+                f"{NS}~derived",
+                "contact",
+                "k1",
+                close_at=at,
+                version=7,
+                now=at,
+                identity=("a", "-", "-"),
+                below=below,
+                ch=ch,
+            )
         await records.active_kind_records(ORG, NS, "hypothesis", [("k1", "a", "-", "-")], ch=ch)
         await records.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
         await records.run_decision_keys(ORG, NS, ["r1"], per_run=50, ch=ch)

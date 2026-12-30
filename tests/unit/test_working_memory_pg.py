@@ -28,7 +28,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import labels, scratchpad
+from server.memory.app import after_write, labels, scratchpad
 from server.memory.app import working_memory as wm
 from server.memory.domain.labels import LabelSet, Resolved
 from server.memory.store import label_sets_pg, pg_working_memory, refusals, rows
@@ -793,6 +793,7 @@ async def test_a_delete_of_a_hidden_block_removes_it_and_answers_not_deleted(
     monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
     assert not (await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))).found
     out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
+    await after_write.drain()
     assert out.deleted is False and store.rows == {}
 
 
@@ -956,7 +957,8 @@ async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
 ) -> None:
     """Fails when the delete of a labelled block its caller is served leaves the request's
     ledger row its key (`request_work.touched_labelled`), or the delete of one hidden
-    from the caller, which it is served none of, marks it."""
+    from the caller, which it is served none of and removes after the answer, marks
+    it."""
     _labelled(monkeypatch)
     await wm.handle_working_memory_set(
         _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
@@ -966,6 +968,7 @@ async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
     with request_work.bind(request_work.RequestWork()):
         out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
         assert (out.deleted, request_work.touched_labelled()) == (admitted, admitted)
+    await after_write.drain()
     assert store.rows == {}
 
 

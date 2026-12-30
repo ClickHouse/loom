@@ -28,7 +28,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import labels, scratchpad
+from server.memory.app import after_write, labels, scratchpad
 from server.memory.app import working_memory as wm
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
@@ -408,20 +408,23 @@ async def test_an_unlabelled_set_over_a_labelled_head_moves_it_to_the_namespace(
 async def test_a_writer_the_shadow_head_is_hidden_from_builds_on_its_own_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the hidden text joins the write or its reply, or stays live beside it."""
+    """Fails when the hidden text joins the write or its reply, or stays live beside it
+    once the write's tasks ran: it is tombstoned after the answer, above the write's
+    row."""
     ch = _CH([_row("c", 5, "mine"), _row(SHADOW, 9, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=False)
 
     out = await wm.handle_working_memory_append(
         WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label()
     )
+    await after_write.drain()
 
     row, retired = ch.inserted
     assert (row["namespace"], row["content"]) == ("c", "mine\nmore")
     assert (row["input_namespaces"], out.input_namespaces) == ([], [])
     assert out.value_length == len("mine\nmore")
     assert (retired["namespace"], retired["tombstoned_at"] is not None) == (SHADOW, True)
-    assert row["version"] == retired["version"] > 9
+    assert retired["version"] > row["version"] > 9
 
 
 @pytest.mark.parametrize("order", ["tombstone first", "live first"])
@@ -668,6 +671,7 @@ async def test_a_delete_of_a_hidden_head_retires_it_and_answers_not_deleted(
     _env(monkeypatch, ch, admitted=False)
 
     out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+    await after_write.drain()
 
     assert out.deleted is False
     (retired,) = ch.inserted

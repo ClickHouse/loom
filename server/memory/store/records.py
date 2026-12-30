@@ -114,6 +114,10 @@ _OF_WRITER = """
   AND session_id = {session_id:String}"""
 
 _CLOSE_ACTIVE_RECORD_OF = _CLOSE_ACTIVE_RECORD + _OF_WRITER
+# Only those below the version of the record that supersedes them, for a close sent after
+# that record is in (`supersede_active_record`'s `below`).
+_BELOW = """
+  AND version < {ver:UInt64}"""
 
 
 def _close_kind_records(writers: str) -> str:
@@ -598,13 +602,16 @@ async def supersede_active_record(
     version: int,
     now: datetime,
     identity: tuple[str, str, str] | None = None,
+    below: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Close the key's active records ahead of a new one written at `version`: only those
-    of the writer `identity` (agent, user_id, session_id) when it is given."""
+    of the writer `identity` (agent, user_id, session_id) when it is given, and with
+    `below`, for a close sent once that record is in, only those below `version`."""
     ch = ch or _default_client()
+    sql = _CLOSE_ACTIVE_RECORD if identity is None else _CLOSE_ACTIVE_RECORD_OF
     await ch.execute(
-        _CLOSE_ACTIVE_RECORD if identity is None else _CLOSE_ACTIVE_RECORD_OF,
+        sql + _BELOW if below else sql,
         params={
             "org": org,
             "ns": namespace,

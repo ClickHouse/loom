@@ -5484,11 +5484,14 @@ async def live_keys(
     *,
     deleted: bool = False,
     label: LabelScope | None = None,
+    leaving: Sequence[tuple[str, str, str, str, str]] | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head in any of `namespaces`, in any identity; with
     `deleted`, a head of any kind, a deleted one too. Each key is one probe that ends at
     its first such head, so a key every identity of the namespaces holds reads one of
-    them. A report supplies its label scope so an unreadable head cannot keep a sample."""
+    them. A report supplies its label scope so an unreadable head cannot keep a sample.
+    A head named in `leaving` (namespace, agent, user, session, key), one a delete removes
+    after its answer, counts as gone; given, the statement is the same whatever it holds."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, *namespaces)):
         return set()
@@ -5496,6 +5499,16 @@ async def live_keys(
     args: list[Any] = [org, list(namespaces), wanted]
     if label is not None:
         live += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
+    if leaving is not None:
+        # Values of stored heads, each one Postgres can bind.
+        first = len(args) + 1
+        columns = list(zip(*leaving, strict=True)) or [()] * 5
+        args.extend(list(column) for column in columns)
+        slots = ", ".join(f"${first + i}::text[]" for i in range(5))
+        live += (
+            " AND (c.namespace, c.agent, c.user_id, c.session_id, c.memory_key)"
+            f" NOT IN (SELECT * FROM unnest({slots}))"
+        )
     rows = await pg.fetch(
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "

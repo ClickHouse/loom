@@ -154,7 +154,7 @@ def test_a_labelled_write_not_yet_published_replaces_and_audits(
     body = _upsert_body("new text", derived_from=[])
     body.namespace = shadow
     elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere)
+    w = kh._Labelled(body, R1, shadow, None, elsewhere, ())
     with pytest.raises(errors.BackendUnavailableError if down else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     assert removed == ["org-a", shadow, ONE]
@@ -264,7 +264,7 @@ def test_a_labelled_write_whose_effects_outlast_the_claim_still_replaces_and_aud
     body = _upsert_body("new text", **({"derived_from": []} if links else {}))
     body.namespace = shadow
     elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere)
+    w = kh._Labelled(body, R1, shadow, None, elsewhere, ())
     with pytest.raises(leases.ClaimExpired if links else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     removed.assert_awaited_once_with("org-a", shadow, ONE)
@@ -312,7 +312,7 @@ async def test_the_real_retirement_runs_after_a_publication_without_an_answer(
     monkeypatch.setattr(documents_repo, "insert_many", unanswered)
     monkeypatch.setattr(kh.legal_holds, "assert_not_held", AsyncMock())  # no hold
     body = KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text")
-    w = kh._Labelled(body, R1, SHADOW, None, (_doc(NS, 1),))
+    w = kh._Labelled(body, R1, SHADOW, None, (_doc(NS, 1),), ())
     with pytest.raises(PublicationPending):
         await kh._write_labelled("knowledge.upsert", w, duplicate_hints=False)
     assert claims.busy == {source_claims.claim_name(ORG, SHADOW, URI)}

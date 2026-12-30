@@ -1,3 +1,4 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
 """A write or delete over rows its caller is not served removes them as the process's work
 after the answer (`labels.hidden_work`), never as the request's: the request sends, counts
 and waits for what the same call over none of them does, so its answer, the statements it
@@ -137,9 +138,7 @@ def _noted_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, running: _
 
     async def summaries(org: str, namespace: str, key: str, **kw: Any) -> tuple[int, int]:
         running.note("summaries")
-        leaving = {
-            (r.namespace, r.agent, r.user_id, r.session_id) for r in kw.get("leaving", ())
-        }
+        leaving = {(r.namespace, r.agent, r.user_id, r.session_id) for r in kw.get("leaving", ())}
         live = [
             r
             for r in _live(store, key).values()

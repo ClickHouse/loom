@@ -2814,13 +2814,14 @@ class _Labelled:
     derived shadow for a label that names a namespace), the label, where the body is
     stored, the authorship of a label that holds a person's entry (None for the caller's
     own), and the documents at its address under the other name than that one, which it
-    replaces."""
+    replaces: those its caller is served (`elsewhere`) and the rest (`hidden`)."""
 
     body: KnowledgeUpsertInput
     label: LabelSet
     stored_in: str
     stamp: dict[str, str] | None
     elsewhere: tuple[DocumentRow, ...]
+    hidden: tuple[DocumentRow, ...]
 
 
 def _refs(
@@ -2875,7 +2876,8 @@ async def _labelled(
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     body._replaced = served
-    return _Labelled(body, label, store_in, stamp if person else None, elsewhere)
+    hidden = pair.hidden_of(elsewhere)
+    return _Labelled(body, label, store_in, stamp if person else None, served, hidden)
 
 
 async def _write_labelled(
@@ -2884,7 +2886,10 @@ async def _write_labelled(
     """Store `w` as `op` stores a labelled write: its label set and removal entries once
     the write is judged and prepared, before anything of it is stored
     (`labels.record_write`); once it is published, the documents it replaces under the
-    other name go (`_supersede_other_name`). A stored write is counted
+    other name go (`_supersede_other_name`), one its caller is not served after the
+    answer, as the process's work (`labels.hidden_work`), so the write sends and counts
+    what it does with no such document; a write not yet published leaves that one to its
+    repeat. A stored write is counted
     (`labels.count_stored`) and leaves one audit row with the label's fields and the
     documents it cites. A write committed but not yet published does all of it, its
     retirement under its own claim (`commit_text`), then answers its refusal, or the
@@ -2914,6 +2919,12 @@ async def _write_labelled(
     if out.written or out.outcome == "draft":
         if out.outcome == "published" and w.elsewhere:
             await _supersede_other_name(org, w.stored_in, w.body.source_uri)
+        elif out.outcome == "published":
+            write_labels.hidden_work(
+                op,
+                len(w.hidden),
+                lambda: _supersede_other_name(org, w.stored_in, w.body.source_uri),
+            )
         await _after_labelled(op, w, out.revision)
     return out
 
@@ -2952,9 +2963,11 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     replaces each document under the other name than the one it is stored under. Each of
     those the caller is served is judged first, as this write over it (`_judge_removed`);
     once the write is published, they go (`_supersede_other_name`, which reads them again
-    under the claim). A document under the name the write lands in that the caller is not
-    served is written over as none (`commit_text`). The target's legal holds are read
-    beside the address's documents (`_target_holds`), whatever the address holds."""
+    under the claim), one the caller is not served after the answer, as the process's
+    work (`labels.hidden_work`). A document under the name the write lands in that the
+    caller is not served is written over as none (`commit_text`). The target's legal holds
+    are read beside the address's documents (`_target_holds`), whatever the address
+    holds."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
