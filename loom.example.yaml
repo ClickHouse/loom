@@ -5493,9 +5493,10 @@ settings:
   # knowledge_source_feed_listing_max_age_seconds: 604800
 
   # A page of a mirrored Drive source's permission feed in a content namespace gives
-  # each corpus the source reads an even share of this many changes, at least 1, and
-  # reads it up to the request that passes the share: at most the share and one
-  # request's 1,000. [live]
+  # each corpus the source reads (each shared drive item's, and the account's own for
+  # its other items) an even share of this many changes, at least 1, and reads it up to
+  # the request that passes the share: at most the share and one request's 1,000 from
+  # each corpus. [live]
   # knowledge_source_feed_changes_per_page: 1000
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's

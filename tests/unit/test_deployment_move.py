@@ -368,7 +368,7 @@ def test_a_read_with_final_hashes_each_aggregate_state_by_its_result() -> None:
 
 # What a read with FINAL hashes of an aggregate's result: one result whatever the order of
 # the merges, as `move_ch.row_hash` says, for sums over integers and decimals alone.
-_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "uniqExact"}
+_EXACT_RESULTS = {"any", "anyLast", "count", "max", "min", "sum", "sumForEach", "uniqExact"}
 _SKETCHES = {"uniqCombined", "uniqCombined64"}
 # Of each table that stores a sketch or an unhashed state, the column each write to it
 # raises, with its function: a sketch may read the same after a row folds in.
@@ -408,7 +408,7 @@ def test_every_aggregate_the_schema_stores_reads_the_same_after_any_merge() -> N
                 continue
             seen.add(fn)
             assert fn in classified, f"{name}.{c}: classify {fn} for move_ch.row_hash"
-            if fn == "sum":
+            if fn in {"sum", "sumForEach"}:
                 assert "Float" not in cols[c], f"{name}.{c}: a float sum depends on merge order"
         if set(fns.values()) & (_SKETCHES | move_ch.UNHASHED_STATES):
             loose.add(name)

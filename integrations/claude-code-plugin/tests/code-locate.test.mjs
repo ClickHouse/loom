@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { checkout, PLUGIN, stub } from "./code-hook-entry.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { LISTED, runHook } from "./mode-session.mjs";
@@ -293,4 +294,36 @@ test("locate declines a numbered match inside a multiline string at HEAD", async
     edit_targets: definitions.map(({ unit_id }, i) => ({ name: unit_id, status: "resolved", definition_indices: [i] })),
   };
   await run(traceback, "unresolved");
+});
+
+test("locate never fetches a blob a partial clone lacks", async (t) => {
+  const { dir, head, replies, run } = await fixture(t);
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const upstream = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-locate-upstream-")));
+  t.after(() => fs.rmSync(upstream, { recursive: true, force: true }));
+  git(upstream, "clone", "-q", "--bare", dir, "full.git");
+  const full = path.join(upstream, "full.git");
+  for (const name of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"]) git(full, "config", name, "true");
+  git(dir, "remote", "add", "partial", pathToFileURL(full).href);
+  git(dir, "config", "remote.partial.promisor", "true");
+  git(dir, "config", "remote.partial.partialclonefilter", "blob:none");
+  const blob = git(dir, "rev-parse", head + ":" + sink);
+  const definitions = [numbered("store_copy", sink, 1), numbered("run_queue", worker, 2)];
+  replies[edit] = {
+    definitions,
+    edit_targets: definitions.map(({ unit_id }, i) => ({ name: unit_id, status: "resolved", definition_indices: [i] })),
+  };
+  await run(traceback, {
+    kind: "traceback",
+    epistemic: "numbered_source",
+    locations: [{ role: "exception", name: "run_queue", path: worker, line: 4 }],
+  });
+  const object = path.join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2));
+  fs.rmSync(object, { force: true });
+  await run(traceback, "unresolved");
+  // The clone can fetch it, so only the command's own refusal kept it out.
+  const missing = () => git(dir, "rev-list", "--objects", "--missing=print", head).includes("?" + blob);
+  assert.ok(missing());
+  git(dir, "cat-file", "blob", blob);
+  assert.ok(!missing());
 });

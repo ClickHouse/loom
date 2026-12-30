@@ -667,12 +667,13 @@ def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
         """As the write decides: over the head the request's scope admits (`_seen`), a
         revision other than the one expected a conflict, the same text unchanged."""
         o.writes.append((body, kw))
-        seen = writes._seen(o.held.get(body.source_uri), kw.get("scope"))
+        seen = await writes._seen(o.held.get(body.source_uri), kw.get("scope"))
         if body.expected_revision != (0 if seen is None else seen.revision):
             return KnowledgeUpsertOutput.model_construct(outcome="conflict")
         if seen is not None and seen.content == body.content:
             return KnowledgeUpsertOutput.model_construct(outcome="unchanged")
         o.held[body.source_uri] = SimpleNamespace(
+            org=body.org,
             namespace=body.namespace,
             revision=(0 if seen is None else seen.revision) + 1,
             content=body.content,

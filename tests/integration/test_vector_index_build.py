@@ -75,15 +75,19 @@ READY_TIMES = frozenset(vi.BUILD_TIMES) - {
 }
 
 # `docs` documents of ten chunks each, at version 1, their vectors pseudo-random and
-# distinct. No index row goes in with them: what a write that had not yet read the
-# method leaves.
+# distinct, in groups of at least fifty near one centre: the graph ranks by one bit a
+# dimension, which tells a group from the rest and not one unrelated vector from another,
+# and only the candidates it ranks first are read at full precision. No index row goes in
+# with them: what a write that had not yet read the method leaves.
 _INSERT_CHUNKS = (
     "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
     "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
     "SELECT {org:String}, {ns:String}, "
     "concat('doc://', {label:String}, '/', leftPad(toString(intDiv(number, 10)), 5, '0')), "
     "number % 10, concat('chunk ', toString(number)), {model:String}, {dim:UInt16}, "
-    "arrayMap(i -> toFloat32(cityHash64(number, i, {label:String}) % 2000) / 1000 - 1, "
+    "arrayMap(i -> 0.7 * (toFloat32(cityHash64(number % greatest(intDiv({docs:UInt32}, 5), 1), "
+    "i, {label:String}, 'centre') % 2000) / 1000 - 1) "
+    "+ 0.3 * (toFloat32(cityHash64(number, i, {label:String}) % 2000) / 1000 - 1), "
     "range({dim:UInt16})), 1, 'writer', 'u-1', 's-1' FROM numbers({docs:UInt32} * 10)"
 )
 _KEY = "source_uri, chunk_idx, doc_version, agent, user_id, session_id"
@@ -311,7 +315,9 @@ class _Namespace:
     async def index_parts(self) -> list[tuple[Any, ...]]:
         """The index table's active parts of the namespace: each one's name, last change,
         rows and whether it holds its graph."""
-        ids = await repo.partition_ids(self.org, self.ns, model=MODEL)
+        ids = await repo.partition_ids(
+            self.org, self.ns, model=MODEL, table=DOCUMENT_INDEX.index_table
+        )
         rows = await get_client().query_all(_INDEX_PARTS, {"ids": ids})
         return [tuple(r.values()) for r in rows]
 
@@ -540,6 +546,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
         count=vi.CANDIDATE_COUNT,
         candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
+        table=DOCUMENT_INDEX.index_table,
     )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
 
@@ -807,6 +814,7 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     kept = {"left": [["doc://gone", 0, 1], list(sampled[0])], "hits": 0, "wanted": 10}
     walk = {"phase": vi.PHASE_VERIFY, vi.STAGING: True, vi.SERVING: vi.BRUTE_FORCE}
     walk["recall"] = kept
+    walk["mutations_since"] = "1970-01-01 00:00:00.000"  # the staged parts hold their graphs
     begun = {k: v for k, v in state.detail.items() if k not in (vi.READY_AT, vi.AUDITED_AT)}
     await index_state.write_build(
         DOCUMENT_INDEX,

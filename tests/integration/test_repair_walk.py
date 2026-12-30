@@ -160,7 +160,9 @@ async def test_one_walk_reaches_every_org_old_orphan_and_unentitied_key(
     ).result_rows
     assert sorted(stubs) == sorted((org, "k3") for org in ORGS)
     # six rows an org: a slice of four rows, then one of the other two
-    assert [s.org for s in slices] == [org for org in sorted(ORGS) for _ in range(2)]
+    # An org another test left in namespace `n` is walked too.
+    walked = [s.org for s in slices if s.org in ORGS]
+    assert walked == [org for org in sorted(ORGS) for _ in range(2)]
 
     queued: list[tuple[str, str]] = []
     entity_slices = _record_slices(monkeypatch, entity_extractor, "entity_extractor")

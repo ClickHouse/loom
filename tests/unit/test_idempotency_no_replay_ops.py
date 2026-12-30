@@ -87,6 +87,7 @@ NO_REPLAY_WRITES = {
     "org.create": "an owner claim, a secret",
     "org.update": "an owner claim, a secret, where it reissues one",
     "org.delete": "the deletion under way, which its directory answers a resend with",
+    "org.owner.set": "a person's address, which the replay cache keeps no copy of",
     "org.sso.set": (
         "a connection made from the client secret its call carries, which the replay "
         "cache keeps no copy of"
@@ -121,6 +122,7 @@ NO_REPLAY_READS = {
     ),
     "knowledge.vector_search_report": "a read under the caller's access now",
     "namespace.list": "a read under the caller's access now",
+    "org.owner.get": "a person's address, which the replay cache keeps no copy of",
     "usage.month": "other orgs' use",
 }
 
