@@ -439,12 +439,12 @@ def _person_identities_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
-    """The decision lineage, people, revision, maker backfill, versions, links and removals
-    marks read unset, with no fleet read; a test of a write after them sets them with
-    `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
+    """The decision lineage, people, revision, maker backfill, versions, links, removals and
+    narrowing keys marks read unset, with no fleet read; a test of a write after them sets
+    them with `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
     `people_ready`, `revision_ready`, `maker_backfill_ready`, `versions_ready`,
-    `links_ready` and `removals_ready`, for the test of the gates themselves. (Not
-    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    `links_ready`, `removals_ready` and `narrowing_keys_ready`, for the test of the gates
+    themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import decision_gates
 
     async def unset() -> bool:
@@ -458,6 +458,7 @@ def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...
         "versions_ready",
         "links_ready",
         "removals_ready",
+        "narrowing_keys_ready",
     )
     real = tuple(getattr(decision_gates, name) for name in names)
     for name in names:

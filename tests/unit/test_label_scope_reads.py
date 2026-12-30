@@ -1284,6 +1284,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.decision_moves:keys_of_ids",
+            "server.memory.store.decision_purge:ids_at_other_keys",
+            "server.memory.store.pg_memory:head_keys_by_ids",
+        ),
+        (
+            "the keys that hold a decision's memory or record ids, whatever their labels: a "
+            "narrowing removes every key a move of the decision whole wrote at "
+            "(`decision_narrowing._keys_moved_to`), and a purge by id leaves out an id a row "
+            "at another key holds (`decision_purge._own_ids`), so a row this read left out "
+            "would leave a copy of the decision behind or take what another decision holds; "
+            "it serves no row"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
