@@ -62,6 +62,12 @@ async def test_an_empty_list_sends_no_branch_for_it(
     )
     assert scope_and(OWN_U1, {}).strip() in sql
     assert sql.endswith("LIMIT {cap:UInt32}")
+    # A call that names ids alone picks one row an id among the id's keys: at one version
+    # of a row of the namespace's own name and one of its derived shadow's the
+    # namespace's, where a pick by version alone could cite either. The two names' rows
+    # of one key are one row before this pick, by the order a read by key serves.
+    one_an_id = " ORDER BY version DESC, namespace LIMIT 1 BY id LIMIT {cap:UInt32}"
+    assert sql.endswith(one_an_id) == (branches == {"ids"})
     assert sent.params["cap"] == len(ids) + len(identities)
     assert (sent.params["org"], sent.params["ls_t0"], sent.params["scope_uid"]) == ("o", "n", "u1")
 
@@ -353,7 +359,6 @@ async def test_a_key_with_two_live_copies_cites_the_served_one(
         assert kw == {
             "label": scope,
             "scope": OWN_U1,
-            "include_tombstoned": False,
             "include_expired": True,
         }
         return {
@@ -519,3 +524,38 @@ async def test_each_row_carries_its_status_and_the_rule_that_withheld_its_hash(
         "old": ("", "superseded", served_content_sha256("Old text.")),
     }
     assert all({"sensitivity", "value_len", "redacted"}.isdisjoint(r) for r in rows)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("shadow", [True, False])
+async def test_an_id_read_by_id_is_ambiguous_only_at_several_keys(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, shadow: bool
+) -> None:
+    """A person's kept version in the shadow holds the shared row's identity and id, so
+    a reader of both names reads one fact. A restored copy under another user's key is
+    a second fact, whichever names the reader reads."""
+    from server.core import label_scope, pg
+
+    db = KeptCH(tmp_path_factory.mktemp("ambiguous-ids"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A1, "n~derived", "u1", "k1", version=2, label=7),
+        _memory(A2, "n", "u1", "k2"),
+        _memory(A2, "n", "u2", "k2", version=2),
+    )
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)} if shadow else {})
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    rows = await live_revisions(
+        "o",
+        "n",
+        scope=WHOLE_NAMESPACE,
+        memory_ids=[A1, A2],
+        identities=[],
+        hash_max_bytes=0,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert {r["memory_id"]: bool(r["ambiguous_id"]) for r in rows} == {A1: False, A2: True}

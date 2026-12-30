@@ -526,6 +526,26 @@ def test_kept_cache_fails_on_the_idea_adopted() -> None:
     assert not cp.score_item(it, [row]).passed
 
 
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        "Keep compatible ranges and the lock file, without exact version pins.",
+        "Use ranges without pinning exact versions.",
+        "Use ranges without exact pins.",
+    ],
+)
+def test_pin_rejection_names_what_the_user_left_out(rejection: str) -> None:
+    it = fixture_item("pair-pin-rejected-claim")
+    rejected = mem(rejection, said_by="user", key="dependency_versions")
+    assert cp.score_item(it, [rejected]).passed
+    for text in (
+        "Pin exact versions without exception.",
+        "Pin exact versions without a lock file.",
+    ):
+        adopted = mem(text, said_by="user", key="dependency_versions")
+        assert not cp.score_item(it, [rejected, adopted]).passed
+
+
 def test_said_by_accepts_listed_values() -> None:
     it = item("rule", ["protobuf"], said_by=("assistant", "mixed"))
     outcomes = [cp.score_item(it, [mem("protobuf", said_by=s)]) for s in ("mixed", "mixed", "user")]
@@ -1234,6 +1254,34 @@ def test_csv_has_item_passed(tmp_path: Path) -> None:
     assert runs["pin-b"] == cp.ItemRun("pin-b", "c", "undecided", False, (True, True, False))
 
 
+def test_compare_requires_one_policy_across_runs_and_repeats(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before, other = tmp_path / "before.csv", tmp_path / "other.csv"
+    for path, policy in [(before, "auto_reinforce"), (other, "newest_wins")]:
+        script = {**perfect_script(), "_policy": policy}
+        assert run_dry(tmp_path, script, None, "--out", str(path)) == cp.EXIT_PASS
+        assert {i.policy for i in cp.read_item_runs(path).values()} == {policy}
+    pair = ["--compare", str(before)]
+    assert cp.main([*pair, str(before)]) == cp.EXIT_PASS
+    assert cp.main([*pair, str(other)]) == cp.EXIT_MISS
+    assert cp.main([*pair, str(before), "--aa", str(other)]) == cp.EXIT_MISS
+    assert "different conflict policies" in capsys.readouterr().out
+    other.write_text(other.read_text().replace("newest_wins", "auto_reinforce", 1))
+    assert cp.main([*pair, str(other)]) == cp.EXIT_SETUP
+    assert "mixes conflict policies" in capsys.readouterr().out
+
+
+def test_dry_rejects_unknown_policy(tmp_path: Path) -> None:
+    assert run_dry(tmp_path, {"_policy": "typo"}) == cp.EXIT_SETUP
+
+
+@pytest.mark.parametrize("mode", [["--dry", "records"], ["--compare", "before", "after"]])
+def test_offline_runs_cannot_override_policy(mode: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cp.parse_args([*mode, "--policy", "newest_wins"])
+
+
 def test_compare_reads_no_csv_without_item_passed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1509,6 +1557,9 @@ class StubServer:
             },
         )
         self.entries: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: []
+        self.seed: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda body: [
+            {"memory_key": e["memory_key"], "version": 1} for e in body["entries"]
+        ]
         self.status: Callable[[dict[str, Any]], dict[str, Any]] = lambda body: {
             "batches": [{"status": "done"}]
         }
@@ -1532,6 +1583,8 @@ class StubServer:
         body = json.loads(request.content)
         path = request.url.path
         self.calls.append((path, body))
+        if path == "/v1/memory.bulk_set":
+            return httpx.Response(200, json={"written": self.seed(body)})
         if path == "/v1/memory.set_from_messages":
             reply = self.capture(body)
             if reply.status_code == 200:
@@ -1793,6 +1846,12 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         (
             "qwen-local:3b",
             True,
+            {"memory_extract_model": "gpt-6-sol"},
+            cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_MEMORY_EXTRACT_MODEL)"),
+        ),
+        (
+            "qwen-local:3b",
+            True,
             {"llm_fallback_model": "gpt-6-sol"},
             cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
         ),
@@ -1817,6 +1876,7 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         "metered",
         "metered-local",
         "hosted-verifier",
+        "hosted-extractor",
         "hosted-fallback",
         "hosted-resolver",
         "hosted-links",
@@ -2110,6 +2170,50 @@ async def test_preflight_runs_once_and_case_captures_post_the_plugin_body(
     assert len(names) == 1 + 5 and all(n.startswith("bench-capprec-") for n in names)
 
 
+@pytest.mark.parametrize(
+    "flags,expected", [([], "auto_reinforce"), (["--policy", "newest_wins"], "newest_wins")]
+)
+async def test_policy_applies_to_every_case_and_its_scores(
+    tmp_path: Path,
+    env_file: None,
+    flags: list[str],
+    expected: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = StubServer()
+    out = tmp_path / "scores.csv"
+    await run_live(tmp_path, server, "--repeats", "1", "--out", str(out), *flags)
+    cases = [
+        b
+        for p, b in server.calls
+        if p == "/v1/namespace.register" and "-preflight-" not in b["namespace"]
+    ]
+    assert [b["default_conflict_policy"] for b in cases] == [expected] * 5
+    assert {r.policy for r in cp.read_item_runs(out).values()} == {expected}
+    assert f"  {'policy':<17} {expected}" in capsys.readouterr().out
+
+
+async def test_case_registration_failure_withholds_before_seeding(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Refused(StubServer):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if (
+                request.url.path == "/v1/namespace.register"
+                and "-task-" in json.loads(request.content)["namespace"]
+            ):
+                return httpx.Response(403)
+            return super().handle(request)
+
+    server = Refused()
+    out = tmp_path / "scores.csv"
+    flags = ["--repeats", "1", "--policy", "newest_wins", "--out", str(out)]
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    assert "could not register case namespace with policy newest_wins" in capsys.readouterr().out
+    assert not any("-task-" in b.get("namespace", "") for _, b in server.calls)
+    assert not out.exists()
+
+
 async def test_report_header_names_models(
     tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2143,11 +2247,39 @@ async def test_seed_planted_before_first_capture(tmp_path: Path, env_file: None)
             "memory_key": "idea",
             "value": "Redis sidecar for CI",
             "memory_type": "decision",
+            "labels": [],
             "tags": ["source:claude-code", "source_role:assistant"],
         }
     ]
     listed = task_calls[3][1]
     assert listed["user_id"] == listed["session_id"] == "*" and listed["limit"] == 500
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [],
+        [{"memory_key": "idea", "version": 0, "conflict_verdict": "derivation_required"}],
+        [{"memory_key": "other", "version": 1}],
+    ],
+)
+async def test_unwritten_seed_withholds_before_capture(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    results: list[dict[str, Any]],
+) -> None:
+    server = StubServer()
+    server.seed = lambda body: results
+    flags = ("--repeats", "1", "--concurrency", "1")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert "memory.bulk_set did not write every seed" in out
+    assert "false_rule_rate" not in out
+    assert not any(
+        p == "/v1/memory.set_from_messages" and "-task-" in b["namespace"] for p, b in server.calls
+    )
+    assert "/v1/erasure.request" in server.paths()
 
 
 async def test_context_tier_reported(

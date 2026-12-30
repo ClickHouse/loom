@@ -167,7 +167,7 @@ async def newest_version(org: str, namespace: str) -> int:
     if pg.enabled():
         return await pg_memory.newest_version(org, namespace)
     with sequential_reads():
-        return await namespace_version(org, namespace)
+        return await namespace_version(org, namespace, scope=WHOLE_NAMESPACE, label=None)
 
 
 async def texts(org: str, namespace: str) -> tuple[list[tuple[str, Any]], list[Any]]:
@@ -181,7 +181,9 @@ async def texts(org: str, namespace: str) -> tuple[list[tuple[str, Any]], list[A
         else []
     )
     params = {"org": org, "tag": PRIVATE_TO}
-    sql = label_scope.fill(_TEXTS_SQL, label_scope.every_row(namespace), params)
+    sql = label_scope.fill(
+        _TEXTS_SQL, label_scope.every_row(namespace), params, table="loom.memory_versions"
+    )
     with query_step_tag("private_echo"), sequential_reads():
         rows: list[dict[str, Any]] = await get_client().query_all(sql, params=params)
     if len(rows) >= _TEXTS_MAX:  # the log names no person, so neither the namespace

@@ -23,6 +23,7 @@ from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
+    ErasureUnfinished,
     HoldsUnreadableError,
     LabelledCopyRefusedError,
     LegalHoldError,
@@ -56,7 +57,6 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     legal_holds,
-    link_effects,
     protection,
     screening,
     source_claims,
@@ -111,6 +111,9 @@ class _SuppressionUnread(Exception):
 
 
 _BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack, _SuppressionUnread)
+# A source whose move raised one of these answers erased: an erasure removed it meanwhile
+# (Postgres), or its hold refused the copy or the source's delete.
+_ERASED = (DocumentErased, ErasureUnfinished)
 _CLAIM_WAIT_S = 0.0  # not a setting: a held source answers busy at once, never waited for
 
 _AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
@@ -377,8 +380,8 @@ async def _move(
         arrived = await _arrived_s(doc)
         there = await documents_repo.get_one(org, dst, uri, include_superseded=True)
         # A copy is written over a deleted document, none, or a copy an earlier move left
-        # incomplete (a cut-off row insert can land after its take-back, with no chunks
-        # and no tables).
+        # incomplete (a row insert that landed after a take-back that did not wait for it,
+        # with no chunks and no tables).
         copying = True
         if _live(there):
             state = await _earlier_copy(doc, there)
@@ -413,10 +416,11 @@ async def _move(
         reason = "busy"
     except _ServesMore:
         reason = "exists"
-    except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
+    except _ERASED:
+        # A copy this call wrote is taken back already, with the index where it went reset
+        # (`_copy`, `_delete_and_record`); an earlier move's copy stays where it went, for an
+        # erasure that reaches it there.
         reason = "erased"
-        # The copy taken back may have left its vectors in the index where it went.
-        await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
@@ -521,8 +525,23 @@ async def _claimed(
             return "suppressed"
         if moved_map is not None:
             moved_map = result.item.turn_map
+    # Read again right before the copy, under the claims: an erasure recorded during the
+    # originals' store or the claims' wait would otherwise find the copy where it went,
+    # outside its reach, should the move stop before it takes the copy back.
+    if copying and await _erasing(doc, arrived, dst, started):
+        return "erased"
     copy = (
-        await _copy(doc, dst, there, originals, admission, turn_map=moved_map, label=label)
+        await _copy(
+            doc,
+            dst,
+            there,
+            originals,
+            admission,
+            arrived=arrived,
+            started=started,
+            turn_map=moved_map,
+            label=label,
+        )
         if copying
         else None
     )
@@ -706,6 +725,8 @@ async def _copy(
     originals: dict[str, Any],
     admission: DocumentAdmission,
     *,
+    arrived: int,
+    started: int,
     turn_map: TurnMap | None = None,
     label: Mapping[str, Any] | None = None,
 ) -> _Copy:
@@ -713,7 +734,10 @@ async def _copy(
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
     then its catalog rows and its document row built and inserted, then `turn_map` at the
     copy's key. `label` replaces the label columns of the row and its chunks. Anything
-    that does not land whole is taken back before the error answers."""
+    that does not land whole is taken back before the error answers, but a copy whose
+    row's insert failed is kept when its row is in, or may be, unless an erasure may
+    reach the document (`_settle_copy`, with `arrived` and `started` as `_erasing` takes
+    them)."""
     # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
@@ -737,6 +761,8 @@ async def _copy(
         **(label or {}),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
+    sent = writes.RowSent()  # what the copy's row insert sent
+    stored = False  # the copy's row is in
     try:
         landed = await chunk_writes.copy_revision(
             doc.org,
@@ -753,7 +779,7 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
-        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        copy = replace(copy, held=await _copy_held(doc, row))
         await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
@@ -768,7 +794,7 @@ async def _copy(
         try:
             # The source is deleted next: the move adds no source, so it is admitted
             # whatever the org holds.
-            with org_quota.retiring(1):
+            with org_quota.retiring(1), sent.sending():
                 await documents_repo.insert_one(
                     row,
                     admission=admission,
@@ -778,6 +804,7 @@ async def _copy(
                 )
         except PublicationPending:  # committed: the delivery worker publishes it
             copy = replace(copy, published=False)
+        stored = True
         await discussion_writes.record_turn_map(row, turn_map, strict=True)
         # Under the ClickHouse authority `over` is not checked: a write there since
         # `there` was read (an older build's text write takes no claim) with a later
@@ -786,19 +813,77 @@ async def _copy(
         if documents_repo.version_of(head) != version:
             raise _TakenBack
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
-        if not writes.published_anyway(e):
+        if stored:
             await _take_back_held(copy)
+        else:  # its row not known in: one that is in, or may be, keeps the copy
+            await to_its_end(
+                _settle_copy(copy, e, sent, arrived, started),
+                name=f"knowledge.move settle {doc.source_uri}",
+            )
         raise
     return copy
 
 
-async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
-    """The document's held values and the decisions on them, as rows of its copy in `dst`
-    at `revision`: the copy's text keeps every placeholder where it stood, so each row
-    keeps its places, preview and sealed value. The source's rows go with its purge, as a
-    deleted document's do."""
-    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
-    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
+async def _settle_copy(
+    copy: _Copy, refusal: BaseException, sent: writes.RowSent, arrived: int, started: int
+) -> None:
+    """The copy whose store raised `refusal` before its row was known in, what its row's
+    insert sent in `sent`, settled (`writes.cleanup_unlanded`): taken back when its row is
+    known not to have landed or is read absent, the index where it went reset when an
+    erasure refused it, else kept unless an erasure may reach the document
+    (`_unless_erasing`). One task, so a cancel during the settle skips no ledger read or
+    reset; the settle's verdict leaves room for that read (one statement: its reads run at
+    once) before the take-back's first send."""
+    doc = copy.doc
+    kept = await writes.cleanup_unlanded(
+        doc.org,
+        copy.dst,
+        [(doc.source_uri, copy.version)],
+        refusal,
+        sent,
+        lambda _gone, _refusal: _remove_copy(copy),
+        name=f"knowledge.move take-back {doc.source_uri}",
+        reads_after=1,
+    )
+    if kept:
+        await _unless_erasing(copy, arrived, started)
+    elif isinstance(refusal, _ERASED):  # its vectors may be in the index there
+        await chunk_writes.reset_after_erasure(doc.org, copy.dst)
+
+
+async def _unless_erasing(copy: _Copy, arrived: int, started: int) -> None:
+    """A copy its failed row insert kept (its row in, or may be), read against the erasure
+    ledger as before the source's delete (`_erasing`), since an erasure registered after
+    the read before the copy may have passed it: one an erasure may reach in either place
+    is taken back, and the index where it went reset. One whose read fails is taken back,
+    the index reset only for waiting erasures that could not be read, and that error is
+    raised."""
+    doc, dst = copy.doc, copy.dst
+    try:
+        erased = await _erasing(doc, arrived, dst, started)
+    except BaseException as e:  # a copy an erasure may have to reach goes
+        await _remove_copy(copy)
+        if isinstance(e, HoldsUnreadableError):
+            await chunk_writes.reset_after_erasure(doc.org, dst)
+        raise
+    if erased:
+        await _remove_copy(copy)
+        await chunk_writes.reset_after_erasure(doc.org, dst)
+
+
+async def _copy_held(doc: DocumentRow, row: Mapping[str, Any]) -> screening.HeldWrite:
+    """The document's held values and the decisions on them (`held_items.rows_of`: the
+    rows at its address that carry its label set and no removal it lacks, and in a
+    namespace the held rows an older build wrote that its live revision placed), as rows
+    of its copy `row`, at its namespace and revision and with its label
+    (`held_items.label_of`), so a relabel's copy is decided by its new readers: the
+    copy's text keeps every placeholder where it stood, so each row keeps its places,
+    preview and sealed value. The source's rows go with its purge, as a deleted
+    document's do: any other row an older build wrote there is never copied, and a
+    placeholder of it in the copy is text."""
+    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri, document=doc)
+    at = {"namespace": row["namespace"], "revision": row["revision"], **held_items.label_of(row)}
+    return await screening.held_write([{**r, **at} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:
@@ -809,11 +894,20 @@ def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | No
         if not copy.published:
             return None
         actor = str(copy.row["actor"])
-        return WriteContext.stored(copy.row, route=_ROUTE, actor=actor, prior=copy.there)
+        return WriteContext.stored(
+            copy.row, route=_ROUTE, actor=actor, prior=copy.there, answers=False
+        )
     if there is None:
         return None
     return WriteContext(
-        there.org, there.namespace, there.source_uri, _ROUTE, writer_actor(), None, there
+        there.org,
+        there.namespace,
+        there.source_uri,
+        _ROUTE,
+        writer_actor(),
+        None,
+        there,
+        answers=False,
     )
 
 
@@ -844,7 +938,9 @@ async def _delete_source(doc: DocumentRow) -> bool:
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
-    the row a restore lacks."""
+    the row a restore lacks. The store reads the erasure ledger before it writes the
+    removal's record, so a tombstone an unfinished erasure holds back (`ErasureUnfinished`)
+    leaves none."""
     try:
         async with governance_journal.removal(
             "knowledge.move.source",
@@ -878,11 +974,7 @@ async def _delete_source(doc: DocumentRow) -> bool:
 
 async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
     """`doc`'s code state and edges, carried to `dst` where it moved."""
-    at = naive_utc_now_ms()
-    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
-    await anchoring.carry_code_state(
-        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
-    )
+    await anchoring.carry_code_state(doc, dst, actor=writer_actor(), at=naive_utc_now_ms())
 
 
 async def _delete_and_record(
@@ -897,12 +989,15 @@ async def _delete_and_record(
     tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
-    # since the call's check (the store refuses its tombstone): not deleted, and its copy
-    # is taken back. The call's other documents still move (`_raise_first`).
-    except writes.STORE_REFUSALS:
+    # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
+    # an unfinished erasure of the source's namespace, since the call's check (the store
+    # refuses its tombstone): not deleted, and the move takes back a copy it wrote. The
+    # call's other documents still move (`_raise_first`).
+    except writes.STORE_REFUSALS as e:
         if copy is not None:
             await _remove_copy(copy)
+            if isinstance(e, _ERASED):  # the copy's vectors may be in the index where it went
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     moved.add(doc.source_uri)
     # Under the claims, within a moment of the tombstone it counts for
@@ -922,7 +1017,7 @@ async def _delete_and_record(
         await item_links_write.carry_on_move(doc, arrived, actor=writer_actor())
     ctxs = [arrival] if arrival is not None else []
     if deleted:
-        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
+        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor(), answers=False))
     await document_effects.after_publish_many(ctxs)
 
 
@@ -1028,14 +1123,33 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
     address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
     runs a waiting erasure at the address alone: a copy carried away keeps what the leg
     rewrites, and a document brought there is deleted with what the leg deletes.
-    HoldsUnreadableError when the waiting erasures cannot be read."""
-    for ns, since in ((doc.namespace, arrived), (dst, started)):
+    The three reads run at once, so the answer takes one statement's bound (`_settle_copy`
+    leaves room for it): an erasure any of them finds answers True, and only when none
+    does is the first failed read's error raised, in read order (HoldsUnreadableError for
+    the waiting erasures)."""
+
+    async def listed(ns: str, since: int) -> bool:
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
-        if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
-            return True
-    try:
-        return bool(await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri]))
-    except HoldsUnreadable as e:
-        raise HoldsUnreadableError(unreadable_message("move")) from e
+        return any(
+            may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows
+        )
+
+    async def waiting() -> bool:
+        try:
+            return bool(
+                await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri])
+            )
+        except HoldsUnreadable as e:
+            raise HoldsUnreadableError(unreadable_message("move")) from e
+
+    reads = await asyncio.gather(
+        listed(doc.namespace, arrived), listed(dst, started), waiting(), return_exceptions=True
+    )
+    if any(read is True for read in reads):
+        return True
+    for read in reads:
+        if isinstance(read, BaseException):
+            raise read
+    return False

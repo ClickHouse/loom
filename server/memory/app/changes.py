@@ -94,7 +94,9 @@ from server.memory.app.past_time import (
     _fence,
     _history_start,
     _window,
+    bounds_and_heads,
     head_verdict,
+    served_head,
 )
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
@@ -220,25 +222,31 @@ async def _served(
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
-    the request's read scope and label condition (`store.bounds_and_heads`): one
+    the request's read scope and label condition (`past_time.bounds_and_heads`): one
     statement on ClickHouse, and under the Postgres authority the bounds from
-    ClickHouse's history and the heads from the authority in a second. The statement
-    that named the page applied the same check to ClickHouse's heads, so this one leaves
-    a key out only when the two differ."""
+    ClickHouse's history and the heads from the authority in a second. Each key is
+    judged by the head a read by key serves (`served_head`) and its own name's bounds,
+    which carry the key's facts across its readable names (`past_time.key_wide`). The
+    statement that named the page applied the same check to the same head of
+    ClickHouse's, so this one leaves a key out only when the two differ."""
     if not page.keys:
         return []
-    bounds, heads, _ = await store.bounds_and_heads(
+    bounds, heads, _ = await bounds_and_heads(
         input.org,
         input.namespace,
         [k.key for k in page.keys],
         query.until_ns,
         scope=request_scope(),
     )
-    return [
-        k
-        for k in page.keys
-        if head_verdict(heads.get(k.key), bounds.get(k.key), window, now) == "serve"
-    ]
+
+    def serves(key: KeyId) -> bool:
+        picked = served_head(heads.get(key, {}), now)
+        if picked is None:
+            return False
+        name, head = picked
+        return head_verdict(head, bounds.get(key, {}).get(name), window, now) == "serve"
+
+    return [k for k in page.keys if serves(k.key)]
 
 
 async def _read(
@@ -273,7 +281,6 @@ async def _read(
                 input.org,
                 input.namespace,
                 query.since_ns,
-                held=False,
                 fenced_users=fenced.fenced_users,
             )
             page = await store.changed_keys(
@@ -336,8 +343,12 @@ def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
     # A later write of a retired key carries the key's `invalid_at` forward, older than
-    # the write's own stamp: the change is then dated by the write.
-    retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
+    # the write's own stamp: the change is then dated by the write. An after version that
+    # a version of the other name was picked over until later took effect then
+    # (`ChangedKey.took_effect`).
+    took = [] if row.retired_at is None else [as_aware_utc(row.retired_at)]
+    if row.took_effect is not None:
+        took.append(bound_time(row.took_effect))
     return MemoryChange(
         agent=agent,
         user_id=user_id,
@@ -348,7 +359,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_before=None if row.version_before is None else bound_time(row.version_before),
         version_after=row.version_after,
         recorded_after=recorded_after,
-        changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
+        changed_at=max([recorded_after, *took]),
         actor=row.actor,
         source_class=fenced_class(row.source_class),
         source_trace=trace_body(row.source_trace),

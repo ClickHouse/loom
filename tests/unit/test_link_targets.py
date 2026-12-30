@@ -23,14 +23,17 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.auth.authz import Role
-from server.core import ch_params
+from server.auth.jwt import AuthInfo
+from server.core import ch_params, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import link_targets
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.store.documents import DocumentHead
+from tests.unit.principals import acting_as
 
 ORG, NS, PAGE = "acme", "docs", "kb/summary.md"
 HIDDEN = "private"
@@ -333,6 +336,40 @@ async def test_readable_leaves_out_what_the_caller_cannot_read(world: _World) ->
     assert got == {(NS, "kb/a.md")}
     with pytest.raises(BackendUnavailableError):
         await link_targets.readable(ORG, [("unverified", "kb/x.md")], verified=True)
+
+
+async def test_a_confirm_s_unverified_check_keeps_what_the_checks_that_admitted_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retryable 503 for a permission that could not be verified drops what
+    the checks that admitted noted: an operator whom a platform grant admits on `ops`
+    names a source there and one in `flaky`, whose check could not be verified. The call
+    answers 503 and still leaves the `namespace.platform_access` pair of `ops` and the
+    check a repeat asks again, as every check that admits a namespace a caller names
+    does."""
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+
+    async def claims(auth: object, role: Role, org: str, namespace: str, **_: object) -> bool:
+        if namespace == "flaky":
+            request_work.note_unreadable()  # the grant read failed
+            raise PermissionError("no grant read")
+        return True  # a platform grant admits the operator
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    with acting_as(operator), request_work.http_owner({}):
+        request_work.begin()
+        with request_work.handler_checks_noted(), pytest.raises(BackendUnavailableError):
+            await link_targets.readable(ORG, [("ops", "a.md"), ("flaky", "b.md")], verified=True)
+        audit = request_work.take_platform_access()
+        checks = request_work.handler_checks()
+    assert audit == [(ORG, "ops")]
+    assert checks == {(ORG, "ops"): ("VIEWER", int(Role.VIEWER))}
 
 
 async def _replaces_refusal(*sent: str) -> ValidationError:

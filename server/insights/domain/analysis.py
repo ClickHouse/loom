@@ -12,7 +12,8 @@ with HMAC-SHA256 under a random key the first boot made and every replica
 reads (`loom.analysis_secrets`); the policy recomputes the HMAC inside
 ClickHouse, so a statement that sets other scope settings reads no rows.
 The profile forces `FINAL`, which ClickHouse applies before the row policy, so
-a statement sees one live row per key.
+a statement sees one live row per key. The caller's label condition is Loom's own:
+the report's statement reads it on a table whose rows carry labels (`Table.labels`).
 docs/architecture/assistant.md has the reasoning and the isolation proof.
 
 Pure: no I/O. `server.insights.store.analysis` runs the statements.
@@ -25,7 +26,7 @@ import hmac
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from server.core.event_source import event_source
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
@@ -37,7 +38,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 15
+ENTITY_VERSION = 16
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -146,6 +147,20 @@ class Column:
     comment: str
 
 
+# The label column a report's label condition reads on a table whose own rows carry the
+# label columns (`label_scope.namespaces_sql`): a read never reads a derived shadow, so it
+# needs the removals alone, never the label set.
+LABEL_COLUMN = "reach_removed"
+
+# How the caller's labels reach a table's rows (docs/architecture/labels.md): `head`, its
+# own rows carry the label columns (`label_scope.LABELLED_TABLES`) and a report reads them
+# under the caller's condition; `judged`, each row is judged by a head of another table,
+# which a report cannot test, so a caller whose labels leave out rows of the namespace is
+# refused it; '' for the request ledger, which keeps no payload of a request that touched a
+# labelled row and files no row under a derived shadow.
+type LabelRule = Literal["", "head", "judged"]
+
+
 @dataclass(frozen=True)
 class Table:
     name: str
@@ -156,6 +171,7 @@ class Table:
     # The rows the policy admits beside the scope, after FINAL: a row a
     # deletion or an erasure tombstoned is gone, as on every read path.
     removed_at: str = ""
+    labels: LabelRule = ""
 
     @property
     def live(self) -> str:
@@ -163,9 +179,11 @@ class Table:
 
     @property
     def grants(self) -> tuple[str, ...]:
-        # The report can test liveness but never select the removal timestamp.
+        # The report can test liveness and the label condition can read the removals, but
+        # neither column can be selected.
         names = tuple(c.name for c in self.columns)
-        return (*names, self.removed_at) if self.removed_at else names
+        names = (*names, self.removed_at) if self.removed_at else names
+        return (*names, LABEL_COLUMN) if self.labels == "head" else names
 
 
 def _c(name: str, type_: str, comment: str) -> Column:
@@ -315,12 +333,13 @@ TABLES: tuple[Table, ...] = (
             _c("value_len", "UInt32", "the value's length in characters (not the value)"),
         ),
         removed_at="tombstoned_at",
+        labels="head",
     ),
     Table(
         "memory_record_conflicts",
         "one row per field two writes of a record disagreed on",
         "one row per (memory_key, field_name) conflict, its current version; resolved_at "
-        "NULL is open",
+        "NULL is open; refused to a caller whose labels leave out rows of the namespace",
         (
             *_IDENTITY,
             _c("schema_name", "LowCardinality(String)", "the record schema"),
@@ -333,11 +352,13 @@ TABLES: tuple[Table, ...] = (
             _c("version", "UInt64", "the row version"),
         ),
         removed_at="tombstoned_at",
+        labels="judged",
     ),
     Table(
         "memory_usage_totals",
         "how often each memory was recalled and used",
-        "one row per memory_id with its summed counts",
+        "one row per memory_id with its summed counts; refused to a caller whose labels "
+        "leave out rows of the namespace",
         (
             *_IDENTITY,
             _c("memory_id", "UUID", "joins memory.memory_id"),
@@ -347,6 +368,7 @@ TABLES: tuple[Table, ...] = (
             _c("harm_count", "Int64", "answers it was reported to have hurt"),
             _c("last_recalled_at", "DateTime", "max over rows: the last recall"),
         ),
+        labels="judged",
     ),
     Table(
         "documents",
@@ -374,6 +396,7 @@ TABLES: tuple[Table, ...] = (
             _c("source_class", "LowCardinality(String)", "first_party, external, imported, ..."),
         ),
         removed_at="superseded_at",
+        labels="head",
     ),
     Table(
         ORDINARY_EVENTS_VIEW,

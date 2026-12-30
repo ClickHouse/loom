@@ -60,6 +60,7 @@ def test_nearest_pairs_are_the_same_in_blocks_of_any_size() -> None:
     doc = np.arange(300) // 3
     whole = nd.nearest_pairs(x, doc, rows=None, k=5, floor=0.3, block=1024)
     assert whole and nd.nearest_pairs(x, doc, rows=None, k=5, floor=0.3, block=7) == whole
+    assert all(score == float(x[i] @ x[j]) for (i, j), score in whole.items())
 
 
 def test_a_row_with_more_than_k_candidates_keeps_its_k_best() -> None:

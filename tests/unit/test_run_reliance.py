@@ -23,6 +23,7 @@ import pytest
 import server.core.ch as ch_core
 from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
+from server.memory.domain.past_time import LadderVersion
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
     DOCUMENT,
@@ -46,7 +47,13 @@ from server.tasks.domain.reliance import (
 )
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
-from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+from tests.unit.test_run_ledger import (
+    T0,
+    _FakeCH,
+    _none_hidden,
+    _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 from tests.unit.test_run_reads_statement_sql import (
     SESSION_RUN,
     _opened,
@@ -74,6 +81,12 @@ def _served(
     namespace: str = "n",
 ) -> Served:
     return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
+    """A version the memory ladder lists, in the namespace, readable, live and active, counting
+    from its stamp."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active", version)
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -459,7 +472,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [_listed(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -499,7 +512,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [_listed(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -552,14 +565,14 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
+    theirs = _listed(("writer-b", "-", "-", "k"), V3, H2)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -583,8 +596,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone names none whole.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -635,12 +648,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -652,17 +665,21 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store,
+        "ladder",
+        statement(({"k": [_listed(holder, V3, H2), _listed(holder, V2, H1)]}, {})),
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
 
@@ -675,8 +692,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
@@ -692,11 +709,11 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    head = Head(V2, None, None, at)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -947,9 +964,12 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 
 
 @pytest.fixture
-def env():
+def env(monkeypatch: pytest.MonkeyPatch):
+    from server.memory import store as memory_repo
     from server.tasks.app import run as h
 
+    # The report's keys take run.get's judgment: the caller reads every row at each.
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     fake = _FakeCH()
     with patch.object(h, "get_client", return_value=fake):
         yield fake, h
@@ -1655,13 +1675,19 @@ def _reporting_run(opened: datetime, keys: list[str], versions: list[int]) -> st
 
 
 @needs_clickhouse
-def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(tmp_path: Path) -> None:
+def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A run served one key at more versions than an answer lists, whose report names
     the oldest, was served what it reports. A cut by version alone drops that pair, and
     the answer says the run was not served it. A report that names no version keeps no
     pair, and another namespace's item of a reported key is not reported: each lists its
     highest versions."""
+    from server.memory import store as memory_repo
     from server.tasks.app import run as h
+
+    # The report's keys take run.get's judgment: the caller reads every row at each.
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
 
     opened = _opened()
     past_the_cap = range(runs_store.RECEIPT_PAIRS + 1)

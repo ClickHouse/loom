@@ -489,8 +489,8 @@ for (const width of [1400, 375]) {
     await page.goto("/memories");
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
-    await drawer.getByRole("button", { name: "Share with readers its items admit" }).click();
-    const dialog = page.getByRole("dialog", { name: "Share with readers its items admit" });
+    await drawer.getByRole("button", { name: "Share with eligible readers" }).click();
+    const dialog = page.getByRole("dialog", { name: "Share with eligible readers" });
     await expect(dialog.getByText(`3 readers of ${NAMESPACE} will not see it; the others will.`)).toBeVisible();
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -642,9 +642,6 @@ for (const width of [1400, 375]) {
                 linked: 4,
                 dropped: {},
                 serving: "lead",
-                labels: 12,
-                lower_bound: 0.7575,
-                labels_to_promote: 61,
               },
             ],
           },
@@ -693,7 +690,9 @@ for (const width of [1400, 375]) {
       await page.goto("/admin/review_queue?tab=link_audits");
       const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
       await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
-      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      await expect(
+        page.getByText("61 more correct labels the samples you can read would need to pass", { exact: false }),
+      ).toBeVisible();
       const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
       // Let the counts settle before bringing the three actions above the bottom navigation.
       await page.waitForLoadState("networkidle");

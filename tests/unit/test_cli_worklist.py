@@ -95,8 +95,9 @@ READS = {
     ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
-        "it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes",
+        "it lists the original and its copies. Skip groups with ambiguous_ids."
+        " For `memory.dedup_resolve`, use the two ids, the original's key and the copy's"
+        " pair_revision as if_match_pair",
     ),
     "proposal": ("proposals show REF --namespace team", ""),
     "link_suggestion": (
@@ -127,6 +128,7 @@ READS = {
         "",
     ),
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
+    "skill_evidence_changed": ("skill show team/REF --evidence", ""),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
     # An entity kind's pairs, each with its evidence, before `entity.decide`.
@@ -940,10 +942,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " in its brackets)"
     )
     # The duplicates are read in the pairs list, which holds what their settle takes.
-    assert headers["duplicate"][2] == (
-        "  read one with `python -m loom call memory.dedup_list --namespace team --org acme`"
-        " (it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes)"
+    assert headers["duplicate"][2] == _read(
+        "call memory.dedup_list --namespace team", "duplicate", READS["duplicate"][1]
     )
     # A possibly stale term is read by its name, and the line names the confirm command.
     assert headers["stale_term"][2] == (
@@ -965,8 +965,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-four kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 24
+    # Twenty-five kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 25
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -1137,6 +1137,7 @@ def test_the_commands_it_prints_parse(
         CURATOR_DRAFT_KIND: ("learnings", "show"),
         LIVE_OPERATION_DRAFT_KIND: ("learnings", "show"),
         "skill_draft": ("skill", "show"),
+        "skill_evidence_changed": ("skill", "show"),
         "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),
         "stale_term": ("ontology", "show"),

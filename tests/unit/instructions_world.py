@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,7 +22,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.naming import target_of
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
@@ -30,7 +30,7 @@ from server.memory.app.event_ref_reads import Marked
 from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
-from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow, RepoRefs
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
@@ -73,8 +73,16 @@ class World:
     taken_up: list[str] = field(default_factory=list)
     scope: ReadFilters = WHOLE_NAMESPACE
     too_broad: bool = False
+    # The names whose refs pass the refs read's cap.
+    refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
+    # The embedder's width. Axis 0 is shared by the texts in `same`; every other text keeps
+    # the axis it first got (`axes`) in every later call, so a plan's calls, one per
+    # namespace, answer in one space. 512 holds every text of a plan: at most 400 startup
+    # lines and 30 rules (`MAX_RULE_LINES`; `limit` and `_LOOKAHEAD`).
+    dim: int = 512
+    axes: dict[str, int] = field(default_factory=dict)
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
     # text -> its cosine with the shared vector of `same`
@@ -90,9 +98,9 @@ class World:
     # What changes the memories after a read of label columns: the first after the first
     # read, and so on.
     after_label_read: list[Callable[[], None]] = field(default_factory=list)
-    # memory_key -> its folded score and the memory it was folded for, and the keys each
-    # read of the scores asked for
-    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # memory_key -> its folded score, the memory it was folded for and the name that memory
+    # is stored in, and the keys each read of the scores asked for
+    folded: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
@@ -233,9 +241,20 @@ class World:
             and r.user_id in ("-", "", user_id)
         ][:cap]
 
-    async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+    async def refs_for_repo(
+        self, org: str, repo_id: str, names: Sequence[str], *, scope: ReadFilters | None = None
+    ) -> RepoRefs:
+        """The refs under `names` that `scope` reads, as the store binds them."""
         assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
-        return dict(self.refs)
+        return RepoRefs(
+            {
+                key: ref
+                for key, ref in self.refs.items()
+                if key[0] in names
+                and (scope is None or row_in_read_scope(scope, ref.user_id, ref.session_id))
+            },
+            self.refs_over & frozenset(names),
+        )
 
     async def marked_memories(
         self,
@@ -283,10 +302,15 @@ class World:
         }
 
     async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
+        self,
+        keys: list[tuple[str, ...]],
+        *,
+        include_tombstoned: bool = False,
+        judged_under: label_scope.LabelScope | None = None,
     ) -> dict[tuple[str, ...], MemoryRow]:
         """Each key's head, as the store's read of them gives it: a deleted one only with
-        `include_tombstoned`."""
+        `include_tombstoned`. `judged_under` decides only the request's store figures, which
+        this world does not count."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
         return {
@@ -314,41 +338,47 @@ class World:
         return found
 
     async def served_days_of(
-        self, org: str, ns: str, ids: list[str], *, window_days: int
+        self, org: str, rows: list[tuple[str, str]], *, window_days: int
     ) -> dict[str, int]:
         assert window_days == 14
-        self.served_reads.append(list(ids))
+        ids = [i for _ns, i in rows]
+        self.served_reads.append(ids)
         return {i: self.served[i] for i in ids if i in self.served}
 
-    async def fetch_reinforcement(
-        self, ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+    async def fetch_folds(
+        self, ch: Any, *, org: str, keys: Iterable[FoldKey]
     ) -> dict[FoldKey, Folded]:
-        self.folded_reads.append(memory_keys)
+        """`folded` names, by key, the one memory folded under each identity and the name it
+        was folded under; the row is keyed by that memory's writer, as its head names it (the
+        agent `a` and the user `-` with no head). A memory asked takes the score only when
+        its whole key, name, agent, user, key and id, is the row's."""
+        asked = list(keys)
+        if not asked:
+            return {}
+        self.folded_reads.append([key for _ns, _agent, _user, key, _mid in asked])
+        writers = {(m.namespace, m.memory_id): (m.agent, m.user_id) for m in self.heads.values()}
+        rows: dict[FoldKey, int] = {}
+        for key, (score, memory_id, name) in self.folded.items():
+            agent, user = writers.get((name, memory_id), ("a", "-"))
+            rows[(name, agent, user, key, memory_id)] = score
         clock = datetime(2026, 12, 9)
-        return {
-            ("a", "-", k): Folded(score, clock, memory_id)
-            for k, (score, memory_id) in self.folded.items()
-            if k in memory_keys
-        }
+        return {own: Folded(rows[own], clock) for own in asked if own in rows}
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.embedded.append(list(texts))
         if self.embed_error is not None:
             raise self.embed_error
-        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
-        # in `near` leans toward the shared axis by its cosine.
-        axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
-        size = len(axes) + 1
 
         def vector(t: str) -> list[float]:
-            v = [0.0] * size
+            v = [0.0] * self.dim
             if t in self.same:
                 v[0] = 1.0
-            elif t in self.near:
-                v[0] = self.near[t]
-                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
-            else:
-                v[axes[t]] = 1.0
+                return v
+            axis = self.axes.setdefault(t, len(self.axes) + 1)
+            assert axis < self.dim, f"the world embeds at most {self.dim - 1} distinct texts"
+            # A text in `near` leans toward the shared axis by its cosine.
+            lean = self.near.get(t, 0.0)
+            v[0], v[axis] = lean, math.sqrt(1.0 - lean**2)
             return v
 
         return [vector(t) for t in texts]
@@ -374,7 +404,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     # The plan's judgement of what it located reads the heads as the sync does (`label_heads`).
     monkeypatch.setattr(instructions, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
-    monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
+    monkeypatch.setattr(plan_module, "fetch_folds", w.fetch_folds)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
     monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)

@@ -18,9 +18,10 @@ score (`code_records`).
 The exact hybrid truth (`hybrid_truth`) scores every row a caller reads in a scope by both
 legs exactly: the int8 dot product, and BM25 over every query term with the scope's term
 statistics as the server keeps them, which count a namespace-wide document's chunks alone,
-then fuses them as the search does (`content_search.fuse`, the catalog's fusion depth, k and
-weights), equal scores in each leg and in the fusion ordered by key. It streams the corpus
-in batches and keeps each case's best rows, so the corpus never sits in memory whole.
+then fuses them as the search does for a page of `TOP`. The catalog supplies k and the
+weights, with the lexical weight scaled by `LEXICAL_WEIGHT`. Ties break by key in each leg
+and in the fusion. It streams the corpus in batches and keeps each case's best rows, so
+the corpus never sits in memory whole.
 """
 
 from __future__ import annotations
@@ -34,13 +35,17 @@ import numpy as np
 from bench.content_scale_fit import CODE_TOPS
 from server.core import bm25
 from server.core.vectors.index import ivf
-from server.knowledge.app.search_legs import read_fusion
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app.search_legs import fused_rows, read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
 from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
 TOP = 10
+# The lexical weight `knowledge.search` serves when its caller names none: the ladder's
+# searches and their exact truth fuse the legs as the op does.
+LEXICAL_WEIGHT = KnowledgeSearchInput.model_fields["lexical_weight"].default
 BLOCK = 16_384  # rows converted to float32 at a time
 
 
@@ -62,6 +67,17 @@ def _stored(vectors: np.ndarray) -> np.ndarray:
         [np.asarray(v, dtype=np.float32) * s for v, s in vector_lists.quantized(vectors)],
         dtype=np.float32,
     )
+
+
+def record_settings() -> dict[str, int | str]:
+    """The settings the IVF records read (`train_lists`, `ivf_records`): records made under
+    other values are other records."""
+    return {
+        "content_list_rows": settings.content_list_rows,
+        "content_list_min_rows": settings.content_list_min_rows,
+        "content_training_sample_rows": settings.content_training_sample_rows,
+        "content_probe_table": settings.content_probe_table,
+    }
 
 
 def train_lists(values: np.ndarray, *, seed: int = 1) -> Lists:
@@ -203,18 +219,16 @@ def probe_records(
     return out
 
 
-def sign_codes(values: np.ndarray) -> np.ndarray:
-    """Each row's sign code as `content_vectors.sign_code` lays it out, as uint64 words,
-    `BLOCK` rows at a time."""
-    rows = np.asarray(values)
-    words = -(-rows.shape[1] // 64)
-    out = np.empty((len(rows), words), dtype=np.uint64)
-    for start in range(0, len(rows), BLOCK):
-        block = rows[start : start + BLOCK]
-        bits = np.zeros((len(block), words * 64), dtype=np.uint8)
-        bits[:, : rows.shape[1]] = block > 0
-        packed = np.packbits(bits, axis=1, bitorder="little")
-        out[start : start + len(block)] = packed.view("<u8")
+def code_scores(values: np.ndarray, queries: np.ndarray) -> np.ndarray:
+    """Each query's sign-code score of each row, shaped (queries, rows): its 4-bit levels'
+    dot product with the row's sign bits, the sum `content_vectors.code_scores` counts a
+    code word at a time, as one matrix product `BLOCK` rows at a time. Exact in float32:
+    each sum is an integer of at most 7 times the width."""
+    levels = np.asarray([content_vectors.query_levels(q).levels for q in queries], dtype=np.float32)
+    out = np.empty((len(levels), len(values)), dtype=np.float32)
+    for start in range(0, len(values), BLOCK):
+        bits = (values[start : start + BLOCK] > 0).astype(np.float32)
+        out[:, start : start + len(bits)] = levels @ bits.T
     return out
 
 
@@ -228,18 +242,18 @@ def code_records(
     """Records shaped (queries, len(tops)): the share of each query's exact top 10 among
     the best N readable rows by sign-code score, equal scores by row, for each N."""
     truth = top_k(values, scales, queries, TOP, readable)
-    codes = sign_codes(values)
+    scores = code_scores(values, queries)
+    if readable is not None:
+        scores[:, ~readable] = -np.inf
     out = np.zeros((len(queries), len(tops)), dtype=np.float32)
-    for i, q in enumerate(np.asarray(queries, dtype=np.float32)):
-        scores = content_vectors.code_scores(codes, content_vectors.query_levels(q)).astype(
-            np.float64
+    for i, row in enumerate(scores):
+        found = truth[i][truth[i] >= 0]
+        # A row's place in the code order: the rows scored above it, and the equal ones
+        # before it.
+        places = np.asarray(
+            [np.count_nonzero(row > row[r]) + np.count_nonzero(row[:r] == row[r]) for r in found]
         )
-        if readable is not None:
-            scores[~readable] = -np.inf
-        order = np.argsort(-scores, kind="stable")
-        found = set(int(x) for x in truth[i] if x >= 0)
-        for j, n in enumerate(tops):
-            out[i, j] = len(found & set(int(x) for x in order[:n])) / len(found)
+        out[i] = [np.count_nonzero(places < n) / len(found) for n in tops]
     return out
 
 
@@ -396,11 +410,11 @@ def hybrid_truth(
 ) -> dict[str, list[list[int]]]:
     """Each case's exact hybrid top 10 chunk ids for each query: on every row the case
     reads in its scope, the int8 dot product and BM25 over every query term with the
-    scope's `stats`, each leg's best `knowledge_content_fusion_depth` fused as the search
-    fuses them, equal scores by key. `batches` streams the chunks; only each case's leg
-    tops are kept, each row with its id and key."""
-    depth = settings.knowledge_content_fusion_depth
-    fusion = read_fusion(1.0)
+    scope's `stats`, each leg's best `content_search.fusion_depth(TOP)`, the rule applied
+    inline, fused as the search fuses them, equal scores by key. `batches` streams the
+    chunks; only each case's leg tops are kept, each row with its id and key."""
+    depth = max(settings.knowledge_content_fusion_depth, fused_rows(TOP))
+    fusion = read_fusion(LEXICAL_WEIGHT)
     qv = np.asarray([q for q, _ in queries], dtype=np.float32)
     terms = [query_terms(t) for _, t in queries]
     vocabulary = {t: j for j, t in enumerate(dict.fromkeys(t for ts in terms for t in ts))}

@@ -15,6 +15,7 @@ import pytest
 
 from server.code.store.index import CodeRepo
 from server.core.ch import get_client
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.conftest import _REPO, _double_bound_at_import, _source_modules_since
 
 pytest_plugins = ["pytester"]
@@ -112,6 +113,16 @@ def test_a_module_imported_before_the_test_is_not_checked(probe) -> None:
     assert not _double_bound_at_import(before)
 
 
+def _inner_run(pytester: pytest.Pytester) -> pytest.RunResult:
+    """The inner files in a fresh pytest process. A conftest that fails at import ends that
+    run with no summary line for the outcomes, so its traceback is the failure text here."""
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
+    )
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    return result
+
+
 # The fixture itself, in a fresh process: scip_delta binds CodeRepo when first imported,
 # and scip_full holds scip_delta's apply_delta, which reads CodeRepo from scip_delta's
 # globals, so scip_full must go too; both were first imported in the leaking test, and
@@ -160,9 +171,7 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeconftest(_INNER_CONFTEST)
     pytester.makepyfile(test_inner=_INNER_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=3)
 
 
@@ -232,9 +241,7 @@ def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeconftest(_REGISTRY_CONFTEST)
     pytester.makepyfile(test_inner=_REGISTRY_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=1)
 
 
@@ -254,9 +261,7 @@ def test_a_function_left_in_the_llm_cache_fails_the_test(
         "from tests.unit.conftest import _provider_clients_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PROVIDER_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=1, errors=1)
     result.stdout.fnmatch_lines(["*test double in a provider cache: server.llm.client._cached*"])
 
@@ -283,9 +288,7 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
         "from tests.unit.conftest import _provider_keys_left_empty  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PROVIDER_KEY_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=2)
 
 
@@ -351,9 +354,7 @@ def test_a_request_left_published_is_gone_before_the_next_test(
         "from tests.unit.conftest import _request_repo_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_REQUEST_REPO_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=2)
 
 
@@ -396,9 +397,7 @@ def test_a_pass_left_bound_fails_the_test(
         "from tests.unit.conftest import _pass_context_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PASS_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=3, errors=2)
     result.stdout.fnmatch_lines(
         [
@@ -445,9 +444,7 @@ def test_a_budget_shape_left_noted_fails_the_test(
         "from tests.unit.conftest import _budget_shape_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_SHAPE_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*test left the budget shape 'decision' noted*"])
 
@@ -486,9 +483,7 @@ def test_a_hint_code_left_published_fails_the_test(
         "from tests.unit.conftest import _hint_code_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_HINT_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*test left the mentor hint code 'x' published*"])
 
@@ -545,7 +540,5 @@ def test_postgres_mode_wiring_is_put_back_before_the_next_test(
         "from tests.unit.conftest import _postgres_wiring_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_WIRING_TESTS)
-    result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
-    )
+    result = _inner_run(pytester)
     result.assert_outcomes(passed=2)

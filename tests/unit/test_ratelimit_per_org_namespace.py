@@ -8,6 +8,9 @@ bucket, never the target's.
 
 A draw that names no namespace draws a slot keyed on its kind and its caller, in a tier
 of its own: no namespace's name reaches a slot and no slot spends a namespace's bucket.
+
+A draw names its actor by `ratelimit.bucket_actor`, or is listed with why it spells it
+otherwise, so a delegation token draws its bot's actor bucket at an op and at a route alike.
 """
 
 from __future__ import annotations
@@ -278,39 +281,52 @@ def _named(call: ast.Call, name: str) -> bool:
     )
 
 
-def _namespace_arguments_in(source: str) -> list[tuple[int, ast.expr]]:
-    """(line, expression) of the namespace argument of every limiter draw in `source`:
-    the first argument of `get_limiter().check(...)` and the second of
-    `admit_route(...)`, by position or as `namespace=`."""
-    found: list[tuple[int, ast.expr]] = []
-    for node in ast.walk(ast.parse(source)):
+def _draws_in(source: str) -> list[tuple[str, ast.Call, int]]:
+    """(enclosing function, call, position of the namespace argument) of every limiter draw
+    in `source`: a call of `admit_route(...)`, whose namespace is its second argument, or of
+    `get_limiter().check(...)`, whose namespace is its first. The function is '' at module
+    level."""
+    tree = ast.parse(source)
+    draws: list[tuple[ast.Call, int]] = []
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         if _named(node, "admit_route"):
-            at = 1
+            draws.append((node, 1))
         elif (
             _named(node, "check")
             and isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Call)
             and _named(node.func.value, "get_limiter")
         ):
-            at = 0
-        else:
-            continue
-        named = [kw.value for kw in node.keywords if kw.arg == "namespace"]
-        found.append((node.lineno, node.args[at] if len(node.args) > at else named[0]))
-    return found
+            draws.append((node, 0))
+    if not draws:
+        return []
+    # ast.walk yields an outer function before the ones it nests, so the innermost wins.
+    owner: dict[int, str] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner.update((id(node), fn.name) for node in ast.walk(fn))
+    return [(owner.get(id(call), ""), call, at) for call, at in draws]
 
 
-def _namespace_arguments() -> list[tuple[str, int, ast.expr]]:
-    """(file, line, expression) of the namespace argument of every limiter draw under
-    `server/`."""
-    found: list[tuple[str, int, ast.expr]] = []
+def _server_draws() -> Iterator[tuple[str, str, ast.Call, int]]:
+    """(file, enclosing function, call, position of the namespace argument) of every limiter
+    draw under `server/`. A file that names neither `admit_route` nor `get_limiter` holds no
+    draw, so it is not parsed."""
     for path in sorted((REPO_ROOT / "server").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "admit_route" not in source and "get_limiter" not in source:
+            continue
         file = path.relative_to(REPO_ROOT).as_posix()
-        for line, argument in _namespace_arguments_in(path.read_text(encoding="utf-8")):
-            found.append((file, line, argument))
-    return found
+        for fn, call, at in _draws_in(source):
+            yield file, fn, call, at
+
+
+def _namespace_argument(call: ast.Call, at: int) -> ast.expr:
+    """A draw's namespace argument, by position or as `namespace=`."""
+    named = [kw.value for kw in call.keywords if kw.arg == "namespace"]
+    return call.args[at] if len(call.args) > at else named[0]
 
 
 def _is_text(node: ast.expr) -> bool:
@@ -367,8 +383,8 @@ def test_the_guard_flags_a_text_in_each_form_and_passes_what_the_draws_pass(
         f"get_limiter().check(namespace={argument}, op_name='an.op')\n",
     )
     for source in sources:
-        [(line, found)] = _namespace_arguments_in(source)
-        assert line == 1 and _writes_a_text(found) is text, source
+        [(_fn, call, at)] = _draws_in(source)
+        assert call.lineno == 1 and _writes_a_text(_namespace_argument(call, at)) is text, source
 
 
 def test_no_draw_under_server_passes_a_text_as_its_namespace() -> None:
@@ -380,8 +396,80 @@ def test_no_draw_under_server_passes_a_text_as_its_namespace() -> None:
     call of `admit_route(...)` or `get_limiter().check(...)`. It does not see a text
     held in a local name, a text a helper returns, or a draw through a limiter held in a
     variable: the case of each draw that names no namespace holds those."""
-    arguments = _namespace_arguments()
+    arguments = [
+        (file, call.lineno, _namespace_argument(call, at))
+        for file, _fn, call, at in _server_draws()
+    ]
     # The sentinel: every draw was found. A draw added under `server/` changes the count.
     assert len(arguments) == 11
     texts = [f"{file}:{line}" for file, line, argument in arguments if _writes_a_text(argument)]
     assert texts == []
+
+
+# The draws whose actor is not `ratelimit.bucket_actor`'s, by `file::function`, with why.
+_ACTOR_SPELLED_OTHERWISE = {
+    "server/core/ratelimit.py::admit_route": (
+        "the routes' one draw: it passes on the actor each caller names, which this guard "
+        "reads at the caller"
+    ),
+    "server/knowledge/app/source_worker_turns.py::_claim": (
+        "a service account's own poll: `_worker_subject` admits no delegation token and no "
+        "token of another org, so its subject is what `bucket_actor` gives"
+    ),
+}
+
+
+def _actor_argument(call: ast.Call) -> ast.expr | None:
+    """A draw's `actor=` expression; None for a draw that passes no actor."""
+    return next((kw.value for kw in call.keywords if kw.arg == "actor"), None)
+
+
+def _bucket_actor_or_none(argument: ast.expr | None) -> bool:
+    """Whether a draw's actor is none (no `actor=`, or the constant None), a
+    `bucket_actor(...)` call, or a conditional expression whose two branches are such."""
+    if argument is None or (isinstance(argument, ast.Constant) and argument.value is None):
+        return True
+    if isinstance(argument, ast.IfExp):
+        return _bucket_actor_or_none(argument.body) and _bucket_actor_or_none(argument.orelse)
+    return isinstance(argument, ast.Call) and _named(argument, "bucket_actor")
+
+
+@pytest.mark.parametrize(
+    ("actor", "passes"),
+    [
+        ("subject_in(auth, org)", False),
+        ("auth.subject", False),
+        ("subject_in(auth, org) if auth is not None else None", False),
+        ("ratelimit.bucket_actor(auth, org)", True),
+        ("bucket_actor(auth, org) if org else None", True),
+        ("None", True),
+        (None, True),
+    ],
+)
+def test_the_actor_guard_passes_bucket_actor_and_reports_any_other_spelling(
+    actor: str | None, passes: bool
+) -> None:
+    """The actor guard's matcher on made-up sources, for both spellings of a draw."""
+    keyword = "" if actor is None else f", actor={actor}"
+    sources = (
+        f"def f():\n    admit_route('an.op', namespace, org=org{keyword})\n",
+        f"def f():\n    ratelimit.get_limiter().check(namespace, 'an.op', org=org{keyword})\n",
+    )
+    for source in sources:
+        [(fn, call, _at)] = _draws_in(source)
+        found = _actor_argument(call)
+        assert (fn, call.lineno) == ("f", 2) and _bucket_actor_or_none(found) is passes, source
+
+
+def test_every_draw_names_its_actor_by_bucket_actor() -> None:
+    """Fails when a draw under `server/` names its actor otherwise than by
+    `ratelimit.bucket_actor` and is not listed with why. A delegation token's op draws its
+    bot's actor bucket, so a route that drew the person's would give the bot a second
+    budget in the namespace and spend the person's. Reads the argument as written at a
+    call of `admit_route(...)` or `get_limiter().check(...)`, as the namespace guard does."""
+    spelled = {
+        f"{file}::{fn}"
+        for file, fn, call, _at in _server_draws()
+        if not _bucket_actor_or_none(_actor_argument(call))
+    }
+    assert spelled == set(_ACTOR_SPELLED_OTHERWISE)

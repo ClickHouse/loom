@@ -15,7 +15,7 @@ vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return { ...actual, browseNamespaces: (...args: unknown[]) => browseNamespaces(...args) };
 });
-vi.mock("../lib/sharedReads", () => ({ sharedMine: () => Promise.resolve([]) }));
+vi.mock("../lib/sharedReads", () => ({ currentMine: () => true, sharedMine: () => Promise.resolve([]) }));
 
 const row = (namespace: string): BrowseEntry => ({
   namespace,

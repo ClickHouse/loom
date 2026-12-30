@@ -17,6 +17,7 @@ from server.clients._http import get_model_client as _http_client
 from server.clients._http_errors import raise_for_status_with_detail as _raise_for_status
 from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
+from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
     MalformedEmbedding,
@@ -105,6 +106,7 @@ class GeminiEmbedder:
         # Outside `recording`: an oversized text, or a call naming no customer,
         # is the caller's to fix, not a provider failure for /v1/health to report.
         who = await customer.require()
+        await routed.unroutable(query=True)
         check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         with unavailable_after_retries("gemini", self.model_name), recording(_HEALTH):
             return await self._embed_one_raw_inner(text, who)
@@ -153,6 +155,7 @@ class GeminiEmbedder:
         """`(vectors in input order, cache_hit_texts)`; misses go to the API
         `_GEMINI_BATCH_LIMIT` at a time."""
         who = await customer.require()  # before the cache: a hit must not hide a missed path
+        await routed.unroutable(query=False)
         results, misses, hits = split_cached(self.model_name, texts)
         for start in range(0, len(misses), _GEMINI_BATCH_LIMIT):
             batch = misses[start : start + _GEMINI_BATCH_LIMIT]

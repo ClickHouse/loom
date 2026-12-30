@@ -602,6 +602,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
 
     monkeypatch.setattr(usage, "record_usage_event", record)
     row = {
+        "namespace": "ns",
         "memory_key": "k",
         "memory_id": _row_id(state, "k"),
         "session_id": "s",
@@ -627,7 +628,7 @@ async def test_a_restatement_of_a_merged_new_key_reinforces_the_merge_target(
 
     from server.memory.app.bulk_rows import _BulkWriteState
 
-    merge = NS(verdict="merge", existing_memory_id="old", peers=[])
+    merge = NS(verdict="merge", existing_memory_id="old", existing_namespace="ns", peers=[])
     assert await _restatement_reinforces(monkeypatch, _BulkWriteState(), merge) == ["old", "old"]
 
 
@@ -645,7 +646,7 @@ async def test_a_restatement_of_a_revision_reinforces_the_row_the_revision_reach
         state.existing_ids, state.existing_sha = {"k": "e1"}, {"k": "s1"}
         return state
 
-    merge = NS(verdict="merge", existing_memory_id="old", peers=[])
+    merge = NS(verdict="merge", existing_memory_id="old", existing_namespace="ns", peers=[])
     rejected = NS(verdict="rejected", peers=[])
     clear = NS(verdict="clear", peers=[])
     assert await _restatement_reinforces(monkeypatch, stored(), merge) == ["old", "old"]
@@ -667,7 +668,7 @@ async def test_a_restatement_of_a_stored_value_reinforces_the_stored_row(monkeyp
     monkeypatch.setattr(usage, "record_usage_event", record)
     state = _BulkWriteState()
     state.existing_ids = {"live": "e1"}
-    state.restated_ids = ["e1"]
+    state.restated = [("ns", "e1")]
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, BulkVerdictPlan())
     assert reinforced == ["e1"]
 
@@ -1015,7 +1016,9 @@ async def _marks(
 
     async def get_by_id(mid, **kw):
         assert kw["strong"]
-        return SimpleNamespace(status=rows[mid], conflict_with=[]) if mid in rows else None
+        if mid not in rows:
+            return None
+        return SimpleNamespace(namespace="ns", status=rows[mid], conflict_with=[])
 
     statuses = {**rows, **(at_write or {})}
 
@@ -1029,7 +1032,7 @@ async def _marks(
                 n += 1
         return n
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     await mark_peers_conflicted(org="o", namespace="ns", new_memory_id="n1", peer_ids=list(peers))
     return wrote
@@ -1065,9 +1068,11 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
 
     rows = {
         "n1": SimpleNamespace(
-            status=status, conflict_with=[], content_sha256=sha, redacted_at=None
+            namespace="ns", status=status, conflict_with=[], content_sha256=sha, redacted_at=None
         ),
-        "q": SimpleNamespace(status="superseded", conflict_with=[], content_sha256="q"),
+        "q": SimpleNamespace(
+            namespace="ns", status="superseded", conflict_with=[], content_sha256="q"
+        ),
     }
 
     async def get_by_id(mid, **kw):
@@ -1078,7 +1083,7 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
         raise AssertionError("nothing is written")
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     landed = await mark_peers_conflicted(
         org="o", namespace="ns", new_memory_id="n1", peer_ids=["q"], expected_sha256="judged"

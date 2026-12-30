@@ -43505,6 +43505,12 @@
       "string"
      ]
     },
+    "org_reach": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "private_notes": {
      "required": false,
      "type": [

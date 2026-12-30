@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -500,7 +500,7 @@ async def _project_extraction(
     turns: _Turns,
     *,
     written: list[_BulkSetResult],
-    apart_links: list[tuple[str, str, str]],
+    apart_links: list[ApartLink],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary, user corrections — run together; returns the belief-source
@@ -567,12 +567,17 @@ async def _project_extraction(
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_belief_sources link failed (non-fatal): %s", e)
+            payload = _link_retry(input, evidence_ids, by_id)
+            if state.adopted_links:
+                # An adopted row keeps its own session, which the retry's read of `own_keys`
+                # does not reach: it is linked again by the key and id named here.
+                payload["adopted"] = [[k, mid] for k, mid, _ in state.adopted_links]
             await record_input_projection_failure(
                 input,
                 projection="memory_belief_sources",
                 error=e,
                 memory_keys=own_keys,  # linked again under the call's identity alone
-                payload=_link_retry(input, evidence_ids, by_id),
+                payload=payload,
             )
             return 0
 
@@ -592,6 +597,13 @@ async def _project_extraction(
                     evidence_ids=evidence_ids,
                     label=turns.label,
                 )
+        except labels.LabelErased:
+            # Stored by no retry: no reader holds the label.
+            _degradations.partial(
+                "memory_chunks",
+                "projection_skipped",
+                "an erasure replaced a namespace the label names",
+            )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
             # The retry stores the chunks under this session (`_failure_session`).
@@ -941,7 +953,7 @@ async def _set_from_messages(
             state.skipped_dedup,
         )
     written = [_BulkSetResult.model_validate(w) for w in state.written]
-    apart_links = _apart_links(written, state.apart, input.user_id)
+    apart_links = _apart_links(written, state.apart, input.user_id, state.stored_labels)
     evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     _ing_clock.mark("evidence_write")  # only what the pipeline did not cover
     belief_source_links = await _project_extraction(
@@ -999,6 +1011,9 @@ class _Turns:
     input: MemorySetFromMessagesInput
     label: dict[str, Any] | None = None
     held: bool = False
+    # The label's entries and removal entries, checked again right before the turns are
+    # written (`_EvidenceWrite.ids`).
+    entries: tuple[str, ...] = ()
 
     @property
     def apart(self) -> bool:
@@ -1040,7 +1055,21 @@ class _EvidenceWrite:
         if not fact_stored_apart:
             _degradations.partial("memory_evidence", "projection_skipped", "no fact stored apart")
             return []
+        if skipped := await self._label_left():
+            _degradations.partial("memory_evidence", "projection_skipped", skipped)
+            return []
         return await self.write()
+
+    async def _label_left(self) -> str:
+        """Why the turns stored apart are not written, '' to write them: their label was
+        checked before the model call (`_turns`), and a namespace erasure may since have
+        given a namespace it names a new incarnation, so no reader would hold them. Their
+        label state unread stores none."""
+        try:
+            erased = await labels.erased_since(self.turns.input.org, self.turns.entries)
+        except BackendUnavailableError:
+            return "label state unread"
+        return "an erasure replaced a namespace the label names" if erased else ""
 
 
 async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribution) -> _Turns:
@@ -1071,7 +1100,7 @@ async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribut
     where = {"namespace": labels.store_namespace(input.namespace, label)}
     stored = input.model_copy(update={**where, "user_id": attribution.user_id})
     columns = label_scope.carried(labels.label_columns(label), label_scope.DEPENDENT_COLUMNS)
-    return _Turns(stored, columns)
+    return _Turns(stored, columns, entries=(*label.entries, *label.reach_removed))
 
 
 async def _attribution(input: MemorySetFromMessagesInput, queued_by: str) -> labels.Attribution:
@@ -1170,12 +1199,25 @@ async def _after_queued_windows(input: MemorySetFromMessagesInput) -> None:
 
 
 def _apart_links(
-    written: Iterable[_BulkSetResult], apart: frozenset[str], user_id: str
-) -> list[tuple[str, str, str]]:
-    """`(memory_key, memory_id, user)` of each written row stored apart with a memory id,
-    linked by that id (`apart_links`); its user is its kept user, else `user_id`."""
+    written: Iterable[_BulkSetResult],
+    apart: frozenset[str],
+    user_id: str,
+    stored_labels: Mapping[str, tuple[int, tuple[str, ...]]] | None = None,
+) -> list[ApartLink]:
+    """Each written row stored apart with a memory id, linked by that id (`ApartLink`): its
+    user is its kept user, else `user_id`; its version the one the write answered and its
+    label columns those of the row stored (`_BulkSetResult._stored_label`, or by id in
+    `stored_labels` for results read back from the pipeline's state), by which a failed
+    link's repair tells whether a later version still stands for it."""
+    labels_by_id = stored_labels or {}
     return [
-        (r.memory_key, r.memory_id, _kept_user(r.withheld) or user_id)
+        ApartLink(
+            memory_key=r.memory_key,
+            memory_id=r.memory_id,
+            user_id=_kept_user(r.withheld) or user_id,
+            version=r.version,
+            label=r._stored_label or labels_by_id.get(r.memory_id),
+        )
         for r in written
         if r.memory_key in apart and r.memory_id
     ]
@@ -1227,6 +1269,7 @@ def _observe_task_result(task: asyncio.Task[Any]) -> None:
 # them at the bottom here does not cycle.
 from server.memory.app.extract.evidence import (  # noqa: E402  (re-export)
     SCOPE_CITED,
+    ApartLink,
     _best_support_span,
     _evidence_ids_by_memory_key,
     _evidence_refs_by_memory_key,

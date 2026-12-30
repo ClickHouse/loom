@@ -3,6 +3,9 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -26,6 +29,29 @@ def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(past_time, "window_days", _none)
+
+
+@pytest.fixture(autouse=True)
+def passes_take_no_store_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass an applied rollback leaves after its answer takes its lease, takes and reads
+    its mark and reads the end of each page from these, never from a store."""
+    from server.core import leases
+    from server.memory.store import key_slices
+
+    @contextlib.asynccontextmanager
+    async def _lease(name: str, **_k: object) -> AsyncIterator[None]:
+        yield
+
+    async def _taken(name: str, **_k: object) -> object:
+        return object()
+
+    async def _no_end(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(leases, "cluster_lease", _lease)
+    monkeypatch.setattr(leases, "take", _taken)
+    monkeypatch.setattr(leases, "holder_row", _no_end)
+    monkeypatch.setattr(key_slices, "slice_end", _no_end)
 
 
 def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
@@ -129,6 +155,47 @@ def test_a_key_only_a_person_may_change_is_counted_and_planned_for_nothing() -> 
     plan = plan_rollback(rows)
     assert [a.memory_key for a in plan.reinstate] == ["plain"]
     assert (plan.remove, plan.skipped_protected) == ([], 7)
+
+
+def test_a_shadow_key_is_planned_by_the_rows_the_caller_reads_of_it() -> None:
+    """Change rows of a derived shadow. The call's plan: a key whose head the caller reads
+    and whose version then it does not is removed, as a key created since is, and gone
+    already when that head is a delete; one whose version then alone it reads comes into
+    its reads. The pass's plan, of keys whose head the caller does not read: each by its
+    history, but one whose version then is a delete the caller reads, whose head is
+    removed. Fails when a version the caller does not read is planned over a head it reads,
+    or a delete it reads over a head it does not."""
+
+    def seen(key: str, *, head: bool, version: bool, tomb: int = 0, then: int = 0) -> dict:
+        return {
+            **_r(key, 300, 200, tomb=tomb),
+            "seen_now": int(head),
+            "seen_at": int(version),
+            "tombstoned_then": then,
+        }
+
+    call = plan_rollback(
+        [
+            seen("out", head=True, version=False),
+            seen("gone", head=True, version=False, tomb=1),
+            seen("back", head=False, version=True),
+        ]
+    )
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.remove] == [("out", 300, 0)]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in call.seen] == [("back", 0, 200)]
+    assert (call.reinstate, call.skipped_already_gone) == ([], 1)
+    apart = plan_rollback(
+        [
+            seen("back", head=False, version=True),
+            seen("dead", head=False, version=True, then=1),
+            seen("theirs", head=False, version=False, then=1),
+        ],
+        as_seen=False,
+    )
+    assert [a.memory_key for a in apart.reinstate] == ["back", "theirs"]
+    assert [(a.memory_key, a.version_from, a.version_to) for a in apart.remove] == [
+        ("dead", 300, 0)
+    ]
 
 
 def test_plan_orders_reinstate_before_remove_in_sample_order() -> None:
@@ -389,8 +456,10 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """Under Postgres a write answers at its commit: the plan's first read of ClickHouse's
-    history waits until it holds the memory rows the namespace committed, and for a
-    rollback that applies its search documents too, whose marks the stubs keep."""
+    history waits until it holds the memory rows the namespace committed and those of its
+    derived shadow the caller reads, and for a rollback that applies their search
+    documents too, whose marks the stubs keep."""
+    from server.core import label_scope, pg
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app import namespace_rollback as handler
     from server.memory.app import namespace_rollback as memory_rollback
@@ -403,11 +472,20 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
         order.append(f"admit {namespaces} owed={kw.get('owed')}")
         return False
 
+    async def _admit_readable(org: str, namespaces: list[str], **kw: object) -> None:
+        order.append(f"admit_readable {namespaces} owed={kw.get('owed')}")
+
+    async def _scope(*_a: object) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",))
+
     async def _earliest(*_a: object, **_k: object) -> int:
         order.append("earliest")
         return 0
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_rollback, "reads_scope", _scope)
     monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(pg_validation, "admit_readable", _admit_readable)
     monkeypatch.setattr(handler, "get_client", lambda: object())
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     with pytest.raises(ValidationError):
@@ -415,7 +493,11 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [f"admit ['n', 'n~derived'] owed={owed}", "earliest"]
+    assert order == [
+        f"admit ['n'] owed={owed}",
+        f"admit_readable ['n~derived'] owed={owed}",
+        "earliest",
+    ]
 
 
 # ------------------------------------------------- a required regression suite
@@ -786,10 +868,11 @@ async def test_the_answer_names_no_row_of_the_shadow_the_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the dry run's `sample` or `held`, or the refusal of its apply, names a
-    row of the derived shadow the caller's label scope leaves out: another person's kept
-    row, and a row whose documents' lists refuse the caller. Their keys and hashes reach
-    the caller through no read. Each is held and counted all the same, and the shadow row
-    the caller reads is named."""
+    row of the derived shadow the caller's label scope leaves out when it answers: another
+    person's kept row, and a row whose documents' lists refuse the caller. Their keys and
+    hashes reach the caller through no read. The plan's read here returns them, as it does
+    a key whose label changed after that read took it for one the caller reads: each is
+    counted as the plan counts it, and the shadow row the caller reads is named."""
     from server.core import label_scope
     from server.core.errors import ChecksRequiredError
     from server.identity.app import namespace_rollback as handler
@@ -859,7 +942,11 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
     }
     limits: list[tuple[str, int]] = []
 
-    async def _rows(org: str, namespace: str, *_a: object, limit: int, **_k: object) -> list:
+    async def _rows(
+        org: str, namespace: str, *_a: object, limit: int, page: object = None, **_k: object
+    ) -> list:
+        if page is not None:
+            return []  # the pass's read: the caller reads every row of the shadow
         limits.append((namespace, limit))
         return changes[namespace]
 
@@ -895,6 +982,9 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
         NamespaceRollbackInput(
             org="o", namespace="n", as_of=datetime.now(UTC), max_keys=2, dry_run=False
         )
+    )
+    await asyncio.gather(
+        *(t for t in asyncio.all_tasks() if t.get_name() == memory_rollback.APART_TASK)
     )
     assert limits == [("n", 2), ("n~derived", 1)]
     assert checked == [["n", "n~derived"]]

@@ -448,6 +448,12 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 | `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
+| `embedding_route_host`                                  | (none)     | admin     | no      | `embedding_route_host=embed.example.com`   |
+
+`embedding_route_host` lets the org's embedding route at that host embed a collection, a
+restricted namespace, a repository or a namespace with a default label; only the
+namespace's own admin sets it, never an org admin through the org-wide reach
+([opting in](../architecture/embedding-routes.md#opting-in)).
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -461,8 +467,9 @@ A collection also takes `recall_per_item` and `bulk_per_item` on its Governance 
 A grant gives a subject (a person's login handle, the verified email of an SSO or linked
 account, or a service account `sa:<name>`) a role on one namespace: `viewer` reads,
 `writer` writes, `admin` manages grants and settings. The token carries the org and the
-namespaces it may reach; the grant table decides the role. A platform admin reaches
-every standard namespace without either ([the gate](../architecture/security.md#the-gate)).
+namespaces it may reach; the grant table decides the role. The `platform_admin` role reaches
+no namespace by itself
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)).
 
 | Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -475,7 +482,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `grants.pending_for_me`                                              | viewer             | The newest pending requests the caller's token can decide, org-wide: those in the namespaces its subject administers and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the gate admits the token as the namespace's admin, as `grants.approve` does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin: a delegated token only where its creator holds an admin grant in the org), and never a namespace with a [default label](../architecture/labels.md#default-label) the caller cannot read. Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. A namespace with a default label the caller cannot read answers as one that does not exist, to a member too, and one whose label the server could not check, since a grant could not be read, a retryable 403. When the server sends mail, a new request that lands pending emails the namespace's admins, on a restricted one saying that only a token whose own role there is admin decides it. On a namespace with no admin, a request waits on the org's admins and on a flat admin token whose claim covers it, and on a restricted one on the org's admins alone.                                                          |
+| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a token whose `*` claim does not name the namespace keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. A namespace with a default label the caller cannot read answers as one that does not exist, to a member too, and one whose label the server could not check, since a grant could not be read, a retryable 403. When the server sends mail, a new request that lands pending emails the namespace's admins, on a restricted one saying that only a token whose own role there is admin decides it. On a namespace with no admin, a request waits on the org's admins and on a flat admin token whose claim covers it, and on a restricted one on the org's admins alone.                                                                                |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, but for one with a [default label](../architecture/labels.md#default-label) the caller cannot read, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`; `token_roles_read` is true when they were read. Over MCP, which leaves null fields out, a row where the token holds none says `token_role: "none"`. `completes_registration` lists, apart from the rows, the namespaces whose registration the caller may complete as the owner a first write named ([registering a namespace](#registering-a-namespace)); it is empty when who else holds a grant could not be read, and `degraded` then names `owners_unread`. |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections, the restricted namespaces and the namespaces with a [default label](../architecture/labels.md#default-label) the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -529,11 +536,11 @@ within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role to 
 opens it signed in, under their own login handle, as granted by the admin who made it, while
 they still stand behind it: their grants or their org admin row make them admin there (a row
 does not on a personal collection), their account is active, and neither their subject nor
-their tokens as old as the link are revoked. An admin only by token (a platform admin, an
-operator's token, or an org admin where no org admin rows are kept) makes no link: on a
-password server, `grants.invite` refuses them an email no account has verified. A Postgres
-deployment with no router keeps no org admin rows, so there an org admin grants themselves
-admin on the namespace first.
+their tokens as old as the link are revoked. An admin only by token (an operator's token, or
+an org admin where no org admin rows are kept) makes no link: on a password server,
+`grants.invite` refuses them an email no account has verified. A Postgres deployment with no
+router keeps no org admin rows, so there an org admin grants themselves admin on the
+namespace first.
 
 A person with no account opens an org admin's link and signs up through it: the dashboard's
 Sign up tab asks for a handle and a password, makes the account in the link's org under the
@@ -804,7 +811,12 @@ server only its own machine reaches ([the one user](../architecture/security.md#
 sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
 write into the target that read the source row: it carries the source namespace's [default
 label](../architecture/labels.md#default-label) and every label and removal the row carries
-([labels](../architecture/labels.md#lapsed-removals)). The Python SDK reaches it through `agent.client`:
+([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
+decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
+or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -979,9 +991,13 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A copy you are
+not served, such as one stored under a label you do not read, is no copy for your preview
+or run: the memory is judged as with no copy at its key, and a run proposes it under a new
+id. A service account's preview and run, and a scheduled run, judge every copy. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's proposals nobody has decided yet.
+the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
+do not read too.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
@@ -1046,7 +1062,7 @@ One memory's refusal does not fail the run. A memory whose source changed betwee
 evaluation and the write is `refused` with `changed`, one whose copy's label names more
 namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
 `label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
-`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+`refused` with `blacklisted`, a locked or pinned copy is `refused` with `held`, and a write that
 failed for another reason is `failed` with the error code. A later run tries a `failed`
 memory again.
 
@@ -1067,6 +1083,11 @@ $ loom copy-rule schedule runbooks --namespace team-support --off
   A paused rule keeps its schedule and makes no run until it is enabled.
 - A scheduled run only proposes, as the owner's own run does. An administrator of the
   destination other than the owner accepts or rejects each proposal.
+- A scheduled run reads the source as the owner reads it when the run starts: it counts and
+  copies no memory the owner is not served then. A run is refused with `owner_lost_access`
+  once the owner no longer reads the source or writes the destination, or no longer reads
+  every namespace the default label of either names. A run a service account asks for also
+  leaves out the memories its label scope leaves out (a removal that lapsed for it).
 - `--every` and `schedule_hours` take 1 to 720 hours, and the dashboard takes the same
   range, 1 hour to 30 days.
 - `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
@@ -1286,8 +1307,9 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
 
 - **Where it lives.** In the person's own namespace, whatever namespace the call names. A
   person who has none gets one with the first note. The save says `private: true` and names
-  the namespace; an answer without it did not keep the note private. A service account
-  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+  the namespace; an answer without it did not keep the note private. A service account, or
+  an operator of the deployment in an org other than its own, cannot keep one: 403
+  `PRIVATE_UNAVAILABLE`.
 - **Who can read it.** The person, the agents that use their token, the organisation's
   admins, and anyone the person gave access to that namespace. The team cannot, its
   namespace's admins included. A read of the team's namespace by the note's owner shows
@@ -1473,10 +1495,22 @@ shows served memories and no recall. `served_7d` is that figure: one for each me
 agent's read returned from the namespace on today and the six days before it (UTC),
 context packs included. A read by the dashboard or the assistant, a lookup by key and an
 evaluation read are not counted, and the figure does not follow `activity_seconds`. It
-names no reader and no memory. A namespace that served nothing answers 0; `null` means
-the read failed or passed its two-second limit, which the answer's `degraded` list names
-as `served_7d: unread`, and the other figures still answer. Each namespace row of the
-dashboard's Flow page shows the same number.
+names no reader and no memory. It counts the reads of the rows of the namespace and its
+derived shadow that the caller may read, as `namespace.worklist`'s `served_total` does: a
+read of a row under a removal the caller does not hold, or of a labelled row it does not
+read, adds nothing. A caller who reads every row of the namespace and none of its shadow,
+as every caller does in an org with no label and no removal, is summed from the served
+rows alone, so the reads of rows since erased or purged count too; any other caller's
+reads are matched to the stored rows, so that call is held to the larger latency budget of
+the `matched_served` shape. A namespace that served nothing answers 0; `null`
+means the read failed or passed its two-second limit, which the answer's `degraded` list
+names as `served_7d: unread`, and the other figures still answer. Each namespace row of
+the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number: each
+namespace is summed or matched as its own `namespace.summary` call does it, whatever the
+caller's other namespaces hold, in one read for the page, so only the namespaces with a
+label or a removal that reaches the caller pay the matched read. The page lists no
+namespace whose default label the caller does not hold, as `namespace.list_mine` lists
+none, and counts nothing of it.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:
@@ -1516,6 +1550,16 @@ to publish what the namespace committed
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
+
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
 
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
@@ -1715,10 +1759,14 @@ memories that agents
 [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
 ([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
 memories that name something a replaced or set-aside decision was about
-([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
+([below](#names-of-a-replaced-decision-in-the-worklist)). The `skill_evidence_changed`
+kind is the published skills whose cited evidence has changed or is gone, settled by
+saving a new draft (`skill.save`) or archiving the skill
+([skills](skills.md#see-which-revisions-were-fetched)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
-sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
+sections, possibly stale terms, published skills whose cited evidence changed, reports,
+answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
 whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
 duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
@@ -1777,7 +1825,7 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`skill_evidence_changed`, `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
 `duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
 `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
@@ -1795,14 +1843,31 @@ apply, runs a read of its own; in a namespace with no labels every caller under 
 scope shares one, so forty such calls at once, from one member of the namespace or from
 forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
-`misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
-exception: their answers depend on the caller, so each one's read is shared only by the
-calls of one caller under one principal.
+`misleading_memory`, `question`, `correction`, `names_replaced`, `skill_evidence_changed`,
+`labelled_output`, `discussion_decision`, `decision_owner_inactive`,
+`decision_owner_unadmitted`, `publication_requested`, `publication_declined`,
+`label_item_gone` and `kept_person_inactive` kinds are the exception: their answers depend
+on the caller, so each one's read is shared only by the calls of one caller under one
+principal and one token, on one org host, for one audience and per-item scope. These
+decide what such a read finds in other namespaces: `skill_evidence_changed` judges each
+memory a skill cites under the caller's labels in the namespace it is cited in, which the
+label scope of the worklist's namespace does not cover, and off an org host alone a
+token's `platform_admin` counts.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
-the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
-in each call it answers, and a read is cancelled once every call it answers was
-cancelled. Nothing is kept once the calls are answered.
+the caller whose ClickHouse quota they count against. Each call it answers notes what the
+read served as if it had read it on its own: the rows go on the
+[record of the call's run reads](runs.md#run-reads-and-parent-runs), their labels on the
+call's audit rows that name them, and a read that served rows through a mirror's per-item
+check marks each answer `mirrored: true`. A call of a kind read per caller also takes what
+the read's checks noted, since they ran under its own token and reach: the
+`namespace.platform_access` audit row of each namespace a platform grant admitted it to,
+the namespaces its audience cut, and a check that could not be verified, which counts the
+call as the server's failure. A read every caller shares ran its checks as the caller of
+the call that started it, so those stay with that call. A read that fails is
+`unavailable` in each call it answers, which still takes those notes, and a read is
+cancelled once every call it answers was cancelled. Nothing is kept once the calls are
+answered.
 
 #### Who looks after an item
 
@@ -1829,13 +1894,13 @@ addresses it.
 An item carries numbers from three records, each with its own denominator, and none of
 them is derived from another:
 
-| Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
-| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
-| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
-| `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
+| Number                                            | What it proves                                                                                                      | What it does not                                                               | A share of                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key stored under the row's name in the window (the daily served rows). | That any reader used it.                                                       | `served_total`: every served read in the window of the namespace's rows the caller may read. |
+| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)).  | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.                               |
+| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                    | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                                              |
+| `used_count`                                      | A client reported using this row.                                                                                   | That the row was right.                                                        | The row's own reports over all time, not the window, not the key.                            |
+| `harm_count`                                      | A client reported harm from this row.                                                                               | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key.                            |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
 read under an MCP session's own run and a read by an inspecting client (the dashboard,
@@ -1844,7 +1909,8 @@ the key's runs whose run rows were looked for, at most 50 a key, and `runs_sampl
 true when it is less than `runs`. `runs_readable` is the examined runs that have a run
 row in this namespace: a run stored in another namespace is examined, is not readable and
 takes no grade, and the answer names no run. The live copies of a key share the five run
-numbers, as they share `served_count`. An entry carries none.
+numbers, its copies in the derived shadow too: a read receipt names the namespace and the
+key, not the copy. An entry carries none.
 
 `runs_evidence` says whether the run numbers could be read: `recorded` (the deployment
 records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
@@ -1854,7 +1920,8 @@ read failed or took more than 2 seconds; the rest of the answer is whole and the
 response's `degraded` list says so).
 Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
 `false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
-does for the served count. `served_recorded` is true exactly when `served_total` is above 0. Nothing but the served reads orders the list.
+does for the served count. `served_recorded` is true when `served_total` is above 0 or
+could not be read. Nothing but the served reads orders the list.
 
 #### Reviews in the worklist
 
@@ -1923,7 +1990,9 @@ identity provider deactivated or removed over SCIM: one entry per person and nam
 whatever the decisions' dates and whether a person confirmed them. A decision is open
 while it is active (not superseded, rejected, conflicted, deleted, expired or past its
 stated validity) and has no recorded outcome. An owner is matched by the person keys of
-its owner tags, never by a name. Each
+its owner tags, never by a name. A decision whose sensitivity is `high` counts in no
+entry, and neither this kind nor the review kind `owner_inactive` lists it: a worklist
+entry and a review queue row serve such a decision without its people. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1938,8 +2007,8 @@ and neither does one whose record quotes no owner. Of the other kinds, only
 `entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
 `decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
-`loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+`loom review list --kind owner_inactive`, which lists the decisions the entries count.
+The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
@@ -1961,8 +2030,10 @@ stops counting once its own row names another owner, as when a correction or the
 that recorded it records it again with its new owner as the same agent, user and session,
 or once it is superseded, rejected, conflicted, deleted, expired or past its stated
 validity, or has a known outcome; a decision of the same key another writer records is a
-row of its own and leaves it counted. When the directory cannot be read the kind is in
-`not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
+row of its own and leaves it counted. A decision a labelled write stored in the
+namespace's derived shadow is not counted, since `decision.review` corrects no decision
+stored there. When the directory cannot be read the kind is in `not_listed` with
+`cause: unavailable`. After each `decision_cascade` pass, the gauge
 `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
 in every org of the namespace directory, and
@@ -1998,11 +2069,14 @@ they review
 answers one entry for the collection, and none while there are none: `target_kind`
 `memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
 since the entry names no person and no decision, `state` `open` (or `capped`, below), in
-`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
-owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
-cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
-open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
-floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. A
+decision whose owner left is counted by `decision_owner_inactive` instead, unless it is
+`high`: `decision_owner_inactive` counts no `high` decision, and this kind judges the
+owner of one by the item's list whether or not the owner left. An owner whose item cannot
+be judged is counted by neither. The entry counts among the newest 1,000 of the
+collection's open per-item decisions; when more are open, `state` is `capped` and
+`open_count` is a floor, and `decision.review_queue` with `kind: owner_unadmitted` pages
+through every one.
 
 The kind is listed to a reader of the collection (`settle_op: decision.review`,
 `settle_role: writer`), since a person who took part in the item reviews it below writer.
@@ -2165,20 +2239,32 @@ it is taken only with `kinds: ["upstream_changed"]` and refused with any other `
 The read walks the namespace's links in key order, in windows of 100,000 link rows of
 any relation. Of each window's counted links it keeps the upstream keys whose rows
 changed after the first link into them (at most 2,000 a window), and judges the rows
-resting on those, inside the reader's scope on both sides. A namespace with no counted
-link answers after one statement. The read stops at the namespace's end, after 2.5
-seconds, or what is left of the call's 3-second budget less 0.3 seconds if that is
-shorter, which it keeps for the kinds read after it, and, when it only counts the kind
-(the all-kinds page, or a listing of another kind), at 1,000 notes. One that stopped
-early, or whose 2,000 filled, is `capped`, and its `total` and `groups_total` are
-floors, so a count can be lower than a listing's. A row whose history cannot be read
-whole is neither listed nor counted, and `degraded` names `upstream_unavailable`. Under
-the Postgres memory authority the read finds a change once ClickHouse's copy of the
-history holds it: a change the projection has not delivered yet is neither listed nor
-counted until a later read. A call that lists the kind reads with sequential
-consistency, so a list read after a settle answered shows it settled on any replica;
-one that only counts it reads plainly. Since `also_settles_other_writers` is the
-caller's own count, the read is shared only by the calls of one caller.
+resting on those, inside the reader's scope on both sides. Where a memory may be hidden
+from the reader (the org has ever stored a label set or holds a removal entry), it takes
+only the links out of a key that holds a live memory the reader can see, and a window
+ends after 100,000 of those: a link out of a memory the reader's labels hide neither
+fills the 2,000 nor dates a change, so the answer is the one the reader gets where that
+memory was never written. Each window is then one statement, which also finds where the
+window ends, so the read sends as many statements as where those memories were never
+written. Finding those keys reads the namespace's memories, about one scan of them for
+the first statement and one for each window. Elsewhere no memory is hidden from the
+reader, and every counted link counts, one out of a deleted memory's key too. A
+namespace with no link the read takes answers after one statement, which runs
+for what is left of the call's 3-second budget less 0.3 seconds; one cut short leaves
+the kind unavailable. The read then stops at the namespace's end, after 2.5 seconds, or
+what is left of the budget less 0.3 seconds if that is shorter, which it keeps for the
+kinds read after it, and, when it only counts the kind (the all-kinds page, or a listing
+of another kind), at 1,000 notes. One that stopped early, or whose 2,000 filled, is
+`capped`, and its `total` and `groups_total` are floors, so a count can be lower than a
+listing's. A row whose history cannot be read whole is neither listed nor counted, and
+`degraded` names `upstream_unavailable`. Under the Postgres memory authority the read
+finds a change once ClickHouse's copy of the history holds it: a change the projection
+has not delivered yet is neither listed nor counted until a later read, and a memory
+whose newest version there hides it from the reader still counts as one the reader can
+see until that version is delivered. A call that lists the kind reads with sequential
+consistency, so a list read after a settle answered shows it settled on any replica; one
+that only counts it reads plainly. Since `also_settles_other_writers` is the caller's
+own count, the read is shared only by the calls of one caller.
 
 A writer settles a note by writing the link again (`memory.link` with the same
 `from_key`, `to_key` and `relation`), which settles it for every row at the resting key;
@@ -2190,14 +2276,24 @@ moves the link. Revising the resting memory (`memory.update_by_id`) or verifying
 (`memory.verify`) settles it too. Nothing done to the upstream settles a note.
 
 `memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
-the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
-after that one statement. Otherwise it counts plainly for what is left of the op's
-budget less 20 milliseconds, at most 120 milliseconds, and a count cut short is a floor
-(`upstream_flagged_lower_bound`): out of time, at 1,000 notes, or at 2,000 changed
-upstream keys in one window. A count that failed is null, and so is `upstream_edges`
-when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
-into its key whose source key holds a live memory the reader can see, one per resting
-key and relation.
+the namespace holds a link the read above takes (`staleness.upstream_edges`), for what
+is left of the op's budget less 20 milliseconds: where a memory may be hidden from the
+reader, a counted link out of a key that holds a live memory the reader can see, so a
+link out of a memory the reader's labels hide counts as none; elsewhere any counted
+link. With none the count is 0 after that one statement. Otherwise it counts plainly for
+what is left of the op's budget less 20 milliseconds, at most 120 milliseconds, and a
+count cut short is a floor (`upstream_flagged_lower_bound`): out of time, at 1,000
+notes, or at 2,000 changed upstream keys in one window. When that first statement took
+the count's whole time, the count is a floor of 0 and reads no further. Where a memory
+may be hidden, the first window reads the namespace's memories again as that statement
+did; elsewhere that statement is one short read of the links, usually 10 to 17
+milliseconds, so one that slow means the window's statements, sent one after another,
+would not answer in time either. A count that failed is null, and so is `upstream_edges`
+when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
+the counted links into its key whose source key holds a live memory the reader can see,
+one per resting key and relation. With `dependents_only` it reads that count alone:
+the key check, the links into the key and, when one is counted, the versions at the source
+keys.
 
 #### Names of a replaced decision in the worklist
 
@@ -2375,8 +2471,10 @@ by its kind and status (`experiment (done)`) and a link by its relation's words 
 key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
 the row). `waiting_since` is when the suggestion was made or last refreshed. A
 suggestion the caller may not be shown, because a row it names is unreadable or changed,
-is counted and never listed. An entry carries no text of either row, nor the model's
-reason or quote.
+is counted and never listed. The entries are the first `limit` the caller may be shown
+among the newest 500 pending suggestions: an older one is counted and not listed, and
+`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
+either row, nor the model's reason or quote.
 
 An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
@@ -2436,7 +2534,11 @@ to a missing-knowledge report that still wait for review: a candidate that is pe
 and holds its text. A decided draft is not listed, and neither is one whose text an
 erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
 role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a draft nor a count.
+`cause: role`, and learns neither a draft nor a count. An entry names no document and
+holds no text, so an admin whose label condition leaves out the document a draft cites
+is listed its entry too: `learnings.list` leaves that draft out for them, and
+`learnings.review` answers 404
+([the candidate](../architecture/curator.md#the-candidate)).
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,
@@ -2547,12 +2649,14 @@ a viewer gets the kind in `not_listed` with `cause: role`.
 
 Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
 `<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
-it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
-neither passes nor falls below the floor. `label` names the source, the extractor and the
-correct labels that would promote it, or says that no number would and the rule must
-change. `waiting_since` is when the source's profile was last applied, or when the source
-was added for a profile never applied. The entries are ordered by source and extractor;
-`total` is exact and `capped` is never set.
+it waits, the version's verdict: `below_floor`, or `undecided` when it has too few labels
+or neither passes nor falls below the floor. `label` names the source and the extractor
+and what settles the version, or says that no number of correct labels would at this
+floor. Neither answers a count of the version's labels, which would count samples an admin
+may not read: an admin's own counts are on Review queue → Link audits. `waiting_since` is
+when the source's profile was last applied, or when the source was added for a profile
+never applied. The entries are ordered by source and extractor; `total` is exact and
+`capped` is never set.
 
 A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
 `settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
@@ -2645,20 +2749,21 @@ or, while the bound is what holds the cadence below a day, an operator raises th
 #### Bindings that need an accountable person in the worklist
 
 The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
-namespace's sources ([per-item content under an audience bound to a
-bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+namespace's sources
+([per-item content under an audience bound to a bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
 whose accountable person is no longer an active person of the org: their account has no
 verified address, SCIM deactivated one, or a user erasure wrote `<erased>` in their place.
 While a binding's accountable person is inactive the bot reads none of the source's per-item
-items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
-writer or a viewer gets it in `not_listed` with `cause: role`.
+items under that binding's group audience. The kind is listed to an admin of the namespace
+(`listing_role: admin`); a writer or a viewer gets it in `not_listed` with `cause: role`.
 
-Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
-bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
-`waiting_since` when the source's registration was last written. No entry names the
-person. A binding leaves the kind when an admin names a new accountable person for it or
-removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
-run; `settle_role: admin`).
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
 
 #### Sources due an acknowledgement in the worklist
 
@@ -2720,7 +2825,9 @@ The kind is listed to a writer of the namespace (`listing_role: writer`), by the
 corrections, and a writer the ones that writer's own principal opened. A writer whose
 call names no principal, or whose principal is spelled as a pipeline's actor, gets a
 total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
-a correction nor a count.
+a correction nor a count. A writer's read counts in no figure of the request, since it
+reads other people's corrections too
+([who reads a correction](../architecture/corrections.md#who-reads-a-correction)).
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
@@ -2805,8 +2912,13 @@ and neither is a row whose verification was revoked.
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
-key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
-90); the copies of a key share it. `served_agents` is the distinct agents among those
+key stored under the same name as the row, over `window_days` UTC days, today included
+(30 by default, 1 to 90); the copies of a key stored there share it. A labelled row is
+stored in the namespace's derived shadow, so the namespace's own copies of a key and its
+copies in the shadow are counted apart: a person's kept version of one of the namespace's
+rows, which keeps the row's id, counts its own reads and not the row's. A copy the caller
+may not read, and a version the caller reads only through an open publication request, add
+nothing. `served_agents` is the distinct agents among those
 reads and `last_served_at` the newest. The count holds reads by a named agent or
 consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
 dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
@@ -2814,9 +2926,17 @@ false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that nam
 an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
 only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
 such a read returns it, or a read returns a fact another identity wrote under its key.
-`served_recorded: false` says the namespace recorded no served read in the window: every
-count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
-own all-time totals.
+`served_recorded: false` says no served read of a row the caller may read is recorded in
+the window, or that the answer is `count_only`, which reads none: every count is 0 and the
+order is by last write. `served_total` is read apart from the ranking, within 2 seconds;
+when it cannot be read it is null, the response's `degraded` list names
+`namespace.worklist: served_total_unread`, and `served_recorded` is true, since whether a
+read is recorded is not known; each item's count is still its own. For a caller who may
+read every row of the namespace and none of its derived shadow, `served_total` also counts
+the reads of rows since erased or purged; for any other caller, only those of rows still
+stored, which the sum reads, so that call is held to the larger latency budget of the
+`matched_served_total` shape.
+`used_count` and `harm_count` are the row's own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
@@ -3508,7 +3628,9 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. These counts and
+private notes are hidden is told the counts of a namespace without them. A record counts
+only while the caller reads its writer's memory row: one whose writer's row took a removal
+the caller does not hold after the record was written is not counted. These counts and
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim

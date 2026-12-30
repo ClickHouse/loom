@@ -34,6 +34,7 @@ from tests.integration.publication_world import (  # noqa: F401 — fixture reus
     ENG,
     TEXT,
     Requesting,
+    detail,
     per_item,
     requesting,
     served,
@@ -60,9 +61,17 @@ async def test_a_holder_who_loses_a_place_stops_reading_while_the_request_stays_
     await d.grant("l", ENG, "viewer", version=3)
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    # No one can publish the row to `eng` now, so a dry run that names `eng` is refused
-    # 409 `no_publisher`: the drawer's dry run that names no target answers the request.
     assert (await d.state(memory_id, None))["state"] == "open"
+    preview = await d.request(memory_id, dry_run=True)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["request"]["request_id"] == request["request_id"]
+    assert preview.json()["request"]["state"] == "open"
+    assert preview.json()["holders"] == []
+    assert not preview.json()["requested"]
+    again = await d.request(memory_id)
+    assert again.status_code == 409, again.text
+    assert detail(again)["reason"] == "no_publisher"
+    assert (await d.state(memory_id))["state"] == "open"
 
     await d.grant("l", ENG, "admin", version=4)
     assert (await d.read("ld", memory_id))["found"]

@@ -7,9 +7,11 @@ namespace checks.
 
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -34,14 +36,16 @@ from server.memory.domain.instruction_lines import id12
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
+from server.memory.store import instructions as refs_store
 from server.memory.store import reads
 from server.memory.store.instructions import LeftOutHead, LocateTooBroad
-from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
+from tests.unit.instruction_refs_fakes import refs_on_local
 from tests.unit.instructions_world import (
     ASSISTANT,
     ORG,
@@ -203,15 +207,15 @@ async def test_all_stated_reason_and_second_plan_counts_marked(world: World) -> 
 async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_no_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The plan reads the repository's refs in every namespace of the org, including those
-    the caller does not read, and keeps those of its own namespaces afterwards. Its answer,
-    the statements, rows and bytes it counts, its ledger columns and its `Server-Timing`
-    are the same with or without a ref in a namespace the caller does not read, beside a
-    ref in one it reads or none. Each read of the refs is noted as one statement of 100
-    bytes a ref it selects, and one more statement is noted once the plan's step returns.
-    Fails when the request counts the read, or none past it."""
+    """The plan reads the repository's refs under the names it reads alone, so a ref in a
+    namespace the caller does not read is never selected. Its answer, the statements, rows
+    and bytes it counts, its ledger columns and its `Server-Timing` are the same with or
+    without such a ref, beside a ref in one it reads or none. Each read of the refs is
+    noted as one statement of 100 bytes a ref it selects, and one more statement is noted
+    once the plan's step returns. Fails when the request counts the read, or none past it,
+    or when the read binds a name the plan does not read."""
     from server.core import request_work
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RepoRefs
     from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
@@ -219,10 +223,12 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
         request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
 
     stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
+    bound: set[str] = set()
 
-    async def counted(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
-        refs = await stored(org, repo_id)
-        note(len(refs))
+    async def counted(org: str, repo_id: str, names: list[str], **kw: Any) -> RepoRefs:
+        bound.update(names)
+        refs = await stored(org, repo_id, names, **kw)
+        note(len(refs.refs))
         return refs
 
     async def then_counted(self: Any) -> None:
@@ -248,18 +254,19 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
             seen[(len(mine), len(others))] = (out.model_dump(), work, columns, header)
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
+    assert bound == {"P"}
 
 
 async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The plan's read of the repository's refs covers every namespace of the org, and its
-    read of label columns takes the keys of marked refs of rows the caller does not read,
-    so both run as private work: each one's `log_comment` holds the op alone
-    (`ch.op_named`), the request id is in neither `log_comment` nor `query_id`, its
-    statement counts nowhere, and a record it logs is held until it ends. Fails when
-    either read carries the request id or counts, or when its record is logged at once or
-    dropped."""
+    """The plan's read of the repository's refs covers rows of a readable shadow under sets
+    the caller does not read, and its read of label columns takes the keys of marked refs
+    of rows the caller does not read, so both run as private work: each one's
+    `log_comment` holds the op alone (`ch.op_named`), the request id is in neither
+    `log_comment` nor `query_id`, its statement counts nowhere, and a record it logs is
+    held until it ends. Fails when either read carries the request id or counts, or when
+    its record is logged at once or dropped."""
     from server.core import ch, request_work
 
     comments: dict[str, list[str]] = {"refs": [], "labels": []}
@@ -276,9 +283,9 @@ async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
         logging.getLogger("server.memory.store.instructions").warning(message)
         assert logged(message) == [], "held until the read ends"
 
-    async def read_refs(org: str, repo_id: str) -> Any:
+    async def read_refs(org: str, repo_id: str, names: list[str], **kw: Any) -> Any:
         unseen("refs", "refs past the cap")
-        return await stored(org, repo_id)
+        return await stored(org, repo_id, names, **kw)
 
     async def read_labels(keys: list[tuple[str, ...]], **kw: Any) -> Any:
         unseen("labels", "label heads read")
@@ -426,6 +433,29 @@ async def test_named_uuid_outside_read_scope_is_not_found(world: World) -> None:
     world.scope = ReadFilters(scope="own", user_id="u", session_id=None)
     out = await plan(memory_ids=[mid(1)], user_id="u")
     assert [r.reason for r in out.refused] == ["not_found"]
+
+
+async def test_a_memory_named_by_id_in_a_shadow_the_request_reads_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write stored the memory in the derived shadow of the plan's namespace,
+    where the locate did not find it. Fails when a memory named by its full id is read by
+    id in the namespace alone: the plan refuses as `not_found` a memory the request reads.
+    Under a set the request does not read it stays `not_found`."""
+    world.memory(1, ns=SHADOW, located=False, label_set_id=1)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[Any]:
+        held = world.heads.values()
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    monkeypatch.setattr(instructions_plan, "heads_by_ids", reads.heads_by_ids)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert (out.refused, added_ids(out)) == ([], [mid(1)])
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_found")]
 
 
 async def test_named_untagged_refused(world: World) -> None:
@@ -1104,6 +1134,157 @@ async def test_declined_at_current_hash_refused(world: World) -> None:
     assert out.scanned.declined == 1
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_of_a_namespace_that_sorts_first_push_none_of_the_plans_out(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Namespace A, which the caller does not read, sorts before P and holds 5,000 refs of
+    the repository, as many as one read keeps. The real statement still reads P's decline
+    of memory 1 at its current hash, and the plan refuses the memory as declined. Fails
+    when the read keeps the first refs of the org in sort-key order: the decline is
+    missed and the plan proposes the memory again."""
+    world.memory(1)
+    declined = world.ref(1, state="declined")
+    world.refs.clear()
+    ch = await refs_on_local(
+        tmp_path, ORG, "0123456789", [declined], crowd="A", n=refs_store.REFS_PER_NAMESPACE
+    )
+    monkeypatch.setattr(world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch))
+    out = await plan(memory_ids=[mid(1)])
+    assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
+
+
+async def test_a_namespace_past_the_cap_proposes_nothing_of_its_memories(world: World) -> None:
+    """P's refs pass the read's cap, so which of them a read keeps depends on refs of rows
+    the caller may not read. The plan proposes nothing of P's memories, as the locate's
+    ceiling leaves it none: no automatic rule is added or counted, a named one is refused
+    with the reason, and a cited line whose memory went away stays. It says so in
+    `unavailable`, marks the scan truncated and notes a partial answer, and plans Q's
+    memories as before. Fails when the plan acts on P's refs read in part."""
+    world.readable.add("Q")
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Pin the toolchain.")
+    world.revise(3, tombstoned_at=datetime(2026, 12, 9), status="tombstoned")
+    world.memory(4, "Rebase before merging.", ns="Q")
+    world.refs_over = frozenset({"P"})
+    degradations.begin()
+    out = await plan(
+        {"AGENTS.md": f"# App\n{line(3, 'Pin the toolchain.')}\n"},
+        namespaces=["P", "Q"],
+        memory_ids=[mid(2)],
+    )
+    assert (added_ids(out), out.removed, out.updated) == ([mid(4)], [], [])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(2),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
+    ]
+    assert (out.scanned.repo_tagged, out.scanned.truncated) == (1, True)
+    assert out.unavailable[0] == (
+        "partial: rules from Loom — P holds more than 5,000 instruction-file refs for this "
+        "repository; no step brings its rules into a plan, which cannot tell which lines a "
+        "review declined or kept: write any of them into the file by hand"
+    )
+    assert "memory.instructions_plan: refs_over_cap (P)" in degradations.current()
+
+
+async def test_a_full_id_not_located_in_a_namespace_past_the_cap_is_refused(world: World) -> None:
+    """A full id the locate did not return is found through its head, and when its
+    namespace's refs pass the read's cap it is refused with the reason, as a located one
+    is. Fails when a memory named by its head is proposed from a namespace past the cap."""
+    world.memory(1, located=False)
+    world.ref(1, state="declined")
+    world.refs_over = frozenset({"P"})
+    out = await plan(memory_ids=[mid(1)])
+    assert out.added == []
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(1),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_another_users_refs_before_the_callers_past_the_cap_change_no_plan(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a token narrowed to user u, P holds u's decline of memory 9 and, sorting
+    before it, more refs of bob's memories than the read's cap (2 here). The real
+    statement reads u's refs alone, so bob's count toward no cap: the plan refuses memory
+    9 as declined and notes nothing, as it does without bob's refs. Fails when the read
+    selects bob's refs: P passes the cap and the plan proposes nothing of P."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    world.scope = ReadFilters(scope="own", user_id="u", session_id=None)
+    world.memory(9, user_id="u")
+    declined = world.ref(9, state="declined")
+    bobs = []
+    for i in (1, 2, 3):
+        world.memory(i, user_id="bob", located=False)
+        bobs.append(world.ref(i, state="present", loaded_by=("claude-code",)))
+    world.refs.clear()
+    answers = []
+    for others in ([], bobs):
+        path = tmp_path / str(len(others))
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", [declined, *others], crowd="A", n=0)
+        read = functools.partial(refs_store.refs_for_repo, ch=ch)
+        monkeypatch.setattr(world, "refs_for_repo", read)
+        degradations.begin()
+        out = await plan(memory_ids=[mid(9)], user_id="u")
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert ([r.reason for r in out.refused], out.unavailable) == (["declined"], [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_past_the_cap_leaves_its_namespace_out_whichever_refs_sort_first(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads label set 1 of P's derived shadow, which holds three refs, past the
+    read's cap (2 here): the decline of a memory under set 1 and refs of two memories
+    under set 3, which the caller does not read. In one plan the readable memory's ref
+    sorts last, behind the hidden ones, and the real statement's cut drops it; in the
+    other it sorts first and is kept. Both plans propose nothing of P, P's own memory 5
+    included, and answer the same. Fails when the plan acts on the refs it read: the
+    first proposes the declined memory again."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(5, "Keep migrations additive.")
+    answers = []
+    for readable in (3, 1):
+        world.located.clear()
+        world.heads.clear()
+        world.memory(5, "Keep migrations additive.")
+        refs = []
+        for i in (1, 2, 3):
+            seen = i == readable
+            value = RULE if seen else f"Hidden rule {i}."
+            world.memory(i, value, ns=SHADOW, label_set_id=1 if seen else 3, located=seen)
+            state = "declined" if seen else "present"
+            refs.append(world.ref(i, value, ns=SHADOW, state=state, loaded_by=("claude-code",)))
+        world.refs.clear()
+        path = tmp_path / str(readable)
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", refs, crowd="A", n=0)
+        monkeypatch.setattr(
+            world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch)
+        )
+        degradations.begin()
+        out = await plan({"AGENTS.md": "# App\n"})
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert (out.added, out.refused) == ([], [])
+    assert [u.split(" — ")[0] for u in out.unavailable] == ["partial: rules from Loom"]
+    assert "memory.instructions_plan: refs_over_cap (P)" in answers[0][1]
+
+
 async def test_declined_at_old_hash_allowed(world: World) -> None:
     world.memory(1)
     world.ref(1, "An older wording.", state="declined")
@@ -1119,7 +1300,7 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.folded = {"rules/k4": (10, mid(4))}
+    world.folded = {"rules/k4": (10, mid(4), "P")}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
 
@@ -1137,22 +1318,65 @@ async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
     world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
     world.memory(2, "Rule two is here.", reinforcement=1)
     world.memory(3, "Rule three is here.", reinforcement=1)
-    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    world.folded = {f"rules/k{i}": (score, mid(i), "P") for i, score in ((1, 50), (2, 4), (3, 2))}
     out = await plan()
     assert added_ids(out) == [mid(2), mid(1), mid(3)]
     assert world.folded_reads == [["rules/k2", "rules/k3"]]
 
 
 async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
-    """A key written in two sessions is two memories and one folded row, and a row of an
-    older release names none."""
+    """A key written in two sessions is two memories, each with its own folded row: the
+    copy in `s2` takes none of the one in `s1`."""
     world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
     world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
     world.memory(3, "Rule three is here.", updated_days_ago=3)
     world.memory(4, "Rule four is here.", updated_days_ago=4)
-    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    world.folded = {"rules/k": (50, mid(1), "P")}
     out = await plan()
     assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
+
+
+async def test_a_rule_of_a_derived_shadow_ranks_by_its_own_folded_score_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule of the shadow takes its own folded row under the shadow's name, and none of a
+    copy under a set the caller does not read. Fails when the caller's rule takes no score
+    (`mid(2)` first both times), or a hidden copy's (`mid(1)` first both times)."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
+    world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
+    orders = []
+    for folded_for in (mid(1), mid(9)):
+        world.folded = {"rules/k1": (50, folded_for, SHADOW)}
+        orders.append(added_ids(await plan()))
+    assert orders == [[mid(1), mid(2)], [mid(2), mid(1)]]
+    assert world.folded_reads == [["rules/k2", "rules/k1"]] * 2
+
+
+async def test_a_rule_of_the_shadow_takes_no_fold_written_under_the_namespaces_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rule of the shadow can hold the id of a row of the namespace, as a kept version
+    keeps the shared row's, so the plan asks for its fold under the shadow's name. Fails
+    when the fold of the id under the namespace's name ranks the rule (`mid(1)` first both
+    times), or its own under the shadow's does not (`mid(2)` first both times)."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, "Rule one is here.", ns=SHADOW, label_set_id=1, updated_days_ago=5)
+    world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
+    orders = []
+    for name in ("P", SHADOW):
+        world.folded = {"rules/k1": (50, mid(1), name)}
+        orders.append(added_ids(await plan()))
+    assert orders == [[mid(2), mid(1)], [mid(1), mid(2)]]
+
+
+async def test_a_rule_takes_the_fold_of_its_own_writer(world: World) -> None:
+    """The fold keeps a row per writer: a rule filed under a user takes the row of its own
+    agent and user. Fails when the plan asks for it under another writer (`mid(2)` first)."""
+    world.memory(1, "Rule one is here.", user_id="x", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", user_id="x", updated_days_ago=1)
+    world.folded = {"rules/k1": (50, mid(1), "P")}
+    assert added_ids(await plan(user_id="x")) == [mid(1), mid(2)]
 
 
 async def test_pre_rank_bounds_the_folded_scores_read(
@@ -1355,9 +1579,61 @@ async def test_close_cut_of_a_derived_shadow_row_is_its_targets(
     assert ([c.memory_id for c in out.close], out.added) == ([mid(1)], [])
 
 
+async def test_a_plan_of_two_namespaces_lists_as_close_only_the_rule_a_startup_line_states(
+    world: World,
+) -> None:
+    """The plan embeds each namespace's rules in a call of their own. Fails when the calls
+    answer vectors of different widths, which the plan cannot compare: it fails instead."""
+    world.readable.add("Q")
+    world.fake_embedder = False
+    reworded = "Run the checks before you push code."
+    world.memory(1, "Keep migrations additive.")
+    world.memory(2, reworded, ns="Q")
+    world.same = {reworded, RULE}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"}, namespaces=["P", "Q"])
+    assert ([c.memory_id for c in out.close], added_ids(out)) == ([mid(2)], [mid(1)])
+    assert out.unavailable == []
+
+
+async def test_a_plan_of_two_namespaces_finds_no_close_match_across_its_calls(
+    world: World,
+) -> None:
+    """Fails when each call answers in a space of its own: a rule in Q's call then gets the
+    vector a startup line got in P's, and is listed as close though nothing restates it."""
+    world.readable.add("Q")
+    world.fake_embedder = False
+    world.memory(1, "Keep migrations additive.")
+    world.memory(2, "Pin the toolchain.", ns="Q")
+    world.memory(3, "Rebase before merging.", ns="Q")
+    out = await plan({"AGENTS.md": "- Squash commits before a merge.\n"}, namespaces=["P", "Q"])
+    assert (out.close, sorted(added_ids(out))) == ([], [mid(1), mid(2), mid(3)])
+
+
 async def test_embedder_down_line(world: World) -> None:
     world.fake_embedder = False
     world.embed_error = TimeoutError()
+    world.memory(1, "Keep migrations additive.")
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert added_ids(out) == [mid(1)]
+    assert out.unavailable == [
+        "unavailable: close-match check — embedder unreachable; run the plan again later to "
+        "catch reworded rules"
+    ]
+
+
+async def test_an_answer_short_of_a_startup_lines_vector_is_unavailable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the startup lines' share of the embedder's answer goes unchecked: an
+    answer a vector short then leaves a line out of the comparison, or here, with one line,
+    fails the whole plan."""
+    world.fake_embedder = False
+    embed = world.embed_many
+
+    async def short(texts: list[str]) -> list[list[float]]:
+        return (await embed(texts))[:-1]
+
+    monkeypatch.setattr(world, "embed_many", short)
     world.memory(1, "Keep migrations additive.")
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]

@@ -135,11 +135,16 @@ async def _row_memory_set_writes(
     the request's value, then the search document of the memory row."""
     write = SimpleNamespace(
         input=SimpleNamespace(
-            memory_type=memory_row["memory_type"], value=value, memory_key=memory_row["memory_key"]
+            org=memory_row["org"],
+            memory_type=memory_row["memory_type"],
+            value=value,
+            memory_key=memory_row["memory_key"],
         ),
         serialized_value=memory_row["value"],
         memory_row=memory_row,
         existing=None,  # a new key: the write replaces no value
+        stored_in=memory_row["namespace"],
+        label=None,
     )
     await set_commit._set_embed(write, embedder)  # type: ignore[arg-type]
     return M.search_document_row(

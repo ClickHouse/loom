@@ -216,10 +216,11 @@ class NamespaceSummaryOutput(AudienceEcho):
     distinct_agents: int
     # Time of the newest call in the activity window, the same calls left out.
     last_activity_at: datetime | None
-    # Memories this namespace served to agents in the last seven days: one for each
-    # memory an agent's read returned, context packs included. The dashboard's and the
-    # assistant's reads are not counted. Not bound by `activity_seconds`. None when the
-    # read failed or passed its time limit.
+    # Memories of this namespace and its derived shadow that the caller may read, served
+    # to agents in the last seven days: one for each such memory an agent's read
+    # returned, context packs included. The dashboard's and the assistant's reads are not
+    # counted. Not bound by `activity_seconds`. None when the read failed or passed its
+    # time limit.
     served_7d: int | None = None
 
 
@@ -740,7 +741,8 @@ class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     raised — the report is advisory and must not fail the task it closes.
 
     `strict=True` makes `healthy` require zero warnings as well as zero
-    errors (a CI gate); the default treats warnings as advisory.
+    errors, with every `warning` check run (a CI gate); the default treats
+    warnings as advisory.
     """
 
     org: str
@@ -755,7 +757,8 @@ class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     # A memory whose `updated_at` is younger than this and that has no vector yet is the
     # embedding worker's normal lag, not a finding.
     embed_grace_seconds: int = Field(default=600, ge=0, le=86400)
-    # True makes `healthy` require zero warnings as well as zero errors.
+    # True makes `healthy` require zero warnings as well as zero errors, with every
+    # `warning` check run.
     strict: bool = False
     # Scope every check to these memory keys — the keys one
     # session wrote — so a Stop hook can run the report per task at O(session)
@@ -782,7 +785,8 @@ class _NamespaceValidateFinding(FindingContract):
 class NamespaceValidateOutput(AudienceEcho, PerItemEcho):
     org: str
     namespace: str
-    # errors == 0 (and warnings == 0 when strict).
+    # errors == 0 with every `error` check run (under `strict` also warnings == 0 with
+    # every `warning` check run), and the projection awaited.
     healthy: bool
     # Rows flagged by error-severity checks, summed across findings.
     errors: int
@@ -895,7 +899,7 @@ class NamespaceAuditOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
     # Which rules ran and which were skipped: checks, summary reads, the evidence read.
     coverage: ReportCoverage
-    # No critical finding.
+    # No critical finding, and every rule that could find one ran (`coverage`).
     healthy: bool
     # Findings graded `critical`.
     criticals: int

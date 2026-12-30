@@ -7,6 +7,7 @@ rule run, without the counts of the source.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -14,16 +15,16 @@ import pytest
 from server.auth import authz
 from server.auth.fail_closed import answered_unverified
 from server.code.domain.audit_names import NAMING_OPS
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import Removal
 from server.erasure.domain import failure_reason
 from server.erasure.domain.failure_reason import caller_audit_subject, kept_as_stored
 from server.identity.app import restricted_access
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
-from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput, MemoryCopyRuleRunOutput
+from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run
-from server.memory.app import copy_rule_audit
-from server.memory.app.copy_rules import run_audit_subject
+from server.memory.app import copy_rule_audit, copy_rules
 from server.memory.domain.audit_naming import NAMING_EVENTS
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -63,7 +64,6 @@ DESTINATION_FIELDS = {
     "from_namespace": "",
     "dry_run": False,
     "applied": 1,
-    "failed": 2,
     "pending": 4,
     "applied_rows": APPLIED,
     "source_counts": "withheld",
@@ -74,7 +74,6 @@ def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
     answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=frozenset({"other"}))
     assert json.loads(answered) == DESTINATION_FIELDS
     assert not set(RUN_SUBJECT_WITHHELD) & set(json.loads(answered))
-    # The stored form a withheld answer falls back to keeps the name; the answer does not.
     assert scoped_run_subject(SUBJECT) == {**DESTINATION_FIELDS, "from_namespace": "notes"}
     # A field that names who and what made a run is kept where a row holds it, and one
     # in neither list is dropped.
@@ -85,9 +84,31 @@ def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
 
 
 def test_a_reader_of_the_source_gets_the_subject_whole() -> None:
-    answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=frozenset({"notes"}))
+    notes = frozenset({"notes"})
+    answered = caller_audit_subject(
+        RUN_EVENT, STORED, org=ORG, readable_names=notes, counted_sources=notes
+    )
     # Byte for byte: no key is added, sorted or spaced again.
     assert answered == STORED
+
+
+def test_a_reader_of_the_source_not_served_its_counts_gets_the_destination_fields() -> None:
+    """A reader of the source whose label scope leaves some of its memories out is not
+    among the `counted_sources` (`copy_rule_audit.counted_sources`), and is answered
+    what every other viewer of the destination is. Fails when the counts reach it."""
+    notes = frozenset({"notes"})
+    answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=notes)
+    assert json.loads(answered) == DESTINATION_FIELDS
+    # A counted source serves no count to a caller who does not read it.
+    other = caller_audit_subject(
+        RUN_EVENT, STORED, org=ORG, readable_names=frozenset(), counted_sources=notes
+    )
+    assert json.loads(other) == DESTINATION_FIELDS
+    # A save's or a copy's row names no count: the source's name follows the read alone.
+    saved = json.dumps({"rule_id": "runbooks", "from_namespace": "notes"})
+    assert caller_audit_subject("memory.copy_rule.set", saved, org=ORG, readable_names=notes) == (
+        saved
+    )
 
 
 def test_the_default_withholds() -> None:
@@ -159,8 +180,15 @@ def test_every_field_a_run_records_is_kept_or_withheld() -> None:
         dry_run=False,
         applied=1,
     )
-    run = MemoryCopyRuleRunInput(org="acme", namespace="team", rule_id="runbooks")
-    recorded = set(run_audit_subject(run, answer.model_dump()))
+    rule = {
+        "org": "acme",
+        "namespace": "team",
+        "rule_id": "runbooks",
+        "revision": 1,
+        "owner": "alice",
+    }
+    # The subject the stored row holds, which `run_audit_subject` returns as kept.
+    recorded = set(copy_rules._run_subject(answer, rule, "manual", []))
     kept, withheld = set(RUN_SUBJECT_KEPT), set(RUN_SUBJECT_WITHHELD)
     assert not kept & withheld
     assert recorded <= kept | withheld, f"unclassed: {sorted(recorded - kept - withheld)}"
@@ -241,7 +269,11 @@ async def test_a_scope_check_that_raises_withholds_that_source(
     assert readable == frozenset({"notes"}) and checks.asked == ["down", "notes"]
     assert "BackendUnavailableError" in caplog.text and "grant read failed" not in caplog.text
     down, notes = (
-        json.loads(caller_audit_subject(event, subject, org=ORG, readable_names=readable))
+        json.loads(
+            caller_audit_subject(
+                event, subject, org=ORG, readable_names=readable, counted_sources=readable
+            )
+        )
         for event, subject in rows
     )
     assert "matched" not in down and down["source_counts"] == "withheld"
@@ -271,6 +303,135 @@ async def test_a_page_of_500_run_rows_checks_each_source_once(
     assert readable == frozenset(sources[:5])
     assert checks.asked == sorted(sources)
     assert len(checks.noted) == 5
+
+
+# A removal that lapsed for some readers of `notes`.
+_LAPSED = Removal("notes", "r9", 0, "default_label")
+
+
+def _scopes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[tuple[str, ...]], set[str]]:
+    """A label scope loader that records the targets each scope was taken of, and leaves
+    out the memories `_LAPSED` covers in each target the returned set holds."""
+    taken: list[tuple[str, ...]] = []
+    lapsed: set[str] = set()
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        taken.append(tuple(targets))
+        unheld = {t: (_LAPSED.entry,) for t in targets if t in lapsed}
+        return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    return taken, lapsed
+
+
+async def test_a_runs_counts_are_served_to_a_reader_of_the_source_whose_label_scope_leaves_none_of_it_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run's row counts memories of its source without naming them, some of which may
+    carry a removal. Its counts are served only where the caller reads the source and its
+    label scope of the source leaves no memory out, decided by the source and the same for
+    every run of it. The scope of each source the caller reads is taken once, and none of a
+    source it does not read. Fails when a count is served past a removal the caller's
+    scope leaves out, or when the answer or what is taken follows a row."""
+    taken, lapsed = _scopes(monkeypatch)
+    rows = [
+        _run("notes"),
+        _run("notes"),
+        _run("hidden"),
+        ("memory.copy_to", json.dumps({"from_namespace": "kept"})),
+        (RUN_EVENT, "not json"),
+    ]
+    readable = frozenset({"notes", "kept"})
+    counted = await copy_rule_audit.counted_sources(ORG, rows, readable, op="audit.list")
+    assert (counted, taken) == (frozenset({"notes"}), [("notes",)])
+    lapsed.add("notes")
+    counted = await copy_rule_audit.counted_sources(ORG, rows, readable, op="audit.list")
+    assert counted == frozenset()
+    taken.clear()
+    assert await copy_rule_audit.counted_sources(ORG, rows, frozenset(), op="audit.list") == (
+        frozenset()
+    )
+    assert taken == []
+
+
+async def test_a_label_scope_that_cannot_be_read_withholds_the_counts_and_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        raise BackendUnavailableError("the label state went unread")
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    request_work.begin()
+    counted = await copy_rule_audit.counted_sources(
+        ORG, [_run("notes")], frozenset({"notes"}), op="audit.list"
+    )
+    assert counted == frozenset()
+    assert answered_unverified()
+
+
+@pytest.mark.parametrize(
+    "unverified", [True, False], ids=["removals_unread", "removals_past_their_bound"]
+)
+async def test_a_label_scope_without_the_removals_withholds_the_counts(
+    monkeypatch: pytest.MonkeyPatch, unverified: bool
+) -> None:
+    """A scope whose removals went unread, or ran past `label_removals_max`, names no
+    entry in `unheld` and leaves out every memory of the source that carries one the
+    caller is not shown to hold (`summary_unread`). Its source's counts are withheld.
+    Fails when the check reads `unheld` alone."""
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(targets), summary_unread=True, removals_unverified=unverified
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    counted = await copy_rule_audit.counted_sources(
+        ORG, [_run("notes")], frozenset({"notes"}), op="audit.list"
+    )
+    assert counted == frozenset()
+
+
+@pytest.mark.parametrize("lapsed_for_caller", [False, True], ids=["reads_all", "leaves_out"])
+async def test_audit_list_and_an_export_answer_a_runs_counts_by_the_callers_label_scope(
+    monkeypatch: pytest.MonkeyPatch, lapsed_for_caller: bool
+) -> None:
+    """`audit.list` and `erasure.export` answer a run's row whole only to a reader of its
+    source whose label scope of it leaves none of its memories out, and a source the
+    caller does not read never. Fails when either reader stops passing the counted
+    sources to the projection, or passes them for a source the scope leaves out of."""
+    from server.erasure.app import handlers
+    from server.insights.app import audit
+    from server.insights.store.audit import AuditRow
+
+    _Checks(monkeypatch, {"notes"}, set())
+    _, lapsed = _scopes(monkeypatch)
+    if lapsed_for_caller:
+        lapsed.add("notes")
+    stored = [_run("notes")[1], _run("vault")[1]]
+    whole = not lapsed_for_caller
+    expected = [
+        json.loads(stored[0]) if whole else DESTINATION_FIELDS,
+        DESTINATION_FIELDS,
+    ]
+    _, exported = await handlers._as_answered(
+        ORG, [], [{"event_type": RUN_EVENT, "subject": s, "namespace": "team"} for s in stored]
+    )
+    assert [json.loads(str(r["subject"])) for r in exported] == expected
+    page = [
+        AuditRow(
+            ts=datetime(2030, 1, 1),
+            event_type=RUN_EVENT,
+            org=ORG,
+            namespace="team",
+            actor="alice",
+            subject=s,
+            request_id="r",
+        )
+        for s in stored
+    ]
+    listed = await audit._answered(ORG, page)
+    assert [json.loads(r.subject) for r in listed] == expected
 
 
 async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(

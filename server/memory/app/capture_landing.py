@@ -20,7 +20,12 @@ from typing import Any, Final
 
 from server.core import instances, pg
 from server.core.ch_errors import retry_may_pass
-from server.core.errors import BackendUnavailableError, ValidationError, status_and_detail
+from server.core.errors import (
+    BackendUnavailableError,
+    ErasureUnfinished,
+    ValidationError,
+    status_and_detail,
+)
 from server.core.log_every import LogEvery
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
@@ -155,7 +160,7 @@ def _leave(entries: Sequence[Entry], e: Exception, out: Landed, *, settled: bool
         out.waiting += len(entries)
         if not settled:
             out.stopped.add(org)
-    if isinstance(e, refusals.ErasureUnfinished):
+    if isinstance(e, ErasureUnfinished):
         out.erasing.add(org)
     else:
         out.failing.add(org)

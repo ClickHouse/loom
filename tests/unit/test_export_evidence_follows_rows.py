@@ -18,6 +18,7 @@ before any read."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -122,7 +123,11 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(scope: None) 
     }
     (read,) = ch.statements()
     assert "tombstoned_at IS NULL" not in read.sql and "isNull(tombstoned_at)" in read.sql
-    assert read.params["keys"] == sorted(set(asked))
+    # The keys go in one table of the request's body, not a form field at a time.
+    assert read.external_data is not None and "keys" not in read.params
+    (table,) = read.external_data.files
+    sent = [json.loads(line)["memory_key"] for line in table.data.decode().splitlines()]
+    assert (table.name, sent) == ("judged_keys", sorted(set(asked)))
     # Every row of the namespace and its shadow, whatever the caller may read, one answer
     # row per label set and state of a key, whatever its user and session.
     assert ["team", "team~derived"] in read.params.values()
@@ -429,6 +434,7 @@ async def test_a_link_page_notes_each_link_and_the_rows_read_at_its_ends(
 
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
     return {
+        "namespace": "team",
         "session_id": "s",
         "import_user_id": "",
         "chunk_index": index,
@@ -458,17 +464,20 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             assert "loom.memory_chunks" in sql
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             # Every chunk is of session `s`: the cursor's index alone places a page.
             after = params.get("c_idx", -1)
             return [c for c in stored if c["chunk_index"] > after][: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         found = {
-            ("s", 0, "", ""): ["k", "gone"],
-            ("s", 1, "", ""): ["vault"],
-            ("s", 4, "", ""): ["prefs"],
+            ("team", "s", 0, "", ""): ["k", "gone"],
+            ("team", "s", 1, "", ""): ["vault"],
+            ("team", "s", 4, "", ""): ["prefs"],
         }
-        return {("s", i, "", ""): found.get(("s", i, "", ""), []) for i in range(6)}
+        return {("team", "s", i, "", ""): found.get(("team", "s", i, "", ""), []) for i in range(6)}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault`, a row the caller does not read, had a high version.
@@ -512,6 +521,7 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
         1,
         "",
         "",
+        0,
     )
     rest = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(
@@ -564,10 +574,13 @@ async def test_a_chunk_page_notes_each_chunk_it_serves_with_its_label_columns(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             assert "namespace, label_set_id, reach_removed" in sql
             return stored[: params["lim"]]
 
-    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:

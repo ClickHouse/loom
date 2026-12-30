@@ -6,21 +6,24 @@ of `memory.lineage`). A row stored in a derived shadow, or carrying a removal, i
 only to a reader the label scope admits (docs/architecture/labels.md), so the audit row of
 a write, removal or read of such a row carries the row's label in its subject under
 `FIELD`: the namespace the row is stored under and its label columns, one entry for each
-labelled row the audit row names. A reader is served the audit row only when its label
-scope admits every label there (`served`), and never the labels themselves
+labelled row the audit row names or counts. A reader is served the audit row only when its
+label scope admits every label there (`served`), and never the labels themselves
 (`without_labels`).
 
-A receipt that names its rows sets the field itself (`subject_field`), empty when none is
-labelled, and an empty field is not stored. Any other audit row of a request or worker pass
-takes the labels of the labelled rows the request noted (`note`, `stored_subject`) that its
-own subject names: a row of its org and target whose key, id, URI or content hash is a value
-of the subject. The row builders note the rows a request writes, and the reads that serve a
-request its rows note the rows they serve, so the audit row of an op that writes nothing
-carries the label of the row it read. So a label rides only an audit row that would name
-its row, and an audit row that names no labelled row is served to every reader of its
-namespace. The rows a write or delete leaves behind without serving them to its caller,
-versions under the other name or hidden from it, are written `unnoted`: no audit row of the
-request names them.
+A receipt that names or counts its rows sets the field itself (`subject_field`), empty when
+none is labelled, and an empty field is not stored. Any other audit row of a request or
+worker pass takes the labels of the labelled rows the request noted (`note`,
+`stored_subject`) that its own subject names: a row of its org and target whose key, id,
+URI or content hash is a value of the subject. The row builders note the rows a request
+writes, and the reads that serve a request its rows note the rows they serve, so the audit
+row of an op that writes nothing carries the label of the row it read. So a label rides
+only an audit row that would name its row, and an audit row that names no labelled row is
+served to every reader of its namespace. An audit row that names a row the request may not
+have noted, such as a decision an act of the cascade wrote nothing to, or one
+`loom decisions extract` changed outside any request, takes that row's entry beside the
+noted ones (`with_labels`). The rows a write or delete leaves behind without serving them
+to its caller, versions under the other name or hidden from it, are written `unnoted`: no
+audit row of the request names them.
 
 A note also marks the request as one that touched a labelled row
 (`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
@@ -127,11 +130,20 @@ def label_of(row: object, namespace: str = "") -> dict[str, Any] | None:
     return {"namespace": stored, **columns}
 
 
+def unread_entry(namespace: str) -> dict[str, Any]:
+    """The label entry of an audit row that stands for rows of `namespace`'s target it could
+    not name, since what it records turns on rows it did not read: an entry of the target's
+    shadow with no label set, whose columns no label scope admits, as an item entry's, so
+    the row is served to no reader."""
+    target = naming.target_of(namespace)
+    return {"namespace": naming.shadow_of(target), **_COLUMNS}
+
+
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
     """`{FIELD: [...]}` with the label entry of each labelled row of `rows`, once each, for
-    a receipt that names those rows: empty when none is labelled, which keeps the labels
-    the request noted of other rows off it (`stored_subject`). `namespace`: the name every row
-    is stored under, for rows that do not carry it."""
+    a receipt that names or counts those rows: empty when none is labelled, which keeps the
+    labels the request noted of other rows off it (`stored_subject`). `namespace`: the name
+    every row is stored under, for rows that do not carry it."""
     labels: list[dict[str, Any]] = []
     for row in rows:
         label = label_of(row, namespace)
@@ -202,9 +214,10 @@ def unnoted() -> Iterator[None]:
 def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
-    target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`. A row noted marks the request as one that touched a labelled row
-    (`request_work.note_labelled_row`)."""
+    target and each identifier it carries; inside `request_work.rows_apart`, for each
+    request that takes that block's notes. Nothing outside a request, a pass and such a
+    block, or inside `unnoted`. A row noted marks the request as one that touched a
+    labelled row (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
@@ -270,16 +283,51 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
         subject = {k: v for k, v in subject.items() if k != _RESOURCE}
     if FIELD in subject:
         return subject if subject[FIELD] else {k: v for k, v in subject.items() if k != FIELD}
+    mine = noted_labels(org, namespace, subject)
+    return {**subject, FIELD: mine} if mine else subject
+
+
+def with_labels(
+    org: str,
+    namespace: str,
+    subject: dict[str, Any],
+    labels: Iterable[Mapping[str, Any] | None],
+) -> dict[str, Any]:
+    """`subject`, an audit subject of `org` filed under `namespace`, carrying `labels`, the
+    entries (`label_of`; None for a row that carries no label) of rows no note of the
+    request reaches (a decision named beside its document's address hash, a copy the
+    request counts, a decision a pass read without noting it or that
+    `loom decisions extract` wrote or changed outside any request), beside those the
+    request noted of the rows the subject names (`noted_labels`), once each: the row is
+    served only to a reader whose label scope admits every one (`served`). With no entry,
+    the subject as given, which takes the noted labels when it is stored
+    (`stored_subject`)."""
+    field: list[dict[str, Any]] = []
+    for label in labels:
+        if label is not None and label not in field:
+            field.append(dict(label))
+    if not field:
+        return subject
+    for label in noted_labels(org, namespace, subject):
+        if label not in field:
+            field.append(label)
+    return {**subject, FIELD: field}
+
+
+def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The labels the current request noted (`note`) of the rows of `namespace`'s target in
+    `org` that `subject` names by a value, once each: what `stored_subject` gives a subject
+    that sets no `FIELD`, for one that sets it with labels of its own besides."""
     noted = request_work.row_labels()
     if not noted:
-        return subject
+        return []
     target = naming.target_of(namespace)
     mine: list[dict[str, Any]] = []
     for value in sorted(_named(subject, set())):
         for label in noted.get((org, target, value), ()):
             if label not in mine:
                 mine.append(label)
-    return {**subject, FIELD: mine} if mine else subject
+    return mine
 
 
 class _Entries(NamedTuple):
@@ -392,8 +440,23 @@ async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
     if not judged:
         return frozenset({""})
     with private_work():
-        shown = await served(org, [f'{{"{FIELD}": {label}}}' for label in judged])
+        shown = await served(org, [_carrying(label) for label in judged])
     return frozenset(["", *(label for label, kept in zip(judged, shown, strict=True) if kept)])
+
+
+async def answered_labels(org: str, labels: Iterable[str]) -> None:
+    """`answered` for the audit rows an answer shows fields of, by their labels as
+    `LABELS_SQL` reads them, each served (`served_labels`): so an answer that shows a field
+    of a row whose label set its scope reads through items is marked as one that read a
+    mirror. Nothing for rows that carry no label."""
+    noted = sorted({label for label in labels if label})
+    if noted:
+        await answered(org, [_carrying(label) for label in noted])
+
+
+def _carrying(label: str) -> str:
+    """A stored subject that carries `label`, as `LABELS_SQL` reads it, and nothing else."""
+    return f'{{"{FIELD}": {label}}}'
 
 
 # Whether the current request is its caller's own read of the collections named under no

@@ -253,11 +253,11 @@ class KeysRead:
     """The versions of some keys of one namespace inside a read scope, under the target and
     its derived shadow, the keys moved rows came from and went to included; the identities
     whose list of a key was cut; and, under the Postgres authority, the heads the history
-    must hold to be caught up."""
+    must hold to be caught up, by the name each is under and its identity."""
 
     versions: dict[str, list[Version]]
     cut: set[KeyId]
-    heads: dict[KeyId, tuple[str, int]]
+    heads: dict[tuple[str, KeyId], tuple[str, int]]
 
 
 async def read_keys(
@@ -288,9 +288,10 @@ async def read_ladder(
     list whose hidden head the history holds: a version the history holds below it would
     otherwise stand for the key. Its versions under the other name stand as the ladder
     left them: as they read alone once the history holds that head, while before it a cut
-    the ladder made under the head's name (a hidden version below a readable one, or the
-    end of the list) still holds under both names, so the key may read unknown until the
-    history catches up."""
+    the ladder made under the head's name (a hidden version with a readable one below it,
+    or the end of the list) still holds under both names, so the key may read unknown
+    until the history catches up. A hidden version with nothing readable below it under
+    its name cuts no list (`upstream_reads.ladder_versions`)."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
@@ -481,15 +482,15 @@ def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
 
 
 def lagging_ids(
-    versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
+    versions: Mapping[str, list[Version]], heads: Mapping[tuple[str, KeyId], tuple[str, int]]
 ) -> set[KeyId]:
-    """The identities and keys whose Postgres head the ClickHouse history does not hold
-    yet, as the same row and version."""
+    """The identities and keys whose Postgres head under either name the ClickHouse
+    history does not hold yet, as the same row and version."""
     held: dict[KeyId, set[tuple[str, int]]] = {}
     for vs in versions.values():
         for v in vs:
             held.setdefault(v.identity, set()).add((v.memory_id, v.version))
-    return {key_id for key_id, head in heads.items() if head not in held.get(key_id, set())}
+    return {key_id for (_, key_id), head in heads.items() if head not in held.get(key_id, set())}
 
 
 def _states(

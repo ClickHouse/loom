@@ -81,6 +81,9 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
                 "task_inboxes",
                 "task_poster_policies",
                 "tasks",
+                # the sign-up reads the absorbs begun here (`absorbs_here.unlanded`)
+                "move_partitions",
+                "deployment_moves",
             )
         ),
     )

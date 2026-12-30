@@ -83,7 +83,9 @@ lists `person_listing` once every live process reads a report that names the wor
 worker sends that result only then. A claim of a mirrored mail source from a worker that
 lists `mail_members` among its `features` is recorded in the sync state
 (`mail_access.MEMBERS_TURN_KEY`), and only that turn's threads are held to their
-mailbox's member report (`mail_access.check_access`).
+mailbox's member report (`mail_access.check_access`). So is a claim from a worker that
+lists `batch_past_refusals` (`PAST_REFUSALS_TURN_KEY`): only that turn's put_batch calls
+answer past an entry refused for its own document (`ingest_lane`).
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -131,8 +133,16 @@ from itertools import batched, islice
 from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
-from server.auth.context import current_auth, current_caller
-from server.core import ch_params, instances, leases, naming, request_work, source_context
+from server.auth.context import caller_in, current_auth
+from server.core import (
+    audit_label,
+    ch_params,
+    instances,
+    leases,
+    naming,
+    request_work,
+    source_context,
+)
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, parse_iso_aware, utc_now
@@ -368,6 +378,12 @@ QUALIFICATION_REQUIRED = "qualification_required"
 # The word a claim adds once every live process takes a commit's error code
 # `upstream_disabled` and its `disabled_action`: an older build refuses the code.
 UPSTREAM_DISABLED_FEATURE = domain.UPSTREAM_DISABLED
+# The word of a claim's `features` that says the worker reads a put_batch answer that
+# goes on past an entry refused for its own document (`ingest_lane`): the claim records
+# it for its turn in the sync state (`PAST_REFUSALS_TURN_KEY`, {holder}), which the
+# source's next claim drops.
+PAST_REFUSALS_FEATURE: Final = "batch_past_refusals"
+PAST_REFUSALS_TURN_KEY: Final = "batch_past_refusals_turn"
 
 UNREAD_TEXT = (
     "Loom couldn't read this source's retention settings; nothing was stored. A namespace "
@@ -927,16 +943,18 @@ async def _under_lease(
     read that can fail, the turn's item floor, and the qualification it runs and the
     spec it binds, which the worker's `features` and the digests it `held` decide, as
     `features` decides whether a mirrored mail source's turn holds its threads to their
-    mailbox's member report (`mail_access.MEMBERS_FEATURE`); None when that state is not
-    `claimable`, for a source whose exclusion list, controls or mail fields cannot be
-    read, or whose stale access probe unread legal holds or a hold placed since the read
-    keep back, which joins `waiting`, and once the claim no longer holds the lease.
-    The qualification is judged at the lease's taking, the instant the turn's last commit
-    records as its claim, so a request made since waits for the next turn there too. A
-    qualification with an access probe or bound to a revision, and a member check, are
-    recorded in the sync state (`_qualify_noted`) before the count, which then holds no
-    stale probe. Nobody was told the claim yet, so a read or a write that fails or is
-    cancelled gives the lease back, to the end, before it raises."""
+    mailbox's member report (`mail_access.MEMBERS_FEATURE`) and whether the turn's
+    put_batch calls answer past an entry refused for itself (`PAST_REFUSALS_FEATURE`);
+    None when that state is not `claimable`, for a source whose exclusion list, controls
+    or mail fields cannot be read, or whose stale access probe unread legal holds or a
+    hold placed since the read keep back, which joins `waiting`, and once the claim no
+    longer holds the lease. The qualification is judged at the lease's taking, the
+    instant the turn's last commit records as its claim, so a request made since waits
+    for the next turn there too. A qualification with an access probe or bound to a
+    revision, a member check and a batch answer past refusals are recorded in the sync
+    state (`_qualify_noted`) before the count, which then holds no stale probe. Nobody
+    was told the claim yet, so a read or a write that fails or is cancelled gives the
+    lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -981,12 +999,22 @@ async def _under_lease(
             and src.access == MIRRORED_ACCESS
             and mail_access.MEMBERS_FEATURE in features
         )
+        # A worker that does not list the word reads a batch answer that stops at the first
+        # entry that failed: the turn's put_batch calls read the claim's record of it.
+        past = PAST_REFUSALS_FEATURE in features
         qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
-        if _noted(qualify) or members or any(k in detail for k in _CLAIM_KEYS):
+        if _noted(qualify) or members or past or any(k in detail for k in _CLAIM_KEYS):
             stale = detail.get(conformance.TURN_KEY)
             try:
                 await _qualify_noted(
-                    src, claim, stale, qualify, digest, claimed_at=claimed_at, members=members
+                    src,
+                    claim,
+                    stale,
+                    qualify,
+                    digest,
+                    claimed_at=claimed_at,
+                    members=members,
+                    past=past,
                 )
             except HoldsUnreadableError:
                 # The stale probe stays named for a later claim; only the holds of this
@@ -1057,13 +1085,21 @@ def _qualify_turn(
     return qualify, digest
 
 
-# The sync-state keys a claim records its qualification and its member check in, which
-# the next claim drops.
+# The sync-state keys a claim records its qualification, its member check and its batch
+# answers in, which the next claim drops.
 _CLAIM_KEYS: Final = (
     conformance.TURN_KEY,
     conformance.REVISION_TURN_KEY,
     mail_access.MEMBERS_TURN_KEY,
+    PAST_REFUSALS_TURN_KEY,
 )
+
+
+def past_refusals(turn: Turn) -> bool:
+    """Whether `turn` is one whose claim listed `PAST_REFUSALS_FEATURE`, as the claim
+    recorded it in the sync state's `detail` (`PAST_REFUSALS_TURN_KEY`)."""
+    held = turn.detail.get(PAST_REFUSALS_TURN_KEY)
+    return isinstance(held, Mapping) and held.get("holder") == turn.holder
 
 
 def _noted(qualify: KnowledgeSourceWorkerQualify | None) -> bool:
@@ -1101,19 +1137,21 @@ async def _qualify_noted(
     *,
     claimed_at: datetime,
     members: bool,
+    past: bool,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim`, claimed
     at `claimed_at`, runs when it names an access probe (`TURN_KEY`) or binds the
-    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), and,
-    when `members`, that its threads are held to their mailbox's member report
-    (`mail_access.MEMBERS_TURN_KEY`), in place of the records an earlier turn left, whose
-    access probe (`stale`) is retired first: the copy a last commit keeps named, or the
-    probe of a claim that was lost or a turn that timed out. A retirement that fails
-    raises before the write, so the probe stays named for the next claim:
-    HoldsUnreadableError when unread legal holds or a hold placed since the read keep it
-    back, which skips the source (`_under_lease`). One write under the sources lease, on
-    the state read again there, which a commit writes under the same lease, so neither
-    loses the other's keys."""
+    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), when
+    `members`, that its threads are held to their mailbox's member report
+    (`mail_access.MEMBERS_TURN_KEY`), and when `past`, that its put_batch calls answer
+    past an entry refused for itself (`PAST_REFUSALS_TURN_KEY`), in place of the records
+    an earlier turn left, whose access probe (`stale`) is retired first: the copy a last
+    commit keeps named, or the probe of a claim that was lost or a turn that timed out.
+    A retirement that fails raises before the write, so the probe stays named for the
+    next claim: HoldsUnreadableError when unread legal holds or a hold placed since the
+    read keep it back, which skips the source (`_under_lease`). One write under the
+    sources lease, on the state read again there, which a commit writes under the same
+    lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1133,6 +1171,8 @@ async def _qualify_noted(
             after = conformance.revision_claimed(after, digest, claimed_at=claimed_at)
         if members:
             after[mail_access.MEMBERS_TURN_KEY] = {"holder": _holder(claim)}
+        if past:
+            after[PAST_REFUSALS_TURN_KEY] = {"holder": _holder(claim)}
         await store.write_state(
             src.org,
             src.namespace,
@@ -3286,7 +3326,9 @@ async def keeps_chunks(
             except PublicationPending:  # committed; the worker publishes it
                 return True
         await document_effects.after_publish(
-            WriteContext.stored(row, route=route, actor=SYNC_WORKER_ACTOR, prior=live)
+            WriteContext.stored(
+                row, route=route, actor=SYNC_WORKER_ACTOR, prior=live, answers=False
+            )
         )
     return True
 
@@ -3483,7 +3525,10 @@ async def upload_label(
     derived shadow, so a label that names a namespace is refused: on a mirror, whose copies
     are read through their own access lists and drop no namespace either, 422
     `derived_from_mirror`; on a namespace source 422 `label_too_wide` with cause
-    `source_copy` and limit 0. `op`: the op that uploads it."""
+    `source_copy` and limit 0. A copy carries no item either: an upload that per-item
+    reads attribute is refused, 422 `derived_from_mirror` on every source
+    (`labels.COPY_FROM_ITEMS_TEXT`), and no label here carries items. `op`: the op that
+    uploads it."""
     ctx = write_labels.WriteContext.current(org, home, op)
     label = await write_labels.label_for_write(ctx, declared)
     if naming.is_mirror_name(home):
@@ -3786,12 +3831,18 @@ class CopyRoom:
         return held is not None or uri == self._probe or await self._count() < self._max
 
     async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
-        """Whether the upload at `uri` fits (`fits`), a new copy that fits then counted."""
+        """Whether the upload at `uri` fits (`fits`), a new copy that fits then counted
+        (`take`)."""
         if not await self.fits(uri, held):
             return False
+        await self.take(uri, held)
+        return True
+
+    async def take(self, uri: str, held: dict[str, Any] | None) -> None:
+        """Count the upload at `uri`, which fits (`fits`), when it is a new copy: one held
+        nowhere that is not the turn's access probe."""
         if held is None and uri != self._probe:
             self._copies = await self._count() + 1
-        return True
 
     async def _count(self) -> int:
         """The copies counted at `home`, read once."""
@@ -4053,9 +4104,11 @@ async def write_copy(
     refused (`over_budget`, a required suite) leaves none. A stored copy counts its
     declaration (`labels.count_stored`; a mirror's count is private work, which the
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
-    declaration's included, and its address only by its hash. A required suite's refusal
-    is recorded in the turn's record, then raised; ModelCallDeferred and
-    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
+    declaration's included, its address only by its hash, and the copy's label
+    (`audit_label.subject_field`), so a copy that carries a removal entry is listed only to
+    a reader it is served to. A required suite's refusal is recorded in the turn's record,
+    then raised; ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent
+    for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
@@ -4178,6 +4231,9 @@ async def write_copy(
             "source_id": src.source_id,
             "address_sha256": removal_audit.address_sha256(copy.uri),
             **write_labels.audit_fields(label),
+            # The stored copy's label, which decides who is served this row: no note of
+            # the copy's write reaches a row that names it by its address's hash.
+            **audit_label.subject_field(request._label_columns, namespace=copy.home),
         },
     )
     return "stored"
@@ -4313,7 +4369,7 @@ def worker_commit_audit_subject(
         "namespace": input.namespace,
         "name": domain.normalize_name(input.name),
         "source_id": response["source_id"],
-        "worker_subject": current_caller()[0],
+        "worker_subject": caller_in(input.org),
         "done": input.done,
         "listing": input.listing,
         "error": input.error,
