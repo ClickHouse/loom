@@ -1912,7 +1912,9 @@ describe("BatchUpload", () => {
         </main>,
       );
       const user = userEvent.setup();
-      expect(screen.getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
+      expect(
+        screen.getByText("This place's other readers do not see a thread uploaded as your own"),
+      ).toBeInTheDocument();
       await user.click(await screen.findByRole("radio", { name: "For mailbox" }));
       expect(screen.getAllByText("help@example.com (help-mail)").length).toBeGreaterThan(0);
       expect(await axeViolations(document.body)).toEqual([]);

@@ -174,6 +174,36 @@ def test_an_undeclared_field_refusal_lists_the_fields_together_or_counts_them(
     } | ({"fields": names} if carried else {})
 
 
+@pytest.mark.parametrize(
+    ("enumeration", "listed"),
+    [
+        pytest.param(["coffee", "lunch"], "['coffee', 'lunch']", id="ordinary"),
+        pytest.param(["it's", 'a "b"'], r"['it\x27s', 'a \x22b\x22']", id="quote"),
+        pytest.param(["plan\ufe0f"], r"['plan\ufe0f']", id="variation-selector"),
+        pytest.param(
+            ["e" * 1_100, "f" * 1_100], "the field's 2 enum values", id="past-the-bound-together"
+        ),
+        pytest.param([f"value-{n}" for n in range(500)], "the field's 500 enum values", id="many"),
+    ],
+)
+def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
+    enumeration: list[str], listed: str
+) -> None:
+    """Fails when the refusal of a value outside a field's enumeration writes the
+    enumeration whole however long it is, or outside `quoted_names`: the message lists the
+    enum values together between brackets, each quoted with a quote mark and a character
+    that renders as nothing written as its escape, or counts them when they cannot be
+    listed together."""
+    declared = [{"field_name": "f", "field_type": "string", "enum_values": enumeration}]
+    refused = _refused({"f": {"value": "tea"}}, declared=declared)
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "ENUM_VIOLATION",
+        "message": f"field 'f': 'tea' not in {listed}",
+        "field": "f",
+    }
+
+
 # A caller's value past the bound on an error's text, and how a refusal quotes it: cut,
 # with `…` as its last character (`cut_text`).
 _LONG = "v" * 600
