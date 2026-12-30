@@ -430,6 +430,11 @@ def _layout(
     )
 
 
+def _value_words(name: str) -> tuple[str, ...]:
+    # Ranking drops words such as "type" and "code". They distinguish fields.
+    return tuple(word.lower() for word in _PART.findall(name)) if name.isascii() else ()
+
+
 def _returned(
     lines: list[str], line: int, offset: int, mask: bytearray, digest: _Digest
 ) -> Iterator[tuple[int, bytes]]:
@@ -475,7 +480,7 @@ def _returned(
                 for word in _IDENTIFIER.finditer(previous)
             ):
                 return
-    parts = _parts(name)
+    parts = _value_words(name)
     if len(parts) >= 2:
         key = digest(" ".join(parts))
         for start in range(max(0, section - 1), first + 1):
@@ -662,11 +667,15 @@ def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _D
         return False
     if (passive or active) and len(terms(subject, digest)) < 2:
         return False
-    result = (
-        digest(" ".join(_parts(subject)))
-        if active or (passive and passive[1].lower() != "applied")
-        else None
-    )
+    result = None
+    if active or (passive and passive[1].lower() != "applied"):
+        name = re.sub(
+            r"^(?:where\s+(?:is|are|was|were)\s+)?(?:(?:the|a|an|my|our|their)\s+)?",
+            "",
+            subject.strip(),
+            flags=re.I,
+        )
+        result = digest(" ".join(_value_words(name)))
     ends = doc.layout.ends
     for start in hit.supported:
         if result and (start, result) not in doc.returned:

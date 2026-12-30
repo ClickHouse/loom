@@ -221,7 +221,9 @@ def body(
             if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
                 name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
                 if not checked_scope and name in setters:
-                    setters = setters.difference(_bindings(fn, namespace_only=True))
+                    # The walk also visits calls inside comprehensions, whose
+                    # loop targets can shadow a setter without binding it here.
+                    setters = setters.difference(_bindings(fn))
                     checked_scope = True
                 words = terms.terms(name, digest)
                 if len(words) >= 2:

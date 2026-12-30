@@ -54,6 +54,10 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
     [
         "log(balance)",
         "return account.balance",
+        "return invoice.balance_type",
+        "return invoice.balance_code",
+        "return invoice.balance_v2",
+        "return invoice.balance_x",
         "return invoice.tax",
         "balance = account.credit\n    return balance",
         "balance: int = account.credit\n    return balance",
@@ -70,6 +74,21 @@ def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", replacement)
     index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
     assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+
+
+@pytest.mark.parametrize("key", ["balance_type", "balance_code", "balance_v2", "balance_x"])
+def test_a_return_matches_every_word_in_the_field_name(key: str) -> None:
+    query = _BALANCE_QUERY.replace("balance returned", key.replace("_", " ") + " returned")
+    for expr, expected in ((key, (reports._OWNER,)), ("balance", ())):
+        text = reports._LOCAL[reports._OWNER].replace("invoice.balance", "invoice." + expr)
+        files = reports._LOCAL | {reports._OWNER: text}
+        index = reports._catalog(text=files, linked=False)
+        lazy = index.catalog.defer_sources(
+            lambda *_, files=files: files, expected_commit=reports._HEAD
+        )
+        assert lazy
+        for source in (index, lazy):
+            assert source.shortlist(query, expected_commit=reports._HEAD) == expected
 
 
 @pytest.mark.parametrize(
@@ -270,6 +289,12 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
         (source.replace(statement, "log_setattr(widget, 'surcharge', amount)"), ()),
         (source.replace(statement, "log.setattr(widget, 'surcharge', amount)"), ()),
         (
+            source.replace(
+                statement, "[setattr(widget, 'surcharge', amount) for setattr in [print]]"
+            ),
+            (),
+        ),
+        (
             source.replace(statement, "setattr(widget, 'surcharge', amount)").replace(
                 "subtotal = 0", "setattr = report"
             ),
@@ -325,6 +350,13 @@ def test_verify_an_imported_setter_at_its_definition(binding: str, accepted: boo
         }
         local = _catalog(files).with_sources(files, expected_commit=_REV)
         assert local and local._check_preview(query, "main", "code-parcel", _reply()) == expected
+        if expected:
+            files[_PATH] = files[_PATH].replace(
+                "apply(widget, 'surcharge', amount)",
+                "[apply(widget, 'surcharge', amount) for apply in [print]]",
+            )
+            local = _catalog(files).with_sources(files, expected_commit=_REV)
+            assert local and not local._check_preview(query, "main", "code-parcel", _reply())
 
 
 @pytest.mark.asyncio
