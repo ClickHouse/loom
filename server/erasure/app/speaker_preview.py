@@ -913,7 +913,9 @@ async def _person_and_added(
     erasure carries, which close the record; answers the answer's search forms and added
     fields, with the call that carries the erasure's next rows. A carried row is answered
     only as the listing shows it: one the caller does not read, or gone since, is never
-    named."""
+    named. A first call resolves its added rows once the record is closed, because their
+    labels read it: a refusal of `Resolver.add` follows the record's write, and the
+    record stays under an id no answer carries until its TTL."""
     org, given = input.org, input.identifiers
     preview_id, record = writing
     identifiers = _identifiers(input, ids.logins, answered)
@@ -959,9 +961,13 @@ async def _continue(
     was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
     caller reads. The record is read before the caller is authorized, but a missing one
     is answered only after. A field class hidden from the request refuses the call
-    (`speaker_added.refuse_hidden_classes`): in a searched namespace, or in that of a
-    document this call's pages name, before a row is recorded, and in that of a document
-    the listing shows after this call's rows were recorded, which stay in the record."""
+    (`speaker_added.refuse_hidden_classes`) before a row is recorded: in a searched
+    namespace, in that of a document this call's pages name (`Resolver.add`), and, for a
+    call that adds rows, in that of a document on the page it lists as recorded so far
+    (`speaker_added.refuse_listed`, which also opens `added_cursor`). The listing asks
+    again once the rows are recorded (`speaker_added.listing`) and refuses then only
+    where a grant, a declaration or the record changed while the call ran, or a grant
+    that could not be read before the add was read after it."""
     org, preview_id = input.org, str(input.preview_id)
     record = await speaker_added.person_record(org, preview_id)
     reach = await _authorized_namespaces(
@@ -982,6 +988,7 @@ async def _continue(
     )
     unrecorded = []
     if input.added_rows or carried:
+        await speaker_added.refuse_listed(org, preview_id, input.added_cursor)
         writer = speaker_items.PreviewWriter(org, preview_id, at=record.at)
         resolver = speaker_added.Resolver(
             org, preview_id, record, writer, _may_erase(org, caller, record.parts)
@@ -1225,7 +1232,9 @@ async def _derived(
     request in the namespace of a derived document a block would list refuses the preview
     (`speaker_added.refuse_hidden_classes`): its summary is the document's title and the
     start of its text, unmasked. A document listed is one the caller administers, in a
-    namespace the preview may not have searched."""
+    namespace the preview may not have searched. The refusal follows the blocks, whose
+    rows the writer inserts as they fill: the rows of a refused call stay under an id no
+    answer carries until the TTL."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]

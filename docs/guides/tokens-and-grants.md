@@ -1619,14 +1619,17 @@ says the subject is already revoked: the first revocation's reason and author st
 platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
 an org refuses ([whom an org admits](../operations/sso.md#platform-admins)) is answered 403
-`AUTH_INSUFFICIENT` for a subject that is not an end user's.
-A platform admin reads
-the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
-`?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
-(an org admin removal there, or a revocation of one of its end users) and a row of a bot
-registered in such an org, or of one of the bot's agents, whether the row's key or its
-revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
-and is listed. `loom revoke-token --list` on the host lists every row.
+`AUTH_INSUFFICIENT` for a subject that is not an end user's. An org admin of the org sends
+it too, on its own token, for a person of its org other than an `sa:` subject or a trusted
+caller, under the spellings a verified email or alias ties to them, and always with a
+cutoff, the current time when it sends no `issued_before`: only a platform admin bans a
+subject for good. A platform admin reads the revocations with `GET /v1/admin/revocations`,
+narrowed to one subject with `?subject=<subject>`. The route leaves out a row that names an
+org that refuses the caller (an org admin removal there, or a revocation of one of its end
+users) and a row of a bot registered in such an org, or of one of the bot's agents, whether
+the row's key or its revoker names the bot; a revoked service account's row
+(`sa:<name>-<6 hex>`) names no org and is listed. `loom revoke-token --list` on the host
+lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

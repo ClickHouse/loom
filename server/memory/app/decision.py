@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple, Protocol
 
@@ -496,6 +497,7 @@ async def _write_decision(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
+    reviewed_head: tuple[str, int] | None = None,
     carried_pin: str | None = None,
     revises: WriterRecord | None = None,
     prior: Mapping[str, Any] | None = None,
@@ -509,7 +511,8 @@ async def _write_decision(
     text; with none, memory.set keeps the head's when the text is the head's, and the
     entity extractor reads the row otherwise. `if_match_sha256` makes the row write
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
-    otherwise); `carried_pin` keeps a pinned row's pin and says who made it
+    otherwise). A review that names a version also requires the same row id and version
+    (`reviewed_head`) under the write lock. `carried_pin` keeps the pin and says who made it
     (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. `label` is the label
@@ -558,61 +561,70 @@ async def _write_decision(
         if live != revises:
             raise _decision_changed()
 
-    # Before the row write, which adds no record: a read that fails writes nothing.
-    with own_write_reads():
-        if await decision_gates.revision_ready():
-            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
-    stored = await set_decision_row(
-        org=org,
-        namespace=namespace,
-        agent=agent,
-        user_id=user_id,
-        session_id=session_id,
-        run_id=run_id,
-        key=key,
-        payload=payload,
-        tags=tags,
-        valid_at=valid_at,
-        files=files,
-        source_class=source_class,
-        source_resource_id=source_resource_id,
-        if_match_sha256=if_match_sha256,
-        carried_pin=carried_pin,
-        entities=entities,
-        label=label,
-        before=check_revised,
+    # A versioned review already holds this key through its confirmation.
+    guard = (
+        records.decision_record_lock(org, namespace, key)
+        if reviewed_head is None
+        else nullcontext()
     )
-    if stored is not None:
-        held: dict[str, Any] | None = stored._row
-    else:
-        # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
-        # the record write then retires its record.
-        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-        head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        held = None if head is None else head.model_dump()
-    await check_revised()
-    with own_write_reads():
-        rec_out = await write_record(
-            MemoryRecordWriteInput(
-                org=org,
-                namespace=namespace,
-                schema_name=SCHEMA_NAME,
-                memory_key=key,
-                agent=agent,
-                user_id=user_id or "-",
-                session_id=session_id or "-",
-                fields=svc.record_fields(payload),  # type: ignore[arg-type]
-                valid_at=valid_at,
-                # The record stores the class its row does: the same downgrade, if any.
-                source_class=source_class,
-            ),
-            # Under Postgres the write retires the record when the writer's row was deleted
-            # before it, and a failed send is the publish loop's: the edges still follow.
-            retire_unless_live=True,
-            raise_pending=False,
-            # The record is read as its row is: with the removals the row was stored with.
-            removals=(held or {}).get("reach_removed") or (),
+    async with guard:
+        # Before the row write, which adds no record: a read that fails writes nothing.
+        with own_write_reads():
+            if await decision_gates.revision_ready():
+                payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
+        stored = await set_decision_row(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            key=key,
+            payload=payload,
+            tags=tags,
+            valid_at=valid_at,
+            files=files,
+            source_class=source_class,
+            source_resource_id=source_resource_id,
+            if_match_sha256=if_match_sha256,
+            reviewed_head=reviewed_head,
+            carried_pin=carried_pin,
+            entities=entities,
+            label=label,
+            before=check_revised,
         )
+        if stored is not None:
+            held: dict[str, Any] | None = stored._row
+        else:
+            # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
+            # the record write then retires its record.
+            ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+            head = (await memory_rows_by_identity_keys([ident])).get(ident)
+            held = None if head is None else head.model_dump()
+        await check_revised()
+        with own_write_reads():
+            rec_out = await write_record(
+                MemoryRecordWriteInput(
+                    org=org,
+                    namespace=namespace,
+                    schema_name=SCHEMA_NAME,
+                    memory_key=key,
+                    agent=agent,
+                    user_id=user_id or "-",
+                    session_id=session_id or "-",
+                    fields=svc.record_fields(payload),  # type: ignore[arg-type]
+                    valid_at=valid_at,
+                    # The record stores the class its row does: the same downgrade, if any.
+                    source_class=source_class,
+                ),
+                # Under Postgres the write retires the record when the writer's row was deleted
+                # before it, and a failed send is the publish loop's: the edges still follow.
+                retire_unless_live=True,
+                raise_pending=False,
+                decision_locked=True,
+                # The record is read as its row is: with the removals the row was stored with.
+                removals=(held or {}).get("reach_removed") or (),
+            )
     record_id = str(rec_out.record_id)
     if rec_out._retired or held is None:
         raise _deleted_meanwhile(key)
@@ -647,6 +659,7 @@ async def set_decision_row(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
+    reviewed_head: tuple[str, int] | None = None,
     carried_pin: str | None = None,
     entities: Sequence[str] = (),
     label: LabelSet | None = None,
@@ -698,6 +711,7 @@ async def set_decision_row(
         pinned=carried_pin is not None,
         entities=[] if sensitivity == "high" else list(entities),
     )
+    row._reviewed_head = reviewed_head
     row._carried_pin = carried_pin
     row._label = label
     # Beside the prefixes the caller's own state writer owns: the extractor's window tag.
@@ -1742,11 +1756,13 @@ async def rewrite_decision(
     *,
     tags: list[str],
     if_match_sha256: str,
+    reviewed_head: tuple[str, int] | None = None,
     valid_at: datetime | None = None,
     own_class: DeclaredSourceClass | None = None,
 ) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
-    live record `writer`, committed only over the hash `if_match_sha256` of `row`.
+    live record `writer`, committed only over the hash `if_match_sha256` of `row` and,
+    when given, the id and version `reviewed_head`.
     When the decision took effect (a mined meeting decision: when it was said) stays
     unless `valid_at` names another time, and so do its files, source and pin: the record
     holds none of them, so a rewrite of its text cannot swap them. decision.outcome, and
@@ -1786,6 +1802,7 @@ async def rewrite_decision(
         source_class=kept_class(own_class, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
+        reviewed_head=reviewed_head,
         carried_pin=await app_provenance.carried_pin(row),
         revises=writer,
         prior=held,

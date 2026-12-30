@@ -182,6 +182,28 @@ def _written(ch: Any) -> dict[str, Any]:
 # memory.verify of a decision
 
 
+async def test_a_keyed_attestation_cannot_follow_a_restored_copy_under_the_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory import store as memory_repo
+
+    row = _decision()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("alice"))
+
+    async def other_copy(memory_id: str, **kwargs: Any) -> MemoryRow:
+        assert memory_id == MID
+        return _decision(version=101, agent="another")
+
+    monkeypatch.setattr(memory_repo, "get_by_id", other_copy)
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(
+            org="o", namespace="ns", agent=row.agent, memory_key=row.memory_key, if_match_sha256=SHA
+        )
+    )
+    assert not out.found and not world.records and not ch.inserted
+
+
 async def test_a_persons_verify_records_a_confirm_and_projects_it(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

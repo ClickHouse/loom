@@ -751,7 +751,11 @@ async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _
 
 
 def _planned(problems: list[str], digest: str = "d1" * 8) -> Any:
-    plan = SimpleNamespace(problems=problems, digest=digest)
+    plan = SimpleNamespace(
+        problems=problems,
+        digest=digest,
+        namespaces=[SimpleNamespace(target_org="t", action="merge")],
+    )
     return SimpleNamespace(
         plan=plan, targets={}, orgs=["t"], lines=["  namespace a/n → create t/n"]
     )
@@ -765,6 +769,7 @@ async def _imported(
     *,
     erase: bool = False,
     erase_org: str = "t",
+    refuse_during: str = "",
     suspend_at_hold: bool = False,
     **inp: Any,
 ) -> dict[str, Any]:
@@ -778,12 +783,32 @@ async def _imported(
 
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
         assert bundle.manifest["orgs"] == ["a"] and rules.orgs == {"a": "t"}
-        if erase:
+        if erase or refuse_during == "plan":
             ledger.erase("e1", orgs=[erase_org])
+        if refuse_during == "plan":
+            raise TransferRefused("destination erasure")
         return planned
 
     async def apply(ch: Any, bundle: Any, p: Any, targets: Any) -> dict[str, Any]:
         assert held == ["t"]  # the target orgs are admitted first
+        if refuse_during == "busy":
+            from server.cli.instance_bundle import ImportBusy
+
+            raise ImportBusy("still draining")
+        if refuse_during == "pending":
+            from server.cli.instance_bundle import DestinationErasure
+
+            ledger.erase("e1", orgs=[erase_org])
+            raise DestinationErasure("registered and waiting")
+        if refuse_during == "apply":
+            ledger.erase("e1", orgs=[erase_org])
+            raise TransferRefused("destination erasure")
+        if refuse_during == "same_label":
+            # A session deletion in each org with the same namespace and minute.
+            ledger.erase("a session delete in team", orgs=["a", "t"])
+            raise TransferRefused("interrupted")
+        if refuse_during == "finish":
+            ledger.erase("e1", orgs=[erase_org])
         return {"namespaces": 1}
 
     async def ensure_held(org: str, auth: Any) -> None:
@@ -869,6 +894,59 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     # Nor an older version holding the map; the outcome itself stays.
     assert ledger.pruned[row["id"]] == row["version"] and row["id"] not in ledger.mapped
     assert ledger.rows[row["bundle_id"]]["status"] == "ready"  # it holds no target org
+
+
+async def test_an_import_waits_out_its_previous_lease_without_spending_an_attempt(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during="busy",
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["attempts"], row["error"]) == ("queued", 0, "")
+
+
+@pytest.mark.parametrize("phase", ["plan", "apply", "pending", "finish"])
+async def test_a_destination_erasure_drops_the_map_and_needs_no_second_request(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog, phase: str
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during=phase,
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
+    assert row["id"] not in ledger.mapped
+    assert "(e1)" in row["error"]
+    assert "request them again" not in caplog.text
+    assert "rows already written" not in row["error"]
+
+
+@pytest.mark.parametrize("phase", ["apply", "same_label"])
+async def test_a_remapped_source_erasure_does_not_claim_it_covered_destination_writes(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog, phase: str
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during=phase,
+        erase_org="a",
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert "request them again" in caplog.text
+    assert "rows already written" in row["error"]
 
 
 async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(

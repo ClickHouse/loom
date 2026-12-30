@@ -2089,6 +2089,72 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
     assert built == [] and all(a._quote_doc_span is None for a in plain.values())
 
 
+def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a found answer asked with its passage does not carry the stored words
+    the passage was cut from: the passage itself where the compared form differs from the
+    text in whitespace alone, with no index of the text built, else a run of the text's
+    whole words whose compared form holds the passage, no wider than the words that hold
+    it, from one index of the text for all its quotes, shared with the place of a
+    meeting's quotes. Fails also when words that cannot be placed or that run past the
+    bound are kept, or when an answer asked without its passage carries any."""
+    from server.knowledge.domain import discussion
+
+    built: list[int] = []
+    raw_index = discussion.raw_index
+
+    def counted(text: str, canonical: str) -> Any:
+        built.append(len(text))
+        return raw_index(text, canonical)
+
+    monkeypatch.setattr(discussion, "raw_index", counted)
+    quotes = ["Redis session cache", "final build drops it", "ship on Tuesday", "not said here"]
+    citing = [_pending(i, quotes[i % 4]) for i in range(50)]
+
+    def found(text: str, **asked: Any) -> list[CitationAnswer]:
+        answers = app._verdicts(citing, text, 3, **asked)
+        kept = [answer for answer in answers.values() if answer.verdict == "found"]
+        assert len(kept) == 38
+        return kept
+
+    lines = (
+        "We keep the Redis session cache for now.",
+        "The final build drops it.",
+        "Then we ship on Tuesday.",
+    )
+    # The compared form differs in a no-break space, a tab and a run of spaces alone.
+    spaced = "\t".join(lines).replace("Redis ", "Redis\u00a0").replace("final ", "final   ")
+    assert compared_text(spaced) == " ".join(lines) != spaced
+    for answer in found(spaced, passages=True):
+        assert answer._passage and answer._passage_source == answer._passage
+    assert built == []
+
+    # One ellipsis: the compared form holds three full stops in its place.
+    apart = " filler" * 2 * matcher.PASSAGE_AROUND
+    folded = f"{lines[0][:-1]}\u2026{apart} {lines[1]}{apart} {lines[2]}"
+    words = " ".join(folded.split())
+    assert compared_text(folded) != words
+    for place in (False, True):
+        built.clear()
+        for answer in found(folded, passages=True, place=place):
+            source = answer._passage_source
+            assert source is not None and f" {source} " in f" {words} "
+            assert answer._passage in compared_text(source)
+            # No wider: the passage's own words, the ellipsis as the text holds it.
+            assert source == answer._passage.replace("...", "\u2026")
+            assert (answer._quote_doc_span is not None) is place
+        assert built == [len(folded)]
+
+    with monkeypatch.context() as unplaced:
+        unplaced.setattr(discussion, "raw_index", lambda text, canonical: None)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    with monkeypatch.context() as bounded:
+        bounded.setattr(app, "_STORED_WORDS_MAX", matcher.PASSAGE_AROUND)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    assert all(a._passage_source is None and not a._passage for a in found(folded))
+
+
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
     found meeting quote, and nothing when the check passes no discussion kind."""

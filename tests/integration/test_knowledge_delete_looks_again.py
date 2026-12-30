@@ -31,6 +31,8 @@ from server.knowledge.api.models_knowledge import (  # noqa: E402
 from server.knowledge.app import writes as kh  # noqa: E402
 from server.knowledge.domain.live_chunks import live_chunk_sql  # noqa: E402
 from server.knowledge.store import chunks as knowledge_repo  # noqa: E402
+from server.knowledge.store import documents as documents_repo  # noqa: E402
+from server.knowledge.store.pg_documents import HeadMoved  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("kdlooks")
@@ -137,3 +139,50 @@ async def test_a_search_finds_nothing_of_a_document_whose_delete_a_write_raced(
         assert restored["restored"] is True and restored["chunks_restored"] == 1
         back = await a.knowledge.search("slate otters fish at dusk")
         assert [h.content for h in back] == [FIRST]
+
+
+@pytest.mark.asyncio
+async def test_a_list_delete_handed_an_older_version_leaves_the_document_written_since(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when a list delete handed the version its caller read of an address
+    tombstones the document a write stored there after that read, or refuses the
+    version the address holds when the delete reads it."""
+    from loom import Agent
+
+    ns = f"kd-{uuid.uuid4().hex[:6]}"
+    uri = f"doc://o-{uuid.uuid4().hex[:6]}"
+
+    async def version() -> int:
+        return (await documents_repo.document_heads(ORG, ns, [uri]))[uri].version
+
+    async def delete(over: int) -> int:
+        many = await kh.handle_knowledge_bulk_delete(
+            KnowledgeBulkDeleteInput(org=ORG, namespace=ns, source_uris=[uri]), over={uri: over}
+        )
+        return many.total_chunks_tombstoned
+
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        client = get_client()
+        await client.connect()
+        try:
+            await a.knowledge.add(content=FIRST, source_uri=uri, title="otters")
+            first = await version()
+            await a.knowledge.upsert(content=SECOND, source_uri=uri, title="herons")
+            second, written = await version(), _live_chunks(ch_client, ns, uri)
+            assert second > first and written == 1
+
+            with pytest.raises(HeadMoved) as refused:
+                await delete(first)
+            assert (refused.value.source_uri, refused.value.status_code) == (uri, 409)
+            assert not _deleted(ch_client, ns, uri)
+            assert _live_chunks(ch_client, ns, uri) == written
+            found = await a.knowledge.search("amber herons tidal marsh")
+            assert [h.content for h in found] == [SECOND]
+
+            assert await delete(second) == written
+        finally:
+            await client.disconnect()
+        assert _deleted(ch_client, ns, uri)
+        assert _live_chunks(ch_client, ns, uri) == 0
+        assert await a.knowledge.search("amber herons tidal marsh") == []

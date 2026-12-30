@@ -2909,6 +2909,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:review_text"
     );
     assert_eq!(
+        encoded["review_record_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_record_version"
+    );
+    assert_eq!(
         encoded["memory_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:memory_id"
@@ -17562,6 +17567,26 @@ fn person_alias_confirm() {
         serde_json::from_str("{\"ticket\":\"sample\",\"expires_in_s\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn person_remove() {
+    let value: clickhouse_loom::PersonRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::PersonRemoveOutput = serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"org_admin_revoked\":false,\"subjects\":[],\"sessions\":1,\"tokens\":1,\"grants_revoked\":1,\"released\":[],\"erased_namespaces\":[],\"shared_owned\":[],\"erasure_ids\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["memories_written_left"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "person.remove:memories_written_left"
+    );
+    assert_eq!(
+        encoded["memories_written_left_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "person.remove:memories_written_left_truncated"
+    );
 }
 #[test]
 fn delegation_consent_link() {
