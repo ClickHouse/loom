@@ -27754,6 +27754,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1090. **The review queue and change requests serve a decision or a pin stored in the
+      namespace's derived shadow** (no migration, no wire change, no stored form). A
+      labelled write can store a decision's or a pin's row in the shadow. N's
+      `decision.review_queue` lists such a decision to a caller whose label scope reads
+      its row. It reads the decision's review records under the name its row is stored
+      in, as `decision.review`, the trust fields and the cascade read them. It names the
+      decision's pending proposed revision, which both builds store under the namespace's
+      name, since the extractor proposes over the namespace's own rows alone; N's
+      `decision.review` looks the revision up there and accepts or declines it. N-1 lists
+      no such decision, its trust fields name no pending revision of it, and its
+      `decision.review` answers 409 `no_pending_revision` for a revision that N's queue
+      offers, with nothing written, so a reviewer whose accept reaches an N-1 replica
+      sends it again. N's marked view counts and lists a mark only while the caller reads
+      the rejected row it names, under the record's name; N-1 counts every reject record
+      of the namespace. N files `memory.suggest_change` on a pin stored in the shadow the
+      caller reads, and judges, shows and decides every change on its memory's newest
+      shared head under either name, whoever may read it, never on a person's kept
+      version. N-1 answers 404 for such a pin, and reads the namespace alone, so any list
+      of the changes on an N-1 replica (`memory.change_requests`, `namespace.worklist`,
+      the count a new request is held to) writes `closed` for a change N filed on a pin
+      stored in the shadow, taking its memory for gone. That change stays closed after the
+      upgrade, and a later `memory.suggest_change` of it files it again. A rollback needs
+      no step: N stores nothing N-1 reads otherwise. `tests/unit/test_review_queue_sql.py`,
+      `tests/unit/test_review_queue.py`, `tests/unit/test_change_requests.py`,
+      `tests/unit/test_decision_review_revisions.py` and `tests/unit/test_heads_by_ids.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

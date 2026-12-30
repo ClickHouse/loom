@@ -990,7 +990,7 @@ async def own_heads_by_ids(
     return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
 
 
-async def key_heads_by_ids(
+async def shared_heads_by_ids(
     org: str,
     namespace: str,
     memory_ids: Sequence[str],
@@ -998,15 +998,18 @@ async def key_heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, list[MemoryRow]]:
-    """The head of each of `memory_ids` under each name of the namespace's key (the
+    """The shared head of each of `memory_ids` under each name of the namespace's key (the
     namespace and its derived shadow, `naming.key_names`), whoever may read it, newest
-    first, by id: a labelled write stores a memory there, and a labelled write whose
-    retirement of the other version failed leaves one under each name. No head is left
-    out by the request's label scope; the caller judges each."""
+    first, by id. A labelled write stores the shared version under either name, and one
+    whose retirement of the other version failed leaves one under each. A kept version
+    (`label_scope.holds_kept`) is left out: it keeps the memory's id beside the shared
+    version in the shadow, and is its person's own. No head is left out by the request's
+    label scope; the caller judges each, and notes each it serves (`audit_label.note`)."""
+    canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(
         org,
         namespace,
-        memory_ids,
+        canonical,
         label_scope.every_row(*key_names(namespace)),
         ch=ch,
         strong=strong,
@@ -1014,12 +1017,13 @@ async def key_heads_by_ids(
     by_name: dict[tuple[str, str], MemoryRow] = {}
     for row in rows:
         at = (str(row.memory_id), row.namespace)
+        if label_scope.holds_kept(row.input_namespaces):
+            continue
         if at not in by_name or row.version > by_name[at].version:
             by_name[at] = row
     heads: dict[str, list[MemoryRow]] = {}
     for row in sorted(by_name.values(), key=lambda r: r.version, reverse=True):
         heads.setdefault(str(row.memory_id), []).append(row)
-    canonical = _canonical_ids(memory_ids)
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
@@ -1034,9 +1038,9 @@ async def _served_heads(
 ) -> dict[str, MemoryRow]:
     """The newest head of each of `memory_ids` that `label` admits under the names it
     reads, keyed by each spelling given, each noted (`audit_label.note`)."""
-    rows = await _rows_by_ids(org, namespace, memory_ids, label, ch=ch, strong=strong)
-    heads = _newest_by_id(row for row in rows if label_scope.admits(row, label))
     canonical = _canonical_ids(memory_ids)
+    rows = await _rows_by_ids(org, namespace, canonical, label, ch=ch, strong=strong)
+    heads = _newest_by_id(row for row in rows if label_scope.admits(row, label))
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
     for head in served.values():
         audit_label.note(head)
@@ -1046,15 +1050,16 @@ async def _served_heads(
 async def _rows_by_ids(
     org: str,
     namespace: str,
-    memory_ids: Sequence[str],
+    canonical: Mapping[str, str],
     label: LabelScope,
     *,
     ch: _CHClient | None,
     strong: bool,
 ) -> list[MemoryRow]:
-    """The heads of every key any version of `memory_ids` was written under in the
-    namespaces of `label`'s key (`label_scope.key_sql`, `pg_key` on Postgres), unjudged."""
-    ids = sorted(set(_canonical_ids(memory_ids).values()))
+    """The heads of every key any version of the ids of `canonical` (each spelling given ->
+    its id, `_canonical_ids`) was written under in the namespaces of `label`'s key
+    (`label_scope.key_sql`, `pg_key` on Postgres), unjudged."""
+    ids = sorted(set(canonical.values()))
     if not ids:
         return []
     if pg.enabled():
@@ -1114,9 +1119,10 @@ def _canonical_ids(memory_ids: Sequence[str]) -> dict[str, str]:
 
 
 def _newest_by_id(rows: Iterable[MemoryRow]) -> dict[str, MemoryRow]:
-    """Each id's newest of `rows`: an id found under two keys (a restore), or under a
-    namespace and its derived shadow (a labelled write whose retirement of the other
-    version failed), answers with its newer head. A key whose head is another id's row is
+    """Each id's newest of `rows`: an id found under two keys (a restore, or a person's kept
+    version beside the shared one, which keeps the memory's id), or under a namespace and
+    its derived shadow (a labelled write whose retirement of the other version failed),
+    answers with its newest head. A key whose head is another id's row is
     that id's head; the callers keep only the ids asked."""
     heads: dict[str, MemoryRow] = {}
     for row in rows:

@@ -40,9 +40,11 @@ under the request's namespace condition (`label_scope`) alone, after the merge: 
 request may not read waits for no one there, and a row of the namespace's derived shadow
 it reads is listed, as the worklist counts it. The record fields that name a lead only
 select records among those, and the edge, proposal, review and turn tables hold no label
-column. S-Q1 and S-Q2 read the review records under the request's names alone
-(`label_scope.key_sql`): decision.review records a review under the name its row is stored
-in.
+column. A review record counts for a decision row stored under the record's own name, the
+name decision.review records it under (the namespace or its derived shadow), as every
+other reader of the records takes it; the records are read under the request's names
+alone (`label_scope.key_sql`). S-Q2 lists a decision only while the request's namespace
+condition keeps its rejected row, so its count names no row the request may not read.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -98,30 +100,34 @@ _KEY_AT: Final = "/*memory_key*/"
 # Whether a time is inside the window.
 _WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
 _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
-# The review tables are read under the request's names alone (`_KEYS`, `label_scope.key_sql`):
-# decision.review records a review under the name its row is stored in, the namespace or its
-# derived shadow, and the tables hold no label column.
+# Where the request's names go in a read of the review records (`label_scope.key_sql`).
 _KEYS: Final = "/*keys*/"
-_EVIDENCE: Final = (
-    " AND mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
-    f" WHERE org = {{org:String}} AND {_KEYS} AND action = 'needs_evidence')"
-)
+
+
+def _recorded(where: str) -> str:
+    """Whether a row of `u` holds a review record `where` keeps under its own name."""
+    return (
+        "(row_namespace, mid) IN (SELECT namespace, toString(memory_id)"
+        f" FROM loom.decision_reviews WHERE org = {{org:String}} AND {_KEYS} AND {where})"
+    )
+
+
+# The decisions with a steward's request for evidence on record.
+_EVIDENCE: Final = _recorded("action = 'needs_evidence'")
 # A decision row whose people tags name the caller as its owner or decision maker.
 _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 # An edge whose outcome quote the caller said.
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
 # as a confirmation of an earlier text still counts here.
-_CONFIRMED: Final = f"""mid IN (
-        SELECT toString(memory_id) FROM loom.decision_reviews
-        WHERE org = {{org:String}} AND {_KEYS} AND actor = {{caller:String}}
-          AND action IN ('confirm', 'correct')
+_CONFIRMED: Final = _recorded(
+    f"""actor = {{caller:String}} AND action IN ('confirm', 'correct')
           AND review_id NOT IN (
               SELECT withdraws FROM loom.decision_reviews
               WHERE org = {{org:String}} AND {_KEYS}
                 AND actor = {{caller:String}} AND action = 'withdraw'
-          )
-    )"""
+          )"""
+)
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
     " OR (item_time = {ct:DateTime64(3, 'UTC')} AND (memory_key > {ck:String}"
@@ -278,7 +284,7 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
     LIMIT 1 BY memory_key
 )""",
         f"""m AS (
-    SELECT memory_key, toString(memory_id) AS mid,
+    SELECT namespace, memory_key, toString(memory_id) AS mid,
            toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time, {_TAGGED}
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/ AND {_EXTRACTOR}
@@ -317,7 +323,8 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     LIMIT 1 BY memory_key
 )""",
         f"""xm AS (
-    SELECT memory_key, agent, user_id, session_id, toString(memory_id) AS mid, {_TAGGED}
+    SELECT namespace, memory_key, agent, user_id, session_id, toString(memory_id) AS mid,
+           {_TAGGED}
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/
       AND (agent, user_id, session_id, memory_key)
@@ -345,8 +352,8 @@ def _mine_cte(sources: list[str]) -> str:
 
 
 _K: Final = f"""k AS (
-    SELECT m.mid AS mid, e.memory_key AS memory_key, '{EXTRACTOR_AGENT}' AS agent,
-           e.doc_namespace AS doc_namespace,
+    SELECT m.mid AS mid, m.namespace AS row_namespace, e.memory_key AS memory_key,
+           '{EXTRACTOR_AGENT}' AS agent, e.doc_namespace AS doc_namespace,
            e.source_uri AS source_uri, e.source_name AS source_name, e.origin AS origin,
            ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
            ((e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
@@ -359,7 +366,8 @@ _K: Final = f"""k AS (
 # listed origin is left out (its origin reads ''); any other is `recorded`, with no item.
 _MINED_XM: Final = f"(xm.agent = '{EXTRACTOR_AGENT}' AND xm.user_id = '-' AND xm.session_id = '-')"
 _XK: Final = f"""xk AS (
-    SELECT xm.mid AS mid, xm.memory_key AS memory_key, xm.agent AS agent,
+    SELECT xm.mid AS mid, xm.namespace AS row_namespace, xm.memory_key AS memory_key,
+           xm.agent AS agent,
            if({_MINED_XM}, xe.doc_namespace, '') AS doc_namespace,
            if({_MINED_XM}, xe.source_uri, '') AS source_uri,
            if({_MINED_XM}, xe.source_name, '') AS source_name,
@@ -378,11 +386,14 @@ _XK: Final = f"""xk AS (
 )"""
 
 
-def _g(*, confirmed: bool) -> str:
+def _g(*, confirmed: bool, evidence: bool) -> str:
     """`g`: each decision once, its kinds in REVIEW_KINDS order and its first kind's row;
-    with `confirmed`, a decision the caller confirmed counts as theirs."""
+    with `confirmed`, a decision the caller confirmed counts as theirs, and with
+    `evidence`, whether a steward asked for its evidence. Each record counts for the row
+    stored under its name (`_recorded`)."""
     rank = _rank("kind")
-    mine = f"max(caller_item) OR {_CONFIRMED}" if confirmed else "max(caller_item)"
+    mine = f"max(caller_item) OR max({_CONFIRMED})" if confirmed else "max(caller_item)"
+    asked = f",\n           max({_EVIDENCE}) AS evidence" if evidence else ""
     return f"""g AS (
     SELECT mid, memory_key, agent,
            argMin(doc_namespace, {rank}) AS doc_namespace,
@@ -392,7 +403,7 @@ def _g(*, confirmed: bool) -> str:
            argMin(item_time, {rank}) AS item_time,
            max(has_flags) AS has_flags,
            {mine} AS caller_item,
-           arraySort(t -> {_rank("t")}, groupUniqArray(kind)) AS kinds
+           arraySort(t -> {_rank("t")}, groupUniqArray(kind)) AS kinds{asked}
     FROM u
     GROUP BY mid, memory_key, agent
 )"""
@@ -408,8 +419,9 @@ def queue_keys_sql(
     owner_tags: Sequence[str] = (),
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
-    keeps and the review records of the names `keys` holds (`label_scope.key_sql`), with
-    the cursor condition when `after`, and for the `owner_inactive` kind the
+    keeps and the review records of the names `keys` holds (`label_scope.key_sql`), each
+    record counted for the row stored under its name, with the cursor condition when
+    `after`, and for the `owner_inactive` kind the
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
     no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
     ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
@@ -420,7 +432,7 @@ def queue_keys_sql(
     wide = (
         (_SOURCE if f.source else "")
         + flags[f.has_check_flags]
-        + (_EVIDENCE if f.needs_evidence else "")
+        + (" AND evidence" if f.needs_evidence else "")
         + (" AND caller_item" if f.participant_mine else "")
     )
     unconfirmed = "unconfirmed" in f.kinds
@@ -442,7 +454,7 @@ def queue_keys_sql(
         ctes.append(_XK)
         arms.append("SELECT * FROM xk")
     ctes.append("u AS (\n    " + "\n    UNION ALL\n    ".join(arms) + "\n)")
-    ctes.append(_g(confirmed="caller" in params))
+    ctes.append(_g(confirmed="caller" in params, evidence=f.needs_evidence))
     if "owner_inactive" in others:
         owned = open_owned_sql(params, owner_tags)
         ctes = [c.replace("/*owned*/", owned) for c in ctes]
@@ -559,17 +571,25 @@ async def queue_keys(
     return KeyPage(keys, int(first.get("total") or 0), int(first.get("participant_items") or 0))
 
 
-def marked_keys_sql(keys: str, *, memory_key: bool, after: bool) -> str:
+def marked_keys_sql(names: str, keys: str, *, memory_key: bool, after: bool) -> str:
     """S-Q2: the decisions with a reject record under the names `keys` holds (the namespace
-    and the derived shadow the request reads, `label_scope.key_sql`), newest mark first, but
+    and the derived shadow the request reads, `label_scope.key_sql`) whose rejected row the
+    namespace condition `names` keeps under the record's name, newest mark first, but
     those whose remaining sources are stating a version again (`_SETTLED`) unless the
     `memory_key` filter names one. A superset: a withdrawn mark is dropped by the
     handler."""
     key = _KEY if memory_key else _SETTLED
+    rejects = f"org = {{org:String}} AND {keys} AND action = 'reject'"
     return f"""SELECT toString(memory_id) AS mid, max(at) AS marked_at,
        count() OVER () AS total
 FROM loom.decision_reviews
-WHERE org = {{org:String}} AND {keys} AND action = 'reject'{key}
+WHERE {rejects}{key}
+  AND (namespace, memory_id) IN (
+      SELECT namespace, memory_id FROM loom.memory FINAL
+      WHERE org = {{org:String}} AND {names}
+        AND memory_id IN (SELECT memory_id FROM loom.decision_reviews WHERE {rejects})
+        AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'rejected'
+  )
 GROUP BY memory_id
 QUALIFY 1{_MARKED_AFTER if after else ""}
 ORDER BY marked_at DESC, mid ASC
@@ -592,8 +612,8 @@ async def marked_keys(
         params["memory_key"] = memory_key
     if after is not None:
         params["ct"], params["ck"] = after
-    keys = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
-    sql = marked_keys_sql(keys, memory_key=bool(memory_key), after=after is not None)
+    names, keys = await label_scope.terms(params, org=org, targets=[namespace])
+    sql = marked_keys_sql(names, keys, memory_key=bool(memory_key), after=after is not None)
     rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]
     return MarkedPage(marked, int(rows[0]["total"]) if rows else 0)

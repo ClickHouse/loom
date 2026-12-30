@@ -200,14 +200,14 @@ def test_each_row_of_an_identity_live_under_both_names_is_listed_at_its_own_time
 CY = "human:cy@acme.com"
 
 
-def _review(action: str, actor: str = CY) -> str:
-    """A review of the shadow's decision, recorded under the shadow as decision.review
-    records it."""
+def _review(action: str, actor: str = CY, *, n: int = 9, namespace: str = SHADOW) -> str:
+    """A review of decision `n`, recorded under `namespace`: the shadow's decision's under
+    the shadow, as decision.review records it under the name its row is stored in."""
     return (
         "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
         " memory_key, action, via, actor) VALUES"
-        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-{action}', 'writer', 'decision:9',"
-        f" '{action}', 'decision.review', '{actor}')"
+        f" ('{ORG}', '{namespace}', '{_id(n)}', now64(3), 'r-{action}-{n}', 'writer',"
+        f" 'decision:{n}', '{action}', 'decision.review', '{actor}')"
     )
 
 
@@ -221,24 +221,59 @@ def test_a_review_recorded_under_the_shadow_meets_its_filter(
 ) -> None:
     """Fails when the review records a filter reads are those of the namespace alone: a
     steward's request for evidence, or the caller's confirmation, of a decision the request
-    reads in the shadow is recorded under the shadow, and the filter drops the decision."""
+    reads in the shadow is recorded under the shadow, and the filter drops the decision.
+    Fails too when a record under another name than the row's counts for the row: every
+    other reader of the records takes a record for the row stored under its name."""
     setup = [*SHADOW_SETUP, ddl("decision_reviews")]
     assert _shadow_page("returned", READS, setup, caller=CY, **filters) == []
+    elsewhere = [*setup, _review(action, namespace=NS)]
+    assert _shadow_page("returned", READS, elsewhere, caller=CY, **filters) == []
     (listed,) = _shadow_page("returned", READS, [*setup, _review(action)], caller=CY, **filters)
     assert listed[0] == _id(9)
 
 
-def test_a_mark_recorded_under_the_shadow_is_listed() -> None:
-    """Fails when the marked view reads the reject records of the namespace alone: a mark of
-    a decision the request reads in the shadow is recorded under the shadow. A request that
-    reads no set of the shadow lists none."""
-    setup = [ddl("decision_reviews"), ddl("decision_rederivations"), _review("reject")]
+def _rejected(n: int, namespace: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> str:
+    """Decision `n`'s row, which a person marked wrong."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, label_set_id, reach_removed) VALUES"
+        f" ('{ORG}', '{namespace}', 'writer', '-', '-', 'decision:{n}', 'decision',"
+        f" 'Decided.', 1, '{_id(n)}', 'rejected', {label_set}, {list(removed)})"
+    )
 
-    def marked(reads: label_scope.LabelScope) -> list[str]:
+
+def test_the_marked_view_lists_and_counts_the_marks_of_the_rows_the_request_reads() -> None:
+    """Fails when the marked view reads the reject records of the namespace alone, so a mark
+    of a decision the request reads in the shadow, recorded under the shadow, is missed; or
+    when it lists or counts in `total` a mark whose rejected row the request's label
+    condition leaves out: a row of the shadow under a set the request does not read, or a
+    row of the namespace that carries a removal the request does not hold. Fails too when
+    a mark recorded under another name than its row's counts for the row."""
+    setup = [
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        ddl("memory"),
+        _rejected(9, SHADOW, READ_SET),
+        _review("reject"),
+        _rejected(10, SHADOW, READ_SET + 1),
+        _review("reject", n=10),
+        _rejected(11, NS, removed=("doc-b2",)),
+        _review("reject", n=11, namespace=NS),
+        _rejected(12, NS),
+        _review("reject", n=12),
+    ]
+
+    def marked(reads: label_scope.LabelScope) -> tuple[list[str], int]:
         params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
+        names = label_scope.namespaces_sql(reads, params)
         keys = label_scope.key_sql(reads, params)
-        sql = store.marked_keys_sql(keys, memory_key=False, after=False)
-        return [r["mid"] for r in run(setup, sql, params)]
+        sql = store.marked_keys_sql(names, keys, memory_key=False, after=False)
+        rows = run(setup, sql, params)
+        return sorted(r["mid"] for r in rows), int(rows[0]["total"]) if rows else 0
 
-    assert marked(READS) == [_id(9)]
-    assert marked(label_scope.LabelScope(targets=(NS,))) == []
+    assert marked(READS) == ([_id(9), _id(11)], 2)
+    unheld = label_scope.LabelScope(
+        targets=(NS,), shadows={SHADOW: (READ_SET,)}, unheld={NS: ("doc-b2",)}
+    )
+    assert marked(unheld) == ([_id(9)], 1)
+    assert marked(label_scope.LabelScope(targets=(NS,))) == ([_id(11)], 1)

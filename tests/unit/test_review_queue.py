@@ -545,7 +545,9 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
         ({"memory_key": "decision:1"}, "memory_key = {memory_key:String}", 3),
         ({"has_check_flags": True}, "AND has_flags", 1),
         ({"has_check_flags": False}, "AND NOT has_flags", 1),
+        ({"needs_evidence": True}, "max((row_namespace, mid) IN (", 1),
         ({"needs_evidence": True}, "action = 'needs_evidence'", 1),
+        ({"needs_evidence": True}, "AND evidence", 1),
         ({"participant_mine": True}, "AND caller_item", 1),
         ({"source": "zoom"}, "source_name = {source:String}", 1),
     ],
@@ -573,9 +575,13 @@ def test_a_later_page_reads_after_its_position() -> None:
 
 @pytest.mark.parametrize(("key", "after"), [(False, False), (True, False), (False, True)])
 def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -> None:
-    sql = store.marked_keys_sql(_KEYS, memory_key=key, after=after)
+    sql = store.marked_keys_sql(_NAMES, _KEYS, memory_key=key, after=after)
     for part in (
         f"WHERE org = {{org:String}} AND {_KEYS} AND action = 'reject'",
+        # A mark counts while the request reads its rejected row, under the record's name.
+        "AND (namespace, memory_id) IN (",
+        f"FROM loom.memory FINAL\n      WHERE org = {{org:String}} AND {_NAMES}\n",
+        "AND status = 'rejected'",
         "GROUP BY memory_id",
         "max(at) AS marked_at",
         "QUALIFY",

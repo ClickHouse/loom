@@ -266,10 +266,13 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
     assert params["caller"] == "human:ana@acme.com"
     sql = store.queue_keys_sql(f, _NAMES, _KEYS, after=False, params=params)
     g = sql[sql.index("g AS (") :]
-    assert "max(caller_item) OR mid IN (" in g and "actor = {caller:String}" in g
+    assert "max(caller_item) OR max((row_namespace, mid) IN (" in g
+    assert "actor = {caller:String}" in g
     assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
-    # Under the names the request reads: a review is recorded under its row's own name.
+    # Under the names the request reads, each record for the row stored under its name: a
+    # review is recorded under its row's own name.
     assert g.count(f"WHERE org = {{org:String}} AND {_KEYS} AND actor = {{caller:String}}") == 1
+    assert "SELECT namespace, toString(memory_id) FROM loom.decision_reviews" in g
     assert "namespace = {ns:String}" not in g
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     assert "caller" not in nobody

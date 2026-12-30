@@ -1,5 +1,5 @@
 """Heads read by id in one batch (`reads.heads_by_ids`, `own_heads_by_ids`,
-`key_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
+`shared_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
 answers, and the write paths that read through it
 (`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`,
 `conflicts.mark_judged_write`)."""
@@ -248,37 +248,51 @@ async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
         assert (ch.statements, ch.params) == (absent.statements, absent.params)
 
 
-async def test_own_heads_read_no_shadow_and_key_heads_keep_each_names_head(
+async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `own_heads_by_ids` names a derived shadow the request reads, so a report or
-    a mark reads and notes shadow rows it acts on none of, or when `key_heads_by_ids` keeps
-    one head an id holds under the namespace's two names, or leaves out one the request's
-    label scope hides: a change request is settled by the newest whoever may read it, and
-    its card shows the newest the caller reads."""
+    a mark reads and notes shadow rows it acts on none of; or when `shared_heads_by_ids`
+    keeps one head an id holds under the namespace's two names, leaves out one the
+    request's label scope hides, or returns a person's kept version, which keeps the
+    memory's id beside the shared one: a change request is settled by the newest shared
+    head whoever may read it, and its card shows the newest shared head the caller reads."""
     _reading_shadow(monkeypatch, 7)
-    both, hidden, kept = _ids(3)
+    both, hidden, plain = _ids(3)
+    kept_entry = label_scope.kept_entry("ann@acme.com")
     rows = [
         _row(both, "k0", 3, namespace=SHADOW, label_set_id=7),
         _row(both, "k0", 2),  # a labelled write that left the namespace's version live
+        _row(
+            both,
+            "k0",
+            4,
+            namespace=SHADOW,
+            user_id="ann@acme.com",
+            label_set_id=7,
+            input_namespaces=["n", kept_entry],
+        ),
         _row(hidden, "k1", 1, namespace=SHADOW, label_set_id=8),
-        _row(kept, "k2", 1),
+        _row(plain, "k2", 1),
     ]
     own = _Memory(rows)
-    heads = await reads.own_heads_by_ids("o", "n", [both, hidden, kept], ch=own)
+    heads = await reads.own_heads_by_ids("o", "n", [both, hidden, plain], ch=own)
     assert {mid: (h.namespace, h.version) for mid, h in heads.items()} == {
         both: ("n", 2),
-        kept: ("n", 1),
+        plain: ("n", 1),
     }
     assert [p["lk_n"] for p in own.params if "lk_n" in p] == [["n"]]
-    key = _Memory(rows)
-    found = await reads.key_heads_by_ids("o", "n", [both, hidden, kept], ch=key)
+    shared = _Memory(rows)
+    found = await reads.shared_heads_by_ids("o", "n", [both, hidden, plain], ch=shared)
     assert {mid: [(h.namespace, h.version) for h in hs] for mid, hs in found.items()} == {
         both: [(SHADOW, 3), ("n", 2)],
         hidden: [(SHADOW, 1)],
-        kept: [("n", 1)],
+        plain: [("n", 1)],
     }
-    assert [p["lk_n"] for p in key.params if "lk_n" in p] == [["n", SHADOW]]
+    assert [p["lk_n"] for p in shared.params if "lk_n" in p] == [["n", SHADOW]]
+    # A read that serves the person's heads serves them their newer kept version.
+    served = await reads.heads_by_ids("o", "n", [both], ch=_Memory(rows))
+    assert (served[both].namespace, served[both].version) == (SHADOW, 4)
 
 
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(

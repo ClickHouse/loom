@@ -423,8 +423,9 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
     sql, args = fake.only()
     # The names of the request's label scope: with no loader, the namespace alone.
     assert args == ([uuid.UUID(x) for x in sorted([a, b])], "o", ["n"])
-    assert "DISTINCT ON (memory_id, namespace)" in sql
-    assert "ORDER BY memory_id, namespace, version DESC" in sql
+    # Every key's head of the ids, each judged on its own: a person's kept version keeps
+    # the memory's id beside the shared version, under another key of the same name.
+    assert "DISTINCT ON" not in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = ANY($3::text[])" in sql
     assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
     fake.calls.clear()
@@ -465,6 +466,34 @@ async def test_heads_by_ids_serve_a_head_of_the_shadow_the_scope_reads(
     assert {mid: head.namespace for mid, head in heads.items()} == {shown: shadow}
     _, args = fake.only()
     assert args == ([uuid.UUID(shown), uuid.UUID(hidden)], "o", ["n", shadow])
+
+
+@pytest.mark.asyncio
+async def test_shared_heads_by_ids_leave_out_a_kept_version(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read change requests judge a memory by returns a person's kept
+    version, stored in the shadow under the memory's id beside the shared version, which a
+    read that serves the person gives them as the newer; or when it reads under anything
+    but both names of the namespace's key."""
+    shadow = _reading_shadow(monkeypatch, 7)
+    mid = str(uuid.uuid4())
+    kept = {
+        **_whole_head(mid),
+        "namespace": shadow,
+        "user_id": "ann@acme.com",
+        "label_set_id": 7,
+        "input_namespaces": ["n", label_scope.kept_entry("ann@acme.com")],
+        "version": 2,
+    }
+    fake.rows = [_record(_whole_head(mid)), _record(kept)]
+    found = await reads.shared_heads_by_ids("o", "n", [mid])
+    assert [(h.namespace, h.version) for h in found[mid]] == [("n", 1)]
+    _, args = fake.only()
+    assert args == ([uuid.UUID(mid)], "o", ["n", shadow])
+    fake.calls.clear()
+    served = await reads.heads_by_ids("o", "n", [mid])
+    assert (served[mid].namespace, served[mid].version) == (shadow, 2)
 
 
 @pytest.mark.asyncio

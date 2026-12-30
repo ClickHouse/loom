@@ -184,13 +184,11 @@ def _uuid_text(memory_id: str) -> str:
 async def records_of(
     org: str, pairs: Sequence[Pair], *, ch: _CHClient | None = None
 ) -> RecordsRead:
-    """The records of each decision of `pairs`, by id, the pairs bound a slice at a time
-    (`ch_params.chunks`). A decision named under several namespaces (a namespace and its
-    derived shadow, where decision.review records a review under the name its row is
-    stored in) folds the records of each, in (at, review_id) order. A decision past
-    MAX_RECORDS_PER_DECISION, under one name or over all, is named in `over_cap` with no
-    records. An answer past MAX_RECORDS_READ was cut inside its last pair: the pairs before
-    it are complete, and that pair and the later ones of its slice are read again."""
+    """The records of each decision of `pairs`, the pairs bound a slice at a time
+    (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
+    with no records. An answer past MAX_RECORDS_READ was cut inside its last pair: the
+    pairs before it are complete, and that pair and the later ones of its slice are read
+    again."""
     client = ch or _default_client()
     wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
     rows_by: dict[Pair, list[dict[str, Any]]] = {}
@@ -216,14 +214,11 @@ async def records_of(
     by_id: dict[str, list[ReviewRecord]] = {}
     over: set[str] = set()
     for (_ns, mid), rows in rows_by.items():
-        by_id.setdefault(mid, []).extend(record_of(r) for r in rows)
-    for mid, records in list(by_id.items()):
-        if len(records) > MAX_RECORDS_PER_DECISION:
+        if len(rows) > MAX_RECORDS_PER_DECISION:
             over.add(mid)
-            del by_id[mid]
             log.warning("decision %s holds more review records than one read folds", mid)
         else:
-            records.sort(key=lambda r: (r.at, r.review_id))
+            by_id.setdefault(mid, []).extend(record_of(r) for r in rows)
     return RecordsRead(by_id, frozenset(over))
 
 

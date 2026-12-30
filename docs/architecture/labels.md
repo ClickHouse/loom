@@ -732,8 +732,10 @@ namespace's own rows reads them alone with `own_heads_by_ids`, under the scope's
 (`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
 shadow row, a decision report, which reads none of the shadow's heads, and the link
 suggestions and the kinds an accept writes on the namespace's own rows. A change request
-judges a memory by its heads under both names (`key_heads_by_ids`), whoever may read them,
-and shows it by the newest its caller reads.
+judges a memory by its shared heads under both names (`shared_heads_by_ids`), whoever may
+read them, and is filed, shown and decided on the newest shared head its caller reads,
+which the request notes. A person's kept version, which keeps the memory's id beside the
+shared one ([kept versions](#kept-versions-and-sharing)), is left out of each.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it

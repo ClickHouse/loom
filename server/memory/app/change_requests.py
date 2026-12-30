@@ -26,7 +26,7 @@ from server.auth.authz import row_reach
 from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
-from server.core import label_scope, leases
+from server.core import audit_label, label_scope, leases
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -242,12 +242,33 @@ async def _readable(org: str, namespace: str) -> Callable[[Any], bool]:
 
 
 async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
-    """The current head of `memory_id`, None for one the caller may not read."""
-    heads = await reads.heads_by_ids(org, namespace, [memory_id], strong=True)
-    head = heads.get(memory_id)
-    if head is None or not row_in_read_scope(request_scope(), head.user_id, head.session_id):
-        return None
-    return head
+    """The current shared head of `memory_id` the caller reads (`_shown_heads`), None for
+    one the caller may not read."""
+    return (await _shown_heads(org, namespace, [memory_id])).get(memory_id)
+
+
+async def _shown_heads(org: str, namespace: str, ids: Collection[str]) -> dict[str, MemoryRow]:
+    """The shared head of each of `ids` the caller reads (`_newest_readable`), read with
+    sequential consistency: the version a change is filed and decided against."""
+    found = await reads.shared_heads_by_ids(org, namespace, sorted(set(ids)), strong=True)
+    return _newest_readable(found, await _readable(org, namespace))
+
+
+def _newest_readable(
+    found: Mapping[str, list[MemoryRow]], readable: Callable[[Any], bool]
+) -> dict[str, MemoryRow]:
+    """The newest of each memory's shared heads (`reads.shared_heads_by_ids`) that
+    `readable` keeps, each noted for the request's audit rows (`audit_label.note`). A change
+    request is filed, shown and decided on the version every reader is served, never on a
+    person's kept version, and an older shared head under the other name of the
+    namespace's key stands in for a newer one the caller does not read."""
+    shown: dict[str, MemoryRow] = {}
+    for mid, heads in found.items():
+        head = next((h for h in heads if readable(h)), None)
+        if head is not None:
+            audit_label.note(head)
+            shown[mid] = head
+    return shown
 
 
 async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow | None:
@@ -258,10 +279,7 @@ async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow |
 
     asked = MemoryUpdateInput(org=org, namespace=namespace, memory_key=memory_key)
     rows = await live_rows_for_key(asked, get_client())
-    ids = [str(r["memory_id"]) for r in rows]
-    heads = await reads.heads_by_ids(org, namespace, ids, strong=True)
-    readable = await _readable(org, namespace)
-    held = [head for head in heads.values() if readable(head)]
+    held = list((await _shown_heads(org, namespace, [str(r["memory_id"]) for r in rows])).values())
     guarded = [head for head in held if _guarded(head)]
     if len(guarded) > 1:
         raise ambiguous_key(
@@ -282,14 +300,20 @@ def _guarded(head: MemoryRow) -> bool:
 async def _bases(
     org: str, namespace: str, wanted: Collection[tuple[str, int]]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """The stored versions of each (key, version) of `wanted`, by memory id and version,
-    under each name of the namespace's key (`naming.key_names`): a version written before
-    a labelled write moved the memory is stored under the name it held then."""
+    """The stored shared versions of each (key, version) of `wanted`, by memory id and
+    version, under each name of the namespace's key (`naming.key_names`): a version written
+    before a labelled write moved the memory is stored under the name it held then. A kept
+    version (`label_scope.holds_kept`) is left out: a change is judged on the shared side."""
     held = sorted(set(wanted))
     found = await asyncio.gather(
         *(history.fetch_version_rows(org, name, held) for name in key_names(namespace))
     )
-    return {(str(r.memory_id), int(r.version)): r for rows in found for r in rows}
+    return {
+        (str(r.memory_id), int(r.version)): r
+        for rows in found
+        for r in rows
+        if not label_scope.holds_kept(r.input_namespaces)
+    }
 
 
 # ---------------------------------------------------------------- the open changes
@@ -298,9 +322,10 @@ async def _bases(
 async def _open_changes(
     org: str, namespace: str, *, memory_id: str = ""
 ) -> tuple[list[Group], dict[str, list[MemoryRow]]]:
-    """The changes that wait, newest first, and the heads of each memory named under each
-    name of the namespace's key, whoever may read them, newest first
-    (`reads.key_heads_by_ids`). Every page is read: settled ones never hide an open one."""
+    """The changes that wait, newest first, and the shared heads of each memory named under
+    each name of the namespace's key, whoever may read them, newest first
+    (`reads.shared_heads_by_ids`). Every page is read: settled ones never hide an open
+    one."""
     waiting: list[Group] = []
     heads: dict[str, list[MemoryRow]] = {}
     after: Group | None = None
@@ -319,10 +344,11 @@ async def _settled(
     org: str, namespace: str, groups: Collection[Group], heads: dict[str, list[MemoryRow]]
 ) -> set[Group]:
     """The changes of `groups` that their memories settled, each judged by its memory's
-    newest head under either name. `heads` holds the heads read so far, and gains those of
-    `groups`."""
+    newest shared head under either name, whoever may read it, so a change is closed for
+    every caller at once and a person's kept version settles none. `heads` holds the heads
+    read so far, and gains those of `groups`."""
     ids = {g.memory_id for g in groups}
-    heads |= await reads.key_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
+    heads |= await reads.shared_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
     newest = {mid: found[0] for mid, found in heads.items()}
     based = {
         (newest[g.memory_id].memory_key, g.base_version)
@@ -364,11 +390,10 @@ async def open_total(org: str, namespace: str) -> int:
 
 
 async def _cards(org: str, namespace: str) -> list[Card]:
-    """The cards of the memories the caller may read, the one asked about last first."""
+    """The cards of the memories the caller may read, the one asked about last first, each
+    shown by its newest shared head the caller reads (`_newest_readable`)."""
     waiting, heads = await _open_changes(org, namespace)
-    readable = await _readable(org, namespace)
-    shown = {mid: next((h for h in found if readable(h)), None) for mid, found in heads.items()}
-    return cards(waiting, {mid: head for mid, head in shown.items() if head is not None})
+    return cards(waiting, _newest_readable(heads, await _readable(org, namespace)))
 
 
 # ---------------------------------------------------------------- memory.suggest_change

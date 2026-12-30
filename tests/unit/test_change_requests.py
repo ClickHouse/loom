@@ -9,6 +9,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -907,6 +908,119 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     sets[0] = ()
     with pytest.raises(NotFoundError):
         await app.suggest(asks)
+    # A caller that reads no set of the shadow judges the change by the same head, so its
+    # list closes nothing that waits for every other caller, and shows no card of it.
+    waiting, _ = await app._open_changes("o", "n")
+    assert ([g.memory_id for g in waiting], closes) == ([_MID], [])
+    assert await app._cards("o", "n") == []
+
+
+def _reads_set(monkeypatch: pytest.MonkeyPatch, label_set: int) -> None:
+    """The request's label scope reads `label_set` of the derived shadow."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets, shadows={shadow_of(t): (label_set,) for t in targets or ()}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside_a_kept_one(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept version keeps the memory's id beside the shared version, in the
+    derived shadow, and is theirs alone. Fails when a change request is judged, shown or
+    decided on it: the person's newer kept version, which holds the asked text and no pin,
+    would close the agents' requests for every reader and so tell them something of a
+    version they never read, show the person's own text on the card, and an accept would
+    revise the kept copy where the memory every other reader is served stays as it was."""
+    kept_entry = label_scope.kept_entry("ann@acme.com")
+    shared = _head()
+    kept = _head(
+        namespace=shadow_of("n"),
+        user_id="ann@acme.com",
+        label_set_id=7,
+        input_namespaces=("n", kept_entry),
+        version=_VERSION + 1,
+        value=_NEW,
+        pinned=False,
+    )
+    _stored_heads(monkeypatch, lambda: [shared, kept])
+    _reads_set(monkeypatch, 7)
+    text = _group(_MID, "f" * 64, _AT, value_sha256=sha256_value(_NEW))
+    unpin = _group(_MID, "e" * 64, _AT, action="unpin")
+    closes: list[str] = []
+    revised: list[MemoryRow] = []
+    put: list[dict[str, Any]] = []
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [text, unpin]
+
+    def close(coro: Any, name: str) -> None:
+        coro.close()
+        closes.append(name)
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
+
+    async def revise(input: Any, head: MemoryRow, *, op: str) -> Any:
+        revised.append(head)
+        return SimpleNamespace(updated=True)
+
+    async def keep(rows: Any) -> None:
+        put.extend(rows)
+
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(store, "put", keep)
+    monkeypatch.setattr(app, "create_deferred_task", close)
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app, "_decides", lambda: True)
+    monkeypatch.setattr(app.audit, "emit", passes)
+    monkeypatch.setattr("server.memory.app.update.revise_fetched_row", revise)
+    waiting, _ = await app._open_changes("o", "n")
+    assert (waiting, closes) == ([text, unpin], [])
+    (card,) = await app._cards("o", "n")
+    assert (card.head.namespace, card.head.version, card.head.value) == ("n", _VERSION, _HELD)
+    said = await app.decide(_decide("accept"))
+    assert (said.decided, said.state) == (True, "accepted")
+    assert [(h.namespace, h.version) for h in revised] == [("n", _VERSION)]
+    assert [r["state"] for r in put] == ["accepted"]
+
+
+async def test_a_card_shows_the_newest_shared_head_its_caller_reads_and_notes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace and its derived shadow each hold a shared head of the memory, as a
+    labelled write leaves them when retiring the other version fails, and the newer is in
+    a set the caller does not read. Fails when the card is dropped or shown by the head the
+    caller may not read, or when the head it shows, which carries a removal, is served
+    without the request's audit rows noting it (`audit_label.note`)."""
+    from server.core import request_work
+
+    older = _head(reach_removed=(_REMOVAL,))
+    newer = _head(namespace=shadow_of("n"), label_set_id=8, version=_VERSION + 1, value=_NEW)
+    _stored_heads(monkeypatch, lambda: [older, newer])
+    _reads_set(monkeypatch, 7)
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [_group(_MID, "f1", _AT, value_sha256=sha256_value("another text"))]
+
+    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, tuple[str, str]]:
+        return {pair: (json.dumps("another text"), "") for pair in shown}
+
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(app, "_decides", lambda: False)
+    with request_work.bind(request_work.RequestWork()):
+        answer = await app.list_cards(ChangeRequestsInput(org="o", namespace="n"))
+        stored = _stored("memory.change_requests", {"memory_id": _MID})
+    assert [(c.memory_id, c.current.value) for c in answer.cards] == [(_MID, _HELD)]
+    assert stored["row_labels"] == [_REMOVAL_LABEL], stored
 
 
 def _stored(event: str, subject: dict[str, Any]) -> dict[str, Any]:

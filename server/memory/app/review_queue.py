@@ -853,7 +853,7 @@ async def _waiting_rows(
             ),
             None,
         )
-        row = _fold(head, read) if edge is not None or not is_mined(head) else None
+        row = _fold(head, read[head.namespace]) if edge is not None or not is_mined(head) else None
         if row is None:
             continue
         # The page lists the row by that edge; it is served, judged and filtered by the
@@ -1098,7 +1098,9 @@ async def _marked_rows(
     kept: list[_Kept] = []
     for m in marks:
         head = heads.get(m.memory_id)
-        row = _fold(head, read) if head is not None and head.status == "rejected" else None
+        if head is None or head.status != "rejected":
+            continue
+        row = _fold(head, read[head.namespace])
         if row is not None and standing_reject(row.records) is not None:
             kept.append(row)
     mined = [r for r in kept if is_mined(r.head)]
@@ -1130,13 +1132,17 @@ async def _marked_rows(
 
 async def _stored_records(
     org: str, namespace: str, mids: Sequence[str]
-) -> decision_reviews.RecordsRead:
+) -> dict[str, decision_reviews.RecordsRead]:
     """The review records of `mids` under each name the request reads a decision row of
     `namespace` in (`label_scope.read_names`: the namespace and the derived shadow
-    `heads_by_ids` reads), each decision's folded over every name: decision.review records
-    a review under the name its row is stored in, and a row moves between them."""
+    `heads_by_ids` reads), by name. A head is folded with the records of the name it is
+    stored in (`head.namespace`) alone: decision.review records a review there, and the
+    trust fields and the cascade read it there."""
     names = label_scope.read_names(await label_scope.scope(org, [namespace]))
-    return await decision_reviews.records_of(org, [(name, mid) for name in names for mid in mids])
+    reads = await asyncio.gather(
+        *(decision_reviews.records_of(org, [(name, mid) for mid in mids]) for name in names)
+    )
+    return dict(zip(names, reads, strict=True))
 
 
 def _active(namespace: str, parts: Mapping[_Writer, _Parts]) -> dict[MemoryKey, str]:
