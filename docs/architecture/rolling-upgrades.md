@@ -27821,7 +27821,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_org_owner_claims.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1091. **A labelled memory's source turns open from the names its links are stored in**
+1092. **A labelled memory's source turns open from the names its links are stored in**
       (no migration; no wire field added or removed; no stored row changes shape). A
       capture stores a labelled fact, its links and its turns in the namespace's derived
       shadow; a fact captured unlabelled and then revised under a label keeps its memory
