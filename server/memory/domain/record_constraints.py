@@ -19,7 +19,7 @@ import json
 from typing import Any
 
 from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
-from server.core.errors import ValidationError
+from server.core.errors import ERROR_TEXT_CHARS, ValidationError, cut_text
 
 # Keys a constraints object may carry, by field type.
 STRING_KEYS = ("pattern", "min_length", "max_length")
@@ -32,6 +32,13 @@ _MAX_PATTERN_LEN = 256
 # process that checks it this much work for each and no more.
 # not a setting: a bound on the work one declaration costs
 DECLARED_PATTERN_MAX_MEM = 1 << 20
+
+
+def quoted_value(value: Any) -> str:
+    """A value of a record write as a refusal quotes it: as `repr` writes it, cut as an
+    error's text is (`cut_text`), so the refusal's length does not follow the value's. A
+    name is listed whole or not at all (`server.core.listed_names`)."""
+    return cut_text(repr(value), ERROR_TEXT_CHARS)
 
 
 def from_field(field: Any) -> dict[str, Any]:
@@ -134,7 +141,8 @@ def violation(
             except ValidationError:
                 return f"field {field_name!r}: the schema's pattern {pattern!r} is not RE2"
             if rx.search(value_string) is None:
-                return f"field {field_name!r}: {value_string!r} does not match pattern {pattern!r}"
+                shown = quoted_value(value_string)
+                return f"field {field_name!r}: {shown} does not match pattern {pattern!r}"
         lo, hi = constraints.get("min_length"), constraints.get("max_length")
         n = len(value_string)
         if lo is not None and n < int(lo):

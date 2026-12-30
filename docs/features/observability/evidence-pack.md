@@ -45,7 +45,10 @@ the files keep the order above whatever order they were sent in. Each line is on
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
 content hash or digest of an operation's input reaches a pack. An `audit.jsonl` row
 carries `mirror`, `false` on each: an org-wide `audit.list` answers no purge in a
-namespace's mirror. Every zip entry carries the same timestamp, so two exports of the
+namespace's mirror. A restricted namespace that `audit.jsonl` rows name, such as a copy's
+source or a moved document's other end, leaves one `namespace.restricted_access` audit row
+a pack, written before the first rows that name it stream, however the rows the caller is
+served fall into the section's reads. Every zip entry carries the same timestamp, so two exports of the
 same rows differ only in the manifest's `created_at` and its signature.
 
 ### Canary rows
@@ -137,6 +140,14 @@ role, the same bytes in every pack of that role:
   admin's direct grant and literal claim, bot ceilings and bot keys' uses aside, which
   are listed to platform admins as the bot registry lists them."
 
+The audit file's label filter loads the items of the label sets of the derived shadow of
+each target whose labelled rows the file's rows name, within the bounds a page of
+`audit.list` has
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)),
+but its pages cannot end early: once the export has loaded 40,000 item rows for those
+shadows' label sets, the rest load within its own bounds, and a row whose label set no
+longer fits there is left out of the file.
+
 ### What the signature proves
 
 `manifest.json` states it: "The manifest signature proves the files unaltered since
@@ -178,9 +189,12 @@ The plan and the stream refuse the same way:
   whole file). The access files are counted from one page each: `grants` is
   `admin.users`' count of users times the grants per user on its first page, `bots` the
   org's bots, `credentials` its first page, and `governance` one row a namespace in scope.
-  A larger pack answers 422
-  `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
-  limit while it streams stops there.
+  The `audit` count takes only the rows whose subject carries no labels (`row_labels`),
+  which every reader of their namespace is served, and each adds its mean subject's
+  length to the 235 bytes: the estimate depends on no row a caller can be refused, so a
+  caller who reads labelled rows gets a file larger than its estimate. A larger pack
+  answers 422 `pack_too_large` with each file's estimate in `sections`. A pack that grows
+  past the limit while it streams stops there, the audit file's labelled rows included.
 - **One export per org at a time**: another answers 409 `export_running`.
 - **Every section readable before the first byte**: each section's first page is read
   before the stream starts, so a section that cannot be read answers 503
