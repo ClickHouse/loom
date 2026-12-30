@@ -367,12 +367,12 @@ async def namespaces_for_ids(
     reached in none or several namespaces, or whose holder's grant could not be read, is
     absent, one answer for each; when the directory could not be read every id is absent,
     logged as `without_soft_deleted` logs it. Either failure is noted as the server's, and
-    the flag lets a caller that answers many ids say some went unchecked, naming none; a
-    head a check of the read of the heads could not verify left out sets neither. One read
-    of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current) and the reach checks,
-    apart from the request as `namespace_for_id`'s are (`_apart_read`,
-    `_holders_verdicts`), and each namespace's reach asked once; no read for ids none of
-    which is a UUID."""
+    the flag lets a caller that answers many ids say some went unchecked, naming none;
+    neither is set for a head that a check in the read of the heads could not verify and
+    so left out. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current)
+    and the reach checks, apart from the request as `namespace_for_id`'s are
+    (`_apart_read`, `_holders_verdicts`), and each namespace's reach asked once; no read
+    for ids none of which is a UUID."""
     import server.memory.store as memory_repo
 
     canonical: dict[str, str] = {}  # each spelling given -> the id its heads carry

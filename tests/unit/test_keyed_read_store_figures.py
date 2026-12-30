@@ -1254,19 +1254,24 @@ _UNVERIFIED_HOLDERS = {
     # NS, through a set naming a namespace the caller verifiably does not read, while the
     # check of GATE, which another set of NS's shadow names, could not verify.
     "reached under a refused set": ([(SHADOW, 12)], GATE),
+    # NS, through a set naming GATE alone and carrying no items, which a verified check of
+    # GATE serves (`test_a_head_a_verified_gate_check_serves_is_found`).
+    "reached under a set served once verified": ([(SHADOW, 13)], GATE),
 }
 
 
 def _unverified(monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
-    """In the `labelled` world, NS's shadow holds a third set (12), naming a namespace
-    the caller has no grant on, and the gate check of `namespace` could not verify."""
+    """In the `labelled` world, NS's shadow holds two more sets, 12, naming a namespace the
+    caller has no grant on, and 13, naming GATE alone and carrying no items, and the gate
+    check of `namespace` could not verify."""
     labelled_reach = authz.row_reach
 
     async def reach(org: str, name: str, *args: Any, **kw: Any) -> bool | None:
         found = await labelled_reach(org, name, *args, **kw)
         return None if name == namespace else found
 
-    monkeypatch.setitem(_LABEL_SETS, SHADOW, [*_LABEL_SETS[SHADOW], (12, ("legal",), 0)])
+    more = [(12, ("legal",), 0), (13, (GATE,), 0)]
+    monkeypatch.setitem(_LABEL_SETS, SHADOW, [*_LABEL_SETS[SHADOW], *more])
     monkeypatch.setattr(authz, "row_reach", reach)
 
 
@@ -1289,6 +1294,18 @@ async def test_a_head_left_out_beside_an_unverified_check_marks_nothing(
     assert without["answer"] == (False, "", None)
     assert (without["unverified"], without["degraded"]) == (False, [])
     assert got == without
+
+
+async def test_a_head_a_verified_gate_check_serves_is_found(
+    labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MID's head under set 13 of NS's shadow, with every check verified: memory.get_by_id
+    finds it in NS, unmarked. So the plain miss of the case where the check of GATE could
+    not verify is a miss of a head the caller would be served."""
+    _unverified(monkeypatch, "")
+    got = await _labelled_get_by_id(monkeypatch, [(SHADOW, 13)])
+    assert got["answer"] == (True, NS, (ORG, NS))
+    assert got["unverified"] is False
 
 
 async def _labelled_ids(monkeypatch: pytest.MonkeyPatch, heads: list[tuple[str, int]]) -> Any:

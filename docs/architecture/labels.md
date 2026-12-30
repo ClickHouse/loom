@@ -1085,25 +1085,37 @@ the caller may not reach, and a mark would follow them. So a live head such a ch
 out answers as no head, unmarked, in a namespace the caller reaches with the op's role
 too: a miss caused by a check that could not verify on the caller's own holder answers as
 a plain miss, and `namespaces_for_ids` raises no flag for it. Nothing is served, so the
-lookup fails closed, and the caller loses only the hint that a retry may find the row. The
-scope of the holder the caller reaches is built again, counted, by the read that serves
-its row. The reach checks of the holders keep on the request what they note of the
-caller's handler checks, platform grants and audience, and one that answered as refused
-because a read it needed failed marks the request answered unverified once they end
+lookup fails closed. What goes is the mark: it reaches no answer of an op that resolves
+an id through `namespace_for_id`, only the ledger row's `server_fault`, so such a miss
+counts as a clean answer, and an outage of those checks does not show in the SLOs; and
+the resolver of a person's added rows (`speaker_added.Resolver`) lists such an id as
+missing with no `erasure: added_rows_unchecked` entry in `degraded`. The scope of the
+holder the caller reaches is built again, counted, by the read that serves its row. The
+reach checks of the holders keep on the request what they note of the caller's handler
+checks, platform grants and audience, and one that answered as refused because a read it
+needed failed marks the request answered unverified once they end
 (`fail_closed.noting_unverified_private`): the check of a namespace the caller holds no
 grant in reads its grant rows, which the check of one it reaches does not. A namespace an
 in-process caller of an op by id names comes from no such lookup, and its check counts
 (`id_namespace.namespace_named`). So a `memory.get_by_id` keeps its figures, its answer
-and its run's record the same with and without either row, and a miss whose only holder is
-a shadow the caller cannot reach records what a miss of an id no namespace holds records.
-Two residuals remain. The lookup judges every head held in a shadow under one scope of
-their targets (`reads._org_wide`), so where that scope's build fails a read that is not
-kept (the label sets or an item set) or the item rows it loads pass
-`LABEL_ITEM_ROWS_LOADED_MAX`, a head of the caller's holder that a scope of its target
-alone would keep can be left out beside a hidden one, and the call answers a miss. And the
-lookup's work, the scope builds of every holder and the reach check of each holder it
-finds, a copy the caller cannot reach among them, takes time that `app` and `handler` in
-`Server-Timing` show, though it counts in none of the store figures. The org-wide scope
+and its run's record the same with and without either row while the holders' grants and
+the directory can be read, and a miss whose only holder is a shadow the caller cannot
+reach records what a miss of an id no namespace holds records. Two reads made for a hidden
+holder still mark the request, both failing closed: a holder's reach check that cannot
+read a hidden copy's grant rows answers neither yes nor no, which marks the request and
+turns a hit on the caller's holder into a marked miss (`id_namespace._verdicts`,
+`_only_reached`), since the holder it could not judge could be the caller's own, and
+`namespaces_for_ids` raises its flag for it; and the directory of soft-deleted namespaces
+is read only when some namespace holds the id, so a failed read of it marks the request
+only then (`id_namespace._live_holders`). Two residuals remain. The lookup judges every
+head held in a shadow under one scope of their targets (`reads._org_wide`), so where that
+scope's build fails a read the build does not keep (the label sets, the facts of the
+namespaces their sets name, a gate check that raised, an item set) or the item rows it
+loads pass `LABEL_ITEM_ROWS_LOADED_MAX`, a head of the caller's holder that a scope of its
+target alone would keep can be left out beside a hidden one, and the call answers a miss.
+And the lookup's work, the scope builds of every holder and the reach check of each holder
+it finds, a copy the caller cannot reach among them, takes time that `app` and `handler`
+in `Server-Timing` show, though it counts in none of the store figures. The org-wide scope
 the lookup reads under follows the caller alone, and so do the open publication requests
 naming the caller, which the scopes built inside read where they read the rows those
 requests let in (`namespace_labels.scopes_read_requested`: a request whose per-item scope
