@@ -735,8 +735,8 @@ async def _write_chunks(
 ) -> None:
     """Embed and insert `chunks`, each with its hold (`_chunks_with_hold`), under `label`
     (`_chunk_label`), and their links beside them, less the chunks that hold a text a
-    previous deletion refuses, recorded in the target or its derived shadow, whichever the
-    chunk is stored in: those get no vector, no row and no link, and the hold of the
+    previous deletion refuses, recorded under the target or its derived shadow, wherever
+    the chunk is stored: those get no vector, no row and no link, and the hold of the
     others is read again without them (`_held_by_either`). A label set and
     removal entries the chunks carry are stored before them (`labels.record_write`), so no
     chunk names a set or removal that is not stored, each labelled chunk is noted for the
