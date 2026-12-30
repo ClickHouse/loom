@@ -784,14 +784,15 @@ async def earliest_version_in_namespace(
     now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """Oldest version stamp the history holds of `namespace`'s own rows; 0 when none. A
-    rollback earlier than this would tombstone every key, so the handler refuses it, and
-    passes the retention window in force (`retention_days`, tested at the epoch second
-    `now_s`): a version past it is not read, as the plan reads none, so the answer is the
-    same before and after a merge removes the row. A fact of the namespace's own history,
-    which a rollback acts on by the namespace's name: no row of its derived shadow is
-    read, so a shadow version the caller may not read never bounds it. A read of the past
-    dates its history from the versions the caller reads (`past_time.oldest_version`)."""
+    """Oldest version stamp the history holds of the rows stored under the name
+    `namespace`; 0 when none. A rollback earlier than this would tombstone every key, so
+    the handler refuses it, and passes the retention window in force (`retention_days`,
+    tested at the epoch second `now_s`): a version past it is not read, as the plan reads
+    none, so the answer is the same before and after a merge removes the row. One name's
+    history, read by that name alone with no label condition: the rollback asks it for
+    the namespace and for its derived shadow, each by its own name
+    (`namespace_rollback.earliest_version`). A read of the past dates its history from
+    the versions the caller reads (`past_time.oldest_version`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = ""

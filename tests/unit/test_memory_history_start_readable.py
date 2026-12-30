@@ -8,9 +8,10 @@ version kept for another person in the derived shadow, or a row of the namespace
 removal the reader does not hold, answers as one never written. So the coverage, the
 statements the read sends and their answers are those of a namespace without it. The
 statements that read where the history starts pass over the hidden version, so they run
-as private work under the op's name and count in no `Server-Timing`. The oldest version a
-rollback is bounded by reads the namespace's own versions by its name alone, none of its
-derived shadow's."""
+as private work under the op's name and count in no `Server-Timing`. A read by key widens
+past the caller's identity when it holds only the hidden version, as a read with no time
+field does. The oldest version under one name, which a rollback reads for the namespace
+and for its derived shadow each by its own name, reads that name alone."""
 
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ _THEIRS = (2, ("user:someone#kept",))
 # The hidden version, the time asked, the readable version, and now.
 _OLDER, _ASKED, _READ = (datetime(2026, 1, d, tzinfo=UTC) for d in (1, 2, 3))
 _NOW = datetime(2026, 2, 1, tzinfo=UTC)
+# A time after both, whose record has settled.
+_SETTLED = datetime(2026, 1, 10, tzinfo=UTC)
 _KEY = ("a", "-", "-", "k")
 
 _COLUMNS = (
@@ -52,13 +55,19 @@ _COLUMNS = (
 
 
 def _values(
-    namespace: str, at: datetime, label: tuple[int, tuple[str, ...]], removed: tuple[str, ...] = ()
+    namespace: str,
+    at: datetime,
+    label: tuple[int, tuple[str, ...]],
+    removed: tuple[str, ...] = (),
+    *,
+    agent: str = "a",
 ) -> str:
-    """A version of the key `k` in `namespace`, recorded at `at`."""
+    """A version of the key `k` in `namespace` under `agent`, recorded at `at`."""
     set_id, entries = label
     return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', 'semantic', 'v', {record_bound_ns(at)},"
-        f" {set_id}, {list(entries)}, {list(removed)}, '{at:%Y-%m-%d %H:%M:%S}')"
+        f"('{ORG}', '{namespace}', '{agent}', '-', '-', 'k', 'semantic', 'v',"
+        f" {record_bound_ns(at)}, {set_id}, {list(entries)}, {list(removed)},"
+        f" '{at:%Y-%m-%d %H:%M:%S}')"
     )
 
 
@@ -72,15 +81,16 @@ _HIDDEN = {
 }
 
 
-def _setup(*versions: str) -> list[str]:
-    """The history holding `versions`, and the key's head: the readable version."""
+def _setup(*versions: str, heads: tuple[str, ...] = (_READABLE,)) -> list[str]:
+    """The history holding `versions`, and the heads `heads`, by default the key's
+    readable version."""
     return [
         ddl("memory"),
         ddl("memory_versions"),
         ddl("namespaces"),
         ddl("org_retention"),
         f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(versions)}",
-        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {_READABLE}",
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(heads)}",
     ]
 
 
@@ -229,13 +239,122 @@ async def test_a_read_by_key_beside_a_hidden_older_version_answers_as_without_it
     assert (served, coverage, sent, starts) == without
 
 
-async def test_a_rollback_bound_reads_the_namespaces_own_versions_by_its_name_alone(
-    world: Any,
+@pytest.mark.parametrize("hidden", sorted(_HIDDEN))
+async def test_a_list_beside_a_hidden_older_version_answers_as_without_it(
+    world: Any, hidden: str
 ) -> None:
-    """The oldest version of the namespace itself that bounds a rollback, the readable
-    shadow beside it holding an older version the reader may not read and one it reads:
-    the namespace's own version, whatever the shadow holds. Fails when it is read by the
-    names of the reader's label condition: the shadow's hidden version is the oldest."""
+    """`memory.list` at a time between the key's hidden version and its readable one
+    lists nothing and says the time is before the retained history, and the statements
+    that read where the history starts, and their answers, are those of a namespace
+    without the hidden version. The page names its keys by the namespace's names alone
+    (`store.scope_reduction`) and walks the key the hidden version names, which those
+    statements do not depend on. Fails when the hidden version, walked at the bound,
+    counts as a version found: the page skips asking where the history starts and its
+    history start is empty."""
+    rule = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
+    answers = []
+    for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
+        ch = world(setup)
+        page = await past_time.read_scope(
+            past_time.store.ScopeQuery(ORG, NS, *_KEY[:3]),
+            _instants(),
+            after=None,
+            limit=10,
+            stated_dates_only=False,
+            rule=rule,
+            lists=lambda answer: answer.found,
+        )
+        answers.append(
+            (
+                (page.listed, page.history, page.position),
+                [a for a in ch.answers if "min(version)" in a[0] or "AS held" in a[0]],
+                ch.starts(),
+            )
+        )
+    (listed, sent, starts), without = answers
+    assert listed == ((), past_time.HistoryStart(after_asked=True), None)
+    assert starts == [(False, True)] * 2
+    assert (listed, sent, starts) == without
+
+
+@pytest.mark.parametrize("hidden", sorted(_HIDDEN))
+async def test_a_search_beside_a_hidden_older_version_answers_as_without_it(
+    world: Any, hidden: str
+) -> None:
+    """`memory.search` at a time between the key's hidden version and its readable one,
+    over the key as a candidate: no candidate is served, the time is before the retained
+    history, and the statements are those of a namespace without the hidden version.
+    Fails when the hidden version, walked at the bound, counts as a version found: the
+    search skips asking where the history starts."""
+    served = ("active", "conflicted")
+    rule = past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True)
+    answers = []
+    for setup in (_setup(_HIDDEN[hidden], _READABLE), _setup(_READABLE)):
+        ch = world(setup)
+        read = await past_time.read_ranked(
+            ORG,
+            NS,
+            _instants(),
+            [(_KEY, "matched")],
+            limit=5,
+            stated_dates_only=False,
+            rule=rule,
+            matches=lambda _row: True,
+        )
+        answers.append(
+            (
+                (read.served, read.left_out, read.history, read.pool),
+                [(sql, params) for sql, params, _ in ch.answers],
+                ch.starts(),
+            )
+        )
+    (found, sent, starts), without = answers
+    assert found == ({}, (), past_time.HistoryStart(after_asked=True), 0)
+    assert starts == [(False, True)] * 2
+    assert (found, sent, starts) == without
+
+
+@pytest.mark.parametrize("hidden", sorted(_HIDDEN))
+async def test_a_read_by_key_widens_past_an_identity_that_holds_only_a_version_it_hides(
+    world: Any, hidden: str
+) -> None:
+    """`memory.get` at a past time of a key whose one version under the caller's agent the
+    reader may not read, and which another agent of the same user wrote in a version the
+    reader reads: the read serves the other agent's version, with the statements and
+    answers of a namespace without the hidden one, as a read with no time field, whose
+    own head the label scope leaves out, falls back to the any-agent row. Fails when the
+    hidden version counts as one the caller's identity holds: the read stays on it,
+    serves nothing and sends no lookup of another identity."""
+    other = _values(NS, _READ, (0, ()), agent="b")
+    instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
+    assert instants is not None
+    answers = []
+    for setup in (
+        _setup(_HIDDEN[hidden], other, heads=(_HIDDEN[hidden], other)),
+        _setup(other, heads=(other,)),
+    ):
+        ch = world(setup)
+        read = await past_time.read_keys(ORG, NS, _KEY[:3], ["k"], instants)
+        answer = read.answers["k"]
+        row = answer.row
+        answers.append(
+            (
+                (answer.verdict, answer.serves_value, row and (row.agent, row.version)),
+                read.coverage.model_dump(),
+                [(sql, params) for sql, params, _ in ch.answers],
+            )
+        )
+    (served, coverage, sent), without = answers
+    assert served == ("value", True, ("b", record_bound_ns(_READ)))
+    assert (served, coverage, sent) == without
+
+
+async def test_the_oldest_version_under_a_name_reads_that_name_alone(world: Any) -> None:
+    """The oldest version stored under the namespace's name, which a rollback reads beside
+    the oldest of its derived shadow, the readable shadow holding an older version the
+    reader may not read and one it reads: the namespace's own version, whatever the
+    shadow holds. Fails when it is read by the names of the reader's label condition: the
+    shadow's hidden version is the oldest."""
     own = _values(NS, _READ, (0, ()))
     for setup in (_setup(_HIDDEN["kept-for-another"], _READABLE, own), _setup(own)):
         ch = world(setup)

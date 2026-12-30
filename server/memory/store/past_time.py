@@ -1058,15 +1058,28 @@ async def oldest_version(
     drops aside (`fenced_and`); 0 when it admits none. Where a read of the past says the
     history starts: a version the request may not read, kept for another person or
     carrying a removal it does not hold, starts nothing it is served. One aggregate over
-    the namespace's whole version range and its derived shadows the request reads. Each
-    row is judged by its own label columns, with no `FINAL`: a version's row changes in
-    place only by a redaction, which keeps them."""
+    the namespace's whole version range, the least of two legs that each leave out an
+    empty side's 0: the namespace's own rows under its removals (`without_shadows`), and
+    where the request reads a set of its derived shadow, that shadow's rows of those sets
+    (`shadows_alone`), so only the shadow's range reads `label_set_id`. Each row is judged
+    by its own label columns, with no `FINAL`: a version's row changes in place only by a
+    redaction, which keeps them. The fence's keys are read by every name of the label
+    condition (`/*key*/`), so a key a consolidation wrote under either name is left out
+    of both legs."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    sql = f"""
+    rest = scope_and(scope, params) + fenced_and(fenced_users, params)
+    conditions = [label_scope.namespaces_sql(label_scope.without_shadows(label), params)]
+    if label_scope.reads_shadows(label, [namespace]):
+        shadow = label_scope.shadows_alone(label)
+        conditions.append(label_scope.namespaces_sql(shadow, params, prefix="lh"))
+    legs = "\n        UNION ALL".join(
+        f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*label*/{scope_and(scope, params)}"""
-    sql += fenced_and(fenced_users, params)
+        WHERE org = {{org:String}} AND {condition}{rest}"""
+        for condition in conditions
+    )
+    sql = f"SELECT minIf(v, v > 0) AS v FROM ({legs}\n)"
     row = await ch.query_one(label_scope.fill(sql, label, params), params=params)
     return int((row or {}).get("v") or 0)
 

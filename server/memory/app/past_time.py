@@ -811,14 +811,16 @@ async def _history_start(
     namespace: str,
     record_ns: int,
     *,
-    held: bool,
+    versions: Iterable[Sequence[MemoryRow]] = (),
     fenced_users: Sequence[str] = (),
     dated: bool = False,
 ) -> HistoryStart:
     """Whether the time asked is before the retained history the caller reads: its
-    versions that the request's label condition admits. `held` says the read found such
-    a version at or below the time asked inside the caller's scope (`_holds_readable`):
-    the answer is then no, with no statement. Otherwise one statement asks. With
+    versions that the request's label condition admits. `versions` are those the read
+    found of the keys it asked, at or below the time asked inside the caller's scope and
+    read by the namespace's names alone: when the label condition admits one of them the
+    answer is no, with no statement, and a read that found only versions it may not read
+    asks as a read that found none does. Otherwise one statement asks. With
     `past_time_retained_from` on, or with `dated` (a read whose answer is where the
     history starts), the oldest version too, from an aggregate over the namespace's
     whole version range (`store.oldest_version`). `fenced_users` are the users an
@@ -831,10 +833,10 @@ async def _history_start(
     statement that fails still fails the read. The label scope is taken before them, so
     the request notes what it lets in as every read of the scope does."""
     dated = dated or settings.past_time_retained_from
-    if held and not dated:
+    label = await label_scope.scope(org, [namespace])
+    if not dated and any(label_scope.admits(r, label) for rows in versions for r in rows):
         return HistoryStart()
     scope = request_scope()
-    label = await label_scope.scope(org, [namespace])
     with private_work(logs_after=True), op_named():
         if dated:
             oldest = await store.oldest_version(
@@ -847,17 +849,18 @@ async def _history_start(
     return HistoryStart(after_asked=before)
 
 
-async def _holds_readable(
-    org: str, namespace: str, versions: Mapping[Any, Sequence[MemoryRow]]
-) -> bool:
-    """Whether `versions`, versions of the keys a read asked at or below its bound, read
-    by the namespace's names alone, hold one the request's label scope admits: a read
-    that found only versions it may not read asks where the history starts as a read
-    that found none does (`_history_start`)."""
-    if not versions:
-        return False
-    label = await label_scope.scope(org, [namespace])
-    return any(label_scope.admits(r, label) for rows in versions.values() for r in rows)
+def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
+    """Whether an identity whose versions of a key at or below the record bound are
+    `rows` holds the key for the request: the newest of them under one of the namespace's
+    names is a version `label` admits. `store.holders_at` judges every other identity
+    so, and a read with no time field takes the caller's own head only where the label
+    scope admits it: an identity that holds only versions the request may not read
+    holds nothing, and a read by key widens past it."""
+    newest: dict[str, MemoryRow] = {}
+    for r in rows:
+        if r.namespace not in newest or r.version > newest[r.namespace].version:
+            newest[r.namespace] = r
+    return any(label_scope.admits(r, label) for r in newest.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -882,9 +885,10 @@ async def _content(
 ) -> _Content[str]:
     """The identity each asked key is read under, with its versions, its bounds and its
     head, and the namespace's directory row. The exact identity answers when it holds a
-    version of the key at or below the record bound; otherwise, with `widen`, the identity
-    of the same user whose version then a read serves, a live one before a retired one
-    (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
+    version of the key at or below the record bound that the request may read (`_holds`);
+    otherwise, with `widen`, the identity of the same user whose version then a read
+    serves, a live one before a retired one (`store.holders_at`), as a read with no time
+    field widens. The `*` agent takes that
     holder in the caller's scope at once, of a named user and session.
     The bounds and the heads are read once, for the identities settled on. The statements
     run one after another: a read holds one ClickHouse connection at a time, as a read
@@ -905,7 +909,12 @@ async def _content(
         versions = await versions_of(ids.values())
     else:
         versions = await versions_of(ids.values())
-        missing = [k for k, key_id in ids.items() if key_id not in versions] if widen else []
+        missing: list[str] = []
+        if widen:
+            label = await label_scope.scope(org, [namespace])
+            missing = [
+                k for k, key_id in ids.items() if not _holds(versions.get(key_id, []), label)
+            ]
         wider = (
             await store.holders_at(org, namespace, missing, record_ns, user_id=user_id, scope=scope)
             if missing
@@ -948,10 +957,7 @@ async def read_keys(
     with sequential_reads():
         content = await _content(org, namespace, identity, memory_keys, instants, widen=widen)
         history = await _history_start(
-            org,
-            namespace,
-            instants.record_ns,
-            held=await _holds_readable(org, namespace, content.versions),
+            org, namespace, instants.record_ns, versions=content.versions.values()
         )
     answers, window, _ = await _guarded(
         org,
@@ -1036,7 +1042,7 @@ async def scope_coverage(
         counts: dict[str, int] | None = None
         with sequential_reads(), caller_shaped(narrow=_NARROW_COVERAGE):
             history = await _history_start(
-                org, namespace, instants.record_ns, held=False, fenced_users=users, dated=True
+                org, namespace, instants.record_ns, fenced_users=users, dated=True
             )
             if since is not None:
                 counts = await store.change_counts(
@@ -1458,9 +1464,7 @@ async def _judged(
         # version's whole value in this process.
         versions = await store.versions_at(org, namespace, kept, record_ns, scope=scope, text=False)
         start = (
-            await _history_start(
-                org, namespace, record_ns, held=await _holds_readable(org, namespace, versions)
-            )
+            await _history_start(org, namespace, record_ns, versions=versions.values())
             if history
             else None
         )
@@ -1833,9 +1837,7 @@ async def read_ranked(
         versions = await store.versions_at(
             org, namespace, walked, record_ns, scope=scope, text=False
         )
-        history = await _history_start(
-            org, namespace, record_ns, held=await _holds_readable(org, namespace, versions)
-        )
+        history = await _history_start(org, namespace, record_ns, versions=versions.values())
 
     def kept(key: KeyId, answer: KeyAnswer) -> bool:
         row = answer.row

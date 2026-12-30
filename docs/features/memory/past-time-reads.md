@@ -1007,8 +1007,12 @@ usage event.
 
 An instant reads the oldest version of the namespace, one aggregate over its version
 range: on 250,000 keys with ten versions each it answers in 108 ms at the median and
-187 ms at the 95th percentile, inside its 500 ms budget. A period adds the counts pass
-of the change list and is held to that list's budget of 1.5 s.
+187 ms at the 95th percentile, inside its 500 ms budget. A caller who reads a label set
+of the derived shadow, or lacks a removal the namespace's rows carry, has the aggregate
+read the label columns as well, over the shadow's range and over the namespace's own
+rows: at that size it reads 47 MiB in place of 24 MiB and takes 15 ms more, inside the
+same budget. A period adds the counts pass of the change list and is held to that
+list's budget of 1.5 s.
 
 ```bash
 LOOM_PAST_TIME_KEYS=250000 python -m pytest tests/integration/test_history_coverage.py -m slow -s

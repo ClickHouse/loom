@@ -28095,19 +28095,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1099. **A read of memory at a past time dates the namespace's history from the oldest
-      version the caller may read** (no migration, no setting, no wire field;
-      `past_time.oldest_version`, `before_retained_history`). A read of memory at a past
-      time, `memory.changes` and `namespace.history_coverage` report
-      `before_retained_history`, and `retained_from` where they report it. N reads both
-      over the versions of the namespace and its readable derived shadow that the
-      caller's label condition admits, runs those statements as private work, and treats
-      a read that found only versions the condition leaves out at the time asked as one
-      that found none. N-1 reads them over every version under those names and counts
-      them in `Server-Timing`. So while both builds serve, a caller who may not read an
-      older version gets a gap or a later start from N that N-1 does not give; a reader
-      of every version gets the same answer from both. `namespace.rollback` bounds
-      `as_of` by the same version on both builds. The change stores nothing, so a
-      rollback needs no step. `tests/unit/test_memory_history_start_readable.py` checks N's side; the
+      version the caller may read, and widens past an identity that holds none** (no
+      migration, no setting, no wire field; `past_time.oldest_version`,
+      `before_retained_history`, `_holds`). A read of memory at a past time,
+      `memory.changes` and `namespace.history_coverage` report `before_retained_history`,
+      and `retained_from` where they report it. N reads both over the versions of the
+      namespace and its readable derived shadow that the caller's label condition admits,
+      runs those statements as private work, and treats a read that found only versions
+      the condition leaves out at the time asked as one that found none. N-1 reads them
+      over every version under those names and counts them in `Server-Timing`. A
+      `memory.get` at a past time whose own identity's newest version at the record time
+      is one the caller may not read widens on N to another identity of the same user, as
+      a read with no time field does; N-1 stays on that identity and answers as for a key
+      never written. So while both builds serve, a caller who may not read an older
+      version gets a gap or a later start from N that N-1 does not give, and may get
+      another agent's version from N where N-1 gives none; a reader of every version gets
+      the same answer from both. `namespace.rollback` bounds `as_of` by the same version
+      on both builds. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them
