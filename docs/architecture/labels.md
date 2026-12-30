@@ -1127,43 +1127,42 @@ The other labelled tables follow the same placement:
   history serves none of its versions. A read at a bound reads a key's versions by the
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
-  so another identity's version answers. Another person's kept version is no version of
-  the key for a reader who does not read its set. At a past time, `memory.get`,
-  `memory.list`, `memory.history`, `memory.search`, `memory.changes` and
-  `namespace.history_coverage` leave out the rows of the shadow's kept sets the request
-  does not read (`label_scope.unkept_and`) before they group a key's versions: in the
-  versions, the bounds, the reduction, the search's as-of set, the change statements, the
-  ladder a run's items are read as served by, the holder a read with the `*` agent or a
-  widened read takes, the history the list's heads are checked against, the start of
-  retained history and the keys the fence of a user erasure drops for a version a
-  consolidation wrote, as the read by key judges that fence over the versions it read.
-  Among the versions they group, such a reader gets the answer a namespace that never held
-  the kept version gives: it is no delete, bound, change, `high` version, ladder rung,
-  holder, start of history or fenced key. A head is not among them: the head of a row key
-  is its newest row, read under the whole condition as above, so a key whose newest
-  row-key version is another person's kept version has a hidden head, and the key is
-  dropped at every bound, from `memory.get`, `memory.list`, `memory.changes` and the
-  guards of `memory.history` alike. A kept version stored over a readable delete under the
-  same row key does that: the reader loses the readable version's value at a time before
-  the delete, and the delete after it, which it reads where the kept version was never
-  written. A kept version beside the shared one under another row key leaves the shared
-  one's head as it is. The kept version's holder reads the newer of it and the shared
-  version. Every other hidden version stays among the key's versions, hides the key where
-  it decides and labels it `high` when it is. A request that reads a set of the shadow
-  sends the term whatever the shadow holds, with an empty list when it holds no kept set
-  the request does not read, so whether the shadow holds another person's kept set changes
-  no statement or the columns it reads, only the values it binds and, past one form field
-  of sets, how many parameters bind them; a request that reads no set of the shadow reads
-  none of its rows and sends no term. The rows a statement reads still include the
-  shadow's kept rows, which the term drops after their granules are read, so the bytes the
-  `ch` part of `Server-Timing` reports grow with them, as with every hidden row. The sets
-  are bound in as many parameters as they take and read as a set the statement builds when
-  it runs (`ch_params.one_of_set`), so `label_set_id` is read whether the list is empty or
-  not. A kept set the loader did not reach in a shadow it read short (`capped`) is read
-  from `loom.label_sets` where the label sets are stored in ClickHouse: the term leaves
-  out the shadow's kept sets the request does not hold. Where they are stored in Postgres,
-  such a set is judged as any hidden version is, and still hides the key where it decides,
-  as does, under either store, a kept set of a shadow read whole that was stored since the
+  so another identity's version answers. At a past time, `memory.get`, `memory.list`,
+  `memory.history`, `memory.search`, `memory.changes` and `namespace.history_coverage`
+  leave out the rows of the shadow's kept sets the request does not read
+  (`label_scope.unkept_and`) before they group a key's versions: in the versions, the
+  bounds, the reduction, the search's as-of set, the change statements, the ladder a run's
+  items are read as served by, the holder a read with the `*` agent or a widened read
+  takes, the history the list's heads are checked against, the start of retained history
+  and the keys the fence of a user erasure drops for a version a consolidation wrote, as
+  the read by key judges that fence over the versions it read. Among the versions they
+  group, such a reader gets the answer a namespace that never held the kept version gives:
+  it is no delete, bound, change, `high` version, ladder rung, holder, start of history or
+  fenced key. A head is not among them: the head of a row key is its newest row, read
+  under the whole condition as above, so a key whose newest row-key version is another
+  person's kept version has a hidden head, and the key is dropped at every bound, from
+  `memory.get`, `memory.list`, `memory.changes` and the guards of `memory.history` alike.
+  A kept version stored over a readable delete under the same row key does that: the
+  reader loses the readable version's value at a time before the delete, and the delete
+  after it, which it reads where the kept version was never written. A kept version beside
+  the shared one under another row key leaves the shared one's head as it is. The kept
+  version's holder reads the newer of it and the shared version. Every other hidden
+  version stays among the key's versions, hides the key where it decides and labels it
+  `high` when it is. A request that reads a set of the shadow sends the term whatever the
+  shadow holds, with an empty list when it holds no kept set the request does not read, so
+  whether the shadow holds another person's kept set changes no statement or the columns
+  it reads, only the values it binds and, past one form field of sets, how many parameters
+  bind them; a request that reads no set of the shadow reads none of its rows and sends no
+  term. The rows a statement reads still include the shadow's kept rows, which the term
+  drops after their granules are read, so the bytes the `ch` part of `Server-Timing`
+  reports grow with them, as with every hidden row. The sets are bound in as many
+  parameters as they take and read as a set the statement builds when it runs
+  (`ch_params.one_of_set`), so `label_set_id` is read whether the list is empty or not. A
+  kept set the loader did not reach in a shadow it read short (`capped`) is read from
+  `loom.label_sets` where the label sets are stored in ClickHouse: the term leaves out the
+  shadow's kept sets the request does not hold. Where they are stored in Postgres, such a
+  set is judged as any hidden version is, and still hides the key where it decides, as
+  does, under either store, a kept set of a shadow read whole that was stored since the
   request's copy of the shadow's sets was loaded, until the org's label-set watermark
   moves. The change feed judges the two versions a change compares and counts only the
   versions the condition admits. The upstream ladder ends a key's list above its first

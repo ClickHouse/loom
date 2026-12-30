@@ -17,30 +17,29 @@ statement that only names keys or versions, or reads a fact of a key's whole his
 (its newest version, whether any version is `high`), reads the names alone.
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
-same identity, and is no version of the key for any other reader. The versions, the
-bounds, the reduction, the change statements, the ladder, the holders, the history's start
-and gaps and the keys an erasure's fence drops for a consolidated version (`versions_at`,
-`versions_naming`, `bounds_and_heads`, `scope_reduction`, the search's as-of set,
-`changed_keys`, `change_counts`, `ladder`, `holders_at`, `heads_behind`,
-`before_retained_history`, `history.earliest_version_in_namespace` and `fenced_and`) leave
-out the rows of the kept sets the request does not read (`label_scope.unkept_and`) before
-they group a key's versions, so among the versions they group another person's kept
-version decides nothing a reader is answered: no delete, `high` label, bound, change,
-holder, ladder rung, start of history or fenced key. A head is a row key's newest row,
-read under the whole condition (the heads leg, the authority's heads, the change
-statement's heads and those `heads_behind` checks): a key whose newest row-key version is
-another person's kept version has a head the reader may not read, and the head check drops
-the key at every bound (`app.past_time.head_verdict`), a bound before a readable delete
-under that row key included. The term is sent whenever the request reads a set of the
-shadow, with an empty list when the shadow holds no kept set it does not read, so whether
-the shadow holds one changes no statement or the columns it reads, only the values it
-binds and, past one form field of sets, how many parameters bind them. Every other hidden
-version stays, and still hides the key where it decides and labels it `high`. The other
-statements read rows under the whole label condition, which leaves such a version out, or
-read the names alone for a fact no kept version changes: `version_rows`, `rows_today`, the
-heads leg and the change details read under the condition; `key_of_id` names a key, which
-a kept version shares with the shared one; `namespaces_of_id` names no shadow; the shared
-copies carry no label.
+same identity. The versions, the bounds, the reduction, the change statements, the ladder,
+the holders, the history's start and gaps and the keys an erasure's fence drops for a
+consolidated version (`versions_at`, `versions_naming`, `bounds_and_heads`,
+`scope_reduction`, the search's as-of set, `changed_keys`, `change_counts`, `ladder`,
+`holders_at`, `heads_behind`, `before_retained_history`,
+`history.earliest_version_in_namespace` and `fenced_and`) leave out the rows of the kept
+sets the request does not read (`label_scope.unkept_and`) before they group a key's
+versions, so among the versions they group another person's kept version decides nothing a
+reader is answered: no delete, `high` label, bound, change, holder, ladder rung, start of
+history or fenced key. A head is a row key's newest row, read under the whole condition
+(the heads leg, the authority's heads, the change statement's heads and those
+`heads_behind` checks): a key whose newest row-key version is another person's kept
+version has a head the reader may not read, and the head check drops the key at every
+bound (`app.past_time.head_verdict`), a bound before a readable delete under that row key
+included. The term is sent whenever the request reads a set of the shadow, with an empty
+list when the shadow holds no kept set it does not read, so whether the shadow holds one
+changes no statement or the columns it reads, only the values it binds and, past one form
+field of sets, how many parameters bind them. Every other hidden version stays, and still
+hides the key where it decides and labels it `high`. The other statements read rows under
+the whole label condition, which leaves such a version out, or read the names alone for a
+fact no kept version changes: `version_rows`, `rows_today`, the heads leg and the change
+details read under the condition; `key_of_id` names a key, which a kept version shares
+with the shared one; `namespaces_of_id` names no shadow; the shared copies carry no label.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
