@@ -2310,8 +2310,9 @@ under `run.grade`), a document's protection and hidden-text rows, and the
 an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
 wrote. A call's row counts what its caller was answered, and a scheduled run's, which has
-no caller, what every copy decided, with the stopped copies under the destination's own
-name ([copy rules](copy-rules.md#answer)).
+no caller, what every copy decided, its count of stopped copies covering those under the
+destination's own name; either row's `pending` counts only the undecided proposals every
+reader reads, which carry no label ([copy rules](copy-rules.md#answer)).
 `erasure.export` reads no shadow (every export read leaves the reserved names out), but it
 reads the label columns of the memory rows it exports, so its row carries the entry of each
 `high` row there that carries a removal. A subject whose rows carry no label stores no
