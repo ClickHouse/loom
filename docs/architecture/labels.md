@@ -3992,14 +3992,16 @@ tombstoned one included.
   do a `marks.confirm` and a `knowledge.move` before that reconcile: the confirm keys the
   text as at an empty address, and the move carries no code state from the record. None
   carries its section keys or reads an anchor row or edge because of it, and the record
-  each writes goes past that one's version. The record keeps the instant its delete
-  tombstoned it at, so a restore of that document after a write that stored nothing finds
-  what that delete left and revives the record at the restored version
-  (`anchoring.revive`), when it comes within the revive window, a day inside the tombstone
-  purge's. Past that window, or when that revive fails, the record stays so: the restored
-  document's parse, as its owner's next write over the deleted document, reads it as none
-  and keys every section anew. A live document
-  whose removal was refused (a hold, unreadable holds, a moved head) is the exception: its
+  each writes goes past that one's version. A write whose store is known not to have landed,
+  its head unmoved, puts the record back as one its document's next parse carries on from,
+  with the `derived_from` edges (`EndedLineage.take_back`). After a store that may have
+  landed the record stays so. It keeps the instant its delete tombstoned it at, so a
+  restore of that document within the revive window, a day inside the tombstone purge's
+  horizon, finds what that delete left and revives the record at the restored version
+  (`anchoring.revive`). Past that window, or when that revive fails, the restored
+  document's parse and its owner's next write over the deleted document both read the
+  record as none and key every section anew. A live document whose removal was refused (a
+  hold, unreadable holds, a moved head) is the exception: its
   anchors, marks and held rows stay at the address, the write's own anchoring alone reads
   its parse record as none (`WriteContext.unserved_record`), and the write, as counted
   work, answers its open marks and stores its open drafts `outdated`. The count of the

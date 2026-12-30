@@ -2000,24 +2000,24 @@ async def _anchor_rows(rec: ParseRow, *, with_tombstones: bool) -> list[AnchorRo
 
 
 async def _held_record(
-    org: str, namespace: str, source_uri: str, *, with_tombstones: bool
+    org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow]]:
     """A document's parse record and, when the record holds anchors, its anchor rows,
-    read under its claim."""
+    tombstones included, read under its claim: what a restore revives (`revive`), which
+    reads a record no parse carries on from (`document_parses.left_behind`) as it is."""
     with sequential_reads():
         rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
-    rows = await _anchor_rows(rec, with_tombstones=with_tombstones) if _holds_anchors(rec) else []
+    rows = await _anchor_rows(rec, with_tombstones=True) if _holds_anchors(rec) else []
     return rec, rows
 
 
 async def _carried_record(
     org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow]]:
-    """A document's parse record and its live anchor rows, read under its claim as
-    `_held_record` reads them, but for a record no parse carries on from
-    (`document_parses.left_behind`): that one is a deleted document's, written over by a
-    writer it was not served, so it reads as none and no anchor row is read for it. A
-    restore, which revives that document, reads it (`_held_record`)."""
+    """A document's parse record and, when the record holds anchors, its live anchor
+    rows, read under its claim. A record no parse carries on from
+    (`document_parses.left_behind`), a deleted document's that a writer it was not served
+    wrote over, reads as none, and no anchor row is read for it."""
     with sequential_reads():
         rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
     if rec is None or not document_parses.carried_on(rec):
@@ -2143,7 +2143,7 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     if deleted_at is None:
         return
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    rec, rows = await _held_record(org, ns, uri, with_tombstones=True)
+    rec, rows = await _held_record(org, ns, uri)
     gone_at = _code_gone_at(rec, deleted_at, at)
     with sequential_reads():
         closed = await document_marks.closed_by_delete(org, ns, uri, gone_at or deleted_at)

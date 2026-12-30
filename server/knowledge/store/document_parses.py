@@ -486,12 +486,13 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
 def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     """A tombstone version of `row`, written by `actor`, that no later parse at its
     address carries on from (`carried_on`): the record of a deleted document a writer
-    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`. A tombstone
-    keeps its instant, by which a restore of that document within the revive window
-    finds what its delete tombstoned and sets the version again (`anchoring.revive`).
-    Past that window, or when the revive fails, the record stays as it is: the restored
-    document's next parse, as its owner's next write over the deleted document, reads
-    it as none and keys every section anew."""
+    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`; a write whose
+    row is known not to have landed puts the version back (`carried_again`). A
+    tombstone keeps its instant, by which a restore of that document within the revive
+    window finds what its delete tombstoned and sets the version again
+    (`anchoring.revive`). Past that window, or when the revive fails, the record stays
+    as it is: the restored document's next parse and its owner's next write over the
+    deleted document both read it as none and key every section anew."""
     return cast(
         ParseRow,
         {
@@ -501,6 +502,16 @@ def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
             "doc_version": LEFT_BEHIND,
             "version": version_after(row["version"], at),
         },
+    )
+
+
+def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
+    """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
+    again: `doc_version`, the version of its document it held, back, a version above
+    `left`'s. It stays a tombstone at its instant, as its document's delete leaves it."""
+    return cast(
+        ParseRow,
+        {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
     )
 
 

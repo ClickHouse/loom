@@ -1967,8 +1967,9 @@ async def commit_text(
     (`document_effects.end_left_behind`), its parse record stored as one no later parse
     carries on from, so the write anchors as over no record, as do a retry of it and the
     reconcile of a row still to publish; a store known not to have landed, and whose
-    head did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
-    failed end does, so a restore of that document observes them again. Once the row is
+    head did not move, takes back its derived_from edges, as a failed end does, so a
+    restore of that document observes them again, and its parse record, which that
+    document's next parse then carries on from (`EndedLineage.take_back`). Once the row is
     in, that document's held rows go but those of the values the write's own screen held
     (`_record_row_in`), as none of them was placed again in the new text (`_held_rows`).
     A live document whose removal was refused (a hold, unreadable holds, a moved head) is
@@ -2119,10 +2120,10 @@ async def _store_without_hidden_lineage(
     """`_store_text` over `head`, the row taking none of what `hidden`, a deleted document
     there the write decided over as none, left: that ends just before the store, so a
     write refused before it ends nothing (`document_effects.end_left_behind`), and a store
-    known not to have landed (`_RowSent.none_landed`) takes its derived_from edges back
-    (`EndedLineage.take_back`). A store a moved head refused (HeadMoved), or whose row is
-    in (PublicationPending, OlderNotRetired), leaves them ended. Each failure raises as
-    `_store_text` raised it."""
+    known not to have landed (`_RowSent.none_landed`) takes its derived_from edges and its
+    parse record back (`EndedLineage.take_back`). A store a moved head refused
+    (HeadMoved), or whose row is in (PublicationPending, OlderNotRetired), leaves them as
+    the end wrote them. Each failure raises as `_store_text` raised it."""
     ended = (
         await document_effects.end_left_behind(hidden, actor=writer_actor())
         if hidden is not None and not _live_id(hidden)
@@ -2143,8 +2144,8 @@ async def _store_without_hidden_lineage(
         )
     except (HeadMoved, PublicationPending, documents_repo.OlderNotRetired):
         raise  # another version holds the address, or the row is in: they stay ended
-    except BaseException as e:  # re-raised: a row known not to have landed gives the edges back
-        if ended.edges and row.none_landed(e):
+    except BaseException as e:  # re-raised: a row known not to have landed takes them back
+        if ended and row.none_landed(e):
             # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
         raise

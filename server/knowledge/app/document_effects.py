@@ -71,6 +71,7 @@ from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
 from server.knowledge.store import document_links, document_parses
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
+from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
@@ -493,23 +494,35 @@ async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]
 
 @dataclass(frozen=True)
 class EndedLineage:
-    """The derived_from edges `end_left_behind` ended, as it wrote them. A delete leaves
-    them live and inert for a restore, so a write whose row is known not to have landed
-    writes them back (`take_back`); the rest of what it ended is the delete's own
-    effects, which stay."""
+    """What of `end_left_behind`'s writes a write whose row is known not to have landed
+    takes back (`take_back`): the derived_from edges it ended, which a delete leaves live
+    and inert for a restore, and the parse record it stored as one no parse carries on
+    from, with the document version that record held. The rest of what it ended is the
+    delete's own effects, which stay."""
 
     edges: tuple[LinkRow, ...] = ()
+    record: tuple[ParseRow, int] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.edges) or self.record is not None
 
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
-        and actor, as private work. A failure is logged and leaves them ended: the caller
-        answers its own failure. Its callers start it only when there are edges."""
+        and actor, and the record one its document's next parse carries on from again
+        (`document_parses.carried_again`), as private work. A failure is logged and leaves
+        them as the end wrote them: the caller answers its own failure. Its callers start
+        it only when the end wrote either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
+        parses = (
+            [document_parses.carried_again(*self.record, at=naive_utc_now_ms())]
+            if self.record is not None
+            else []
+        )
         try:
             with private_work(logs_after=True), op_named():
-                await mark_writes.write_wave(WavePlan(links=live))
+                await mark_writes.write_wave(WavePlan(links=live, parses=parses))
         except Exception as e:  # noqa: BLE001 — the write's own failure is what its caller answers
-            log.warning("derived_from edges a write ended stay ended: %s", type(e).__name__)
+            log.warning("what a write over a hidden document ended stays: %s", type(e).__name__)
 
 
 NOTHING_ENDED: Final = EndedLineage()
@@ -531,8 +544,8 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     statements run as private work, so the request's counted work, spans and metrics
     leave them out, and its logs come after it. Any failure raises: nothing is stored
     over state the new document would take, or whose cost the request would count, and
-    the derived_from edges it may have ended are taken back. Returns those edges, which a
-    row that then does not land takes back too."""
+    the derived_from edges it may have ended are taken back. Returns those edges and that
+    record, which a row known not to have landed takes back (`EndedLineage.take_back`)."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
@@ -562,4 +575,6 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
             # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise
-    return ended
+    if rec is None or plan.parse is None:
+        return ended
+    return replace(ended, record=(plan.parse, rec["doc_version"]))

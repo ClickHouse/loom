@@ -28252,24 +28252,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no record, and a `marks.confirm` or a `knowledge.move` before that reconcile keys
       the text or carries code state as from none: none carries that document's section
       keys or reads an anchor row or edge because of its record, and the record each
-      writes goes past that record's version. The record keeps its delete's instant, so
-      a restore within the revive window (`anchoring.revive`) finds what that delete
-      left and sets the record's `doc_version` again; past that window, or when that
-      revive fails, the record stays so, and the restored document's parse, as its
-      owner's next write over the deleted document, keys every section anew. A live
-      document whose removal was refused (a hold, unreadable holds, a moved head) keeps
-      its anchors, marks and held rows at the address: only N's write itself reads its
-      record as none, and as counted work it answers that document's open marks and
-      stores its open drafts `outdated`. N answers every `knowledge.upsert` and
-      `knowledge.bulk_add` with no `ch` or `pg` part in its `Server-Timing`. N-1 runs
-      all of it as the request's counted work, places the hidden document's held row of
-      a placeholder the new text keeps again, answers both parts, and its new document
-      takes the section keys of the hidden document's record, which later writes of the
-      document carry on. N-1 reads a record N stored as a tombstone like any other, so a
-      write, a retry or a reconcile N-1 runs over it carries its section keys too, and
-      its restore revives the record as N's does. Each build reads the rows the other
-      writes, so a rollback needs no step. `tests/unit/test_hidden_head_write_work.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      writes goes past that record's version. A write whose store is known not to have
+      landed puts the record's `doc_version` back (`EndedLineage.take_back`). After one
+      that may have landed the record stays so, and keeps its delete's instant, so a
+      restore within the revive window (`anchoring.revive`) finds what that delete left
+      and sets the record's `doc_version` again; past that window, or when that revive
+      fails, the restored document's parse and its owner's next write over the deleted
+      document both key every section anew. A live document whose removal was refused (a
+      hold, unreadable holds, a moved head) keeps its anchors, marks and held rows at
+      the address: only N's write itself reads its record as none, and as counted work
+      it answers that document's open marks and stores its open drafts `outdated`. N
+      answers every `knowledge.upsert` and `knowledge.bulk_add` with no `ch` or `pg`
+      part in its `Server-Timing`. N-1 runs all of it as the request's counted work,
+      places the hidden document's held row of a placeholder the new text keeps again,
+      answers both parts, and its new document takes the section keys of the hidden
+      document's record, which later writes of the document carry on. N-1 reads a record
+      N stored as a tombstone like any other, so a write, a retry, a reconcile or a
+      `marks.confirm` N-1 runs over it carries its section keys too, a move N-1 runs
+      counts the read of its anchor rows, and N-1's restore revives the record as N's
+      does. Each build reads the rows the other writes, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
