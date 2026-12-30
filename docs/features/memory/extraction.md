@@ -1117,13 +1117,11 @@ namespace-wide scope by a writer who is not a person finishes and serves nothing
 - **A job delivered twice** leaves one proposal a key: the second delivery restates it.
 - **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
   a proposal or skipped as above, and the record is written whenever the row is.
-- **Drawn from restricted items.** A capture whose facts the caller's per-item reads
-  store in the derived namespace, and not under their person, answers 403
-  `AUTH_INSUFFICIENT` with `reason: "review_required"` before it asks the model or
-  stores anything ([drawn from restricted items](#drawn-from-restricted-items)). No
-  reviewer of the namespace may read what such a fact was drawn from, so none is held
-  as a proposal. Send it under a user or a session, or into a namespace whose rule does
-  not hold it.
+- **Drawn from restricted items.** If Loom must [store the facts separately](#drawn-from-restricted-items),
+  reviewers may lack access to their sources. Loom returns 403 `AUTH_INSUFFICIENT`
+  with `reason: "review_required"` before calling the model or storing anything.
+  Keep the capture private with all its source references. Ask a namespace admin
+  to check which sources reviewers can read.
 
 ### Held for the writer's review
 

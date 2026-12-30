@@ -234,8 +234,10 @@ async def test_a_restricted_capture_stays_out_of_review(
         assert await writes.heads(key) == []
     message = error["message"]
     assert w.item_p.source_uri not in message and w.p.public_uri not in message
-    assert "Keep the capture private" in message
+    assert "Keep the capture private with all source references" in message
+    assert ("your review" if own else "namespace admin") in message
     assert "without proposed" not in message
+    assert "under a user or a session" not in message
 
 
 @pytest.mark.usefixtures("notes")
