@@ -584,8 +584,7 @@ async def _bound_folds(
     with uncounted_in_request():
         rows = await client.query_all(sql, params=read)
     found = [
-        (str(r["spelling"]), str(r["person"]), int(r["stranded"]), int(r["shared"]))
-        for r in rows
+        (str(r["spelling"]), str(r["person"]), int(r["stranded"]), int(r["shared"])) for r in rows
     ]
     return ch_params.bound_rows(into, "folds", _FOLD_COLUMNS, _FOLD_TYPES, found)
 
@@ -636,8 +635,8 @@ async def people_page(
     }
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         read = {"org": org, "ns": namespace}
-        folds = await _bound_folds(ch, _PAGE_FOLDS, read, held, into=params)
-        rows = await ch.query_all(_PEOPLE_PAGE.replace("{folds}", folds), params=params)
+        bound = await _bound_folds(ch, _PAGE_FOLDS, read, held, into=params)
+        rows = await ch.query_all(_PEOPLE_PAGE.replace("{folds}", bound), params=params)
     return [GrantPerson.from_row(r) for r in rows]
 
 
@@ -671,8 +670,8 @@ async def covering(
     asking = ch_params.bound_rows(read, "asked", ("asked",), ("String",), rows_asked)
     with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads(), ch_sequential_reads():
         fold = _COVERING_FOLDS.replace("{asked}", asking)
-        folds = await _bound_folds(client, fold, read, held, into=params)
-        sql = _COVERING.replace("{asked}", asked).replace("{folds}", folds)
+        bound = await _bound_folds(client, fold, read, held, into=params)
+        sql = _COVERING.replace("{asked}", asked).replace("{folds}", bound)
         rows = await client.query_all(sql, params=params)
     return {str(s): GrantCover.from_row(r) for r in rows for s in r["asks"]}
 
@@ -940,8 +939,8 @@ async def member_count(
     }
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         read = {"org": org, "lineage": lineage}
-        folds = await _bound_folds(ch, _LINEAGE_FOLDS, read, held, into=params)
-        folded = _LINEAGE_PEOPLE.replace("{folds}", folds)
+        bound = await _bound_folds(ch, _LINEAGE_FOLDS, read, held, into=params)
+        folded = _LINEAGE_PEOPLE.replace("{folds}", bound)
         row = await ch.query_one(
             f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
             f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "

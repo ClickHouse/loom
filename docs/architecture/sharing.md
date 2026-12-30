@@ -1260,18 +1260,31 @@ place of the org's groups, and the tree comes from its head.
 
 So what a grant map or an org value reads depends on other principals' rows, and whether a
 request reads it at all on their changes since the last read. Other reads of the access
-path do too:
+path, and of whose an address is, do too:
 
 - the gate's read of one namespace's grants (`authz.read_grant_role`), for a check that
   holds no known grant there: a delegated token's creator, a flat token on a namespace
   it holds no grant on, a service account that inherits. It takes in every principal's
   grants there, and under ClickHouse-only the rest of their granules;
-- every read of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
-  `aliases.account_handles` and `alias_rows.admitted`), whatever reads it: the spellings
-  the gate ties to a subject, the login handle an address folds onto, the spellings a
-  join, an inheriting service account's creator or a revocation reaches, and the alias
-  holders a grant listing folds, among others. Under ClickHouse-only each reads every
-  account of the org, or every alias;
+- every read of the account registry's accounts and aliases (`server.auth.aliases`,
+  `server.auth.alias_rows`), whatever reads it: the spellings the gate ties to a subject,
+  the login handle an address folds onto, the spellings a join, an inheriting service
+  account's creator or a revocation reaches, the alias holders a grant listing folds, and
+  the alias claim check, among others. Under ClickHouse-only a read of the accounts or
+  aliases at an address reads every account of the org, or every alias, and a read of one
+  person's aliases the rest of their granules;
+- the person each spelling granted on a namespace, or asked about, folds onto, for
+  `grants.list`, `grants.resolve` and a namespace's member count
+  (`server.identity.store.grants._bound_folds`). Under ClickHouse-only it reads every
+  account of the org. It is read apart from the statement it folds and bound into it, so
+  that statement reads the namespace's grants alone and stays counted;
+- a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
+  connected account, a consent, a source registration, an access explanation, an item
+  check and a mirrored read, among others. Under ClickHouse-only they read every account
+  of the org and every linked `loom.sso_links` row of it;
+- the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
+  assignment, its preview and a `knowledge.source.update` with mail fields read: each
+  holds other people's addresses;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);

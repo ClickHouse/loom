@@ -4735,9 +4735,11 @@ items, `knowledge.links.read`, `knowledge.links.expand`, `knowledge.links.filter
 the decision chain and the code plane's closing read), it sends no `query_id` of Loom's
 (ClickHouse assigns one), and it records no span. Those access reads are every read of the
 grant cache (a grant map, or an org value such as the collection tree, the groups or the
-labels), the gate's read of one namespace's grants (`authz.read_grant_role`), the account
-registry's reads of a subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
-`aliases.account_handles`, `alias_rows.admitted`), an org's registry snapshots
+labels), the gate's read of one namespace's grants (`authz.read_grant_role`), every read of
+the account registry's accounts and aliases (`server.auth.aliases`,
+`server.auth.alias_rows`), the person each granted spelling folds onto for a grant listing
+(`grants._bound_folds`), a reader's contact rows (`reader_identity.resolve_reader`), the
+mail guard's person stores (`mail_guard.facts_for`), an org's registry snapshots
 (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
 (`namespace_kinds`) and the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).

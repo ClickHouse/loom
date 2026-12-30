@@ -287,7 +287,8 @@ What the measures leave out:
   page's reads, a summary's measure, source-name and grouped `idp_group` reads, a derived
   shadow's document heads read by address inside a request, a write's reads of the
   memories it cites, the grant and namespace registry reads of a request's access checks
-  and scope, and every read of a subject's accounts and aliases
+  and scope, every read of the account registry's accounts and aliases, the fold of a
+  grant listing, a reader's contact rows and the mail guard's person stores
   ([sharing](../../architecture/sharing.md#read-cost)),
   `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and

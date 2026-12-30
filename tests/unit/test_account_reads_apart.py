@@ -128,7 +128,7 @@ class _Counted(NamedTuple):
 
 @pytest.fixture(autouse=True)
 def _cold() -> Iterator[None]:
-    """No grant map, tied spelling or person check of the org is cached."""
+    """No grant map or tied spelling of the org outlives a case."""
     grant_cache.clear()
     aliases.invalidate_org(ORG)
     yield
