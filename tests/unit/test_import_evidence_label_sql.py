@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from collections.abc import Collection
 from datetime import datetime
@@ -121,17 +122,17 @@ async def _export(
     monkeypatch: pytest.MonkeyPatch,
     high: Collection[str] = (),
     include_high: bool = False,
+    vault: bool = True,
     **page: Any,
 ) -> MemoryExportEvidenceOutput:
-    """Session s1's chunks exported from `ch` to a reader of the target and of `VAULT` in
-    the shadow who does not hold `GATE`, with the keys of `high` held home, a page of
-    `page` (`limit`, `cursor`)."""
+    """Session s1's chunks exported from `ch` to a reader of the target, and with `vault`
+    of `VAULT` in the shadow, who does not hold `GATE`, with the keys of `high` held home,
+    a page of `page` (`limit`, `cursor`)."""
+    shadows = {SHADOW: (VAULT.label_set_id,)} if vault else {}
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == [NS]
-        return LabelScope(
-            targets=(NS,), unheld={NS: (GATE,)}, shadows={SHADOW: (VAULT.label_set_id,)}, org=ORG
-        )
+        return LabelScope(targets=(NS,), unheld={NS: (GATE,)}, shadows=shadows, org=ORG)
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         return memory_repo.EvidenceMarks(set(high) & set(keys), set(keys))
@@ -177,6 +178,60 @@ async def test_a_page_that_ends_on_one_of_two_copies_of_a_chunk_leaves_the_other
     assert (second.has_more, second.next_cursor) == (False, "")
     # The cursor tells the two apart without naming the shadow.
     assert SHADOW not in base64.urlsafe_b64decode(first.next_cursor + "==").decode()
+
+
+async def test_a_page_that_ends_on_the_shadow_copy_names_it_by_its_flag_alone(
+    tmp_path: Path,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both copies of a chunk, then a chunk at the next index, which sorts after the shadow
+    copy: a page of one that serves the shadow copy has more, and its cursor names that
+    copy by the 0/1 flag of the chunk address, never by the shadow's name. Fails when the
+    cursor carries the namespace a chunk is stored in, which a reader of the target alone
+    could decode."""
+    target = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    apart = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["attic_key"])
+    after = EvidenceChunk(
+        session_id="s1", chunk_index=1, content=OTHER_TEXT, memory_keys=["ledger"]
+    )
+    calls = ((UNLABELLED, [target, after]), (VAULT, [apart]))
+    ch = await _imported(tmp_path, wired, monkeypatch, *calls)
+    first = await _export(ch, monkeypatch, limit=1)
+    second = await _export(ch, monkeypatch, limit=1, cursor=first.next_cursor)
+    assert [(c.content, c.memory_keys) for c in second.chunks] == [(TEXT, ["attic_key"])]
+    assert second.has_more
+    decoded = base64.urlsafe_b64decode(second.next_cursor + "==").decode()
+    sha = hashlib.sha256(TEXT.encode()).hexdigest()
+    assert json.loads(decoded) == ["s1", 0, "", sha, 1]
+    assert SHADOW not in decoded
+    third = await _export(ch, monkeypatch, limit=1, cursor=second.next_cursor)
+    assert [(c.content, third.has_more, third.next_cursor) for c in third.chunks] == [
+        (OTHER_TEXT, False, "")
+    ]
+
+
+@pytest.mark.parametrize("shadow_copy", [True, False], ids=["both_copies", "target_alone"])
+async def test_a_reader_who_does_not_admit_the_shadow_copy_pages_as_if_it_were_not_there(
+    tmp_path: Path,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+    shadow_copy: bool,
+) -> None:
+    """A page of one for a reader who does not admit `VAULT`, over the target copy with and
+    without a copy under `VAULT` in the shadow: the same answer, the target copy with no
+    more and no cursor. Fails when the hidden copy turns `has_more` on or leaves a cursor,
+    which would tell the reader a chunk it may not read sorts after the one it got."""
+    target = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    apart = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["attic_key"])
+    calls = [(UNLABELLED, [target]), *([(VAULT, [apart])] if shadow_copy else [])]
+    ch = await _imported(tmp_path, wired, monkeypatch, *calls)
+    page = await _export(ch, monkeypatch, vault=False, limit=1)
+    answer = ([(c.content, c.memory_keys) for c in page.chunks], page.has_more, page.next_cursor)
+    assert answer == ([(TEXT, ["vault_door"])], False, "")
+    assert page.held_high == 0
 
 
 @pytest.mark.parametrize("label", [UNLABELLED, VAULT], ids=["target", "shadow"])
