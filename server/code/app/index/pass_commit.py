@@ -329,6 +329,8 @@ async def _ingest_commit_files(
             )
         finally:
             await reads.flush()  # The round's buffered rows
+        # a dropped write fails the commit, which the next pass ingests from this round
+        reads.check_landed()
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(planned)
