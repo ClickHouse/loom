@@ -22,8 +22,9 @@ import { savePick, useStore } from "../lib/state";
 import { patchEntry } from "../lib/place";
 import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
-import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, listMine, setSavedNamespace } from "../api";
-import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, setSavedNamespace } from "../api";
+import { recoverMemberships } from "../lib/recoverMemberships";
+import { forgetShared } from "../lib/sharedReads";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
@@ -83,7 +84,6 @@ export function useTrackerSources(org: string): {
   refresh: (opts?: { fresh?: boolean }) => Promise<void>;
 } {
   const whoami = useStore((s) => s.whoami);
-  const setMyNamespaces = useStore((s) => s.setMyNamespaces);
   const [status, setStatus] = useState<TrackerSourcesStatus>({ kind: "idle" });
   const [selfService, setSelfService] = useState(false);
   const [nonce, setNonce] = useState(0);
@@ -114,14 +114,14 @@ export function useTrackerSources(org: string): {
     async (opts: { fresh?: boolean } = {}) => {
       if (opts.fresh) freshNext.current = true;
       setNonce((n) => n + 1);
-      resetNamespaceRoleCache();
+      forgetShared(`mine:${org}`);
       try {
-        setMyNamespaces(await listMine(org));
+        await recoverMemberships(org);
       } catch {
         /* the picker refetches on open */
       }
     },
-    [org, setMyNamespaces],
+    [org],
   );
 
   return {
