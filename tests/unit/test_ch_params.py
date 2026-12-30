@@ -26,6 +26,7 @@ from server.core.ch_params import (
     none_of,
     one_of,
     one_of_by_statement,
+    one_of_set,
     text,
     text_tuple,
     url_width,
@@ -267,6 +268,54 @@ def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> 
         "arrayExists(v -> v IN {hidden_1:Array(String)}, names))"
     )
     assert params == has_one_of("names", _LONG, "hidden")[1]
+
+
+def test_the_subquery_form_reads_one_set_over_the_parameters_of_the_positive_form() -> None:
+    """Fails when the subquery form binds a list in another text than one `arrayJoin` over
+    its parameter, or cuts a longer list differently from `one_of`, so a statement that
+    names both binds two lists."""
+    assert one_of_set("c", [7], "p", of="UInt64") == (
+        "c IN (SELECT arrayJoin({p:Array(UInt64)}))",
+        {"p": [7]},
+    )
+    assert one_of_set("c", [], "p")[1] == {"p": []}
+    sql, params = one_of_set("c", _LONG, "hidden")
+    assert sql == (
+        "c IN (SELECT arrayJoin(arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)})))"
+    )
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_the_subquery_form_holds_for_each_listed_value_and_an_empty_list_stays_planned() -> None:
+    """On the `clickhouse` binary the subquery form holds for a value of each parameter and
+    for no other, and over an empty list it holds for none and stays in the plan as a
+    filter on its column, which ClickHouse then reads. Fails when the form is bound inline:
+    ClickHouse folds `IN` over an empty list parameter to false, and a statement that
+    leaves out what the list names then reads none of that column, so the columns it
+    reads tell whether the list was empty."""
+    term, params = one_of_set("name", _LONG, "p")
+    probes = [_LONG[0], _LONG[-1], "absent"]
+    rows = clickhouse_local.run(
+        [],
+        f"SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)",
+        {**params, "probes": probes},
+    )
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0]: True,
+        _LONG[-1]: True,
+        "absent": False,
+    }
+    empty, none = one_of_set("n", list[int](), "p", of="UInt64")
+    plan = clickhouse_local.run(
+        [
+            "CREATE TABLE loom.t (n UInt64, v UInt64) ENGINE = MergeTree ORDER BY v",
+            "INSERT INTO loom.t VALUES (1, 1), (2, 2)",
+        ],
+        f"EXPLAIN actions = 1 SELECT min(v) FROM loom.t WHERE NOT (v = 1 AND {empty})",
+        none,
+    )
+    assert any("Filter column" in r["explain"] and "n IN" in r["explain"] for r in plan)
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

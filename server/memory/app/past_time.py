@@ -12,8 +12,9 @@ text its writer deleted) and the label check (a key that is `high` in any versio
 lists (`history_guard`). The versions are read with their label columns, those the
 request may not read too, and the request's label scope judges the version that
 decides: one it leaves out hides the key, and no version below it answers instead.
-Another person's kept version is no version of the key for the request: the statements
-leave it out (`store.unkept_and`), so it decides nothing.
+The statements leave out another person's kept version (`label_scope.unkept_and`), so
+it decides nothing among the versions, while one that is the newest version of its row
+key is still that row key's hidden head, which the head check drops the key for.
 `read_scope` answers one page of a namespace's keys the same way: one statement names
 the page's keys in key order, and the keys are then read as `read_keys` reads them,
 under the caller-shaped row limit, so a scope too large to read is refused before it is
@@ -375,9 +376,10 @@ def judge(
 ) -> KeyAnswer:
     """What one key answers: the head check, the fence and the label check, then the
     rule over the versions read. A read by key and a list both ask it, each with the
-    `rule` of its own read. `rows` hold the versions the request may not read too, but for
-    another person's kept versions, which the statements leave out (`store.unkept_and`),
-    and `label`, the request's label scope of the namespace, judges the version that
+    `rule` of its own read. `rows` hold the versions the request may not read too, but
+    for another person's kept versions, which the statements leave out
+    (`label_scope.unkept_and`), and `label`, the request's label scope of the namespace,
+    judges the version that
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
     so a hidden version never gives its place to the version below it. Of the key's two

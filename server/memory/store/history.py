@@ -18,7 +18,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.protection import protected_sql
 from server.memory.store import pg_memory
-from server.memory.store.past_time import fenced_and, unkept_and
+from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -796,14 +796,14 @@ async def earliest_version_in_namespace(
     fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
     lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
     read by the namespace's names alone, whatever version a reader may see, less another
-    person's kept versions, which are no version of it for this reader (`unkept_and`). A
+    person's kept versions, which are no version of it for this reader (`label_scope.unkept_and`). A
     rollback also reads the shadow under its own name, which holds them
     (`namespace_rollback.earliest_version`)."""
     ch = ch or _default_client()
     label = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {"org": org}
-    unkept = unkept_and(label, namespace, params)
-    where = scope_and(scope, params) + fenced_and(fenced_users, params, unkept) + unkept
+    unkept = label_scope.unkept_and(label, namespace, params)
+    where = scope_and(scope, params) + fenced_and(fenced_users, params, unkept=unkept) + unkept
     if retention_days:
         where += RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}

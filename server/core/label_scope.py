@@ -1879,8 +1879,8 @@ def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
     set of the shadow, since it then reads none of the shadow's rows (`key_sql`). A capped
     shadow's kept sets are sets the loader read, and the loader puts each one of those the
     request may read in `shadows` (`auth.namespace_labels._readable_sets`), so a kept set
-    the request reads is never among these; the sets past the cap that its term judges in
-    SQL are never in `kept`."""
+    the request reads is never among these; the sets past the cap are never in `kept`
+    (`unkept_and` judges them in SQL where it can)."""
     shadow = naming.shadow_of(target)
     kept = scope.kept.get(shadow, frozenset())
     if not kept:
@@ -1890,6 +1890,63 @@ def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
     if not read:
         return frozenset()
     return kept.difference(i for s in read for i in s.ids)
+
+
+# A label set that holds a kept entry (`holds_kept`), over `loom.label_sets` in SQL.
+_HOLDS_KEPT_SQL: Final = (
+    f"arrayExists(e -> startsWith(e, '{PERSON_ENTRY_PREFIX}') AND endsWith(e, '{KEPT_SUFFIX}'),"
+    " input_namespaces)"
+)
+
+
+def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "") -> str:
+    """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow the
+    request does not read: other people's own versions of keys whose shared versions it
+    reads. A read at a past time applies it before it groups a key's versions, so such a
+    version decides nothing for this reader among the versions it groups
+    (`memory.store.past_time`). '' when the read names no set of the shadow, which it then
+    reads no row of (`key_sql`). Otherwise it is sent whatever the shadow holds, an empty
+    list when it holds no kept set the request does not read, so whether the shadow holds
+    another person's kept set changes no statement or the columns it reads, only the values
+    it binds and, past one form field of sets, how many parameters bind them.
+
+    The sets are `kept_unread`'s, bound in as many parameters as they take and read as a set
+    the statement builds when it runs (`ch_params.one_of_set`): an empty list folded into
+    the plan would leave `label_set_id` unread. ClickHouse would also move a list bound
+    inline into `PREWHERE`, which at tens of thousands of sets costs a statement several
+    times its time and memory; the subquery's set does not. For a capped shadow judged in
+    SQL (`admit` given: the sets are stored in ClickHouse) a subquery over `loom.label_sets`
+    adds the shadow's sets that hold a kept entry and that the request does not hold
+    (`_admitted_sql`), as `_shadow_term` judges a capped shadow's sets, so a kept set past
+    the loader's cap is left out too. Without `admit` (the sets stored in Postgres) a capped
+    shadow binds the loaded kept sets alone: a kept set past the cap is judged as any hidden
+    version is, and still hides the key where it decides, which fails closed. So does a kept
+    set stored since the request's copy of the shadow's sets was loaded, until the org's
+    label-set watermark moves (`auth.namespace_labels`). Its values are set in `params`.
+    `of` qualifies the two columns by their table (`memory_versions.`) where the statement's
+    select list names an aggregate after one of them (`newest_label`), as an alias shadows
+    its column. A statement applies it where it reads each row on its own: after `FINAL`, or
+    in a read without it. The subquery needs no decision settings, as `_shadow_term`'s does
+    not: a set's entries do not change, so a kept set the request does not hold stays one it
+    does not hold."""
+    if not reads_shadows(scope, [target]):
+        return ""
+    shadow = naming.shadow_of(target)
+    params["uk_shadow"] = shadow
+    sets, bound = ch_params.one_of_set(
+        f"{of}label_set_id", sorted(kept_unread(scope, target)), "uk_sets", of="UInt64"
+    )
+    params |= bound
+    if shadow in scope.capped and scope.admit is not None:
+        params["uk_org"] = scope.org
+        rule = _admitted_sql(scope.admit, params, "uk_a")
+        sets = (
+            f"({sets} OR {of}label_set_id IN (SELECT label_set_id"
+            " FROM loom.label_sets FINAL WHERE org = {uk_org:String}"
+            " AND namespace = {uk_shadow:String} AND removed = 0"
+            f" AND {_HOLDS_KEPT_SQL} AND NOT {rule}))"
+        )
+    return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
