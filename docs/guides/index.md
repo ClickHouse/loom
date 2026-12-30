@@ -51,6 +51,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md).
   Record architecture decisions with reasoning, rejected alternatives, governing files and
   assumptions so every coding agent sees them before editing and catches drift.
+- [How do you stop AI agents from trusting stale memory?](stop-ai-agents-from-trusting-stale-memory.md).
+  Link a saved lesson to its source, flag it when the code changes, and review a draft
+  before a session is served the skill.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Coordinate parallel coding agents on one repository](../use-cases/parallel-coding-agents.md).

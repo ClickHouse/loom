@@ -58845,6 +58845,8 @@ pub struct GrantsInviteOutput {
     pub expires_at: Option<String>,
     #[serde(default = "default_grants_invite_output_emailed")]
     pub emailed: bool,
+    #[serde(default = "default_grants_invite_output_signs_up")]
+    pub signs_up: bool,
 }
 impl std::fmt::Debug for GrantsInviteOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58858,6 +58860,7 @@ impl std::fmt::Debug for GrantsInviteOutput {
             .field("invite_id", &self.invite_id)
             .field("expires_at", &self.expires_at)
             .field("emailed", &self.emailed)
+            .field("signs_up", &self.signs_up)
             .finish_non_exhaustive()
     }
 }
@@ -95701,6 +95704,8 @@ pub struct OriginProgress {
     pub precision_drawn: Integer,
     #[serde(default = "default_origin_progress_precision_reviewed")]
     pub precision_reviewed: Integer,
+    #[serde(default = "default_origin_progress_precision_unread")]
+    pub precision_unread: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
@@ -95857,6 +95862,8 @@ pub struct DecisionSampleOutput {
     pub reported_at: Option<String>,
     #[serde(default = "default_decision_sample_output_caller_counted")]
     pub caller_counted: Integer,
+    #[serde(default = "default_decision_sample_output_caller_unchecked")]
+    pub caller_unchecked: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }
@@ -110526,6 +110533,8 @@ pub struct MemoryCopyRuleListOutput {
     pub rules: Vec<CopyRule>,
     #[serde(default = "default_memory_copy_rule_list_output_unattended_runs_enabled")]
     pub unattended_runs_enabled: bool,
+    #[serde(default = "default_memory_copy_rule_list_output_project_rule_id")]
+    pub project_rule_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

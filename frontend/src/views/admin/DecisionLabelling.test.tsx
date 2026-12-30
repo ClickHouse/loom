@@ -20,6 +20,7 @@ import {
   NO_SAMPLE_DRAWN,
   NO_TASK,
   originFigures,
+  progress,
   REPORTED,
   sample,
   figure,
@@ -1108,6 +1109,7 @@ describe("Decision labelling, admin", () => {
             ...REPORTED,
             figures: { meeting: originFigures({ decision_recall: figure({ value: 0.7, ci_low: 0.6, ci_high: 0.8 }) }) },
             caller_counted: 3,
+            caller_unchecked: 2,
           }
         : REPORTED,
     );
@@ -1145,6 +1147,32 @@ describe("Decision labelling, admin", () => {
         "These figures also count 3 items and decisions your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.",
       ),
     ).toBeInTheDocument();
+    // It left out items because a copy's access could not be checked now: the report says
+    // so, and the progress, which read every review, says nothing.
+    expect(
+      screen.getByText(
+        "2 items are left out because an access check could not be made now. Run the report again after the source syncs.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Read the task again/)).toBeNull();
+  });
+
+  it.each([
+    ["with a stored report", REPORTED],
+    ["before the first report", sample()],
+  ])("a get whose progress left reviews unread says so beside the progress, %s", async (_, read) => {
+    const origins = { ...read.origins, meeting: progress({ precision_unread: 1 }) };
+    vi.mocked(decisionSample).mockResolvedValue({ ...read, origins });
+    vi.mocked(decisionLabel).mockResolvedValue(labels([]));
+    page();
+    await screen.findByRole("table", { name: "Progress by origin" });
+    expect(
+      screen.getByText(
+        "1 decision review could not be read because an access check could not be made now. Read the task again after the source syncs.",
+      ),
+    ).toBeInTheDocument();
+    // The stored report counts none of them: no report note reads them as its own.
+    expect(screen.queryByText(/Run the report again/)).toBeNull();
   });
 
   it("Close task asks first, then closes the task", async () => {

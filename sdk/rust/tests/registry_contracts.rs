@@ -11367,6 +11367,11 @@ fn memory_copy_rule_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "memory.copy_rule.list:unattended_runs_enabled"
     );
+    assert_eq!(
+        encoded["project_rule_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.copy_rule.list:project_rule_id"
+    );
 }
 #[test]
 fn memory_copy_rule_delete() {
@@ -16096,6 +16101,11 @@ fn grants_invite() {
         encoded["emailed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.invite:emailed"
+    );
+    assert_eq!(
+        encoded["signs_up"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.invite:signs_up"
     );
 }
 #[test]
@@ -28111,6 +28121,11 @@ fn knowledge_suites_decision_sample() {
         encoded["caller_counted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.decision_sample:caller_counted"
+    );
+    assert_eq!(
+        encoded["caller_unchecked"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:caller_unchecked"
     );
     assert_eq!(
         encoded["public_default_origins"],

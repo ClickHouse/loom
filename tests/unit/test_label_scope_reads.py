@@ -103,13 +103,23 @@ _BACKGROUND = (
     "called only by a background job, which serves no caller: the loader gives it the plain filter"
 )
 _USAGE_LEDGER = (
-    "picks the row a usage ledger write credits for keys already served: it returns ids, "
-    "never row content"
+    "picks the row a usage ledger write credits for keys already served. A request with no "
+    "caller (auth off) has no reader to hide a row from. The usage fold's acted credit, a "
+    "worker's write, holds no caller to load the condition of the run it credits: that "
+    "run's keys are in the namespace its read addressed, a target, since no token names a "
+    "shadow, so the credit never lands on a shadow copy. It can land on a target's own row "
+    "that a removal hides from some reader; no total counts the acted kind "
+    "(`memory_usage_totals_mv` maps evidence, recall, used and harm alone), and only "
+    "memory.search's `acted_count` reads it (`payload._fill_hit_usage`). A request with a caller "
+    "picks under its own condition (`usage._newest_admitted_ids`, "
+    "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
 _SERVED_HEADS = (
-    "reads the heads of rows a serving read already admitted, to check the revision that "
-    "read served, add its trust and review fields, or date it for a search window: it "
-    "brings in no row the read left out"
+    "reads the current head of keys a serving read admitted, to check the revision that read "
+    "served, add its trust and review fields, or date it for a search window; the head may be "
+    "a version written since under a label set the request does not read: `memory.related` "
+    "reads it under the request's scope (`guidance_heads_in`, `guidance_heads(label=...)`), "
+    "and `memory.timeline` and search read it unscoped"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
@@ -148,6 +158,12 @@ _MOVE = (
     "a decision's move between the stores of its collection, which copies every version, "
     "record, search document and chunk of its key with its labels, whoever may read them, "
     "and serves none"
+)
+_CUTOVER = (
+    "the content tier's cutover copy, which serves no caller: it reads the chunk rows main "
+    "keeps of a page of documents under the served model, by the namespace's own name and "
+    "whatever label they carry, to copy them onto a content shard, each version under its "
+    "head's label columns, and to count what its verify expects of them"
 )
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
@@ -538,7 +554,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
-            "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
@@ -934,7 +949,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
+    "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,
     "server.core.label_scope:_own_sql": (
         "the label condition's own-row term of a table of search documents: it names the "
         "memory rows the reader wrote under the term's own sets, by key, and serves no row"
@@ -1114,7 +1130,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
-    "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
@@ -1171,7 +1186,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.near_duplicates:_copied",
             "server.knowledge.store.vector_copy:distances",
-            "server.memory.app.procedure:_load_key_embeddings",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
@@ -1279,6 +1293,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _MOVE,
     ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.content_cutover:chunks",
+            "server.knowledge.store.content_cutover:tally_versions",
+        ),
+        _CUTOVER,
+    ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
@@ -1358,6 +1379,11 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.app.move:_old_key_held": (
+        "a move removes the old key's edges only when no other live row rests on them, a row "
+        "its caller cannot read included; read as private work, it returns no row and the "
+        "answer counts the rows the caller reads alone"
+    ),
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
