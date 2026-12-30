@@ -761,8 +761,12 @@ rows the caller may not read answers `found: false`, as one that holds nothing. 
 the passages of the namespace and of its derived shadow that the caller's label
 condition admits, and judges each ingestion by the retirements filed under the name it
 is stored under, so a labelled document deleted or replaced by then is not served;
-`knowledge.inspect` dates each revision's retirement the same way. The records
-`knowledge.restore` writes are read under the same names (deleted and restored, below).
+`knowledge.inspect` dates each revision's retirement the same way. A person's kept
+revision of a shared document, stored in the shadow at its address, is read by that
+person alone and decides nothing for another reader: a document whose kept revision is
+newer than the shared one live then answers every other reader as if the kept revision
+were absent. The records `knowledge.restore` writes are read under the same names
+(deleted and restored, below).
 An answer carries the `label` of today's row, and `labelled` as its audience label when
 that row or a passage it serves is stored in the shadow; each passage is masked for the
 document stored where its chunk is. A search hit is read where its chunk is stored too:

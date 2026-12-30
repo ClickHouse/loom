@@ -1139,6 +1139,24 @@ The other labelled tables follow the same placement:
   may not read cuts the history there, and the memory takes no mark. The list of replaced
   decisions a process keeps for every reader of a namespace holds the target's decisions
   alone, so a decision stored in the shadow marks no memory.
+- A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
+  and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
+  document's newest ingestion live then, or the newest that records the revision asked,
+  among the chunks of the namespace and of each derived shadow it reads, and then applies
+  the condition: a document whose newest ingestion the reader may not see answers as one
+  with none, never with an older ingestion (`knowledge.store.past_time`). Another person's
+  kept revision is no ingestion of the document for a reader who does not read its set:
+  the reads leave out the chunks of the shadow's kept sets the request does not read
+  (`label_scope.kept_unread`) before they find the newest, so such a reader gets the
+  answer a namespace that never held the kept revision gives, by the same statements. The
+  statements depend on the kept sets the scope holds, not on whether a document has a kept
+  revision. Its holder reads it as any ingestion live then. Every other hidden ingestion
+  stays and hides the document where it is the newest. A kept set the loader did not reach
+  (a shadow read short, a set stored since the copy was loaded) is not left out, and its
+  revision is judged as any hidden one is. A request that reads every kept set of the
+  shadow, reads no set of it, or whose shadow holds none sends the statements it sent
+  without the term; the sets are bound in as many parameters as they take
+  (`ch_params.none_of`).
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -3975,7 +3993,10 @@ function under `server/` that calls `pair_of` without either.
   were read short, it reads every key the shadow holds.
   `memory.search` ranks each stored version by its own text, so a person whose kept
   version and the shared one both match a query can get a hit for each: picking one would
-  take a keyed read of every hit's versions on each search.
+  take a keyed read of every hit's versions on each search. A document read at a past
+  time, by time or by revision, and the ingestions a search at a past time judges its
+  hits by, find a document's newest ingestion without another person's kept revision
+  ([reading labelled rows](#reading-labelled-rows)).
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.

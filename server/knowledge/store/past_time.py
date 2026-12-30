@@ -11,6 +11,20 @@ row in `loom.audit_log`, filed under the name those rows were, holds the delete'
 the version the restore wrote. `restores_after` reads those rows under the same names, and
 `passages_at` and `ingestions_at` leave out the ingestions they say were deleted.
 
+A person's kept revision of a document lies in the derived shadow at the document's
+address, live beside the shared one, and is no ingestion of the document for any other
+reader. `passages_at`, `passages_of_revision` and `ingestions_at` find a document's newest
+ingestion across the names they read before they apply the label condition, so a hidden
+newer ingestion hides the document rather than give its place to an older one: they leave
+out the chunks of the kept sets the request does not read first (`_unkept_and`), so
+another person's kept revision decides nothing a reader is answered. Every other hidden
+ingestion stays and still hides the document. The other statements read rows under the
+whole label condition, which leaves such a revision out (`passages_named`,
+`retired_in_second`, `other_model_ingestions`, `retained_from`, `holds_imported`,
+`document_ingestions`), or read beside them what holds no label column: the retirements
+of the ingestions a caller was served (`retirements`) and the restore records
+`knowledge.restore` files under the namespace (`restores_after`).
+
 No statement here reads a chunk an erasure stamped (`doc_superseded_at`).
 """
 
@@ -20,7 +34,9 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, naming
+from server.core.ch_params import none_of
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
@@ -51,6 +67,24 @@ UNREAD_BOUND = 256  # not a setting: a bound on one read's rows, flagged when re
 UNREAD_STEP = 32  # not a setting: bounds the fence reads of one step
 # The most ingestions of one document a report lists.
 REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged when reached
+
+
+def _unkept_and(scope: LabelScope, namespace: str, params: dict[str, Any]) -> str:
+    """The `AND` term that leaves out the chunks of the kept sets of `namespace`'s derived
+    shadow `scope` does not read (`label_scope.kept_unread`): another person's own
+    revisions of documents the request reads the shared ones of. '' when there is none, so
+    a request that reads every kept set, reads no set of the shadow, or whose shadow holds
+    none sends the statement it sent without it. The statement depends on the kept sets
+    the scope holds, never on whether a document has a kept revision. Its values are set
+    in `params`, the sets in as many parameters as they take (`ch_params.none_of`): a
+    shadow can hold as many kept sets as the loader reads."""
+    sets = label_scope.kept_unread(scope, namespace)
+    if not sets:
+        return ""
+    params["uk_shadow"] = naming.shadow_of(namespace)
+    term, bound = none_of("label_set_id", sorted(sets), "uk_sets", of="UInt64")
+    params |= bound
+    return f" AND (namespace != {{uk_shadow:String}} OR {term})"
 
 
 async def restores_after(
@@ -138,7 +172,8 @@ async def passages_at(
 
     The label condition is applied after the newest ingestion is found: a document whose
     newest ingestion live then the reader may not see has no row, and an older one is
-    not served in its place."""
+    not served in its place. Another person's kept revision is no ingestion of the
+    document: its chunks are left out before the newest is found (`_unkept_and`)."""
     newest = " AND doc_version = latest.1" if newest_only else ""
     scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
@@ -150,6 +185,7 @@ async def passages_at(
         "k_s": k_s,
         "gone": list(gone),
     }
+    unkept = _unkept_and(scope, namespace, params)
     # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
@@ -162,7 +198,7 @@ async def passages_at(
                    max((doc_version, NOT admitted)) OVER () AS latest
             FROM loom.chunks
             WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
-              AND source_uri = {{uri:String}} AND {_LIVE_AT_DOC} AND {_NOT_GONE}
+              AND source_uri = {{uri:String}} AND {_LIVE_AT_DOC} AND {_NOT_GONE}{unkept}
         )
         WHERE served AND admitted AND NOT latest.2{newest}
         ORDER BY chunk_idx, doc_version
@@ -183,13 +219,16 @@ async def passages_of_revision(
     """The chunks of the document's newest ingestion that records `revision`, retired or
     not, in document order: under `model` when that ingestion has chunks of it, else
     under the model it has. The label condition is applied to that ingestion's chunks:
-    when the reader may not see it, nothing is returned, never an older ingestion."""
+    when the reader may not see it, nothing is returned, never an older ingestion. Another
+    person's kept revision is no ingestion of the document, though it may record the same
+    number, as a write numbers its revision from the head under the name it is stored in:
+    its chunks are left out before the newest is found (`_unkept_and`)."""
     params: dict[str, Any] = {"org": org, "uri": source_uri, "rev": revision, "em": model}
     scope = await label_scope.scope(org, [namespace])
     of_revision = (
         f"org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
         f" AND source_uri = {{uri:String}} AND doc_superseded_at IS NULL"
-        f" AND {_REVISION} = {{rev:UInt64}}"
+        f" AND {_REVISION} = {{rev:UInt64}}{_unkept_and(scope, namespace, params)}"
     )
     return await (ch or _default_client()).query_all(
         f"""
@@ -278,7 +317,8 @@ async def ingestions_at(
     is read under `model` alone, as `passages_at` reads it. No ingestion of a document
     `gone` lists is live then, as for `passages_at`. The label condition is applied
     after each document's newest ingestion is found, as `passages_at` applies it: a
-    document whose newest ingestion live then the reader may not see has no row."""
+    document whose newest ingestion live then the reader may not see has no row, and
+    another person's kept revision is left out before (`_unkept_and`)."""
     if not source_uris:
         return []
     scope = await label_scope.scope(org, [namespace])
@@ -291,6 +331,7 @@ async def ingestions_at(
         "k_s": k_s,
         "gone": list(gone),
     }
+    unkept = _unkept_and(scope, namespace, params)
     # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
@@ -304,7 +345,7 @@ async def ingestions_at(
                    max((doc_version, NOT admitted)) OVER (PARTITION BY source_uri) AS latest
             FROM loom.chunks
             WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
-              AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS} AND {_NOT_GONE}
+              AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS} AND {_NOT_GONE}{unkept}
             GROUP BY source_uri, doc_version
         )
         WHERE admitted AND NOT latest.2
