@@ -89,13 +89,13 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     on_it = [c for c in (*named, *entries) if asked and repo_key(c.repo, c.git_remote) == asked]
     if not (found := on_it or named):
         return "", ""
-    # The entries that spell the repository as the found one does, those with an id first.
+    # The entries that spell the repository as the found one does, those with an id first:
+    # one without is still the one on the remote `repo` states.
     name = found[0].repo
-    members = repo_members(org, name)
-    tagged = [c for c in members if entry_tag(c.git_remote, c.repo)] or members
+    members = sorted(repo_members(org, name), key=lambda c: not entry_tag(c.git_remote, c.repo))
     keys = [k for k in (asked, repo_key(name, "")) if k]
-    stated = (c for k in keys for c in tagged if repo_key(name, c.git_remote) == k)
-    cfg = next(stated, tagged[0])
+    stated = (c for k in keys for c in members if repo_key(name, c.git_remote) == k)
+    cfg = next(stated, members[0])
     return trunk_namespace_of(org, cfg.namespace), entry_tag(cfg.git_remote, cfg.repo)
 
 

@@ -1399,9 +1399,13 @@ def repo_host(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> R
     """The entry whose namespace holds the documents and decision memories of `cfg`'s
     repository: the first of its `repo_members` whose remote has `cfg`'s repository id
     (`entry_tag`), so its branches read one set under the repository's own access rules.
-    A fork under its original's name has another id, and so a host of its own. None when
-    no configured entry is of that remote. The trunk whose readers a branch takes is
-    chosen by who configured it instead (`entry_index`), and may be another entry."""
-    tag = entry_tag(cfg.git_remote, cfg.repo)
+    A fork under its original's name has another id, and so a host of its own; of remotes
+    that give no id, each `repo_key` has its own. None when no configured entry is of that
+    remote. The trunk whose readers a branch takes is chosen by who configured it instead
+    (`entry_index`), and may be another entry."""
+
+    def remote(c: RepoConfig) -> str:
+        return entry_tag(c.git_remote, c.repo) or repo_key(c.repo, c.git_remote)
+
     members = repo_members(cfg.org, cfg.repo, entries)
-    return next((c for c in members if entry_tag(c.git_remote, c.repo) == tag), None)
+    return next((c for c in members if remote(c) == remote(cfg)), None)

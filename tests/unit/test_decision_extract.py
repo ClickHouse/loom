@@ -5532,6 +5532,40 @@ async def test_a_repository_named_by_its_url_is_the_one_on_that_remote(monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("order", [1, -1], ids=["as listed", "reversed"])
+async def test_a_remote_without_an_owner_is_the_one_its_url_names(monkeypatch, order) -> None:
+    """Fails when a mirror whose URL has no owner, and so no id, gives way to the original
+    or to another such mirror of the same name."""
+    from server.code.app import repo_scope
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import entry_tag
+    from tests.unit import code_registry_fake
+
+    original = "https://github.com/Acme/w.git"
+    first, second = "https://git.example.com/w.git", "https://mirror.example.org/w.git"
+    entries = [
+        code_registry_fake.entry("code-m", "Acme/w", original, org="o"),
+        code_registry_fake.entry("code-a", "Acme/w", first, org="o"),
+        code_registry_fake.entry("code-z", "Acme/w", second, org="o"),
+    ]
+    code_registry_fake.configure(monkeypatch, *entries[::order])
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
+    monkeypatch.setattr(de, "row_in_scope", AsyncMock(return_value=True))
+    tag = entry_tag(original, "Acme/w")
+    for ref, ns, want in (
+        (first, "code-a", ""),
+        (second, "code-z", ""),
+        (original, "code-m", tag),
+        ("Acme/w", "code-m", tag),
+    ):
+        assert repo_scope.repo_trunk("o", ref) == (ns, want)
+        target = await de._target("o", "docs", ref, "repo", dry_run=True)
+        assert isinstance(target, de.Target)
+        assert (target.code_namespace, target.rows_namespace, target.repo_tag) == (ns, ns, want)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [1, -1], ids=["as listed", "reversed"])
 async def test_a_fork_named_by_its_url_is_found_under_its_originals_name(
     monkeypatch, order
 ) -> None:
