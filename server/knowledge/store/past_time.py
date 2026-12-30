@@ -21,13 +21,13 @@ out the chunks of the kept sets the request does not read first
 answered. Every other hidden ingestion stays and still hides the document, and so does a
 kept revision whose set the term does not name: one past a capped shadow's cut under the
 Postgres memory authority, or, on a shadow loaded whole, one stored since the scope's copy
-of the sets was loaded. `passages_of_revision` adds the term where it finds the newest
-alone: the label condition over the chunks it serves leaves those sets out already. The
-other statements read rows under the whole label condition, which leaves such a revision
-out (`passages_named`, `retired_in_second`, `other_model_ingestions`, `retained_from`,
-`holds_imported`, `document_ingestions`), or read beside them what holds no label column:
-the retirements of the ingestions a caller was served (`retirements`) and the restore
-records `knowledge.restore` files under the namespace (`restores_after`).
+of the sets was loaded. `passages_of_revision` adds the term only to the pick of the
+newest ingestion: the label condition over the chunks it serves leaves those sets out
+already. The other statements read rows under the whole label condition, which leaves such
+a revision out (`passages_named`, `retired_in_second`, `other_model_ingestions`,
+`retained_from`, `holds_imported`, `document_ingestions`), or read beside them what holds
+no label column: the retirements of the ingestions a caller was served (`retirements`) and
+the restore records `knowledge.restore` files under the namespace (`restores_after`).
 
 No statement here reads a chunk an erasure stamped (`doc_superseded_at`).
 """

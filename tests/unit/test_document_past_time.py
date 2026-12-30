@@ -2087,10 +2087,10 @@ async def test_passages_as_served_date_a_shadow_ingestions_retirement(
 # document lies there at the document's address, live beside the shared one: a kept write
 # retires nothing. The reader reads the shadow's labelled set `_READ_SET` and not the kept
 # set; its holder reads both. Each has loaded every set of the shadow, or, past
-# `SETS_READ_MAX`, the sets before the cut (`capped`): under ClickHouse's label-set store
-# only `_READ_SET`, the rest judged in SQL by what the reader holds (`admit`: `r1#0`, and
-# the person entry of `r` or of `p`, the kept set's holder), and under the Postgres memory
-# authority, where the loader builds no `admit`, the kept set too.
+# `SETS_READ_MAX`, the sets before the cut (`capped`), the kept set among them. Under
+# ClickHouse's label-set store a capped shadow's sets are judged in SQL by what the
+# reader holds (`admit`: `r1#0`, and the person entry of `r` or of `p`, the kept set's
+# holder); under the Postgres memory authority the loader builds no `admit`.
 _KEPT_SET, _KEPT_ENTRY = 9, "user:p#kept"
 _KEPT_READER = LabelScope(
     targets=(NS,),
@@ -2105,18 +2105,14 @@ _CAPPED_READER = LabelScope(
     capped=frozenset({_SHADOW}),
     org=ORG,
     admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"}), reader="r"),
-    loaded={_SHADOW: frozenset({_READ_SET})},
-)
-_CAPPED_HOLDER = replace(
-    _CAPPED_READER, admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"}), reader="p")
-)
-_PG_CAPPED_READER = replace(
-    _CAPPED_READER,
-    admit=None,
     loaded={_SHADOW: frozenset({_READ_SET, _KEPT_SET})},
     kept={_SHADOW: frozenset({_KEPT_SET})},
 )
-_PG_CAPPED_HOLDER = replace(_PG_CAPPED_READER, shadows={_SHADOW: (_READ_SET, _KEPT_SET)})
+_CAPPED_HOLDER = replace(
+    _CAPPED_READER,
+    shadows={_SHADOW: (_READ_SET, _KEPT_SET)},
+    admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"}), reader="p"),
+)
 _LOADED_WHOLE, _CAPPED = "loaded whole", "capped"
 
 
@@ -2133,18 +2129,14 @@ class _KeptScopes(NamedTuple):
 
 def _kept_scopes(authority: str, shadow: str) -> _KeptScopes:
     if shadow == _LOADED_WHOLE:
-        unloaded = {_SHADOW: frozenset({_READ_SET, _UNHELD_SET})}
-        return _KeptScopes(
-            _KEPT_READER, _KEPT_HOLDER, replace(_KEPT_READER, loaded=unloaded, kept={})
-        )
-    if authority == "clickhouse":
-        return _KeptScopes(_CAPPED_READER, _CAPPED_HOLDER, _CAPPED_READER)
-    unloaded = {_SHADOW: frozenset({_READ_SET})}
-    return _KeptScopes(
-        _PG_CAPPED_READER,
-        _PG_CAPPED_HOLDER,
-        replace(_PG_CAPPED_READER, loaded=unloaded, kept={}),
-    )
+        reader, holder = _KEPT_READER, _KEPT_HOLDER
+        loaded = frozenset({_READ_SET, _UNHELD_SET})
+    else:
+        reader, holder = _CAPPED_READER, _CAPPED_HOLDER
+        if authority == "postgres":
+            reader, holder = replace(reader, admit=None), replace(holder, admit=None)
+        loaded = frozenset({_READ_SET})
+    return _KeptScopes(reader, holder, replace(reader, loaded={_SHADOW: loaded}, kept={}))
 
 
 # The reads the `now` fixture stubs, which these cases run for real.
@@ -2383,15 +2375,17 @@ async def test_a_newer_revision_the_reader_cannot_read_that_is_not_kept_still_hi
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("mode", [Rows.NONE, Rows.OWN], ids=["none", "own"])
 @pytest.mark.parametrize("shadow", [_LOADED_WHOLE, _CAPPED])
-async def test_under_per_item_none_a_kept_set_that_carries_items_is_left_out_for_its_holder(
-    monkeypatch: pytest.MonkeyPatch, shadow: str
+async def test_under_per_item_none_or_own_a_kept_set_that_carries_items_is_left_out_for_its_holder(
+    monkeypatch: pytest.MonkeyPatch, shadow: str, mode: Rows
 ) -> None:
     """The statements on the real tables. The holder's kept set carries items it was
-    checked for (`per_item`), so a read under `none` leaves the kept revision out as it
-    leaves out every per-item row, and a read under `admitted` serves it. Fails when the
-    kept revision, unread under `none`, hides the shared one from its own holder, or when
-    the holder is not served it under `admitted`."""
+    checked for (`per_item`), so a read under `none`, or under `own`, which renders as
+    `none` on `loom.chunks` (a table that names no writer), leaves the kept revision out
+    as it leaves out every per-item row, and a read under `admitted` serves it. Fails when
+    the kept revision, unread under that mode, hides the shared one from its own holder,
+    or when the holder is not served it under `admitted`."""
     holder = replace(
         _kept_scopes("clickhouse", shadow).holder,
         shadows={_SHADOW: (_READ_SET, _KEPT_SET)},
@@ -2400,7 +2394,7 @@ async def test_under_per_item_none_a_kept_set_that_carries_items_is_left_out_for
     asked = past_time._Asked.at(utc_now() - timedelta(days=1))
     tables = _kept_world(asked, kept=True, item_set_id=11)
     _scoped(monkeypatch, holder)
-    with label_scope.per_item_ceiling(Rows.NONE):
+    with label_scope.per_item_ceiling(mode):
         assert await _read_then(tables, asked) == (["shared then"], ["shared then"], [asked.k - 10])
     assert await _read_then(tables, asked) == (
         ["shared then", "kept then"],

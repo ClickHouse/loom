@@ -768,12 +768,12 @@ caller may not read that ingestion, the read answers `found: false` and the sear
 the document out, never serving an older ingestion in its place. A person's kept
 revision of a shared document, stored in the shadow at its address, is no ingestion of
 the document for another reader: the reads leave it out first, so another reader is
-answered as if it were absent, by time and by revision alike. Two kinds of kept
-revision are not left out, and are judged as any newer ingestion the caller may not
-read: on a shadow loaded whole, one whose set was stored since the replica loaded its
-sets, until the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's
-TTL passes; and, under the Postgres memory authority, one whose set lies past the sets a
-shadow's read keeps
+answered as if it were absent, by time and by revision alike. Two kinds of kept revision
+are not left out, and are judged as any newer ingestion the caller may not read: on a
+shadow loaded whole, one whose set was stored since the replica loaded its sets, until
+the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's TTL
+(`grant_cache_ttl_seconds`) passes; and, under the Postgres memory authority, one whose
+set lies past the sets a shadow's read keeps
 ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). The
 records `knowledge.restore` writes are read under the same names (deleted and restored,
 below).
