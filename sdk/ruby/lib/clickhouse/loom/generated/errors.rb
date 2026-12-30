@@ -1160,7 +1160,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; it is not to be made again, but for the entries of a bulk call that `refused_entries` lists.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end

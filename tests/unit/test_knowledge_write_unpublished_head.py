@@ -15,6 +15,7 @@ import pytest
 
 from server.core import errors, naming, pg
 from server.core.label_scope import LabelScope
+from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
@@ -27,6 +28,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import screening
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
+from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.domain import mark_notes, screen, write_outcome
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
@@ -608,3 +610,41 @@ def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
     body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE)
     _refusal(kh._delete(body, "route", shadow))
     assert asked == [(shadow, {ONE: 0})] and refused == [shadow]
+
+
+def test_a_bulk_add_not_yet_published_carries_its_answer_and_rebuilds_the_unchanged(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch that is committed but not yet published answers no outcomes, drops
+    the chunks of the rows it committed, or leaves the sent links of an entry that
+    settled `unchanged` unapplied: the caller is told not to repeat the call."""
+    asyncio.run(_upsert("text of one"))
+    insert, effects = documents_repo.insert_many, []
+
+    async def unpublished(rows: list[Any], **kw: Any) -> int:
+        await insert(rows, **kw)
+        raise PublicationPending
+
+    async def after(ctxs: Any) -> list[AnchorOutcome]:
+        effects.append([c.source_uri for c in ctxs])
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(documents_repo, "insert_many", unpublished)
+    monkeypatch.setattr(kh.document_effects, "after_publish_many", after)
+    retired = len(store.own_retirements)
+    body = KnowledgeBulkAddInput(
+        org="org-a",
+        namespace="a",
+        replace=True,
+        entries=[_entry(ONE, "text of one", derived_from=[]), _entry(TWO, "text of two")],
+    )
+    with pytest.raises(PublicationPending) as told:
+        asyncio.run(kh.handle_knowledge_bulk_add(body))
+    out = told.value.answer
+    assert [(o.source_uri, o.outcome) for o in out.outcomes] == [
+        (ONE, "unchanged"),
+        (TWO, "published"),
+    ]
+    assert [w.source_uri for w in out.written] == [TWO]
+    assert effects == [[ONE]]
+    assert len(store.own_retirements) == retired and store.documents[TWO].content == "text of two"

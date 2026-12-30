@@ -1662,7 +1662,7 @@ HTTP 503, raised as `server.core.errors.ProviderUnavailableError`. 503 — a mod
 
 #### `PUBLICATION_PENDING`
 
-HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again. Category `dependency`, retryable: no.
+HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is committed and its rows follow; it is not to be made again, but for the entries of a bulk call that `refused_entries` lists. Category `dependency`, retryable: no.
 
 #### `PUSH_UNVERIFIED`
 

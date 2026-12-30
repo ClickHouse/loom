@@ -389,3 +389,111 @@ async def test_a_pending_batch_carries_its_answer_and_sends_none_of_it(
     assert told.value is refusal
     assert [r.memory_key for r in refusal.answer.written] == ["k1"]
     assert refusal.to_detail() == PublicationPending().to_detail()
+
+
+REFUSED = {"memory_key": "refused", "value": "four", "labels": ["refused"]}
+
+
+@pytest.mark.parametrize("pending", ["batch", "alone"])
+async def test_the_refusal_names_the_entries_that_were_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Any,  # noqa: F811
+    pending: str,
+) -> None:
+    """The caller must not repeat the call, so it has to learn what it has yet to send. A
+    refusal's own message, which can name another writer's row, stays out."""
+    if pending == "batch":
+        batch = AsyncMock(side_effect=_pending(_rows("plain")))
+        monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    else:
+        calls.raises["labelled"] = _pending(_alone())
+    calls.pinned["pinned"] = {
+        "code": "PINNED_CONFLICT",
+        "message": "another writer's text",
+        "pinned_blocker_id": "m-9",
+    }
+    pinned = {"memory_key": "pinned", "value": "five", "labels": ["r1"]}
+    with pytest.raises(PublicationPending) as told:
+        await bulk_labels.handle_memory_bulk_set_op(_input(PLAIN, REFUSED, LABELLED, pinned))
+    detail = told.value.to_detail()
+    assert detail["refused_entries"] == [
+        {"index": 1, "key": "refused", "reason": "derivation_required"},
+        {"index": 3, "key": "pinned", "reason": "rejected"},
+    ]
+    assert "another writer" not in str(detail) and "m-9" not in str(detail)
+
+
+async def test_a_refusal_that_does_not_know_its_result_names_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Any,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(
+        bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=PublicationPending())
+    )
+    with pytest.raises(PublicationPending) as told:
+        await bulk_labels.handle_memory_bulk_set_op(_input(PLAIN, REFUSED))
+    assert "refused_entries" not in told.value.to_detail()
+
+
+async def test_an_imports_refusal_names_the_items_that_were_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: Any,  # noqa: F811
+) -> None:
+    harness(_StoreCH(), blacklist="secret")
+    real = bulk_set.handle_memory_bulk_set
+
+    async def batch(input: Any, **options: Any) -> Any:
+        raise _pending(await real(input, **options))
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    items = [{"value": "Dog is Biscuit."}, {"value": "The secret word."}]
+    with pytest.raises(PublicationPending) as told:
+        await handle_memory_import(_import(*items))
+    assert told.value.to_detail()["refused_entries"] == [
+        {"index": 1, "key": import_key("The secret word."), "reason": "blacklist"}
+    ]
+
+
+async def test_an_import_whose_result_is_not_known_links_what_its_keys_hold(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: Any,  # noqa: F811
+) -> None:
+    """One item is stored and the other refused, and the refusal knows neither: the stored
+    one is linked, as a repeat of the call would link it, and no entry is named."""
+    ch = _StoreCH(registry={"pets": "cat-1"})
+    harness(ch, blacklist="secret")
+    real = bulk_set.handle_memory_bulk_set
+
+    async def batch(input: Any, **options: Any) -> Any:
+        await real(input, **options)
+        raise PublicationPending()
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+    items = [
+        {"value": "Dog is Biscuit.", "category": "pets"},
+        {"value": "The secret word.", "category": "pets"},
+    ]
+    with pytest.raises(PublicationPending) as told:
+        await handle_memory_import(_import(*items))
+    assert [r["memory_key"] for r in ch.rows_for("loom.memory_categories")] == [
+        import_key("Dog is Biscuit.")
+    ]
+    assert "refused_entries" not in told.value.to_detail()
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_replay_past_a_pending_batch_is_done_when_its_result_is_known(
+    monkeypatch: pytest.MonkeyPatch, steps: _Steps, known: bool
+) -> None:
+    """A replay tried again would ask the model again and store its facts in other words.
+    One whose result is not known is tried again."""
+    answer = MemoryBulkSetOutput(written=STORED) if known else None
+    _batch(monkeypatch, raises=_pending(answer))
+    if not known:
+        with pytest.raises(PublicationPending):
+            await handler.replay_extraction(_request(), replayed=True)
+        return
+    out = await handler.replay_extraction(_request(), replayed=True)
+    assert [r.memory_id for r in out.written] == ["m1", ""]
+    assert (out.evidence_ids, out.belief_source_links) == (["ev-1"], 1)
+    assert sorted(steps.ran) == ["chunks", "links", "summary"]

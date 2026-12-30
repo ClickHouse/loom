@@ -16,7 +16,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from server.core import pg, rmt_carry
@@ -32,9 +32,10 @@ HELD_BY_RECONCILE = "held by loom reconcile"
 
 
 class PublicationPending(LoomServerError):
-    """503: the write is committed and the delivery worker publishes its rows; it is
-    not to be made again. Which ops answer it: storage-authority.md, "The write path"
-    (memory) and "Knowledge documents"."""
+    """503: the write is committed and its rows follow; it is not to be made again, but for
+    the entries of a bulk call that `refused_entries` lists. Each of those was refused and is
+    not stored (`index`, `key`, `reason`: `naming`). Which ops answer it:
+    storage-authority.md, "The write path" (memory) and "Knowledge documents"."""
 
     code = "PUBLICATION_PENDING"
     status_code = 503
@@ -60,6 +61,16 @@ class PublicationPending(LoomServerError):
             error_summary(cause),
         )
         return cls(**extra)
+
+    def naming(self, refused: Iterable[tuple[int, str, str]]) -> PublicationPending:
+        """This refusal with the entries of the call that were refused, each as its place in
+        the request, its key or address as the caller sent it, and the verdict or code: a
+        caller told not to repeat the call sends those again alone. Never a refusal's
+        message, which may name what another writer stored."""
+        self.extra["refused_entries"] = [
+            {"index": index, "key": key, "reason": reason} for index, key, reason in refused
+        ]
+        return self
 
 
 def answered[T](answer: T, unpublished: PublicationPending | None) -> T:

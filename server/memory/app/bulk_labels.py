@@ -57,6 +57,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
     _BulkSetResult,
+    is_refused,
 )
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
@@ -113,10 +114,15 @@ class Labelled(NamedTuple):
 
 
 async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetOutput:
-    """memory.bulk_set over the wire: each entry labelled on its own."""
+    """memory.bulk_set over the wire: each entry labelled on its own. The refusal of a write
+    not yet published names the entries that were refused."""
     wrote = await write_labelled(input, op=MEMORY_BULK_SET)
     if wrote.unpublished is not None:
-        raise wrote.unpublished
+        raise wrote.unpublished.naming(
+            (i, r.memory_key, r.conflict_verdict)
+            for i, r in enumerate(wrote.out.written)
+            if is_refused(r)
+        )
     return wrote.out
 
 
@@ -293,9 +299,10 @@ def _known(
     out: MemoryBulkSetOutput | None, unpublished: PublicationPending | None
 ) -> MemoryBulkSetOutput:
     """A batch's answer, or its refusal raised when that does not know it."""
-    if out is None:
-        raise unpublished or PublicationPending()
-    return out
+    if out is not None:
+        return out
+    assert unpublished is not None  # `_write_batch` answers one or the other
+    raise unpublished
 
 
 def _merge_lists(out: MemoryBulkSetOutput, alone: MemoryBulkSetOutput, keys: list[str]) -> None:

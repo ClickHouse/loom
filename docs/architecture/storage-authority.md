@@ -1344,11 +1344,29 @@ A caller told not to repeat a write must not lose what follows it, so an op that
 - `memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary,
   typed record, user corrections and link suggestions. A step that fails is handled as it
   is after a published batch.
-- `memory.bulk_set` and `memory.import` write the entries that are written one at a time for
-  their labels, and `memory.import` links its categories.
+- `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` write the entries that are
+  written one at a time for their labels. `memory.import` links its categories: when the
+  refusal does not say what the write stored, it reads its keys again and links those that
+  hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
+  the entries it left `unchanged`; a stored document's own effects are left as after a single
+  write.
 
 An entry that fails with a 5xx answers its own error instead, since a retry with the same
 entries restates the committed ones.
+
+The refusal of these three ops lists in `refused_entries` the entries the call did not store
+and the delivery will not bring, empty for none: each entry's `index` in the request, its
+`key` as sent (`memory_key`, `source_uri`, or the import's derived key) and the `reason`, the
+verdict or code it has in a 200 answer (`conflict` for a document whose `expected_revision`
+is not live). The caller sends those again on their own once it has dealt with the reason.
+The list holds no message, which can name what another writer stored; and it is absent when
+the call does not know what it stored.
+
+A replay of a deferred `memory.set_from_messages`, or of a session's observations, has no
+caller to answer: rows committed with a known result are written, so it is done
+(`handler.replay_extraction`), and a row stored under a run closed with `demote` or `expire`
+takes that mode from the head in Postgres. When the result is not known the replay is a
+failed attempt and runs again.
 
 A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
@@ -3400,7 +3418,8 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
+   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
+   entries are written); the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);

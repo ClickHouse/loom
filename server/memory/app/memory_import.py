@@ -96,7 +96,9 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     """Write the first entry of each text through memory.bulk_set (a later one shares
     its key), unless its key's newest version leaves it as it is, then link the
     registered categories of the entries whose key holds the item. Answers each entry's
-    outcome and the totals."""
+    outcome and the totals. The refusal of a write not yet published is raised once the
+    links are in, naming the entries that were refused; when it does not know what the write
+    stored, the keys are read again for the links, as a repeat of the call would."""
     keys = [import_key(entry.value) for entry in input.entries]
     first: dict[str, int] = {}
     for i, key in enumerate(keys):
@@ -125,7 +127,14 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             len(unknown),
             unknown[:5],
         )
-    answers, labelled, unpublished = await _write(input, keys, first, skip)
+    try:
+        answers, labelled, unpublished = await _write(input, keys, first, skip)
+    except PublicationPending as e:  # raised with no answer: only the keys say what is stored
+        stored_now = skip_reasons(
+            await _key_heads(input, list(first), scope), content_shas, sensitivities, valid_tos
+        )
+        answers = {key: _Answer("skipped", stored_now.get(key, "unknown")) for key in first}
+        labelled, unpublished = {}, e
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
         outcome, reason, held_by, message, _ = answers[key]
@@ -148,6 +157,10 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     if unpublished is not None:  # a refusal that forbids a retry: the links are in
+        if unpublished.answer is not None:
+            unpublished.naming(
+                (r.index, r.key, r.reason) for r in results if r.outcome == "refused"
+            )
         raise unpublished
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)

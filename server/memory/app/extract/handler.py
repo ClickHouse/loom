@@ -421,8 +421,7 @@ async def _set_record_from_messages(
                 },
             )
     _account_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs))
-    _raise_unpublished(unpublished)
-    return MemorySetFromMessagesOutput(
+    out = MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         applied=bulk_out.applied if bulk_out is not None else None,
@@ -440,6 +439,7 @@ async def _set_record_from_messages(
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
+    return pg_lease.answered(out, unpublished)
 
 
 async def _record_unextracted(
@@ -715,6 +715,21 @@ async def handle_memory_set_from_messages(
     return out
 
 
+async def replay_extraction(
+    input: MemorySetFromMessagesInput, **options: Any
+) -> MemorySetFromMessagesOutput:
+    """`handle_memory_set_from_messages` for a replay, which no client waits for: rows
+    committed but not yet published are written, with all that follows them, so its answer
+    stands. Run again, the replay would ask the model again and store what it worded anew
+    beside the first. A refusal that does not know what was stored is raised."""
+    try:
+        return await handle_memory_set_from_messages(input, **options)
+    except pg_lease.PublicationPending as e:
+        if isinstance(e.answer, MemorySetFromMessagesOutput):
+            return e.answer
+        raise
+
+
 async def _without_removed_turns(
     input: MemorySetFromMessagesInput,
 ) -> MemorySetFromMessagesInput | None:
@@ -932,8 +947,7 @@ async def _set_from_messages(
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
-    _raise_unpublished(state.unpublished)
-    return MemorySetFromMessagesOutput(
+    out = MemorySetFromMessagesOutput(
         written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
         applied=state.applied,
@@ -967,6 +981,7 @@ async def _set_from_messages(
         under_operator_policy=bool(operator_policy),
         **_extract_cache_fields(state),
     )
+    return pg_lease.answered(out, state.unpublished)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1220,6 +1235,7 @@ from server.memory.app.session_summary import _write_session_summary  # noqa: E4
 __all__ = [
     "handle_memory_bulk_set",
     "handle_memory_set_from_messages",
+    "replay_extraction",
     "_best_support_span",
     "_evidence_ids_by_memory_key",
     "_evidence_refs_by_memory_key",
@@ -1273,13 +1289,6 @@ def _extract_cache_fields(state: Any) -> dict[str, Any]:
         "llm_cache_hits": int(getattr(state, "llm_cache_hits", 0) or 0),
         "llm_cache_misses": int(getattr(state, "llm_cache_misses", 0) or 0),
     }
-
-
-def _raise_unpublished(refusal: pg_lease.PublicationPending | None) -> None:
-    """Raise the refusal of rows committed but not yet published, if any: called once all
-    that follows their write is done."""
-    if refusal is not None:
-        raise refusal
 
 
 def _account_build(tokens_in: int, tokens_out: int, written: int, messages: int) -> None:
