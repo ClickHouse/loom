@@ -538,7 +538,8 @@ def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
 
     async def while_the_route_is_busy() -> None:
         async with transport._gate("acme").slot(1):
-            await asyncio.wait_for(transport.post(_call(pooled=False), ["a"]), 1)
+            unpooled = _call(pooled=False, concurrency=1)
+            await asyncio.wait_for(transport.post(unpooled, ["a"]), 1)
 
     asyncio.run(while_the_route_is_busy())
 

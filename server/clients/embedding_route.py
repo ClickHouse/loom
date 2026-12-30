@@ -81,7 +81,7 @@ class _Held:
 
 
 class _Gate:
-    """The calls a process has in flight to one org's route, let in in the order they come.
+    """The calls a process has in flight to one org's route, admitted in arrival order.
     A call waits while its own route's `concurrency` are in flight, so after a change the
     calls that started before it and those after it never run more than the larger number
     at once."""
