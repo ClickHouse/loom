@@ -371,11 +371,15 @@ _LOCK_FILE_WORDS_RE = re.compile(r"\block[ -]files?\b(?!\.\w)", re.I)
 
 def _names_path(query: str, path: str) -> bool:
     """True when a word of `query` is `path` or the end of it. A word with directories
-    names that file only, and not another one of the same name."""
+    names that file only, and not another one of the same name. A bare word without a
+    dot is a file name only when it is a workflow file's own (`Jenkinsfile`): `run` or
+    `build` in a question names no file."""
+    bare = bool(_CI_WORKFLOW_RE.search(path.rsplit("/", 1)[-1]))
     path = path.lower()
     for word in re.split(r"[\s\"'`,;()]+", query.lower()):
         word = re.sub(r"(?::\d+)+$", "", word.rstrip(".:?!")).removeprefix("./")
-        if "." in word and f"/{path}".endswith(f"/{word.lstrip('/')}"):
+        named = "." in word or "/" in word or (bare and word)
+        if named and f"/{path}".endswith(f"/{word.lstrip('/')}"):
             return True
     return False
 

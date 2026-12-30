@@ -577,3 +577,20 @@ def test_a_question_about_locking_a_file_does_not_ask_for_a_lockfile(query: str)
     ranked = [_u("pnpm-lock.yaml", 0.031), _u("src/writer.cpp", 0.030)]
     out = _apply_fusion_signals(ranked, query, auxiliary_penalty=0.35)
     assert out[0].path == "src/writer.cpp"
+
+
+@pytest.mark.parametrize("path", ["Jenkinsfile", "deploy/Jenkinsfile"])
+def test_a_workflow_file_without_an_extension_is_named_by_its_name(path: str) -> None:
+    ranked = [_u(path, 0.031), _u("src/build.groovy", 0.030)]
+    penalty = _auxiliary_penalty(eligible=True)
+    for query in ("what does Jenkinsfile do", f"what does `{path}` do?"):
+        out = _apply_fusion_signals(ranked, query, auxiliary_penalty=penalty)
+        assert out[0].path == path
+    out = _apply_fusion_signals(ranked, "what does the build do", auxiliary_penalty=penalty)
+    assert out[0].path == "src/build.groovy"
+
+
+def test_a_plain_word_does_not_name_a_file_without_an_extension() -> None:
+    ranked = [_u("bench/run", 0.045), _u("src/loop.ts", 0.030)]
+    assert _apply_fusion_signals(ranked, "how does run work")[0].path == "src/loop.ts"
+    assert _apply_fusion_signals(ranked, "what does bench/run do")[0].path == "bench/run"
