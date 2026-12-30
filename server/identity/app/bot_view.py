@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from server.auth import authz, org_view
+from server.auth import org_view
 from server.auth.context import collections_where
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
@@ -40,7 +40,7 @@ async def view_for(info: AuthInfo | None, org: str) -> OrgWideView | None:
 class Cut(NamedTuple):
     """A view as a statement keeps to it: the namespaces it hides by name, and the WHERE
     fragment on `namespace` that leaves out the collections it may not read, with its
-    parameters (`collections_where`; "" for every collection)."""
+    parameters (`collections_where`; "" with no view)."""
 
     hidden: list[str]
     scope: str
@@ -51,8 +51,7 @@ def cut_of(view: OrgWideView | None) -> Cut:
     """The statements' form of `view`, each list in order; with no view, nothing is cut."""
     if view is None:
         return Cut([], "", {})
-    readable = None if view.readable is None else sorted(view.readable)
-    return Cut(sorted(view.hidden), *collections_where(readable))
+    return Cut(sorted(view.hidden), *collections_where(sorted(view.readable)))
 
 
 def in_view(ns: str, view: OrgWideView | None) -> bool:
@@ -61,16 +60,13 @@ def in_view(ns: str, view: OrgWideView | None) -> bool:
 
 
 def roles_in_view(
-    info: AuthInfo | None, ns_roles: Sequence[tuple[str, str]], view: OrgWideView | None
+    ns_roles: Sequence[tuple[str, str]], view: OrgWideView | None, *, platform: bool
 ) -> list[tuple[str, str]]:
-    """A bot's registered roles as this reader is shown them, by the rule the credential
-    inventory's bot key keeps (`credentials.bot_roles_in_view`). A platform admin reads
-    every one, as the registry holds it: a role on a restricted namespace admits no bot
-    without a live direct grant on its token's own subject, so listing it opens nothing.
-    Anyone else reads the roles whose namespace its view reaches."""
-    seen = credentials.View(
-        org_wide=True,
-        platform=authz.is_platform_admin(info),
-        admits=lambda ns: in_view(ns, view),
-    )
+    """A bot's registered roles as a reader is shown them, by the rule the credential
+    inventory's bot key keeps (`credentials.bot_roles_in_view`). With `platform`, the
+    registry view a platform admin's listing reads: every role as the registry holds it, as
+    a role on a restricted namespace admits no bot without a live direct grant on its
+    token's own subject, so listing it opens nothing. Else the roles whose namespace the
+    reader's view reaches."""
+    seen = credentials.View(org_wide=True, platform=platform, admits=lambda ns: in_view(ns, view))
     return credentials.bot_roles_in_view(ns_roles, seen)

@@ -497,19 +497,23 @@ recorded later stays. A sweep that finds a mining turn holding the lease records
 in `rolling_stamp_wanted_at` and no sweep time, and leaves the pass behind, so the next
 pass comes at the behind interval; for 15 minutes after that time a mining turn of the
 source stops before its next document, and its rows are chosen again once the step has
-run. It leaves an address a document hold covers, and one where a due edge still carries
-another removal's mark that the cascade has yet to act on: the cascade may keep that
-decision for the other cause, and the next read turns the kept edge `live`. A sweep the
-deadline cuts between two pages of edges leaves the rest to the next sweep, which resumes
-past the last page written whole (`rolling_decisions_after`); a page with an edge
-rewritten since its read is read again. Once a read reaches the last edge, in one sweep or
-several, it drops the ranges that were due when it began and are still recorded as they
-were (`rolling_terms_spent`), since it judged every edge with each of them due. A range
-that came due or merged into an older one during the read stays, since its first pages
-judged edges at those revisions before it was due, and the next sweep reads every edge
-again. A hold on the source defers the step; an address a document hold covers is left,
-for the stamp and for the kept edge alike, and done by the first sweep after the release.
-A source that leaves rolling and comes back is read whole in its new window.
+run. It reads the holds by address beside each page of edges it writes
+([older versions and originals](legal-holds.md#older-versions-and-originals)), and leaves
+an address a hold covers there, and one where a due edge still carries another removal's
+mark that the cascade has yet to act on: the cascade may keep that decision for the other
+cause, and the next read turns the kept edge `live`. A sweep the deadline cuts between two
+pages of edges leaves the rest to the next sweep, which resumes past the last page written
+whole (`rolling_decisions_after`); a page with an edge rewritten since its read is read
+again. Once a read reaches the last edge, in one sweep or several, it drops the ranges
+that were due when it began and are still recorded as they were (`rolling_terms_spent`),
+since it judged every edge with each of them due. A range that came due or merged into an
+older one during the read stays, since its first pages judged edges at those revisions
+before it was due, and the next sweep reads every edge again. A hold on the source defers
+the step, at its start with no read and at the read beside a page, which leaves that page
+and the rest to the first sweep after the release; an address a hold covers at that read,
+by the address, the repository it names or a source name of either head, is left, for the
+stamp and for the kept edge alike, and done by the first sweep after the release. A source
+that leaves rolling and comes back is read whole in its new window.
 
 A mirrored or observed source's copies live in its namespace's mirror, and so do the
 decisions a per-item source mined from them

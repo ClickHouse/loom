@@ -16,6 +16,7 @@ from server.core.errors import BackendUnavailableError
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.operations.base import Role
 
 THIS_MONTH = date(2026, 9, 1)
 LAST_MONTH = date(2026, 8, 1)
@@ -273,20 +274,17 @@ def test_without_dimensions_the_unpriced_leg_groups_by_org_alone(monkeypatch) ->
     assert "SELECT org, count() AS unpriced FROM " in sql and "GROUP BY org ) )" in sql
 
 
-@pytest.mark.parametrize("operator", [False, True])
-def test_a_marked_request_counts_as_unpriced_for_a_platform_admin_only(
-    monkeypatch, operator: bool
-) -> None:
-    """A namespace-day total folds a marked request's spend and ops in for every reader,
-    but its model goes to a platform admin alone, and so does its unpriced count."""
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.PLATFORM_ADMIN, Role.ORG_ADMIN])
+def test_a_marked_request_counts_as_unpriced_for_an_org_admin_only(monkeypatch, role: Role) -> None:
+    """A namespace-day total folds a marked request's spend and ops in for every reader, but
+    its model goes to an org admin of the org alone, and so does its unpriced count."""
     from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
 
     auth = AuthInfo(
         subject="reader",
         org="o",
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN if operator else Role.VIEWER,),
+        roles=(role,),
         is_service_account=False,
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
@@ -294,7 +292,8 @@ def test_a_marked_request_counts_as_unpriced_for_a_platform_admin_only(
     _run(monkeypatch, ch, group_by=["namespace", "day"], include_cache=False)
     ((sql, _),) = ch.calls
     assert "countMerge(marked_ops_state)" in sql
-    assert ("unpriced_calls > 0 AND mirror_marked = 0" in sql) is not operator
+    marked_left_out = "unpriced_calls > 0 AND mirror_marked = 0" in sql
+    assert marked_left_out is (role is not Role.ORG_ADMIN)
 
 
 def test_the_cache_read_runs_beside_the_rollup(monkeypatch) -> None:

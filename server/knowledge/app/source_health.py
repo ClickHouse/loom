@@ -113,7 +113,7 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
     # The op skips the namespace gate: this check is its one org-wide guard, and it refuses a
     # token of org `*` or of another org, one with per-namespace roles and a delegated one,
     # whatever its flat roles.
-    if auth is not None and not authz.org_wide_admin(auth, input.org):
+    if auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             "an org admin lists every source of the org; a namespace admin lists one "
             "namespace's sources"
@@ -312,7 +312,6 @@ async def _coverage(
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
     `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
-    figures_shown = sources.mirror_figures_shown()
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
@@ -324,7 +323,6 @@ async def _coverage(
                 namespace,
                 srcs,
                 {s.name: details[s.source_id] for s in srcs},
-                mirror_figures_shown=figures_shown,
                 op=_OP,
                 sync_block_shown={s.name for s in srcs if s.source_id in synced},
             )
