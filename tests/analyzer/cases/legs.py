@@ -966,10 +966,13 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         after = (shadow, "a", "-", "-", "k9")
         await M.slice_end(ORG, after, rows=5000, namespace_filter=shadow, memory_keys=named, ch=ch)
     elif c["user_id"]:
-        # The caller's read of named keys, which carries the labels of those that come into
-        # its reads.
+        # The caller's read of named keys, and the read of the labels of those that come
+        # into its reads, which an applied call notes.
         await M.rollback_change_rows(
             ORG, shadow, 5, memory_keys=["k1"], terms=terms, keep_protected=True, **window, ch=ch
+        )
+        await M.rollback_incoming_labels(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, **window, ch=ch
         )
     await M.earliest_readable_version(ORG, NS, **window, ch=ch)
     await M.find_duplicate_clusters(ORG, NS, ch=ch)

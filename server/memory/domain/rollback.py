@@ -73,10 +73,6 @@ class RollbackPlan:
     # How many keys come into the caller's reads, every one the read counted, those past
     # its bound too (`seen` names those it returned).
     seen_reinstate: int = 0
-    # Of named keys, the label of the version then of every key that comes into the
-    # caller's reads, those past the bound too, once for each key and label: (memory_key,
-    # label_set_id, reach_removed, input_namespaces).
-    seen_labels: list[tuple[Any, ...]] = field(default_factory=list)
     # Keys whose versions exist at T but that have no head row now: the row
     # was hard-deleted (erasure) — a rollback must not resurrect it.
     skipped_no_head: int = 0
@@ -124,8 +120,6 @@ def plan_rollback(
                        its head a delete, one gone already
       seen_reinstate   how many keys of which the caller reads the version then alone
                        come into its reads, on every row
-      seen_labels      of named keys, the labels of those keys' versions then, on every
-                       row
     Without `as_seen` (the pass that writes the keys apart), a key of which the caller
     reads one row is planned by its history, as any key is.
     Rows where the two versions agree are already filtered by the query but
@@ -135,7 +129,6 @@ def plan_rollback(
     plan = RollbackPlan(
         skipped_protected=int(first.get("protected") or 0),
         seen_reinstate=int(first.get("seen_reinstate") or 0),
-        seen_labels=[tuple(label) for label in first.get("seen_labels") or ()],
     )
     for r in rows[:limit]:
         if r.get("protected_now"):

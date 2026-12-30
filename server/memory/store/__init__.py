@@ -99,6 +99,7 @@ from server.memory.store.history import (
     list_history,
     revision_by_client_op,
     rollback_change_rows,
+    rollback_incoming_labels,
     status_before,
 )
 from server.memory.store.inserts import (
@@ -484,6 +485,7 @@ __all__ = [
     "reject_embedding_rows",
     "restamp_embedding_rows",
     "rollback_change_rows",
+    "rollback_incoming_labels",
     "serialize_value",
     "SESSION_SUMMARY_PERSISTED_COLS",
     "session_writers",

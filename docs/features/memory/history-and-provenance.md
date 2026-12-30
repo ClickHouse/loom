@@ -1358,13 +1358,12 @@ version it was written over, and the rollback's audit row names who rolled back
   without the bound of `max_keys`: a range of 5,000 live rows' keys at a time in key
   order, each range's history read once, until none is left, as their live rows stood when
   the call was made. One such pass of a namespace runs at a time across the deployment,
-  and the rollback applied last wins: a pass that waited for an earlier rollback's pass
-  writes over the keys that pass wrote after its own call, and a pass of a rollback
-  applied before one whose pass already started writes nothing. Two rollbacks applied
-  within the same second leave each other's writes. A key written after the call by a
-  write that stamps its `updated_at` is left as it is, and so is a key that goes out of
-  the caller's reads past the call's bound, which the call did not count, until a call
-  sent again counts it. A key that a required suite holds, that a blacklist pattern or a
+  and a pass of a rollback applied before one whose pass already started writes nothing.
+  A key written after the call is left as it is, whoever wrote it: when an earlier
+  rollback's pass writes keys after a later rollback was applied, the later one's pass
+  leaves them at the earlier instant, and sending the later rollback again returns them.
+  A key that goes out of the caller's reads past the call's bound, which the call did not
+  count, is left too, until a call sent again counts it. A key that a required suite holds, that a blacklist pattern or a
   deletion refuses, or whose live row only a person may change is left as it is, and so is
   a batch whose write fails; the call answers and audits the same, and a key of which the
   caller reads one row is counted as planned. These writes leave an audit row of their

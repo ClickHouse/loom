@@ -28454,10 +28454,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       namespace at a time under a lease named for the org and the namespace. A task whose
       call is older than that of a task already started writes nothing, which it reads from
       a mark of its own, a lease row the keeper sweep deletes an hour after it was taken,
-      and a task writes over the heads an earlier call's task wrote since its call. It
-      writes a key that goes out of the caller's reads only when the call counted it, and
-      leaves one that a required suite holds, a blacklist pattern or a deletion refuses, or
-      the protection keeps. The task audits what it wrote, the keys its checks left (`left`)
+      and a task leaves every head written since its call. It writes a key that goes out of
+      the caller's reads only when the call counted it, and leaves one that a required
+      suite holds, a blacklist pattern or a deletion refuses, or the protection keeps. The task audits what it wrote, the keys its checks left (`left`)
       and those whose heads turned protected since its read (`skipped_protected`) on a
       `namespace.rollback` row of its own (`apart: true`) that carries the label of every
       row it wrote, left or kept and every head under them, so only a reader who reads all

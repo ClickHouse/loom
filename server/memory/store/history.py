@@ -634,20 +634,12 @@ _UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT see
 # every one is counted on each row (`seen_reinstate`). A key that goes out of its reads, the
 # head read and the version then not, is one a key created since is to the caller, and
 # sorts and takes its place in the bound as one does.
-_ONE_ROW = (
-    ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row,"
-    " sum(one_row) OVER () AS seen_reinstate"
-)
-# Of named keys, the label of the version then of each key that comes into the caller's
-# reads, once for each key and label, on every row: the call's audit row names those keys
-# (`memory_keys`), so it carries their labels, those of keys past the bound too
-# (`namespace_rollback.note_seen`). At most one entry for each label set the caller reads
-# under each of at most 500 names.
+_ONE_ROW = ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row"
+_SEEN_REINSTATE = ", sum(one_row) OVER () AS seen_reinstate"
+# The label columns of the version then, for the read of the labels of the keys that come
+# into the caller's reads (`rollback_incoming_labels`).
 _INPUTS_THEN = ", argMax(input_namespaces, version) AS inputs_then"
-_SEEN_LABELS = (
-    ", groupUniqArrayIf((memory_key, at.label_set_id, at.reach_removed, inputs_then), one_row)"
-    " OVER () AS seen_labels"
-)
+_LABEL_THEN = ", at.label_set_id AS label_then, at.reach_removed AS removed_then, inputs_then"
 # A key no plan writes: no head, or a delete over no version then. For the caller, a delete
 # over a version it does not read too.
 _SETTLED = "toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now)"
@@ -757,23 +749,100 @@ async def rollback_change_rows(
     version then (`seen_at`), so the bound and the count of protected keys are of
     those keys alone, and a head it does not read is never marked protected; a key
     that comes into its reads, its version then read and its head not (`one_row`),
-    comes after the others and is counted on each row (`seen_reinstate`), and with
-    `memory_keys` each row carries the labels of those keys' versions then, once for each
-    key and label (`seen_labels`: key, label set, removals, entries); one that goes
-    out of them, its head read and its version then not, sorts as a key created since
-    does; one whose head it reads is a delete over a version it does not read is settled.
-    With `terms.unread`, the keys with a row the caller does not read.
+    comes after the others and is counted on each row (`seen_reinstate`; their labels:
+    `rollback_incoming_labels`); one that goes out of them, its head read and its version
+    then not, sorts as a key created since does; one whose head it reads is a delete over
+    a version it does not read is settled. With `terms.unread`, the keys with a row the
+    caller does not read.
 
     `page`: the keys of that range alone, in the table's key order, protected and
     settled keys among the rest, so a pass that reads range after range goes past
     the keys it leaves and reads each key's rows once."""
     ch = ch or _default_client()
+    select, params, order = _change_statement(
+        org,
+        namespace,
+        version_at,
+        memory_keys=memory_keys,
+        retention_days=retention_days,
+        now_s=now_s,
+        keep_protected=keep_protected,
+        terms=terms,
+        page=page,
+    )
+    return await ch.query_all(
+        f"""
+        {select}
+        ORDER BY {order}
+        LIMIT {{lim:UInt32}}
+        SETTINGS join_use_nulls = 0
+        """,
+        params=params | {"lim": limit + 1},
+    )
+
+
+async def rollback_incoming_labels(
+    org: str,
+    namespace: str,
+    version_at: int,
+    *,
+    memory_keys: list[str],
+    terms: LabelTerms,
+    retention_days: int | None = None,
+    now_s: int = 0,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The labels of the versions as of `version_at` of the keys of `memory_keys` that come
+    into the reads of the caller of `terms` (`one_row` of `rollback_change_rows`, read with
+    the same arguments), past any bound: `memory_key`, `label_set_id`, `reach_removed` and
+    `input_namespaces`, one row for each key and label. Each is the label of a row `terms`
+    admits, so the caller reads it. At most one row for each identity under the names."""
+    ch = ch or _default_client()
+    select, params, _ = _change_statement(
+        org,
+        namespace,
+        version_at,
+        memory_keys=memory_keys,
+        retention_days=retention_days,
+        now_s=now_s,
+        terms=terms,
+        labels=True,
+    )
+    return await ch.query_all(
+        f"""
+        SELECT DISTINCT memory_key, label_then AS label_set_id, removed_then AS reach_removed,
+               inputs_then AS input_namespaces
+        FROM ({select})
+        WHERE one_row
+        ORDER BY memory_key, label_set_id
+        SETTINGS join_use_nulls = 0
+        """,
+        params=params,
+    )
+
+
+def _change_statement(
+    org: str,
+    namespace: str,
+    version_at: int,
+    *,
+    memory_keys: list[str] | None,
+    retention_days: int | None,
+    now_s: int,
+    keep_protected: bool = False,
+    terms: LabelTerms | None = None,
+    page: Page | None = None,
+    labels: bool = False,
+) -> tuple[str, dict[str, Any], str]:
+    """The change read of `rollback_change_rows` before its order and bound, its
+    parameters, and its order. With `labels`, the caller's read (`terms`, not
+    `terms.unread`) selects the label columns of each version then (`_LABEL_THEN`) in place
+    of the count of the keys that come into its reads."""
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "v": version_at,
-        "lim": limit + 1,
         **_TRACE_MARKS,
     }
     if memory_keys:
@@ -796,12 +865,14 @@ async def rollback_change_rows(
         reach = f" AND {_UNSEEN_ROW if terms.unread else _SEEN_KEY}"
         if not terms.unread:
             shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
+            if labels:
+                version_label += _INPUTS_THEN
+                seen += _LABEL_THEN
+            else:
+                seen += _SEEN_REINSTATE
             order = (
                 "greatest(protected_now, settled), one_row, memory_key, agent, user_id, session_id"
             )
-            if memory_keys:
-                version_label += _INPUTS_THEN
-                seen += _SEEN_LABELS
         params |= terms.params
     if page is not None:
         order = ", ".join(_PAGE_KEY)
@@ -816,8 +887,7 @@ async def rollback_change_rows(
     protected_head, protected = "0", "0"
     if keep_protected:
         protected_head, protected = protected_sql(), "sum(protected_now) OVER ()"
-    return await ch.query_all(
-        f"""
+    select = f"""
         SELECT agent, user_id, session_id, memory_key,
                version_now, tombstoned_now, version_at, tombstoned_then,
                toUInt8(protected_head{shown}) AS protected_now, {protected} AS protected,
@@ -849,12 +919,8 @@ async def rollback_change_rows(
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
                    AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
-        ORDER BY {order}
-        LIMIT {{lim:UInt32}}
-        SETTINGS join_use_nulls = 0
-        """,
-        params=params,
-    )
+    """
+    return select, params, order
 
 
 async def fetch_version_rows(
