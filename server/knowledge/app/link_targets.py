@@ -5,7 +5,8 @@ write's sources and replaced documents before anything is embedded,
 `frontmatter_targets` checks what a document's frontmatter replaces at each parse,
 `judged` adds those to what the review judges a write by, `newly_replaced` lists what a
 draft's publish marks replaced, `readable` decides what a read names and which sources a
-confirm may name, and `readable_rows` which rows a read found it keeps. A list longer
+confirm may name, `readable_rows` which rows a read found it keeps, and `reached_rows`
+which of the rows a label check admitted it keeps. A list longer
 than its setting (`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused
 before any read. A source that is missing, unreadable, named at a revision above its
 live one, the page itself or named twice is refused with one text, and so is a replaced
@@ -26,7 +27,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.auth.reach import note_withheld, withheld_held
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params, request_work
+from server.core import ch_params, naming, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import WithheldReason
 from server.knowledge.api.models_anchors import DerivedFromIn
@@ -178,7 +179,7 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     shadow's address is refused, as the gate refuses every caller a shadow: the document
     link reads serve what this keeps with no label check, so a read that judges a
     labelled row by its label scope asks for its target's address instead
-    (`item_links_read.reached`, through `readable_rows`). Each check notes what it
+    (`reached_rows`, through `readable_rows`). Each check notes what it
     admits, as the check of a namespace a caller names does, so an address that holds
     nothing and one that holds a withheld document leave the same notes. The addresses of
     rows a read found take `readable_rows`."""
@@ -243,6 +244,26 @@ async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
         for name, reason in sorted(check.cuts.items()):
             note_withheld(name, reason)
     return {t for t in served if checks[t[0]].verdict}
+
+
+def _reach_of(address: Address) -> Address:
+    """The address whose reach decides whether the reader reaches the row at `address`: a
+    derived shadow's row's in its target."""
+    return (naming.target_of(address[0]), address[1])
+
+
+async def reached_rows(org: str, rows: Iterable[Address]) -> set[Address]:
+    """The addresses among `rows`, rows a read found that the reader's label condition
+    admits, whose namespace the reader reaches (`readable_rows`): a derived shadow's row
+    through its target, the namespace a grant names and a reply shows, as the gate refuses
+    every caller a shadow. The check of the target notes, for the
+    `namespace.platform_access` audit row and the check the stored answer of an idempotent
+    call records, the namespace the reply names. Only for rows the label condition judged
+    (`item_links_read.visible`, `links_read._replacers`): it alone judges a shadow's row
+    itself."""
+    wanted = set(rows)
+    reach = await readable_rows(org, {_reach_of(a) for a in wanted})
+    return {a for a in wanted if _reach_of(a) in reach}
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:

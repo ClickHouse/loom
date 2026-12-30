@@ -10,17 +10,20 @@ plain `live` on `knowledge.get` or `knowledge.inspect` while its part stays open
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from server.auth import authz, reach
+from server.auth import authz, fail_closed, namespace_labels, reach
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
+from server.core import ch, label_scope, pg, request_work
+from server.core.label_scope import Removal
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, is_shadow
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
@@ -37,8 +40,10 @@ from server.knowledge.store import document_links, document_marks, documents
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.documents import PageDocument
+from server.memory.app import run_reads
 from server.observability.event_args import request_work_columns
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.http import server_timing_header
 from tests.unit.principals import acting_as
 
@@ -50,7 +55,7 @@ AT = datetime(2026, 12, 1, 9, 0)
 # The checks of which documents the caller may know of, before the reader fixture stands in.
 _READABLE, _READABLE_ROWS = link_targets.readable, link_targets.readable_rows
 # What `documents.label_judged` answers: the rows it keeps by address, and the hidden ones.
-_Judged = tuple[dict[str, list[dict[str, Any]]], set[str]]
+_LabelJudged = tuple[dict[str, dict[str, Any]], set[str]]
 
 
 def _edge(
@@ -484,8 +489,9 @@ async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
     hidden = (f"{NS}~derived", "kb/new.md") if how == "shadow" else (OPS, "kb/new.md")
     left = _gate(monkeypatch, withheld=set(), cut=frozenset())
     judged: list[str] = []
+    titled: list[tuple[str, str]] = []
 
-    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _Judged:
+    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _LabelJudged:
         _statement()
         judged.append(namespace)
         return {}, {u for u in uris if (namespace, u) == hidden}
@@ -493,6 +499,7 @@ async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
         n = len(addresses)
         request_work.note_ch_summary({"read_rows": n, "read_bytes": 4096 * n, "elapsed_ns": 10**6})
+        titled.extend(addresses)
         return [_title_row(a, f"Title of {a[1]}") for a in addresses if a != hidden]
 
     monkeypatch.setattr(documents, "label_judged", label_judged)
@@ -500,38 +507,291 @@ async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
     declared = {PAGE: [_edge("src", OPEN_SRC)]}
     replaces = _edge("new", PAGE, hidden, kind="replaces")
 
+    without = await left(_collected(PageLinks(declared)))
+    got = await left(_collected(PageLinks(declared, [replaces])))
+
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+    assert got.answer[1] == request_work.Served()  # nothing on the run's record
+    assert judged == [hidden[0]]
+    assert titled == [OPEN_SRC, OPEN_SRC]  # each read titles the page's source alone
+
+
+LEGAL, VAULT = "legal", "vault"
+# What `ops` holds: removal entries of legal and vault, whose `everyone` rules lapsed, so
+# a reader holds each only where the gate admits it now, and in its shadow a set naming
+# legal (7) and one naming legal and vault (8). The shadow of SECRET holds a set naming
+# legal (9).
+_REMOVALS = (Removal(OPS, LEGAL, 0, "everyone"), Removal(OPS, VAULT, 0, "everyone"))
+_SETS = {
+    f"{OPS}~derived": ShadowSets(
+        (ShadowSet(7, (f"{LEGAL}#0",)), ShadowSet(8, (f"{LEGAL}#0", f"{VAULT}#0")))
+    ),
+    f"{SECRET}~derived": ShadowSets((ShadowSet(9, (f"{LEGAL}#0",)),)),
+}
+
+
+@dataclass(frozen=True)
+class _Judged:
+    """What one read by an operator leaves, its label scopes built for real: its answer,
+    the request's `Server-Timing` and ledger row figures, the `namespace.platform_access`
+    pairs, the checks the stored answer of an idempotent call records, the run's record of
+    what it served and whether its answer is the server's."""
+
+    answer: Any
+    timing: str
+    ledger: dict[str, str]
+    audit: list[Any]
+    checks: dict[Any, Any]
+    served: request_work.Served
+    unverified: bool
+
+
+def _labels(
+    monkeypatch: pytest.MonkeyPatch, *, legal: str
+) -> Callable[[Callable[[], Awaitable[Any]]], Awaitable[_Judged]]:
+    """The gate and the label scope loader (`namespace_labels.request_scope`) over the
+    label state above, only storage stubbed: a platform grant admits the operator on every
+    namespace but vault and SECRET, which refuse it, and legal, which a platform grant
+    admits too (`legal="platform"`) or whose check cannot be verified (`"unverified"`);
+    each check notes one statement of the request. The newest row of `ops/kb/new.md`
+    carries vault's removal, and that of `ops~derived/kb/new.md` carries set 8. The titles
+    read takes the label scope of the names its addresses are stored under, as
+    `documents.page_documents` does, and finds every address live."""
+
+    def refused(namespace: str) -> PermissionError | None:
+        if namespace in (VAULT, SECRET):
+            return PermissionError(f"no grant on {namespace}")
+        if namespace == LEGAL and legal == "unverified":
+            unread = PermissionError("grants unread")
+            unread.unverified = True  # type: ignore[attr-defined]  # as `marks_unverified` marks it
+            return unread
+        return None
+
+    async def caller(auth: object, role: object, org: str, namespace: str, **_: object) -> bool:
+        if is_reserved_name(namespace):  # before any read, as the gate refuses a shadow
+            raise PermissionError(RESERVED_REFUSED)
+        _statement()  # the gate's reads
+        if (error := refused(namespace)) is not None:
+            raise error
+        return True
+
+    async def served(org: str, namespace: str, uris: Any, **_: object) -> list[str]:
+        _statement()
+        return list(uris)
+
+    async def removals(org: str) -> namespace_labels._Removals:
+        return namespace_labels._Removals(_REMOVALS)
+
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives()
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: _SETS.get(s, ShadowSets(())) for s in shadows}
+
+    async def no_items(org: str, ids: Any) -> list[Any]:
+        return []
+
+    async def state(org: str) -> _OrgState:
+        return _OrgState(settings={}, labelled=frozenset())
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def requested(org: str) -> namespace_labels.Requested:
+        return namespace_labels.NONE_REQUESTED
+
+    async def newest(org: str, namespace: str, uris: Any, *_: object) -> dict[str, Any]:
+        shadow = is_reserved_name(namespace)
+        return {
+            u: {
+                "source_uri": u,
+                "version": 1,
+                "superseded_at": None,
+                "label_set_id": 8 if shadow else 0,
+                "reach_removed": [f"{VAULT}#0:everyone"] if u == "kb/new.md" and not shadow else [],
+                "input_namespaces": [],
+            }
+            for u in uris
+        }
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        await label_scope.where_stored({}, org=org, stored=[ns for ns, _ in addresses])
+        _statement()
+        return [
+            _title_row(a, "Refunds" if a == OPEN_SRC else f"Title of {a[1]}") for a in addresses
+        ]
+
+    class _Client:
+        """The statement that finds which sets hold a row the writer wrote: none."""
+
+        async def query_all(self, sql: str, params: Any, settings: Any = None) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
+    monkeypatch.setattr(authz, "_check_authorized_claims", caller)
+    monkeypatch.setattr(authz, "_check_claims", caller)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(ch, "get_client", _Client)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", no_items)
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "requested", requested)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def world(call: Callable[[], Awaitable[Any]]) -> _Judged:
+        with acting_as(_OPERATOR), request_work.http_owner({}):
+            bag = request_work.begin()
+            with request_work.handler_checks_noted(), request_work.collect_served() as kept:
+                answer = await call()
+            return _Judged(
+                answer,
+                server_timing_header(9, 8, narrowed=False),
+                request_work_columns(bag),
+                request_work.take_platform_access(),
+                request_work.handler_checks(),
+                kept,
+                fail_closed.answered_unverified(),
+            )
+
+    async def left(call: Callable[[], Awaitable[Any]]) -> _Judged:
+        # A task of its own: each read starts from the test's context, with no label scope,
+        # gate check or caller's reach another read took.
+        return await asyncio.create_task(world(call))
+
+    return left
+
+
+@pytest.mark.parametrize("legal", ["platform", "unverified"])
+@pytest.mark.parametrize("how", ["shadow", "removal"])
+async def test_a_hidden_replacers_label_check_leaves_no_note_of_its_namespace(
+    monkeypatch: pytest.MonkeyPatch, how: str, legal: str
+) -> None:
+    """Fails when the label check of a page's replacers leaves on the request what the
+    scope of a namespace only a hidden replacer brought in notes: an operator reads PAGE,
+    and a document of `ops` that carries vault's removal, which the operator does not
+    hold, or one stored in `ops~derived` under set 8, which names vault, replaces it. The
+    check builds the scope of `ops`: the gate admits the operator on legal by a platform
+    grant, which leaves the pair for a `namespace.platform_access` audit row, the lapsed
+    removal of legal leaves the recorded check, and set 7 goes on the run's record as a
+    set the read let in. A world with no replacer leaves none of these. When the check of
+    legal cannot be verified, the answer is still marked the server's, as a check that
+    fails closed marks it."""
+    hidden = (f"{OPS}~derived", "kb/new.md") if how == "shadow" else (OPS, "kb/new.md")
+    left = _labels(monkeypatch, legal=legal)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, hidden, kind="replaces")
+
     without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
     got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
 
-    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
-    assert judged == [hidden[0]]
+    assert got.answer.replacer_of_edge == {} and got.answer.replaced_by == {}
+    seen = [(r.answer, r.timing, r.ledger, r.audit, r.checks, r.served) for r in (got, without)]
+    assert seen[0] == seen[1]
+    assert (without.audit, without.checks, without.served) == (
+        [(ORG, NS)],
+        {(ORG, NS): ("VIEWER", int(Role.VIEWER))},
+        request_work.Served(),
+    )
+    assert (got.unverified, without.unverified) == (legal == "unverified", False)
 
 
-def _held_shadow_rows(*found: tuple[str, str]) -> Callable[..., Awaitable[_Judged]]:
+@pytest.mark.parametrize("legal", ["platform", "unverified"])
+async def test_a_replacer_the_reader_cannot_read_leaves_no_note_of_its_namespace(
+    monkeypatch: pytest.MonkeyPatch, legal: str
+) -> None:
+    """Fails when the read of whether a replacer the reader cannot read is live leaves on
+    the request what its namespace's label scope notes: a live document of SECRET, which
+    the gate refuses the operator, replaces PAGE and is served as `readable: false` alone.
+    The titles read that finds it live builds the scope of SECRET, whose shadow's set 9
+    names legal: a platform grant admits the operator on legal, which leaves the pair for
+    a `namespace.platform_access` audit row, and set 9 goes on the run's record as a set
+    the read let in, whose target, SECRET, the reply would name. A world with no replacer
+    leaves neither. When the check of legal cannot be verified, the answer is still
+    marked the server's."""
+    left = _labels(monkeypatch, legal=legal)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, (SECRET, "kb/new.md"), kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    unread = ServedReplacer(False)
+    assert got.answer.replacer_of_edge == {"new": unread}
+    assert got.answer.replaced_by == {PAGE: unread}
+    seen = [(r.timing, r.ledger, r.audit, r.checks, r.served) for r in (got, without)]
+    assert seen[0] == seen[1]
+    assert (got.unverified, without.unverified) == (legal == "unverified", False)
+
+
+async def test_a_replacer_the_reader_reads_notes_its_namespaces_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request leaves out what the label scope of a replacer the reader
+    reads lets in: a live document of `ops`, which carries no removal, replaces PAGE and
+    is served by its address and title. Its titles read notes the scope of `ops`, as any
+    read of a row it serves does: the platform grant that admitted the operator on legal,
+    the lapsed removal of legal that the operator holds, and set 7 on the run's record.
+    Its reach check notes `ops`."""
+    left = _labels(monkeypatch, legal="platform")
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    kept = (OPS, "kb/kept.md")
+    replaces = _edge("new", PAGE, kept, kind="replaces")
+
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    assert got.answer.replaced_by[PAGE].title == "Title of kb/kept.md"
+    viewer = ("VIEWER", int(Role.VIEWER))
+    assert got.audit == [(ORG, NS), (ORG, LEGAL), (ORG, OPS)]
+    assert got.checks == {(ORG, NS): viewer, (ORG, LEGAL): viewer, (ORG, OPS): viewer}
+    assert got.served.admitted == {f"{OPS}~derived": {7}}
+
+
+def _held_shadow_rows(
+    *found: tuple[str, str], sets: dict[tuple[str, str], int] | None = None
+) -> Callable[..., Awaitable[_LabelJudged]]:
     """`documents.label_judged` for an operator who holds every label set: a derived
-    shadow's row among `found` is kept with its label columns (set 7), and no source is
-    hidden."""
+    shadow's row among `found` is kept at version 1 with its label columns (set 7, or its
+    set in `sets`), and no source is hidden."""
 
-    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _Judged:
+    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _LabelJudged:
         if not is_shadow(namespace):
             return {}, set()  # the condition leaves no row of a target out: nothing is read
-        row = {"label_set_id": 7, "reach_removed": []}
-        return {u: [{**row, "source_uri": u}] for u in uris if (namespace, u) in found}, set()
+        return {
+            u: {
+                "source_uri": u,
+                "version": 1,
+                "label_set_id": (sets or {}).get((namespace, u), 7),
+                "reach_removed": [],
+            }
+            for u in uris
+            if (namespace, u) in found
+        }, set()
 
     return label_judged
 
 
-def _replaced_by(replacer: tuple[str, str]) -> Callable[[], Awaitable[Any]]:
-    """A read of PAGE, which `replacer` replaces, with what it notes on the run's record."""
+def _collected(links: PageLinks) -> Callable[[], Awaitable[Any]]:
+    """`links_read.serve` of `links`, with what it notes on the run's record."""
 
     async def call() -> tuple[ServedLinks, request_work.Served]:
-        links = PageLinks(
-            {PAGE: [_edge("src", OPEN_SRC)]}, [_edge("new", PAGE, replacer, kind="replaces")]
-        )
         with request_work.collect_served() as served:
             return await links_read.serve(ORG, links), served
 
     return call
+
+
+def _replaced_by(replacer: tuple[str, str]) -> Callable[[], Awaitable[Any]]:
+    """A read of PAGE, which `replacer` replaces, with what it notes on the run's record."""
+    return _collected(
+        PageLinks({PAGE: [_edge("src", OPEN_SRC)]}, [_edge("new", PAGE, replacer, kind="replaces")])
+    )
 
 
 async def test_a_shadow_replacer_whose_set_the_reader_holds_is_served_as_one_of_its_target(
@@ -543,7 +803,7 @@ async def test_a_shadow_replacer_whose_set_the_reader_holds_is_served_as_one_of_
     replacer stored in `ops` itself is served by both, and its check would note nothing.
     It is served as that one is, under `ops`, its check notes the `ops` pair for the
     `namespace.platform_access` audit row and the recorded check, as for that one, and the
-    run's record of the read takes the shadow row's label set."""
+    run's record takes the shadow row's label set beside the reply's own rows."""
     shadow, plain = (f"{OPS}~derived", "kb/new.md"), (OPS, "kb/new.md")
     left = _gate(monkeypatch, withheld=set(), cut=frozenset())
     monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
@@ -557,7 +817,108 @@ async def test_a_shadow_replacer_whose_set_the_reader_holds_is_served_as_one_of_
     )
     assert served == plain_served and got.notes() == want.notes()
     assert (ORG, OPS) in got.audit and (ORG, OPS) in got.checks
-    assert (record.namespaces, record.label_sets) == ({OPS}, {(shadow[0], 7)})
+    assert (record.aside, record.namespaces) == ({OPS}, set())
+    assert (record.label_sets, record.fallback_shadows) == ({(shadow[0], 7)}, set())
+
+
+async def test_a_shadow_replacer_in_the_replaced_documents_shadow_shows_no_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A history of a kept document stored in `docs~derived` reads the edges naming it
+    under that name: a replacer stored in the same shadow is named by its address alone,
+    as one in the replaced document's namespace is."""
+    shadow = f"{NS}~derived"
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows((shadow, "kb/new.md")))
+    edge = _edge("new", (shadow, PAGE[1]), (shadow, "kb/new.md"), kind="replaces")
+
+    got = await left(_collected(PageLinks({}, [edge])))
+
+    served, _ = got.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(
+        True, NS, "kb/new.md", "kb/new.md", "Title of kb/new.md"
+    )
+
+
+async def test_a_shadow_replacer_leaves_a_reply_that_noted_no_row_its_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow replacer is noted as one of the reply's own rows: the history
+    of a document of `docs` (`knowledge.inspect`, whose handler notes no row), whose label
+    scope let in set 9 of `docs~derived`, names a replacer stored in `ops~derived` under
+    set 7. Noted as the reply's own, `ops` would stand for every row the reply served, and
+    the record would take set 7 alone, losing set 9 of the document it served. Noted beside
+    the reply's own rows, the record still takes its fallback, every set the request's
+    label scopes let in, with `ops` and set 7."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+    recorded: list[tuple[set[str], request_work.Served]] = []
+
+    async def record(rec: object, names: set[str], served: request_work.Served, **_: Any) -> None:
+        recorded.append((names, served))
+
+    monkeypatch.setattr(run_reads, "_record", record)
+    links = PageLinks({}, [_edge("new", PAGE, shadow, kind="replaces")])
+
+    async def inspect() -> None:
+        with request_work.collect_served() as served:
+            request_work.note_admitted({f"{NS}~derived": (9,)}, {})  # the document's scope
+            await links_read.serve(ORG, links)
+        rec = cast(run_reads.Recording, None)  # the patched `_record` reads none of it
+        await run_reads.record_reply(rec, OPERATIONS_BY_NAME["knowledge.inspect"], NS, served)
+
+    await left(inspect)
+
+    ((names, served),) = recorded
+    assert served.fallback_shadows == {f"{NS}~derived"}  # set 9 of the document served
+    assert served.label_sets == {(shadow[0], 7)}
+    assert names == {NS, OPS} and served.namespaces == set()
+
+
+async def test_a_revision_between_the_label_check_and_the_titles_read_is_noted_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision of the replacer stored between its label check and its titles read is
+    served by its title, so the set the label check read is not the served row's: the
+    replacer is noted without label columns, and the record takes every set the request
+    reads in the shadow rather than one the reply did not serve."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        return [{**_title_row(a, f"Title of {a[1]}"), "version": 2} for a in addresses]
+
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    got = await left(_replaced_by(shadow))
+
+    served, record = got.answer
+    assert served.replacer_of_edge["new"].title == "Title of kb/new.md"
+    assert (record.label_sets, record.fallback_shadows) == (set(), {shadow[0]})
+
+
+@pytest.mark.parametrize("how", ["withheld", "cut"])
+async def test_a_kept_shadow_replacer_the_reader_does_not_reach_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A replacer stored in the shadow of `ops` under a set the operator holds, at an
+    address of `ops` withheld from reads, or in `ops` when the request's audience cuts it,
+    is one the reader does not reach through its target: it is served `readable: false`,
+    with no address or title, and the run's record takes nothing of it."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    withheld = {(OPS, "kb/new.md")} if how == "withheld" else set()
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld=withheld, cut=cut)
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+
+    got = await left(_replaced_by(shadow))
+
+    served, record = got.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(False)
+    assert served.replaced_by[PAGE] == ServedReplacer(False)
+    assert record == request_work.Served()
 
 
 async def test_a_shadow_replacer_with_no_row_to_judge_stays_unreadable(
@@ -576,7 +937,39 @@ async def test_a_shadow_replacer_with_no_row_to_judge_stays_unreadable(
     served, record = got.answer
     assert served.replacer_of_edge["new"] == ServedReplacer(False)
     assert (got.audit, got.withheld_reads) == ([(ORG, NS)], [NS])
-    assert (record.namespaces, record.label_sets) == (set(), set())
+    assert record == request_work.Served()
+
+
+@pytest.mark.document_anchors  # the real `links_read.replacers`
+async def test_a_list_rows_replacer_is_the_only_one_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list row serves one replacer of its document, the one it ranks first: two
+    replacers the operator reads, in `ops~derived` under set 7 at a newer edge and under
+    set 8 at an older one, replace PAGE, and the record takes the served one's set alone.
+    A read that serves no `replaced` close builds no edge's replacer."""
+    new, old = (f"{OPS}~derived", "kb/new.md"), (f"{OPS}~derived", "kb/old.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(new, old, sets={old: 8}))
+    edges = [
+        cast(LinkRow, {**_edge("new", PAGE, new, kind="replaces"), "version": 2}),
+        cast(LinkRow, {**_edge("old", PAGE, old, kind="replaces"), "version": 1}),
+    ]
+
+    async def naming(org: str, docs: Any, **_: Any) -> list[LinkRow]:
+        return edges
+
+    monkeypatch.setattr(document_links, "naming", naming)
+
+    async def listed() -> tuple[Any, request_work.Served]:
+        with request_work.collect_served() as served:
+            return await links_read.replacers(ORG, [PAGE]), served
+
+    got = await left(listed)
+
+    replacers, record = got.answer
+    assert replacers[PAGE].source_uri == "kb/new.md"
+    assert record.label_sets == {(new[0], 7)}
 
 
 async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(

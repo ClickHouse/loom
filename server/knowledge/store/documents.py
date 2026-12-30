@@ -710,18 +710,19 @@ async def label_judged(
     own_write: bool = False,
     ch: _CHClient | None = None,
     scope: label_scope.LabelScope | None = None,
-) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """`label_hidden`'s judgement with the rows it keeps: the newest row of each source the
-    label condition keeps, by address, with its label columns, and apart from them the
-    sources it leaves out. Both empty, with no read, while the condition leaves no row of
-    the namespace out, so a derived shadow's sources always come with their rows."""
+    label condition keeps, by address, with its version and label columns, and apart from
+    them the sources it leaves out. Both empty, with no read, while the condition leaves no
+    row of the namespace out, so a derived shadow's sources always come with their rows."""
     if not source_uris:
         return {}, set()
     if scope is None:
         scope = await label_scope.scope(org, [target_of(namespace)])
     if not scope.leaves_out(namespace):
         return {}, set()
-    return await _by_label(org, namespace, source_uris, scope, ch, own_write)
+    kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write)
+    return {uri: rows[0] for uri, rows in kept.items()}, hidden
 
 
 async def label_split(

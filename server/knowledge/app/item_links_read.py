@@ -830,25 +830,6 @@ def _address(row: HeadRow) -> Address:
     return (str(row["namespace"]), str(row["source_uri"]))
 
 
-def _reach_of(address: Address) -> Address:
-    """The address whose reach decides whether the reader reaches the row at `address`: a
-    derived shadow's row's in its target."""
-    return (naming.target_of(address[0]), address[1])
-
-
-async def reached(org: str, rows: Iterable[Address]) -> set[Address]:
-    """The addresses among `rows`, rows a read found that the reader's label condition
-    admits, whose namespace the reader reaches (`link_targets.readable_rows`): a derived
-    shadow's row through its target (`_reach_of`), the namespace a grant names and a reply
-    shows, as the gate refuses every caller a shadow. The check of the target notes, for
-    the `namespace.platform_access` audit row and the check the stored answer of an
-    idempotent call records, the namespace the reply names. Only for rows the label
-    condition judged: it alone judges a shadow's row itself."""
-    wanted = set(rows)
-    reach = await link_targets.readable_rows(org, {_reach_of(a) for a in wanted})
-    return {a for a in wanted if _reach_of(a) in reach}
-
-
 @dataclass(frozen=True, slots=True)
 class ServedRow:
     """A row a links answer serves, as the run's record of its reads takes it
@@ -898,9 +879,9 @@ async def visible(
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
-    its label scope's admission and the caller's reach (`reached`: a derived shadow's
-    row's through its target), and maps to None. The reach is asked only for the rows the
-    label scope admits, so a row it drops runs no gate check and no read of its
+    its label scope's admission and the caller's reach (`link_targets.reached_rows`: a
+    derived shadow's row's through its target), and maps to None. The reach is asked only
+    for the rows the label scope admits, so a row it drops runs no gate check and no read of its
     namespace's withheld copies. `link_targets.readable_rows` keeps what a check notes, a
     platform grant's `namespace.platform_access` audit row, a check the stored answer of
     an idempotent call records and the audience's cut, only for a namespace with a row
@@ -923,7 +904,7 @@ async def visible(
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await reached(org, {_address(r) for r in ordinary})
+        reach = await link_targets.reached_rows(org, {_address(r) for r in ordinary})
         out |= {_address(r): None for r in ordinary if _address(r) in reach}
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]

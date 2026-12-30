@@ -118,7 +118,7 @@ async def _hidden() -> set[str]:
 async def _judged() -> set[str]:
     """The heads `label_judged` keeps, each with the label set its row carries."""
     kept, _ = await documents_repo.label_judged(ORG, SHADOW, URIS)
-    return {uri for uri, rows in kept.items() if rows[0]["label_set_id"]}
+    return {uri for uri, row in kept.items() if row["label_set_id"]}
 
 
 async def _revision_heads() -> set[str]:
