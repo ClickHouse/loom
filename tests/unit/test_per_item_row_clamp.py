@@ -144,8 +144,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     def note_answered_unverified() -> None:
         w.unverified += 1

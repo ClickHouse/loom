@@ -777,11 +777,7 @@ async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bou
 @pytest.fixture
 def loader(monkeypatch: pytest.MonkeyPatch) -> None:
     """`request_scope` loads the request's scopes, over an org that holds no removal."""
-
-    async def no_removals(org: str) -> Any:
-        return namespace_labels._Removals(())
-
-    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    _removals(monkeypatch, ())
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
 
 
@@ -1213,8 +1209,8 @@ _FACTS = per_item_scope.RequestFacts(op="memory.instructions_plan", transport="h
 def _removals(monkeypatch: pytest.MonkeyPatch, removals: tuple[Removal, ...] | None) -> None:
     """The org's removal entries as the request reads them; None: they could not be read."""
 
-    async def read(org: str) -> tuple[Removal, ...] | None:
-        return removals
+    async def read(org: str) -> Any:
+        return namespace_labels._Removals(removals, unread=removals is None)
 
     monkeypatch.setattr(namespace_labels, "_removals", read)
 
