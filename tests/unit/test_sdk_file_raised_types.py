@@ -105,6 +105,77 @@ def test_competing_raises_leave_the_choice_open() -> None:
     _check(files, _QUERY, (), links=())
 
 
+def test_a_method_name_collision_cannot_hide_a_competing_raise() -> None:
+    files = _FILES | {
+        _ACTION: _FILES[_ACTION].replace("prohibit", "update"),
+        "lib/deletes.py": _FILES[_ACTION].replace("prohibit", "deny_deletion"),
+        "lib/worker.py": "class Worker:\n    def update(self): pass\n",
+    }
+    _check(files, _QUERY, (), links=())
+
+
+_COMPETITORS = _FILES | {
+    "lib/deletes.py": "from .denials import DeniedKeyError\ndef forbid(): raise DeniedKeyError\n",
+    "lib/denials.py": "class DeniedKeyError(KeyError): pass\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "addition"),
+    [
+        ("lib/worker.py", "class ReservedKeyError(IndexError): pass"),
+        ("lib/worker.py", "class LockedError(IndexError): pass"),
+        ("lib/worker.py", "from . import updates\nupdates.prohibit = other"),
+        (_ACTION, "ReservedKeyError = other"),
+        (_TYPES, "LockedError = other"),
+        ("lib/errors/__init__.py", ""),
+    ],
+)
+def test_an_unresolved_import_or_binding_cannot_break_a_tie(path: str, addition: str) -> None:
+    files = _COMPETITORS | {path: _COMPETITORS.get(path, "") + addition + "\n"}
+    _check(files, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "def prohibit(): raise ReservedKeyError\nfrom .errors import ReservedKeyError\n",
+        "from .errors import ReservedKeyError as Denied\ndef prohibit(): raise Denied\n",
+        _FILES[_ACTION].rstrip() + "('locked')\n",
+        _FILES[_ACTION].rstrip() + " from None\n",
+    ],
+)
+def test_a_less_direct_raise_cannot_leave_an_apparent_winner(action: str) -> None:
+    _check(_COMPETITORS | {_ACTION: action}, _QUERY, (), links=())
+    _check(_FILES | {_ACTION: action}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize("name", ["prohibit", "ReservedKeyError", "LockedError"])
+def test_a_stale_declaration_cannot_hide_a_competing_raise(name: str) -> None:
+    catalog = _catalog(_COMPETITORS, links=())
+    owners = dict(catalog._owners)
+    (row,) = owners[name]
+    owners[name] = (replace(row, start=row.start + 1),)
+    stale = replace(catalog, _owners=owners)
+    local = stale.with_sources(_COMPETITORS, expected_commit=_REV)
+    lazy = stale.defer_sources(lambda *_: _COMPETITORS, expected_commit=_REV)
+    for target in (local, lazy):
+        assert target and not target.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_collision_on_an_unrelated_exception_leaves_a_unique_match() -> None:
+    files = _FILES | {
+        "lib/worker.py": "class Worker:\n    def clean(self): pass\n",
+        "lib/deletes.py": "from .errors import InvalidIndexError\ndef clean(): raise InvalidIndexError\n",
+        _TYPES: _FILES[_TYPES] + "class InvalidIndexError(IndexError): pass\n",
+    }
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
+    query = _QUERY.replace("absent keys", "an invalid index").replace(
+        "a locked key", "an invalid index"
+    )
+    _check(files, query, (), links=())
+
+
 @pytest.mark.parametrize(
     "query",
     [

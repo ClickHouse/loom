@@ -56,7 +56,7 @@ _REFERENCE = re.compile(r"(?:that|this|the same) ([a-z-]+)", re.I)
 
 class Site(NamedTuple):
     origin: str
-    definition: str
+    definition: str | None
     subject: frozenset[bytes]
 
 
@@ -136,8 +136,8 @@ class _Module:
         return ()
 
 
-def _raises(tree: ast.Module, path: str) -> Iterator[tuple[ast.FunctionDef, str, str]]:
-    imports: dict[str, str] = {}
+def _raises(tree: ast.Module, path: str) -> Iterator[tuple[ast.FunctionDef, str, str | None]]:
+    imports: dict[str, list[tuple[str, str | None, int]]] = {}
     for item in tree.body:
         if (
             isinstance(item, ast.ImportFrom)
@@ -146,12 +146,24 @@ def _raises(tree: ast.Module, path: str) -> Iterator[tuple[ast.FunctionDef, str,
             and item.module.isidentifier()
         ):
             target = path.rpartition("/")[0] + "/" + item.module + ".py"
-            imports.update((a.name, target) for a in item.names if not a.asname)
-        if isinstance(item, ast.FunctionDef):
-            match _body(item):
-                case [ast.Raise(ast.Name(name) | ast.Call(ast.Name(name), [], []), None)]:
-                    if name in imports and not _bindings(item)[name]:
-                        yield item, name, imports[name]
+            for alias in item.names:
+                imports.setdefault(alias.asname or alias.name, []).append(
+                    (alias.name, None if alias.asname else target, item.lineno)
+                )
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        match _body(fn):
+            case [ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause)] if (
+                local in imports
+            ):
+                direct = (
+                    cause is None
+                    and (isinstance(expr, ast.Name) or not expr.args and not expr.keywords)
+                    and not _bindings(fn)[local]
+                )
+                for name, source, line in imports[local]:
+                    yield fn, name, source if direct and line < fn.lineno else None
 
 
 def _exposed(
@@ -206,48 +218,50 @@ def sites(
     ):
         return ()
     paths = set(sources)
-    eligible = {
+    packaged = {
         d.path
         for d in docs
-        if not d.type_only
-        and d.path != _package(d.path)
-        and _package(d.path) in paths
-        and _module_path(d.path, paths)
+        if not d.type_only and d.path != _package(d.path) and _package(d.path) in paths
     }
+    eligible = {path for path in packaged if _module_path(path, paths)}
     found = []
     modules: dict[str, _Module] = {}
-    candidates = []
-    checks = 0
+    candidates: list[tuple[str, ast.FunctionDef, str, str | None]] = []
     try:
         for path, source in sources.items():
-            if path not in eligible or "raise" not in source or "from" not in source:
+            if path not in packaged or "raise" not in source or "from" not in source:
                 continue
             for fn, name, target in _raises(source_tree(path, sources, trees), path):
-                checks += 1
-                if checks > _MAX_RAISES:
+                if len(candidates) >= _MAX_RAISES or len(name) > 128:
                     return ()
-                if target == path or target not in eligible:
-                    continue
-                for participant in path, target:
-                    if participant not in modules:
-                        modules[participant] = _Module(source_tree(participant, sources, trees))
                 candidates.append((path, fn, name, target))
+                if target is not None:
+                    for participant in path, target:
+                        if participant in eligible and participant not in modules:
+                            modules[participant] = _Module(source_tree(participant, sources, trees))
         changes = {p: module.changed for p, module in modules.items()}
         for path, fn, name, target in candidates:
-            caller = modules[path]
+            # An unverified raise can still compete on the imported class name.
+            subject = _parts(name) - _COMMON
+            definition = None
             if (
-                caller.names[name] != 1
-                or caller.names["__package__"]
-                or not caller.owns(catalog, path, fn)
-                or not (chain := modules[target].ancestry(catalog, target, name))
+                target is not None
+                and path != target
+                and (caller := modules.get(path))
+                and (owner := modules.get(target))
+                and caller.names[name] == 1
+                and not caller.names["__package__"]
+                and caller.owns(catalog, path, fn)
+                and (chain := owner.ancestry(catalog, target, name))
             ):
-                continue
-            subject = (_parts(name) & _parts(chain[-1])) - _COMMON
-            if subject and not _exposed(path, fn.name, chain, sources, trees, changes):
-                found.append(Site(path, target, frozenset(map(digest, subject))))
+                subject.intersection_update(_parts(chain[-1]))
+                if subject and not _exposed(path, fn.name, chain, sources, trees, changes):
+                    definition = target
+            if subject:
+                found.append(Site(path, definition, frozenset(map(digest, subject))))
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return ()
-    return tuple(found)
+    return tuple(found) if any(site.definition for site in found) else ()
 
 
 def paths(
@@ -278,8 +292,10 @@ def paths(
     wanted = set(map(digest, words))
     # A partial match can make another raise ambiguous.
     matches = [site for site in facts if not site.subject.isdisjoint(wanted)]
-    if len(matches) != 1 or not matches[0].subject.issubset(wanted):
+    if len(matches) != 1:
         return ()
     site = matches[0]
+    if site.definition is None or not site.subject.issubset(wanted):
+        return ()
     selected = (site.origin, site.definition)
     return _locations(query, selected[::-1] if reverse else selected)
