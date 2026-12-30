@@ -49,7 +49,9 @@ from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.erasure.store import steps_memory as memory_steps
 from server.knowledge.app import ivf_routers, search, vector_index_read, vector_ivf_maintenance
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import copy_writes
 from server.memory.store import vector_copy as memory_copy
@@ -62,7 +64,7 @@ ACTOR = "test"
 EXACT, CODES_FIRST = "exact", "codes_first"
 METHODS = (EXACT, CODES_FIRST, vi.HNSW, vi.IVF)
 # What ranks each namespace's search while its method serves.
-RANKED_BY = {EXACT: vi.BRUTE_FORCE, CODES_FIRST: vi.BRUTE_FORCE, vi.HNSW: vi.HNSW, vi.IVF: vi.IVF}
+RANKED_BY = {method: method for method in METHODS}
 # The user step that deletes the memory copies of `ivf` scopes.
 MEMORY_COPIES_STEP = "memory_copies.delete"
 # The erased user writes of every subject, the other user of the first two: a cluster
@@ -173,6 +175,17 @@ async def _cluster(org: str, namespace: str, written: Written) -> None:
     )
     cents = await ivf_routers.load_generation(org, namespace, model, "2:a1")
     assert cents is not None
+    held = await copy_repo.rewrite_rows(
+        org, namespace, model=model, ids=(1, 3), after=(0, 0, "", 0, 0), rows=DOCUMENTS
+    )
+    assert len(held) == len(written)
+    nearest = ivf.assign(np.stack([written[r["source_uri"]][1] for r in held]), moved, ids)
+    await copy_repo.insert_copy_rows(
+        [vector_copy.rewritten(r, int(cid), 0) for r, cid in zip(held, nearest, strict=True)]
+    )
+    await copy_repo.delete_rewritten(
+        org, namespace, model=model, keys=[copy_repo.copy_key(r) for r in held], wait=True
+    )
     await _vector_index.copy_counted(org, namespace, model=model)
     built = json.dumps({"method": vi.IVF})
     await index_state.write_build(
@@ -281,8 +294,8 @@ async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_m
     for ns in METHODS:
         top, ranked, skipped = await _ranked(org, ns)
         assert top == before[ns][0], ns
-        if ns == vi.HNSW:  # dropped with the user's rows, and scanned until built again
-            assert ranked == {ns: vi.BRUTE_FORCE} and ns in skipped, (ranked, skipped)
+        if ns == vi.HNSW:  # dropped with the user's rows; its copy ranks until it is built again
+            assert ranked == {ns: CODES_FIRST} and ns in skipped, (ranked, skipped)
         else:
             assert (ranked, skipped) == ({ns: RANKED_BY[ns]}, {}), ns
 

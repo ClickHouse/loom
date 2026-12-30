@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "test"  # the seeded token is of this org
+
 
 async def _set_override(
     base_url: str, ns: str, op_class: str, capacity: float, rate: float
@@ -57,7 +59,7 @@ async def test_pacing_off_429_surfaces_as_RateLimited(control_plane_url: str) ->
     ns = f"ra-off-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="test", namespace=ns, agent="t", base_url=control_plane_url, pacing=False
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, pacing=False
     ) as a:
         # Fire concurrently so all 20 hit the limiter before tokens refill
         # (sequential firing against remote CH lets the bucket replenish
@@ -90,7 +92,7 @@ async def test_pacing_on_recovers_from_429(control_plane_url: str) -> None:
     await _set_override(control_plane_url, ns, "knowledge.add", capacity=1, rate=2)
 
     async with Agent(
-        org="test", namespace=ns, agent="t", base_url=control_plane_url, pacing=True
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, pacing=True
     ) as a:
         # First call consumes the only token in the bucket
         await a.knowledge.add(content="x", source_uri="s0", tags=[])
@@ -121,7 +123,7 @@ async def test_pacing_on_eventually_surfaces_after_retry_exhausted(
     await _set_override(control_plane_url, ns, "knowledge.add", capacity=1, rate=0.001)
 
     async with Agent(
-        org="test", namespace=ns, agent="t", base_url=control_plane_url, pacing=True
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, pacing=True
     ) as a:
         # Drain the 1 token in the bucket — this call succeeds.
         await a.knowledge.add(content="x", source_uri="s0", tags=[])

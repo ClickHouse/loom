@@ -7,12 +7,12 @@ the window; the extraction policy is read only for the org's admin or an admin o
 namespace; a failed section is
 reported in `skipped`, and a view whose counts failed is not complete; the excerpt
 comes from the listed rows' previews; a listed decision names the class its record is
-read by; nothing is written.
+read by, and a `high` one carries no people and no check flag; nothing is written.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,11 +21,13 @@ from pydantic import ValidationError
 
 from server.memory.api.models_inspect import MemoryInspectInput
 from server.memory.app import inspect as mi
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.inspect import excerpt
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _classed_record,
+    _minute,
     records,
 )
 from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
@@ -481,6 +483,43 @@ async def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert row.source_class == named
     assert row.owner == (None if record_class is None else "Ben Lee")
     assert records.calls == [("ns", ["deploy/window"])] * 2  # one read per view
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["high", ""])
+async def test_a_listed_high_decision_carries_no_people_and_no_check_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+    sensitivity: str,
+) -> None:
+    """A mined decision among the newest, as the store lists it: its edge flags a word of
+    its outcome, and its active record, which a copy wrote, names who decided, who owns it
+    and when it is due. The view lists a `high` row without an excerpt and writes no audit
+    row. Fails when the handler lists a `high` decision with its people, a check flag or
+    its record's class, or one that is not `high` without them."""
+    mined = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
+    listed = {"memory_type": "decision", "source_class": "derived", "org": "o", "namespace": "ns"}
+    listed |= {**mined, "sensitivity": sensitivity}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    _minute(trust_reads, records, decision("", {})[0] | {"memory_id": MID})
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    out = await mi.handle_memory_inspect(_inp(sample_limit=1))
+    (row,) = out.own.newest
+    assert (row.memory_id, row.memory_key, row.memory_type) == (MID, "deploy/window", "decision")
+    assert (row.sensitivity, row.origin) == (sensitivity, "meeting")
+    people = (row.decision_maker, row.owner, row.due)
+    if sensitivity == "high":
+        assert (people, row.check_flags, row.source_class) == ((None, None, None), [], "derived")
+    else:
+        assert people == ("Ana Ruiz", "Ben Lee", date(2026, 12, 1))
+        assert [f.text for f in row.check_flags or []] == ["18"]
+        assert row.source_class == "external"
 
 
 @pytest.mark.usefixtures("trust_reads")

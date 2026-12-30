@@ -145,6 +145,10 @@ def test_a_listed_source_states_who_reads_its_copies(
         "reader_count": None,
         "acknowledgement": "ack_due",
         "public_grant": False,
+        "acknowledgement_due_at": None,
+        "upstream_rights": None,
+        "upstream_rights_at": None,
+        "upstream_rights_by": None,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -282,6 +286,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     sync = entry["sync"]
     assert sync.pop("requested_at") == detail["requested_at"]
     assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert sync.pop("last_success_age_s") >= 0  # its age as the read began
     assert {field: value for field, value in sync.items() if value} == {
         "health": "behind",
         "lag_bound_s": 2700,
@@ -299,7 +304,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "name": name,
         "documents_pending": 0,
         "documents_on_hold": 0,
-        "copies": "",
+        "copies": "purging",
         "documents_withheld": False,
     }
     rows = _query(
@@ -880,7 +885,7 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
     own = _document(ch_client, repository, name, "human:someone")
     asked = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
@@ -1100,7 +1105,7 @@ def test_a_callers_tagged_document_never_holds_a_name(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     _document(ch_client, repository, name, "human:someone")
     removed = _remove(control_plane_url, org, ns, name, True)
     assert removed.json()["documents_pending"] == 0

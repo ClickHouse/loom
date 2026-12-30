@@ -7,7 +7,8 @@ score and never above a hit it ties. The links are read as a fetch reads them, t
 the paged end read (`item_links_read.node_links`) under the one authority rule, so a link
 whose owner the caller cannot read is dropped and counted nowhere. Their other ends are
 kept as stored, so a pull request counts only once the tracker answers its `repo#number`
-as one the caller reads.
+as one the caller reads. A cause served notes the rows of the items asserting the links
+that name it on the run's record of the caller's reads.
 """
 
 from __future__ import annotations
@@ -69,8 +70,13 @@ async def issue_causes(
     reads the row at each `repo#number`, strong links' first, then the edges', then the
     leads of links, since the link read leaves each other end unchecked: a cause counts
     only when the tracker answers its ref as a pull request. Of the numbers it answers so,
-    CAUSES_MAX of each authority are kept."""
-    linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), await source.repos())
+    CAUSES_MAX of each authority are kept, and the rows of the items asserting the links
+    that name each kept one at the authority it is held at are noted on the run's record
+    of the caller's reads (`item_links_read.note_served`), so a write drawn from the
+    answer carries a labelled row's label set."""
+    linked, drawn = await _linked(
+        org, tracker_ns, str(issue.get("url") or ""), await source.repos()
+    )
     asked_first = [pr for pr, authority in linked.items() if authority == "strong"]
     # A ref the tracker answers with no pull request is dropped before the cut, so none
     # crowds out a cause it answers. One read answers REFS_READ refs, the lowest past
@@ -96,32 +102,38 @@ async def issue_causes(
 
     # The pool keys candidates by number: of two repositories' pull requests of one
     # number, the first asked holds it, a strong one before any lead.
-    kept: dict[int, tuple[str, dict[str, Any]]] = {}
+    kept: dict[int, tuple[str, tuple[str, int]]] = {}
     for pr in asked:
         if held := held_as(pr):
-            kept.setdefault(pr[1], (held, dict(rows[ref_of(*pr)])))
+            kept.setdefault(pr[1], (held, pr))
     strong = [n for n, (held, _) in kept.items() if held == "strong"][:CAUSES_MAX]
     leads = [n for n, (held, _) in kept.items() if held == "lead"][:CAUSES_MAX]
-    return IssueCauses(strong, leads, {n: kept[n][1] for n in (*strong, *leads)})
+    served = {n: kept[n][1] for n in (*strong, *leads)}
+    item_links_read.note_served(r for pr in served.values() for r in drawn.get(pr, ()))
+    return IssueCauses(strong, leads, {n: dict(rows[ref_of(*pr)]) for n, pr in served.items()})
 
 
-async def _linked(
-    org: str, tracker_ns: str, url: str, repos: Sequence[str]
-) -> dict[tuple[str, int], str]:
+# (repository, PR number) -> `strong` | `lead`, and the rows of the items asserting the
+# links that name it at that authority (`item_links_read.asserting_rows`).
+Linked = tuple[dict[tuple[str, int], str], dict[tuple[str, int], list[item_links_read.ServedRow]]]
+
+
+async def _linked(org: str, tracker_ns: str, url: str, repos: Sequence[str]) -> Linked:
     """(repository, PR number) -> `strong` | `lead` of the visible `caused_by` links of
     the issue at `url` to pull requests of the tracker's `repos`, in the scope of a links
     read addressed to `tracker_ns`, whose row names the issue, within the bisect's
-    budget. {} before every replica reads the link tables, for an address no link can
-    name, when too little is left of the call's deadline to start (the cut names
-    `cause_links`), and when the read fails or runs out of time."""
+    budget, with the rows each draws on (`Linked`). Empty before every replica reads the
+    link tables, for an address no link can name, when too little is left of the call's
+    deadline to start (the cut names `cause_links`), and when the read fails or runs out
+    of time."""
     if not url or not await fleet_at_cached(LINK_STORE_MIGRATION):
-        return {}
+        return {}, {}
     try:
         address = canonical(url)
     except ValueError:  # not an address a link can name
-        return {}
+        return {}, {}
     if _short(STAGE_MIN_S, "cause_links"):
-        return {}
+        return {}, {}
     try:
         with query_tag("code.bisect.causes"), plain_reads():
             async with asyncio.timeout(_budget(settings.tracker_live_bisect_budget_ms / 1000)):
@@ -129,23 +141,32 @@ async def _linked(
     except TimeoutError as e:
         if not _expired("cause_links"):
             degradations.partial("knowledge", "cause_links_timed_out", e)
-        return {}
+        return {}, {}
     except Exception as e:  # noqa: BLE001 — the links rank the culprit; the scan stands without them
         degradations.partial("knowledge", "cause_links_dropped", e)
         logger.info("bisect: cause links unread (%s)", e)
-        return {}
-    return bi.cause_numbers(ends, repos)
+        return {}, {}
+    linked = bi.cause_numbers(((other, authority) for other, authority, _ in ends), repos)
+    drawn: dict[tuple[str, int], list[item_links_read.ServedRow]] = {}
+    for other, authority, rows in ends:
+        for pr, held in bi.cause_numbers([(other, authority)], repos).items():
+            if held == linked[pr]:
+                drawn.setdefault(pr, []).extend(rows)
+    return linked, drawn
 
 
-async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str, str]]:
-    """The `(other end as stored, authority)` of each `caused_by` link at the issue's
-    keys: its address, the address's lookup forms and the aliases of the item stored at
-    it in the tracker's namespace. One read takes every authority (a downgraded row as a
-    lead, as a fetch with `authority: all` shows it). A read cut short keeps its first
-    links in key order, so leads at the issue could cut a strong link out of it: only
-    then does a second read take the strong links alone, and its links come first. No
-    row stored under a derived rule's name of the tracker's namespace is read: a rule's
-    links are computed at read."""
+async def _cause_ends(
+    org: str, tracker_ns: str, address: str
+) -> list[tuple[str, str, tuple[item_links_read.ServedRow, ...]]]:
+    """The `(other end as stored, authority, its asserting items' rows)` of each
+    `caused_by` link at the issue's keys: its address, the address's lookup forms and the
+    aliases of the item stored at it in the tracker's namespace, the rows as
+    `item_links_read.asserting_rows` gives them. One read takes every authority (a
+    downgraded row as a lead, as a fetch with `authority: all` shows it). A read cut short
+    keeps its first links in key order, so leads at the issue could cut a strong link out
+    of it: only then does a second read take the strong links alone, and its links come
+    first. No row stored under a derived rule's name of the tracker's namespace is read: a
+    rule's links are computed at read."""
     scope = await item_links_read.scope_for(org, tracker_ns)
     skip = (await load_relations(org, tracker_ns)).derived_names
     at = item_links_read.SeedRef(tracker_ns, address, address, tracker_ns, ())
@@ -173,4 +194,8 @@ async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str
 
     every = await read("all")
     reads = [await read("strong"), every] if every.degree_bounded else [every]
-    return [(link.other_address, link.authority) for got in reads for link in got.links]
+    return [
+        (link.other_address, link.authority, item_links_read.asserting_rows(got, link))
+        for got in reads
+        for link in got.links
+    ]
