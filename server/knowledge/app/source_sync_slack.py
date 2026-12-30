@@ -2858,9 +2858,10 @@ async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     """The retention cut-off a thread's write leaves its older messages out by; None
     without retention, or while a legal hold keeps the thread as it is: by the turn's own
     set with no read, else, for a thread that started before the cut-off, by a read of
-    the holds by address beside its write (`legal_holds.held_now`: its address, this
-    source, or a source name of its head), as the governance pass tests it. An address
-    whose start does not parse is read for. HoldsUnreadable when that read fails."""
+    the holds by address beside the write of a sync turn and beside the judgement of an
+    archive import (`legal_holds.held_now`: its address, this source, or a source name of
+    its head), as the governance pass tests it. An address whose start does not parse is
+    read for. HoldsUnreadable when that read fails."""
     if not t.gate.controls.rewrites_threads(t.src.kind) or t.held.covers(t.src.name, uri):
         return None
     cut = t.cutoff()
@@ -2868,7 +2869,8 @@ async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     at = slack_domain.parse_ts(a.thread_ts) if a is not None and a.thread_ts else None
     if cut is None or (at is not None and at >= cut):
         return cut  # no message of the thread is older than the cut-off
-    # Read here, beside the write: the turn's own set was read at its gate.
+    # Read here, beside a sync turn's write or an archive import's judgement: the turn's
+    # own set was read at its gate.
     now, covered = await legal_holds.held_now(t.src.org, t.ns, [uri])
     if covered or now.covers(t.src.name, uri):
         return None
@@ -4378,7 +4380,8 @@ class _ArchiveSide:
         authors it excludes and its bot thread rule, then the messages the namespace's
         keep-out entries remove and the secret screen on the text the write would store.
         Nothing is written and nothing recorded in the gate's state. It reads the legal
-        holds by address for a thread its cut-off would leave a part of (`_cut`)."""
+        holds by address for a thread its cut-off would leave a part of and that started
+        before it (`_cut`)."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
@@ -4455,8 +4458,10 @@ class _ArchiveSide:
         """The one retention cut-off a thread is judged, counted and written by: the turn's
         own, by its own held set and with no read, where it leaves the thread whole or
         leaves nothing of it; where it would leave a part, the cut-off a thread's write
-        takes, from one read of the holds by address here (`_rewrite_cutoff`): None while
-        a hold keeps the thread as it is. HoldsUnreadable when that read fails."""
+        takes (`_rewrite_cutoff`): for a thread that started before the cut-off, from one
+        read of the holds by address here, None while a hold keeps the thread as it is,
+        and, for one that started at or after it, the turn's own with no read.
+        HoldsUnreadable when that read fails."""
         t = self.t
         rewrites = t.gate.controls.rewrites_threads(t.src.kind)
         cutoff = t.cutoff() if rewrites and not t.held.covers(t.src.name, item.uri) else None

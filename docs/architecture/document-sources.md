@@ -6557,8 +6557,8 @@ day than a root in a day file past the reader's bounds. A name a rule compares t
 be looked up pauses the job (`participants_unreadable`). Messages count as live sync
 writes them, so the figures add up: `messages` is the messages skipped plus those planned,
 and `not_read` the day files never read. A thread's `retention` count and its write take
-one cut-off: where the retention cut-off would leave a part of a thread, the leg reads the
-legal holds by address once as it judges the thread
+one cut-off: where the retention cut-off would leave a part of a thread that started
+before it, the leg reads the legal holds by address once as it judges the thread
 ([older versions and originals](legal-holds.md#older-versions-and-originals)), a thread a
 hold covers there is planned whole with none of its messages counted `retention`, and the
 import's write renders from that answer. Holds that cannot be read there fail the job's

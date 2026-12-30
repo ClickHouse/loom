@@ -8,8 +8,8 @@ imported read by its members; an excluded address, a participant rule and the op
 reaction keep out what they keep out of a live write, each counted under its reason;
 retention keeps out what it would remove, by the last message, and a thread its cut-off
 would leave a part of is judged, counted and written by one read of the legal holds by
-address; a bot's message is written marked as a bot's, and the answer app's posts are not
-written."""
+address; a bot's message is written marked as a bot's, and the answer app's posts are
+not written."""
 
 from __future__ import annotations
 

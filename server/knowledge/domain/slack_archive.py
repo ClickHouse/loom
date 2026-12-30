@@ -630,8 +630,9 @@ class Judged:
     remove inside the write, which stores each as the placeholder: they stay in `kept`, so
     the address is written and held, and are never counted written. The secret screen
     runs after the entries, so an item it refuses keeps its `kept_out`. `cutoff` is the
-    retention cut-off a thread's `kept` and `dropped` were taken by, which its write
-    renders from; None for a channel-day and for a thread no cut applies to."""
+    retention cut-off a written thread's `kept` and `dropped` were taken by, which its
+    write renders from; None for a channel-day, for a thread kept out whole and for one no
+    cut applies to."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()

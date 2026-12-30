@@ -304,9 +304,9 @@ and none for a thread that started at or after it. An
 [archive import](document-sources.md#archive-import) makes that read as it judges a thread,
 in its preview and its import, and only for one the cut-off would leave a part of: it counts
 and writes the thread by that answer, its write makes no such read, and a hold placed after
-the read is seen by the next thread it judges. The read is the namespace's active holds,
-at sequential consistency and as a [decision statement](clickhouse.md#decision-statements):
-one keyed statement, after one registry read in a mirror, which reads its namespace's source
+the read is seen by the next thread it judges. The read is the namespace's active holds, at
+sequential consistency and as a [decision statement](clickhouse.md#decision-statements): one
+keyed statement, after one registry read in a mirror, which reads its namespace's source
 targets. Only where a hold names a source does it also read the head tags of the addresses
 asked and, under the Postgres authority, the source names of the heads committed in
 Postgres, each one statement per slice of the addresses. A hold covers an address by the
