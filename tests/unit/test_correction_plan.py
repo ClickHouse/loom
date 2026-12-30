@@ -2088,3 +2088,52 @@ def test_an_accept_records_the_set_of_a_shadow_document_its_recheck_quotes(
     assert [check.answer.verdict for own in checks for check in own] == ["found"]
     assert served.namespaces == {cc.NS}
     assert _shadow_set() in served.label_sets
+
+
+def test_a_whole_namespace_item_citing_a_one_user_head_the_writer_does_not_read_is_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a correction item every reader of the namespace reads, citing a one-user
+    document under the namespace that a removal entry hides from the writer, at an address
+    that serves the writer nothing else, is refused `citation_not_shared`: the refusal
+    would tell the writer the document is there. The share check answers it as no
+    document, and the quote check, run whole, answers it `missing`, which refuses the item
+    with 422 `citation_unchecked`, as a citation of an address that holds nothing is."""
+    from server.core import label_scope
+    from tests.unit import test_citation_check as cc
+    from tests.unit.test_proposal_citations_write import REMOVAL
+
+    docs = cc.Documents()
+    docs.put("doc")
+    docs.heads[(cc.NS, "doc")]["reach_removed"] = [REMOVAL]
+    docs.install(monkeypatch)
+    alice = {"source_uri": "doc", "version": 10, "superseded_at": None, "namespace": cc.NS}
+    alice |= {"user_id": "alice", "label_set_id": 0, "input_namespaces": []}
+    alice |= {"reach_removed": [REMOVAL]}
+
+    async def share_heads(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        return {"doc": alice} if namespace == cc.NS and "doc" in keys else {}
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={cc.NS: (REMOVAL,)})
+
+    async def target(_row: Any, item: dict[str, Any]) -> tuple[dict[str, Any], None]:
+        return {**item["target"], "memory_key": "pricing/plan"}, None
+
+    async def nothing(*_: Any, **_named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(plans.citations_app.documents_repo, "share_heads", share_heads)
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    monkeypatch.setattr(plans, "_target", target)
+    monkeypatch.setattr(plans, "_dry_run", nothing)
+    cited = {"ref": {"key": "doc", "version": 1}, "quote": cc.QUOTE}
+    item = CorrectionPlanItem.model_validate(_item("price", citations=[cited]))
+    asked = plans.asked(cc.ORG, cc.NS, [item])
+    row = {"org": cc.ORG, "namespace": cc.NS, "correction_id": "c1", "inputs": "[]"}
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(plans.checked(row, asked, admin=False, person="p"))
+    assert refused.value.status_code == 422
+    extra = refused.value.extra
+    assert extra["reason"] == "citation_unchecked"
+    assert (extra["check_reason"], extra["index"]) == ("missing", 0)

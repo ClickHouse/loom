@@ -27936,18 +27936,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       served; a one-user head the writer does not read or is not served answers as no
       document, and the citation is checked against the document the writer is served. N-1
       refuses any live document of one user under the namespace and none under the shadow.
-      A citation the check answers as no document, on N-1 one of a document in the shadow
-      and on N one of a one-user head the writer does not read at an address that serves
-      the writer nothing else, is stored as a missed reference of a proposal
-      (`citations.cite`) and refuses a correction item with 422 `citation_unchecked`
-      (`correction_plan._references`). A correction plan N stored with a citation of a
-      document in the derived shadow keeps a token N-1 checks against the namespace alone:
-      N-1 answers it `missing`, so its plan read names no document there, and a reviewer's
-      `knowledge.corrections.apply` that reaches N-1 stores the plan `stale` and refuses
-      with 412 (`corrections_apply._accept`), after which the author opens a new attempt.
-      After a rollback every open plan that cites such a document goes stale on its next
-      accept, and its author writes it again; the rest needs no step, as both builds read
-      the rows each build writes. `tests/unit/test_citation_check.py`,
+      A citation the check cannot compare, on N-1 one of a document in the shadow,
+      answered `missing`, or `superseded` where a shared document stays under the
+      namespace beside a kept version (revisions number once per source across both
+      names), and on N one of a one-user head the writer does not read at an address that
+      serves the writer nothing else, answered `missing`, is stored as a missed reference
+      of a proposal (`citations.cite`) and refuses a correction item with 422
+      `citation_unchecked` (`correction_plan._references`). A correction plan N stored
+      with a citation of a document in the derived shadow keeps a token N-1 checks against
+      the namespace alone: N-1 answers it `missing`, which its plan read serves naming no
+      document, or `superseded` where a shared document stays under the namespace beside a
+      kept version, which it serves naming the document (`citation_pointer.read_head`),
+      and either way a reviewer's `knowledge.corrections.apply` that reaches N-1 stores
+      the plan `stale` and refuses with 412 (`corrections_apply._accept`), after which the
+      author opens a new attempt. After a rollback every open plan that cites such a
+      document goes stale on its next accept, and N-1 refuses the new attempt's citation
+      of that document with 422 `citation_unchecked`, so until N serves again its author
+      can submit it only without that citation; the rest needs no step, as both builds
+      read the rows each build writes. `tests/unit/test_citation_check.py`,
       `tests/unit/test_citation_check_text.py`, `tests/unit/test_knowledge_outline.py`,
       `tests/unit/test_proposal_sources.py`, `tests/unit/test_correction_plan.py`,
       `tests/unit/test_proposal_citations_write.py` and

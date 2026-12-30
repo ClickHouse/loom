@@ -1529,18 +1529,44 @@ async def test_a_reader_postgres_cannot_index_is_refused_before_the_handler(
 async def test_a_replayed_write_records_the_namespace_of_a_document_its_check_noted_aside(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A close whose citation check served a document of `docs`, a namespace the call does
-    not address, notes that row beside the reply's own (`Served.aside`), so its record
-    names `docs`. Its stored answer keeps the namespaces its handler noted as its own
-    alone; a resend under another token, replayed from it, records `docs` through the
-    check that admitted the handler there: the citation gate's `authz.check_authorized`
-    keeps it for the stored answer (`authz.note_admitted`, `handler_checks`). Fails when
-    that check is not kept."""
+    """A close whose citation check (`citations.check_citations`, run whole over an
+    unlabelled document of `docs`, a namespace the call does not address) notes the rows
+    it serves beside the reply's own (`Served.aside`), so its record names `docs`. Its
+    stored answer keeps the namespaces its handler noted as its own alone; a resend under
+    another token, replayed from it, records `docs` through the check that admitted the
+    handler there: the citation gate's `authz.check_authorized` keeps it for the stored
+    answer (`authz.note_admitted`, `handler_checks`). Fails when that check is not kept."""
     from server.auth import authz
     from server.auth.context import set_current_auth
-    from server.core import idempotency
+    from server.core import idempotency, label_scope
     from server.identity.app import restricted_access
+    from server.knowledge.api.models_citations import Citation
+    from server.knowledge.app import citations
     from server.transport import gates, post_rows
+    from tests.unit import test_citation_check as cc
+
+    docs = cc.Documents()
+    docs.put("doc", namespace="docs")
+    held_docs = docs.install(monkeypatch)
+
+    class _Both:
+        """The record's store, and the documents for the check's two reads."""
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            if cc.HEADS_SQL in sql or cc.TEXT_SQL in sql:
+                return await held_docs.query_all(sql, params, **kw)
+            return await store.query_all(sql, params, **kw)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(store, name)
+
+    both = _Both()
+    monkeypatch.setattr(ch, "get_client", lambda: both)
+
+    async def unlabelled(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", unlabelled)
 
     async def every_step_admits(*_a: Any, **_k: Any) -> bool:
         return False  # admitted, and by no platform grant
@@ -1552,12 +1578,12 @@ async def test_a_replayed_write_records_the_namespace_of_a_document_its_check_no
     monkeypatch.setattr(restricted_access, "note_restricted_access", no_row)
 
     async def handler(input: Any) -> dict[str, Any]:
-        # What the plan's citation check does for a citation of `docs`: its gate, then the
-        # head it serves, noted aside (`citations._identified`, `served_revision_heads`).
-        gate = restricted_access.reads_named_namespace
-        assert await gate(ORG, "docs", op="knowledge.corrections.close", transport="citation")
-        head = {"namespace": "docs", "label_set_id": 0, "reach_removed": []}
-        read_receipts.note_served_rows_aside([head])
+        # The plan's quote check of a citation of `docs`, then the target memory.get_by_id
+        # reads, a row of `team`.
+        ref = {"namespace": "docs", "key": "doc", "version": 1}
+        cited = [Citation.model_validate({"ref": ref, "quote": cc.QUOTE})]
+        out = await citations.check_citations(ORG, "team", cited, passages=True)
+        assert [c.verdict for c in out.citations] == ["found"]
         request_work.note_served_row("team", label_set_id=0, reach_removed=[])
         return {"correction": {}}
 

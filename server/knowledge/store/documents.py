@@ -788,16 +788,18 @@ async def head_reach(
     """Each source's newest row as `get_many_by_uris` finds it, a deleted one only with
     `deleted`, `_HEAD_REACH` only, no text (`head_columns`), read as an own write unless
     `own_write` is False, for a read that holds its own consistency. Its answer decides
-    what a request is served: a write's label reads the documents it cites, and with
-    `sized` a citation check and a proposal's sources read the heads `knowledge.get`
-    serves (`source_claims.served_document_heads`), so each statement is a decision
-    statement, tagged by which of the two it serves. With `sized`, also the UTF-8 bytes of
-    each head's text (`CONTENT_BYTES`), read in the statement that reads the row they
-    measure: under the Postgres authority a head newer than ClickHouse's row answers with
-    the measure it keeps, which for text Postgres keeps in base64 (`pg.keep_text`) is of
-    that form, larger than the text."""
+    what a request is served: without `sized`, a write's label reads the documents it
+    cites and a past-time `knowledge.get` the heads it serves (`past_time._kept`,
+    `past_time.passages_as_served`, through `source_claims.served_heads`); with `sized`, a
+    citation check and a proposal's sources read the heads `knowledge.get` serves
+    (`source_claims.served_document_heads`). So each statement is a decision statement,
+    tagged `label_heads` or `sized_heads`. With `sized`, also the UTF-8 bytes of each
+    head's text (`CONTENT_BYTES`), read in the statement that reads the row they measure:
+    under the Postgres authority a head newer than ClickHouse's row answers with the
+    measure it keeps, which for text Postgres keeps in base64 (`pg.keep_text`) is of that
+    form, larger than the text."""
     columns = (*_HEAD_REACH, CONTENT_BYTES) if sized else _HEAD_REACH
-    with query_step_tag("served_heads" if sized else "label_heads"), decision_reads():
+    with query_step_tag("sized_heads" if sized else "label_heads"), decision_reads():
         return await head_columns(
             org, namespace, source_uris, columns, deleted=deleted, own_write=own_write, ch=ch
         )

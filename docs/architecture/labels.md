@@ -2485,13 +2485,7 @@ records every entry the request held there, which that set is made of; a bot's f
 person the request reads as, held by its prefix, is recorded as the person's plain entry.
 A reply whose handler noted no row records, for each shadow the request's label scopes
 admitted, every set the request reads there, which over-records and never under-records. A
-row a shared read serves beside the reply's own rows, as the citation check's document rows
-(`request_work.note_served_aside`), adds its label and its namespace the same way but is
-not a row the handler noted, so a reply that noted none still takes that fallback. A
-stored answer keeps the namespaces its handler noted as its own alone: its replay records
-such a row's namespace through the check that admitted the handler there, which the
-citation check's gate keeps for it (`authz.note_admitted`), with what any row of it could
-carry. A reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
+reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
 `memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
 each entry `found: false`), an empty `memory.export_evidence` page, an empty
@@ -2500,35 +2494,41 @@ the reads a coding agent makes on its own: a `memory.for_file` with no hit or do
 `session.brief_get` that found no brief, a `context.pack` or `profile.render` with no
 section, a `memory.backlinks` that lists nothing, and an empty page of
 `session.brief_list`, `memory.proposals`, `conflicts.list` or `memory.suggestions`, whose
-counts and keys serve no row. A `memory.get` miss that names the user who holds the key
-records that row as served, since its hint is read from it, and a `memory.related` whose
-source holds no entities records that source row, since its reason says the row exists. An
-evidence export notes each chunk it serves with the label columns of its row, and a digest
-or a typed link as a row of its namespace, a link with the rows read at its ends
-(`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
-`memory.related` notes its source row, whose entities the answer serves, and each match it
-serves, each under the namespace it is stored in and with its label columns, so a match or
-source in the derived shadow records its set. `session.brief_get` notes the head of the
-brief it finds, whose fields every answer of it carries, a deleted brief's and a missing
-revision's too, and the revision it serves, and `profile.render` each section it serves,
-with their label columns: a profile reads every section the caller's check admits under a
-wider scope than the request's rows, whose sets the record would otherwise take. Each such
-fallback is counted once per namespace on each reply a run's record takes, a person's run
-as well as a bot's (`run_reads.recording`), by kind (`shadow` or `target`) and by the op
-that served it (`loom.run.reads_label_fallback{kind,op}`). Every op whose answer lists its
-items for receipts (`records_receipts` with an item reader) notes each item by namespace
-alone, without label columns (`read_receipts._note_items`), so its reply takes the
-fallback for each namespace an item names, beside the sets its read noted, and those
-counts keep the rate above zero. Four causes count past them, and `op` names the op to
-look at ([monitoring](../operations/monitoring.md#watch)): a read outside the receipts
-wrapper that serves rows without selecting the columns; a receipted handler that notes a
-served row without them in a namespace no item of its answer names; a replayed stored
-answer, which keeps no label columns of its rows and records the target's fallback for
-every namespace it names, and the shadow's where the request reads sets there; and a
-handler that noted no row for an op whose answer fields `run_reads._SERVED_IN` does not
-list, whose reply takes every admitted shadow's fallback even when it served nothing. A
-set or summary that cannot be read refuses the record, which fails closed as any record
-does.
+counts and keys serve no row. A row a shared read serves beside the reply's own rows, as
+the citation check's document rows (`request_work.note_served_aside`), adds its label and
+its namespace as a noted row does but is not a row the handler noted, so a reply that
+noted none still takes the fallback above. A stored answer keeps the namespaces its
+handler noted as its own alone: its replay records such a row's namespace through the
+check that admitted the handler there, which the citation check's gate keeps for it
+(`authz.note_admitted`), with what any row of it could carry. A `memory.get` miss that
+names the user who holds the key records that row as served, since its hint is read from
+it, and a `memory.related` whose source holds no entities records that source row, since
+its reason says the row exists. An evidence export notes each chunk it serves with the
+label columns of its row, and a digest or a typed link as a row of its namespace, a link
+with the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
+explanation from them. `memory.related` notes its source row, whose entities the answer
+serves, and each match it serves, each under the namespace it is stored in and with its
+label columns, so a match or source in the derived shadow records its set.
+`session.brief_get` notes the head of the brief it finds, whose fields every answer of it
+carries, a deleted brief's and a missing revision's too, and the revision it serves, and
+`profile.render` each section it serves, with their label columns: a profile reads every
+section the caller's check admits under a wider scope than the request's rows, whose sets
+the record would otherwise take. Each such fallback is counted once per namespace on each
+reply a run's record takes, a person's run as well as a bot's (`run_reads.recording`), by
+kind (`shadow` or `target`) and by the op that served it
+(`loom.run.reads_label_fallback{kind,op}`). Every op whose answer lists its items for
+receipts (`records_receipts` with an item reader) notes each item by namespace alone,
+without label columns (`read_receipts._note_items`), so its reply takes the fallback for
+each namespace an item names, beside the sets its read noted, and those counts keep the
+rate above zero. Four causes count past them, and `op` names the op to look at
+([monitoring](../operations/monitoring.md#watch)): a read outside the receipts wrapper
+that serves rows without selecting the columns; a receipted handler that notes a served
+row without them in a namespace no item of its answer names; a replayed stored answer,
+which keeps no label columns of its rows and records the target's fallback for every
+namespace it names, and the shadow's where the request reads sets there; and a handler
+that noted no row for an op whose answer fields `run_reads._SERVED_IN` does not list,
+whose reply takes every admitted shadow's fallback even when it served nothing. A set or
+summary that cannot be read refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves
