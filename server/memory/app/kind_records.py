@@ -52,6 +52,7 @@ from server.core import label_scope, pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -385,7 +386,8 @@ async def record_kind(
     if head is not None and head.memory_type != spec.kind:
         # A silent retype would turn a fact into a kind.
         raise ValidationError(
-            f"{key} is a {head.memory_type} row; record the {spec.kind} under another key",
+            f"{quoted_name(key)} is a {quoted_name(head.memory_type)} row; record the "
+            f"{spec.kind} under another key",
             reason="field_invalid",
             field="memory_key",
         )
@@ -668,15 +670,16 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     kinds = [h for h in heads if h.memory_type in KIND_TYPES]
     if not kinds:
         raise ValidationError(
-            f"{key} is a {heads[0].memory_type} row; only a requirement, hypothesis, "
-            "experiment or decision can be set aside",
+            f"{quoted_name(key)} is a {quoted_name(heads[0].memory_type)} row; only a "
+            "requirement, hypothesis, experiment or decision can be set aside",
             reason="not_a_kind",
         )
     # On the row, not on the caller's role: an admin cannot set aside another person's row.
     permitted = [h for h in kinds if may_write(h.user_id, scope=scope, declared_user=input.user_id)]
     if not permitted:
         raise AuthInsufficientError(
-            f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
+            f"{quoted_name(key)} belongs to another person; ask them to set it aside",
+            reason="not_permitted",
         )
     # Read before the write, which settles them: a row's new state run starts after each,
     # unless it is already set aside or refuted (refuted wins). A restore ends only the
@@ -937,10 +940,10 @@ async def _check_note(org: str, namespace: str, note: str) -> None:
 
 def no_live_row(key: str) -> HTTPException:
     """The answer for a key with no live row the caller can read, as memory.move's: it never
-    says whether the key holds a row outside the caller's read scope."""
-    return HTTPException(
-        status_code=404, detail={"code": "NOT_FOUND", "message": f"no live row under {key!r}"}
-    )
+    says whether the key holds a row outside the caller's read scope. It writes the key as
+    an answer writes a name (`quoted_name`)."""
+    message = f"no live row under {quoted_name(key)}"
+    return HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": message})
 
 
 def _reads_outcome(heads: Sequence[KindHead], key: str, experiment: str, relation: str) -> bool:
