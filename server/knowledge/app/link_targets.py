@@ -20,6 +20,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from server.auth import namespace_labels
 from server.auth.authz import Role, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
@@ -182,39 +183,41 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
 
 
 async def replacing(org: str, docs: Iterable[Address]) -> list[LinkRow]:
-    """The live replaces edges naming one of `docs` whose declaring document no label hides
-    from the caller, at most `NAMING_MAX`: what decides whether a live document replaces
-    one a write plans marks for, raises a source part on, or whose marks or sources its
-    effects close or observe. A request judges them by its label scope of the documents'
-    targets, without its requested versions, by the rule a list's `exclude_replaced`
-    judges them by (`document_links.replaced_targets_sql`), so a write whose only replacer
-    is hidden from its writer answers and writes as for a document no one replaces. With no
-    caller (the links leg, the follow leg, a worker's parse) only a plain document that
-    carries no removal counts, one no label hides from any reader, so no worker closes or
-    holds back what a write by any reader answered open. Inside a request the read counts
-    in none of its work (`uncounted_in_request`): the edges and documents it reads and
-    leaves out would tell their bytes apart from none."""
+    """The live replaces edges naming one of `docs`, at most `NAMING_MAX`: what decides
+    whether a live document replaces one a write plans marks for or raises a source part
+    on, and whose marks or sources its effects close or observe. A request counts an edge
+    only when its declaring document is one its caller's label scope over that document's
+    namespace admits (`namespace_labels.each_scope_apart`), the edges it leaves out judged
+    in the read so they take no place of the limit, so a write whose only replacer is
+    hidden from its writer answers and writes as for a document no one replaces. The
+    namespaces it reads, the scopes it builds and the edges it reads count in none of the
+    request's work (`uncounted_in_request`) and note nothing on it, as rows the caller may
+    not read decide them. With no caller (a worker's leg or parse, auth off) every live
+    edge counts, whatever its declaring document's label."""
     wanted = sorted(set(docs))
     if not wanted:
         return []
     if current_auth() is None:
-        scope = label_scope.LabelScope(targets=())
-    else:
-        targets = {naming.target_of(ns) for ns, _ in wanted}
-        scope = label_scope.without_requested(await label_scope.scope(org, targets))
+        return await document_links.naming(
+            org, wanted, kind="replaces", limit=document_links.NAMING_MAX
+        )
+    with uncounted_in_request():
+        declaring = await document_links.declaring_namespaces(org, wanted, kind="replaces")
+    scopes = await namespace_labels.each_scope_apart(org, {naming.target_of(n) for n in declaring})
+    if not scopes:
+        return []
     with uncounted_in_request():
         return await document_links.naming(
             org,
             wanted,
             kind="replaces",
             limit=document_links.NAMING_MAX,
-            declared_under=scope,
+            declared_under=[label_scope.without_requested(s) for s in scopes.values()],
         )
 
 
 async def replaced(org: str, docs: Iterable[Address]) -> set[Address]:
-    """Those of `docs` a live replaces edge names whose declaring document no label hides
-    from the caller (`replacing`)."""
+    """Those of `docs` a live replaces edge that counts names (`replacing`)."""
     return {(e["target_namespace"], e["target_uri"]) for e in await replacing(org, docs)}
 
 

@@ -1011,7 +1011,7 @@ def _auto_found(inp: PlanInput, heads: Mapping[str, _Head]) -> bool:
 
 
 async def _replaced(row: DocumentRow) -> bool:
-    """Whether a live document no label hides from the writer replaces `row`'s
+    """Whether a live document replaces `row`'s by an edge that counts for the writer
     (`link_targets.replaced`): then the write opens no part."""
     with sequential_reads():
         found = await link_targets.replaced(row.org, [(row.namespace, row.source_uri)])

@@ -119,7 +119,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -2338,6 +2338,46 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
     if unverified or scope.shadows_unread:
         fail_closed.note_answered_unverified()
     return scope
+
+
+async def each_scope_apart(org: str, targets: Iterable[str]) -> dict[str, LabelScope]:
+    """The request's scope over each of `targets` alone (`label_scope.scope`), for a check
+    that keeps the rows each one admits and serves none of them, which rows the caller may
+    not read can bring into the request: the documents that declare the replaces edges
+    naming a write's documents (`link_targets.replacing`). Each is built in memos of its
+    own (`_scopes_in`) and apart from the request (`_apart_from_request`), and what its
+    build and its takes note stays here: the platform grants that admitted its checks
+    (`request_work.platform_access_held`), the rows it leaves out and the limits it names
+    (`per_item_scope.deciding`), the marks its audience cut leaves on an open count
+    (`reach.counting_uncounted`) and a `degraded` entry (`degradations.scoped`). A target
+    whose build raised `LabelStateUnavailable`, heard a check it could not verify
+    (`fail_closed.noting_unverified`) or left label state unread (`shadows_unread`) has
+    no scope here, so its rows count as hidden, and the request is marked unverified once
+    the builds end, as it fails closed. A request with no principal reads each target's
+    plain filter."""
+    scopes: dict[str, LabelScope] = {}
+    unverified = False
+    with (
+        _apart_from_request(),
+        _scopes_in({}, GateChecks()),
+        request_work.platform_access_held(),
+        per_item_scope.deciding(),
+        reach.counting_uncounted(lambda: None, lambda _shadows: None),
+        degradations.scoped(),
+    ):
+        for target in sorted(set(targets)):
+            try:
+                scope, heard = await fail_closed.noting_unverified(label_scope.scope(org, [target]))
+            except LabelStateUnavailable:
+                unverified = True
+                continue
+            if heard or scope.shadows_unread:
+                unverified = True
+                continue
+            scopes[target] = scope
+    if unverified:
+        fail_closed.note_answered_unverified()
+    return scopes
 
 
 @asynccontextmanager

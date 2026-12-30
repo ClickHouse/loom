@@ -2432,19 +2432,22 @@ leg writes no raise (`anchor_subject.write_edits`) and a source observation skip
 The links leg ends an edge whose declaring document is no longer live or whose target is
 gone (`EndReplaces`), and closes the marks a crash left open on a target.
 
-Each of these counts only an edge whose declaring document no label hides from the
-caller (`link_targets.replacing`, S2 with the declaring documents judged in the same
-statement). A request judges them by its label scope of the documents' targets, as a
-list's `exclude_replaced` does (S5): one the scope admits, or a plain document of another
-namespace that carries no removal entry. So a write whose only replacer its writer cannot
-read opens and answers the marks, raises the source part and writes the observations it
-would with no replacer, and its statements are the same. The read counts in none of the
-request's work (`ch.uncounted_in_request`), so `Server-Timing` and the ledger row carry
-none of what it read. With no caller (the links leg, the follow leg, a worker's parse)
-only a plain document that carries no removal counts, which no label hides from any
-reader, so a worker never closes or holds back a mark a write opened because its writer
-could not read the replacer. A labelled replacer's own write still closes its target's
-marks when its writer reads it.
+Inside a request each of these counts an edge only when the caller's label scope over its
+declaring document's own namespace admits that document (`link_targets.replacing`). It
+reads the namespaces of the documents that declare the edges, builds the caller's scope
+over each of their targets apart from the request (`namespace_labels.each_scope_apart`),
+and reads the edges (S2) with the declaring documents judged under those scopes in the
+same statement, so an edge left out takes no place of the limit. A write whose only
+replacer its writer cannot read opens and answers the marks, raises the source part and
+writes the observations it would with no replacer. A replacer its writer reads counts in
+another namespace's shadow too, so its own write closes its target's marks there. These
+reads and the scope builds count in none of the request's work (`ch.uncounted_in_request`)
+and note nothing on it: `Server-Timing`, the ledger row, the shadows noted as served and
+the platform grants kept for the call carry none of them. A scope that could not be built
+leaves its namespace's declaring documents out and marks the answer the server's. With no
+caller (the links leg, the follow leg, a worker's parse, auth off) every live edge counts,
+whatever its declaring document's label. A write that closed no mark because its writer
+cannot read the replacer leaves the close to the links leg.
 
 **Upgrade.** The edges come with `PARSE_VERSION` 5. The reconcile leg re-parses the
 documents parsed before, and its `plan_links` call with frontmatter-only items creates
@@ -2871,7 +2874,8 @@ not be read.
 - `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
   `server/knowledge/app/link_targets.py`: `frontmatter_targets`, `replacing`, `replaced`;
   `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
-  `naming`, `replaced_targets_sql`.
+  `naming`, `declaring_namespaces`, `replaced_targets_sql`; `server/auth/namespace_labels.py`:
+  `each_scope_apart`.
 
 ## Related
 

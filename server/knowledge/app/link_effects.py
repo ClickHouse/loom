@@ -755,8 +755,8 @@ class _Standing:
 async def _standing(
     org: str, docs: list[DocKey], effects: Mapping[DocKey, Sequence[Effect]]
 ) -> _Standing:
-    """Liveness of `docs`, and the replaces edges naming them when an effect asks, those
-    whose declaring document no label hides from the caller (`link_targets.replacing`)."""
+    """Liveness of `docs`, and the replaces edges naming them that count for the caller
+    when an effect asks (`link_targets.replacing`)."""
     live = set(await link_targets.document_heads(org, docs))
     asks = any(isinstance(e, ObserveEdges | CloseReplaced) for d in docs for e in effects[d])
     edges = await link_targets.replacing(org, docs) if asks else []
