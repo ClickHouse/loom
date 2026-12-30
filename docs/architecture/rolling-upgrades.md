@@ -28534,7 +28534,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reply_shaping.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1110. **A write of a decision's or another kind's row refuses a label stored apart, and
+1111. **A write of a decision's or another kind's row refuses a label stored apart, and
       `memory.redact` pairs a kind's records with the key's versions under the target**
       (no migration; no wire field removed). N refuses 422 `label_too_wide`,
       `detail.cause` `record`, before anything is stored, a write of a decision's,
