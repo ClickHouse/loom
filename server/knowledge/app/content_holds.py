@@ -42,7 +42,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import content_directory, content_placement, leases, pg
-from server.core.content_directory import Entry
+from server.core.content_directory import Entry, ShardRange
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
 from server.knowledge.app import content_writer
@@ -341,15 +341,17 @@ def wait_row(
 @dataclass
 class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
-    erasure waits it finished, holds or namespaces it left for unread holds, and whether it
-    left work a pass could do at once (`left`): a full page of holds let go, which more may
-    follow, or holds or waits past its stop time. A hold on a namespace that is not active,
-    and a failure, are left for a later pass and do not set it."""
+    erasure waits it finished, holds or namespaces it left for unread holds, holds it left
+    for a namespace that is not active (`not_active`), and whether it left work a pass could
+    do at once (`left`): a full page of holds let go, which more may follow, or holds or
+    waits past its stop time. A hold on a namespace that is not active, and a failure, are
+    left for a later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
     waits: int = 0
     unreadable: int = 0
+    not_active: int = 0
     left: bool = False
     failed: list[str] = field(default_factory=list)
 
@@ -359,6 +361,7 @@ class Released:
             "erased": self.erased,
             "waits": self.waits,
             "unreadable": self.unreadable,
+            "not_active": self.not_active,
             "failed": len(self.failed),
         }
 
@@ -370,8 +373,9 @@ async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
     namespace it covered, then its keys deleted. A hold whose release fails keeps its key,
     so a later pass reads it again; it is noted on the pass, or counted `unreadable` where a
-    namespace's holds cannot be read. A pass reads one page of the holds let go from a
-    random start, which keeps holds that stay in place from filling every page."""
+    namespace's holds cannot be read. So does a hold on a namespace that is not active,
+    counted `not_active`. A pass reads one page of the holds let go from a random start,
+    which keeps holds that stay in place from filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
@@ -398,20 +402,42 @@ async def _covered(org: str, owner: str) -> list[Entry]:
     return [e for e in entries if owners.get(e.namespace, e.namespace) == owner]
 
 
+# The namespaces this process ruled for a hold let go whose key it left in place, by hold,
+# each as its id, generation and shards: a pass that leaves the hold again does not rule
+# them again. A restore or another placement changes what is recorded and a restart forgets
+# it, so the namespace is then ruled once more.
+_Placed = tuple[int, int, tuple[ShardRange, ...]]
+_ruled: dict[tuple[str, str, int], set[_Placed]] = {}
+
+
 async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
-    """Apply the rule on each content namespace the hold `hold_no` of `owner` covered, under
-    its writer leases, then delete the hold's key and the source keys under it. A namespace
-    being moved, restored or dropped leaves the hold, with its key, for a later pass: no
-    pass can release it before the namespace is active, so it is not counted in `left`."""
+    """Apply the rule on each active content namespace the hold `hold_no` of `owner`
+    covered, under its writer leases and once for the hold (`_ruled`), then delete the
+    hold's key and the source keys under it. A namespace being moved, restored or dropped
+    leaves the hold, with its key, for a later pass, counted `not_active`: no pass can
+    release it before the namespace is active, so it is not counted in `left`."""
+    hold, waiting = (org, owner, hold_no), ""
     for entry in await _covered(org, owner):
+        placed = (entry.ns_id, entry.generation, entry.shards)
         if entry.state != "active":
-            return
-        async with content_writer.operation_leases(
-            org, entry.namespace, range(entry.writer_buckets), entry=entry
-        ):
-            result.erased += await apply_rule(entry, await read(entry))
+            waiting = entry.state
+        elif placed not in _ruled.get(hold, ()):
+            async with content_writer.operation_leases(
+                org, entry.namespace, range(entry.writer_buckets), entry=entry
+            ):
+                result.erased += await apply_rule(entry, await read(entry))
+            _ruled.setdefault(hold, set()).add(placed)
+    if waiting:
+        result.not_active += 1
+        log.info(
+            "content holds: release of H-%d left for a later pass: a namespace it covers is %s",
+            hold_no,
+            waiting,
+        )
+        return
     async with pg.transaction() as conn:
         await hold_keys.delete_hold(conn, org, owner, hold_no)
+    _ruled.pop(hold, None)
     result.holds += 1
 
 

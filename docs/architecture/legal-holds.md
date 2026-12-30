@@ -1176,8 +1176,11 @@ do not keep the walk from the rows after them, and a namespace comes before one 
 outlast the pass in half the passes. A hold whose release fails, a shard that cannot be
 read, and a namespace whose holds cannot be read or whose step fails each wait for a later
 pass, while the others run. Each of these is noted on the pass as a failure, except holds
-that cannot be read. A namespace being moved, restored or dropped leaves its holds for a
-later pass, and a pass cut short runs again to the same end. The
+that cannot be read. A namespace being moved, restored or dropped leaves each hold that
+covers it for a later pass, counted `not_active` in the pass outcome. The hold's active
+namespaces get the rule at once and not again at each pass that leaves the hold: the
+worker's process keeps which it ruled, as placed, so a restart or a restore rules one once
+more. A pass cut short runs again to the same end. The
 [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
 loses it leaves the wait to a later pass, whose user step finds nothing left to end.
