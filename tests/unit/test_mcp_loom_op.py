@@ -229,12 +229,36 @@ def test_knowledge_search_is_called_by_name_on_every_listing_and_listed_on_all_a
     assert "known_as_of" in row["optional"]
 
 
-def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidden(
+@pytest.mark.parametrize("toolset", ["coding", "readonly"])
+def test_an_agent_can_ask_for_suggestions_before_settling_a_conflict(toolset: str) -> None:
+    from server.transport.mcp_tools import _tool_annotations
+
+    name = "conflicts.propose_revision"
+    pair = {"namespace": "team", "memory_id": "left", "peer_id": "right"}
+    routed, error = mcp_op.route(_call(name, pair), toolset=toolset, auth=None)
+    assert error is None, error
+    assert routed["params"] == {"name": "loom_conflicts_propose_revision", "arguments": pair}
+    row = next(r for r in mcp_op.catalog(name, toolset=toolset)["ops"] if r["op"] == name)
+    assert "memory_id" in row["required"] and "peer_id" in row["optional"]
+    assert "suggestion" in row["purpose"] and "without" in row["purpose"]
+    assert all(term in row["purpose"] for term in ("peer_id", "sources", "dates"))
+    assert name in {r["op"] for r in mcp_op.catalog("conflict suggestion", toolset=toolset)["ops"]}
+    assert _tool_annotations(OPERATIONS_BY_NAME[name]) == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+    }
+    for roster in (toolset, "all"):
+        listed = asyncio.run(_tools_descriptor(toolset=roster))
+        assert "loom_conflicts_propose_revision" not in {t["name"] for t in listed}
+
+
+def test_an_agent_settles_a_conflict_over_mcp_and_the_allowlist_stays_hidden(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With auth on, the agent that owns the namespace runs conflicts.resolve through
     loom_op with its writer's token, and is refused once its owner grant is lowered.
-    The Review queue's suggestions and allowlist stay off MCP."""
+    The allowlist and bulk decisions stay off MCP."""
     import time
 
     from server.core import grant_cache
@@ -299,7 +323,11 @@ def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidd
     assert {"conflicts.list", "conflicts.resolve"} <= by_name
     listed = {t["name"] for t in asyncio.run(_tools_descriptor(toolset="all"))}
     assert {"loom_conflicts_list", "loom_conflicts_resolve"} <= listed
-    for hidden in ("conflicts.propose_revision", "conflicts.allowlist_remove"):
+    for hidden in (
+        "conflicts.allowlist_list",
+        "conflicts.allowlist_remove",
+        "conflicts.bulk_accept",
+    ):
         refused = post(hidden)
         assert refused["isError"] and refused["structuredContent"]["code"] == "OP_NOT_ON_MCP"
 
