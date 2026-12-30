@@ -18,10 +18,28 @@ from server.code.app.index import ingest, ingest_chunks, ingest_edges, ingest_pa
 
 
 class _StubRepo:
+    """A repository with no live row: it answers every read `ingest_file` and
+    `tombstone_file` make with nothing and records the inserts."""
+
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def live_chunks_for_path(self, *_: Any) -> list[dict[str, Any]]:
+    async def live_chunks_for_path(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_call_misses_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_files_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 
     async def live_chunk_index_for_path(self, *_: Any) -> list[dict[str, Any]]:
@@ -180,7 +198,7 @@ async def test_clip_for_embedding_bounds_and_marks() -> None:
 async def test_oversize_file_is_recorded_not_chunked(monkeypatch: pytest.MonkeyPatch) -> None:
     """A 14 MB JSON fixture produced one chunk with a 14 MB embedding input, a
     provider 400 and eight recovery retries. Above the cap the file row records
-    why and nothing else is written."""
+    why and nothing else is written (a file never indexed has no row to retire)."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
@@ -196,7 +214,7 @@ async def test_oversize_file_is_recorded_not_chunked(monkeypatch: pytest.MonkeyP
         embedder=None,
     )
     assert stats.error.startswith("skipped: 502 bytes > code_ingest_max_file_bytes")
-    assert [t for t, _ in repo.inserts] == ["code_files"]
+    assert [t for t, rows in repo.inserts if rows] == ["code_files"]
     (row,) = repo.file_rows()
     assert row["index_error"] == stats.error and row["chunk_count"] == 0
 
