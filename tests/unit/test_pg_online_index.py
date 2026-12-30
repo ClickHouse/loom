@@ -654,20 +654,35 @@ def test_a_drop_needs_an_earlier_file_that_declares_its_index(tmp_path, built: b
 
 
 def test_two_indexes_naming_their_partitions_indexes_alike_are_refused(tmp_path) -> None:
-    """Fails when two online indexes whose names begin alike up to the partition index
-    name prefix are both accepted: on a partitioned table one's build would take the
-    other's partition index as its own, or drop it as an interrupted build's."""
+    """Fails when two online indexes on one table whose names begin alike up to the
+    partition index name prefix are both accepted: on a partitioned table one's build would
+    take the other's partition index as its own, or drop it as an interrupted build's. Two
+    such indexes on different tables name their partitions' indexes by different oids, and
+    are accepted."""
     from server.core.schema import pg_migrate
 
     long = "a" * 40
-    (tmp_path / "001_table.sql").write_text("CREATE TABLE loom_router.t (a bigint, b bigint);")
-    for n, (name, column) in enumerate([(f"{long}_by_a", "a"), (f"{long}_by_b", "b")], 2):
-        (tmp_path / f"00{n}_index.sql").write_text(
-            f"-- loom:online-index loom_router.{name} ON loom_router.t ({column})\n"
-            f"CREATE INDEX CONCURRENTLY {name} ON loom_router.t\nUSING btree ({column});\n"
+
+    def journal(*declared: tuple[str, str, str]) -> None:
+        for path in tmp_path.glob("*.sql"):
+            path.unlink()
+        (tmp_path / "001_table.sql").write_text(
+            "CREATE TABLE loom_router.t (a bigint, b bigint);"
+            "CREATE TABLE loom_router.u (a bigint, b bigint);"
         )
-    with pytest.raises(ValueError, match="003_index.sql: online indexes .* alike"):
+        for n, (name, table, column) in enumerate(declared, 2):
+            (tmp_path / f"00{n}_index.sql").write_text(
+                f"-- loom:online-index loom_router.{name} ON loom_router.{table} ({column})\n"
+                f"CREATE INDEX CONCURRENTLY {name} ON loom_router.{table}\n"
+                f"USING btree ({column});\n"
+            )
+
+    journal((f"{long}_by_a", "t", "a"), (f"{long}_by_b", "t", "b"))
+    with pytest.raises(ValueError, match="003_index.sql: online indexes .* on one table .* alike"):
         pg_migrate._validated(tmp_path, "loom_router")
-    (tmp_path / "003_index.sql").unlink()
+    journal((f"{long}_by_a", "t", "a"), (f"{long}_by_b", "u", "b"))
+    _, indexes = pg_migrate._validated(tmp_path, "loom_router")
+    assert sum(index is not None for index in indexes.values()) == 2
+    journal((f"{long}_by_a", "t", "a"))
     _, indexes = pg_migrate._validated(tmp_path, "loom_router")
     assert sum(index is not None for index in indexes.values()) == 1

@@ -286,8 +286,8 @@ _PARTITION_PASSES = 3
 
 def partition_prefix(index: OnlineIndex) -> str:
     """The name of a partition's index before the partition's oid, which keeps it within
-    Postgres's 63 bytes. Two declared indexes whose names begin alike up to here would name
-    a partition's indexes alike, so `pg_migrate` refuses such a pair."""
+    Postgres's 63 bytes. Two declared indexes on one table whose names begin alike up to
+    here would name a partition's indexes alike, so `pg_migrate` refuses such a pair."""
     return f"{index.name[:40]}_"
 
 

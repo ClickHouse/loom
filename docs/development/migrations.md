@@ -339,13 +339,13 @@ A partitioned table takes no concurrent build, so the runner builds such a table
 declared index in steps (`206_memory_journal_by_key.sql`, on the journal). It builds the
 index on each partition concurrently, under the name `<index>_<partition oid>`, where
 `<index>` is the index's name cut to 40 characters, dropping an incomplete one of that
-name first and passing over a partition dropped meanwhile. Two declared indexes whose
-names share those 40 characters are refused before the ledger changes. Then it creates
-the index on the table in one short transaction, under the session's `lock_timeout` and
-retried as an ordinary file is: Postgres adopts each partition's index and builds one
-only on a partition attached since, which the partition worker adds ahead of its hour,
-and empty. That transaction holds back the table's writers, which answer 503 after
-`LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` as behind an ordinary file's `CREATE INDEX`
+name first and passing over a partition dropped meanwhile. Two declared indexes on one
+table whose names share those 40 characters are refused before the ledger changes. Then it
+creates the index on the table in one short transaction, under the session's
+`lock_timeout` and retried as an ordinary file is: Postgres adopts each partition's index
+and builds one only on a partition attached since, which the partition worker adds ahead
+of its hour, and empty. That transaction holds back the table's writers, which answer 503
+after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` as behind an ordinary file's `CREATE INDEX`
 ([upgrades](../operations/upgrades.md#how-migrations-run)). A partition attached later
 gets the index as it is attached. The catalog check takes the table's index as a
 partitioned one. Postgres drops no partitioned index concurrently, so an incomplete one

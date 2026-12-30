@@ -433,13 +433,13 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(
 
 
 # The kept heads statements: the ladder's, by memory keys, and a past-time read's, by
-# identities, each sent for one key of agent "a" under the given kept sets.
-_KEPT_READS: dict[str, Callable[[str, str, list[int]], Awaitable[Any]]] = {
-    "ladder": lambda org, key, kept_sets: pg_memory.kept_heads_at_keys(
-        org, SHADOW, [key], kept_sets, scope=WHOLE_NAMESPACE
+# identities, each sent for keys of agent "a" under the given kept sets.
+_KEPT_READS: dict[str, Callable[[str, list[str], list[int]], Awaitable[Any]]] = {
+    "ladder": lambda org, keys, kept_sets: pg_memory.kept_heads_at_keys(
+        org, SHADOW, keys, kept_sets, scope=WHOLE_NAMESPACE
     ),
-    "past time": lambda org, key, kept_sets: pg_memory.heads_with_undelivered(
-        org, SHADOW, [("a", "-", "-", key)], kept_sets, scope=WHOLE_NAMESPACE
+    "past time": lambda org, keys, kept_sets: pg_memory.heads_with_undelivered(
+        org, SHADOW, [("a", "-", "-", key) for key in keys], kept_sets, scope=WHOLE_NAMESPACE
     ),
 }
 
@@ -449,15 +449,16 @@ async def _kept_heads_plan(
     monkeypatch: pytest.MonkeyPatch,
     read: str,
     org: str,
-    key: str,
+    keys: str | list[str],
     kept_sets: list[int],
     *,
     measured: bool = False,
 ) -> dict[str, Any]:
-    """The executed plan of the kept heads statement `read` for `key` under `kept_sets`,
-    as `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON)` returns it, with no clock read at each
-    node: with `measured`, with its costs, its buffers and the statement's planning and
-    execution times; otherwise without them, so that two runs compare."""
+    """The executed plan of the kept heads statement `read` for `keys` (one key, or a list
+    one statement reads) under `kept_sets`, as `EXPLAIN (ANALYZE, TIMING OFF, FORMAT
+    JSON)` returns it, with no clock read at each node: with `measured`, with its costs, its
+    buffers and the statement's planning and execution times; otherwise without them, so
+    that two runs compare."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def recorded(sql: str, *args: Any) -> list[Any]:
@@ -466,7 +467,7 @@ async def _kept_heads_plan(
 
     with monkeypatch.context() as patched:
         patched.setattr(pg, "fetch", recorded)
-        await _KEPT_READS[read](org, key, kept_sets)
+        await _KEPT_READS[read](org, [keys] if isinstance(keys, str) else keys, kept_sets)
     ((sql, args),) = sent
     options = "BUFFERS" if measured else "COSTS OFF, SUMMARY OFF"
     explain = f"EXPLAIN (ANALYZE, TIMING OFF, {options}, FORMAT JSON) {sql}"
@@ -510,6 +511,20 @@ def _through(node: dict[str, Any], indexes: set[str]) -> bool:
         n["Node Type"] == "Bitmap Index Scan" and n.get("Index Name") in indexes
         for n in _nodes(node)
     )
+
+
+def _print_plan(plan: dict[str, Any]) -> None:
+    """The statement's planning and execution times, then each node of `plan` with its
+    runs, rows and buffers (shown under `-s` or `-rP`)."""
+    print(f"  planning {plan['Planning Time']} ms, execution {plan['Execution Time']} ms")
+    for n in _nodes(plan["Plan"]):
+        print(
+            f"  {n['Node Type']} {n.get('Relation Name') or n.get('CTE Name') or ''}"
+            f" {n.get('Subplan Name') or ''}: loops {n.get('Actual Loops')},"
+            f" rows {n.get('Actual Rows')}, removed {n.get('Rows Removed by Filter', 0)},"
+            f" shared hit {n.get('Shared Hit Blocks')}, read {n.get('Shared Read Blocks')},"
+            f" temp read {n.get('Temp Read Blocks')}, written {n.get('Temp Written Blocks')}"
+        )
 
 
 async def _row_key_indexes(conn: Any) -> set[str]:
@@ -608,16 +623,7 @@ async def test_the_kept_heads_statement_reads_the_asked_keys_backlog_alone(
         print(
             f"{read} kept heads statement, key {key!r} under {kept_sets}, backlog {_BACKLOG + 2}:"
         )
-        print(f"  planning {plan['Planning Time']} ms, execution {plan['Execution Time']} ms")
-        for n in _nodes(plan["Plan"]):
-            print(
-                f"  {n['Node Type']} {n.get('Relation Name') or n.get('CTE Name') or ''}"
-                f" {n.get('Subplan Name') or ''}: loops {n.get('Actual Loops')},"
-                f" rows {n.get('Actual Rows')}, removed {n.get('Rows Removed by Filter', 0)},"
-                f" shared hit {n.get('Shared Hit Blocks')}, read {n.get('Shared Read Blocks')},"
-                f" temp read {n.get('Temp Read Blocks')}, written"
-                f" {n.get('Temp Written Blocks')}"
-            )
+        _print_plan(plan)
     reads = _backlog_reads(measured["kept"])
     assert [r for r in reads if r[1] == "backlog"] == [("CTE Scan", "backlog", 1, 2)], reads
     assert _backlog_reads(measured["unheld"]) == reads
@@ -637,3 +643,138 @@ async def test_the_kept_heads_statement_reads_the_asked_keys_backlog_alone(
         delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
         assert all(_through(n, {"memory_deliveries_pkey"}) for n in delivered), delivered
         assert sum(_read_rows(n) for n in [*journal, *delivered]) <= 4, (case, reads)
+
+
+# The many-keys case: the past hours whose journal partitions hold rows beside the current
+# one, the rows of other keys in each, and its owed deliveries of those rows.
+_PAST_HOURS, _OTHER_ROWS, _OWED = 49, 1_000, 1_000
+
+
+@pytest.mark.parametrize("read", list(_KEPT_READS))
+async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_now(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """With `KEPT_KEYS_MAX` asked keys over a journal of about a hundred hourly partitions,
+    the current hour and the `_PAST_HOURS` before it holding rows and the 48 the worker adds
+    ahead empty, a kept heads statement reads each partition that holds rows through its
+    row key index, each asked key's one revision and no other row, and leaves out each
+    partition whose hour starts an hour or more past the statement's start. It prints the
+    plan, with the statement's planning and execution times and the partitions left out
+    when the plan starts (`Subplans Removed`): the measurement of what the asked keys'
+    descents cost a read (shown under `-s` or `-rP`); the time is not asserted. Fails when a
+    partition with rows is read by anything but that index, the deliveries by anything but
+    their primary key, or a partition ahead is read."""
+    from datetime import timedelta
+
+    from server.core import hourly_partitions
+    from server.memory.store import pg_journal
+
+    org = unique_org("past-time-many-keys-pg")
+    keys = [f"k{n}" for n in range(pg_memory.KEPT_KEYS_MAX)]
+    await _write(
+        heads, org, [{"key": "k0", "namespace": SHADOW, "version": 9, "label_set": UNREAD_SET}]
+    )
+    now = await heads.fetchval("SELECT now()")
+    current = hourly_partitions.hours_ahead(now)[0]
+    hours = [current - timedelta(hours=h) for h in range(1, _PAST_HOURS + 1)]
+    # The database holds this hour's partition and the next, or the hour before's if the
+    # hour turned since it was made.
+    for hour in [*hours, *hourly_partitions.hours_ahead(now)]:
+        await heads.execute(
+            "CREATE TABLE IF NOT EXISTS "
+            f"loom.{hourly_partitions.partition_name(pg_journal.TABLE, hour)} "
+            f"PARTITION OF loom.{pg_journal.TABLE} FOR VALUES FROM ('{hour.isoformat()}') "
+            f"TO ('{(hour + timedelta(hours=1)).isoformat()}')"
+        )
+    stored = projection_row(
+        org=org,
+        namespace=SHADOW,
+        agent="a",
+        memory_key="k",
+        memory_id=str(uuid.uuid4()),
+        status="active",
+        memory_type="semantic",
+        value="a stored value of a usual length " * 8,
+        version=1,
+        label_set_id=READ_SET,
+    )
+    stored.pop("value_text")
+    payload = {"row": pg_memory.sparse_row(pg_memory.encode_row(stored)), "audit": {}}
+    # In each hour with rows, `_OTHER_ROWS` rows of other keys; each asked key's one
+    # revision in one of those hours.
+    await heads.execute(
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) SELECT $1::text, "
+        "$2::text, 1000000 + h * $5::int + g, $3::timestamptz - make_interval(hours => h), "
+        "'-', 'a', '-', 'other' || g, gen_random_uuid(), 1, '', 'user:a', 'user', '', "
+        "jsonb_build_object('row', jsonb_build_object(), 'audit', jsonb_build_object()) "
+        "FROM generate_series(0, $4::int) AS h, generate_series(1, $5::int) AS g",
+        org,
+        SHADOW,
+        now,
+        _PAST_HOURS,
+        _OTHER_ROWS,
+    )
+    await heads.execute(
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) SELECT $1::text, "
+        "$2::text, 1000 + n, $3::timestamptz - make_interval(hours => n % ($4::int + 1)), "
+        "'-', 'a', '-', 'k' || n, gen_random_uuid(), 1, '', 'user:a', 'user', '', $5::jsonb "
+        "FROM generate_series(0, $6::int - 1) AS n",
+        org,
+        SHADOW,
+        now,
+        _PAST_HOURS,
+        payload,
+        len(keys),
+    )
+    # The current hour's owed deliveries of other keys' rows: a backlog the read does not
+    # reach, which keeps the deliveries' plan that of a table with rows.
+    await heads.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "fenced_until, last_error, committed_at) SELECT $1::text, $2::text, 1000000 + g, "
+        "$3::smallint, now() + interval '1 day', now(), 'send failed', $4::timestamptz "
+        "FROM generate_series(1, $5::int) AS g",
+        org,
+        SHADOW,
+        pg_memory.MEMORY_ROW,
+        now,
+        _OWED,
+    )
+    for table in ("memory_current", "memory_deliveries", "memory_journal"):
+        await heads.execute(f"ANALYZE loom.{table}")
+    await heads.execute("SET max_parallel_workers_per_gather = 0")
+
+    before = await heads.fetchval("SELECT now()")
+    plan = await _kept_heads_plan(heads, monkeypatch, read, org, keys, [UNREAD_SET], measured=True)
+    after = await heads.fetchval("SELECT now()")
+    print(f"{read} kept heads statement, {len(keys)} keys, {_PAST_HOURS + 1} hours with rows:")
+    _print_plan(plan)
+
+    partitions = {
+        r[0]: hourly_partitions.hour_of(r[0])
+        for r in await heads.fetch(
+            "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+            "WHERE i.inhparent = 'loom.memory_journal'::regclass"
+        )
+    }
+    assert len(partitions) == _PAST_HOURS + len(hourly_partitions.hours_ahead(now))
+    populated = {p for p, hour in partitions.items() if hour <= current}
+    # An hour starting between the two clock reads plus an hour may go either way.
+    ahead = {p for p, hour in partitions.items() if hour >= after + timedelta(hours=1)}
+    assert len(populated) == _PAST_HOURS + 1 and len(ahead) >= 46
+    nodes = list(_nodes(plan["Plan"]))
+    journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
+    row_key = await _row_key_indexes(heads)
+    read_partitions = {n["Relation Name"] for n in journal}
+    removed = sum(int(n.get("Subplans Removed", 0)) for n in nodes)
+    behind = {p for p, hour in partitions.items() if hour < before + timedelta(hours=1)}
+    assert populated <= behind <= read_partitions, read_partitions
+    assert not read_partitions & ahead, read_partitions
+    print(f"  partitions left out at the plan's start: {removed}")
+    for n in journal:
+        if n["Relation Name"] in populated:
+            assert _through(n, row_key), n
+        else:
+            assert _through(n, row_key) or not _read_rows(n), n
+    assert sum(_read_rows(n) for n in journal) == len(keys)
+    delivered = [n for n in nodes if n.get("Relation Name") == "memory_deliveries"]
+    assert delivered and all(_through(n, {"memory_deliveries_pkey"}) for n in delivered)

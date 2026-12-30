@@ -28398,32 +28398,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`read_ranked`) and the check of a `memory.changes` page, and the change statement's
       heads take such a row key's head as its newest version in `loom.memory_versions` that
       the request does not leave out. Under the Postgres authority the bounds statement
-      does, after one more Postgres statement that reads the shadow's heads of the asked
-      keys under a kept set the request does not read, with the revisions their history
-      lacks, owed or parked, the kept head's own included; the newest such revision the
-      request does not leave out is the row key's head where it is newer, and none where
-      the request may not read it. N's upstream ladder leaves the kept version out before
-      it judges the identity's list under the shadow. Under the Postgres authority it reads
-      those heads and revisions in one more Postgres statement before the ladder, and the
-      other heads beside it. A kept head is no head: the newer of the newest revision of
-      its row key that the history lacks and the history's newest version of it, each one
-      the request does not leave out, stands in its place under the shadow, which reports
-      the identity as lagging where the history lacks it, and leaves the identity's list
-      under the shadow missing where the request may not read it. N checks each head under
-      the name it is under, where N-1 keeps one head an identity, the last Postgres
-      returns. N-1 reads the stored head under the whole label condition, finds none, and
-      drops the key at every bound; its ladder answers the identity's list under the shadow
-      as missing and keeps its list under the namespace. While both serve, one request can
-      get either answer: N serves the shared version or its delete where N-1 answers the
-      key as missing, N's ladder lists the shared versions under the shadow, or reports the
-      identity as lagging, where N-1's lists none of them, and N reports an identity as
-      lagging where its namespace head is one the history lacks, where N-1 may check the
-      other head. Neither build serves a version the reader does not read, both read the
-      rows of the baseline schema with their own statements, and nothing is stored, so a
-      rollback restores N-1's answers and needs no step. N's two Postgres statements read
-      the revisions of the asked keys by the journal's row key index that migration 206
-      builds online, and each one's delivery by its primary key; N-1 reads no such index,
-      each build's commits maintain it, and a rollback leaves it in place.
+      does, after one more Postgres statement for each 512 asked keys that reads the
+      shadow's heads of those keys under a kept set the request does not read, with the
+      revisions their history lacks, owed or parked, the kept head's own included; the
+      newest such revision the request does not leave out is the row key's head where it
+      is newer, and none where the request may not read it. N's upstream ladder leaves the
+      kept version out before it judges the identity's list under the shadow. Under the
+      Postgres authority it reads those heads and revisions in one more Postgres statement
+      for each 512 asked keys before the ladder, and the other heads beside it. A kept
+      head is no head: the newer of the newest revision of its row key that the history
+      lacks and the history's newest version of it, each one the request does not leave
+      out, stands in its place under the shadow, which reports the identity as lagging
+      where the history lacks it, and leaves the identity's list under the shadow missing
+      where the request may not read it. N checks each head under the name it is under,
+      where N-1 keeps one head an identity, the last Postgres returns. N-1 reads the
+      stored head under the whole label condition, finds none, and drops the key at every
+      bound; its ladder answers the identity's list under the shadow as missing and keeps
+      its list under the namespace. While both serve, one request can get either answer: N
+      serves the shared version or its delete where N-1 answers the key as missing, N's
+      ladder lists the shared versions under the shadow, or reports the identity as
+      lagging, where N-1's lists none of them, and N reports an identity as lagging where
+      its namespace head is one the history lacks, where N-1 may check the other head.
+      Neither build serves a version the reader does not read, both read the rows of the
+      baseline schema with their own statements, and nothing is stored, so a rollback
+      restores N-1's answers and needs no step. N's two kinds of Postgres statement read
+      the revisions of at most 512 asked keys each by the journal's row key index that
+      migration 206 builds online, in the partitions whose hour starts before an hour past
+      the statement's start, and each one's delivery by its primary key; N-1 reads no such
+      index, each build's commits maintain it, and a rollback leaves it in place.
       `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
       does not check this rule.
 

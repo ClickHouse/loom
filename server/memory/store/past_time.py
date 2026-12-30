@@ -1238,11 +1238,11 @@ async def bounds_and_heads(
     For a request that reads a set of the shadow, a row key whose head is another person's
     kept version takes its head from the history (`_heads_taken`). On ClickHouse the heads
     leg does that in the same statement. Under the Postgres authority one more statement
-    reads the shadow's heads of the keys first (`_authority_kept`), with the revisions the
-    history lacks; the bounds statement then takes the history's head of each kept one
-    (`_authority_heads_taken`), or the newest revision of the row key the history lacks,
-    owed or parked, where it is newer, and of that head and the authority's head of the
-    key the read serves one (`_served_first`)."""
+    for each `pg_memory.KEPT_KEYS_MAX` of the keys reads the shadow's heads of those keys
+    first (`_authority_kept`), with the revisions the history lacks; the bounds statement
+    then takes the history's head of each kept one (`_authority_heads_taken`), or the newest
+    revision of the row key the history lacks, owed or parked, where it is newer, and of
+    that head and the authority's head of the key the read serves one (`_served_first`)."""
     ch = ch or _default_client()
     if pg.enabled():
         if not ids:

@@ -3346,9 +3346,20 @@ async def head_versions_at_keys(
 
 
 # not a setting: the asked keys one kept heads statement reads, so that its journal read is
-# at most this many index descents into each journal partition. A request asking more sends
-# one statement per this many keys, a count its asked keys alone decide.
+# at most this many index descents into each journal partition it reads. A request asking
+# more sends one statement per this many keys, a count its asked keys alone decide.
 KEPT_KEYS_MAX: Final = 512
+
+# The journal partitions a kept heads statement reads: those whose hour starts before an
+# hour past the statement's transaction start. A commit and a carry-forward stamp a row
+# with their own transaction's start, so a row the statement sees is stamped before it, and
+# the empty partitions the worker adds ahead are left out when the plan starts, as a
+# link page leaves them out (`_STAMPED`). No lower bound is sound: an owed or parked
+# delivery's row stays in its commit's hour until a drop at the horizon carries it into the
+# current one, so any partition of the horizon may hold one, and the one bound narrower
+# than that, the commit time of the namespace's oldest unsettled delivery, would make the
+# partitions read depend on other people's pending deliveries.
+_KEPT_JOURNAL_HOURS: Final = "j.committed_at < now() + interval '1 hour'"
 
 
 async def kept_heads_at_keys(
@@ -3368,9 +3379,10 @@ async def kept_heads_at_keys(
     key's heads and their deliveries, sent for every request that reads a set of the
     shadow, whatever the shadow holds. It names the journal, which alone holds those
     revisions' rows, so Postgres plans, and locks, every journal partition for it whatever
-    it finds. Whenever `kept_sets` is not empty it reads the journal rows of its keys inside
-    `scope` and the delivery of each, whatever heads the asked keys hold, and nothing of the
-    deliveries or the journal otherwise."""
+    it finds, and reads those whose hour starts before an hour past its start. Whenever
+    `kept_sets` is not empty it reads the journal rows of its keys inside `scope` and the
+    delivery of each, whatever heads the asked keys hold, and nothing of the deliveries or
+    the journal otherwise."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []
@@ -3384,7 +3396,7 @@ async def kept_heads_at_keys(
         )
         journal = (
             "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
-            f"AND j.memory_key = ANY($3::text[]){scoped}) j"
+            f"AND j.memory_key = ANY($3::text[]) AND {_KEPT_JOURNAL_HOURS}{scoped}) j"
         )
         found += [dict(r) for r in await _kept_with_undelivered(heads, journal, "$4", args)]
     return found
@@ -3689,27 +3701,28 @@ def _kept_with_undelivered(
 
     The backlog is the journal rows `journal` names (a `FROM` item `j`, those of the asked
     memory keys inside the read scope, which the journal's row key index
-    `memory_journal_by_key` reads, one index scan a partition, so at most `KEPT_KEYS_MAX`
-    descents into each), each with its delivery read by primary key in a lateral sub-select
-    that `OFFSET 0` keeps from becoming a join a plan could hash over the whole table. It is
-    read whenever `kept_sets` is not empty, which the request's label scope alone decides,
-    and never otherwise: the filter tests the parameter, which names no row. Neither read
-    names the heads found, so both run for each asked key whether or not it holds a kept
-    head, and neither grows with the shadow's other deliveries: the work is the asked keys'
-    descents and their own revisions in the journal. The backlog keeps each journal row's
-    payload as stored, unparsed, and each of its rows is then tested against the heads by
-    a sub-select, which Postgres hashes and `IS TRUE` keeps from becoming a join that
-    could skip the backlog when no head is found. A row that matches no row key stands in
-    the hash table beside the heads, so it is never empty and every backlog row computes,
-    hashes and looks up its row key whatever heads were found, where an empty table would
-    answer each row without its key. That row's marker column is an integer: Postgres
-    folds `true = x` to `x`, and a test that is not all operators is not hashed, so each
-    row would scan every head. The last branch counts the revisions that test keeps under a
-    filter no count meets: it returns no row, and the backlog is read and tested whole
-    whatever heads the asked keys hold. What depends on those heads is the revisions of
-    their row keys, whose payloads alone are parsed, once each (`OFFSET 0` keeps the parsed
-    row out of each field's expression), and aggregated, the count over their row keys, and
-    the hash table's build and the final join, each O(K) for K heads."""
+    `memory_journal_by_key` reads, one index scan a partition whose hour starts before an
+    hour past the statement's start (`_KEPT_JOURNAL_HOURS`), so at most `KEPT_KEYS_MAX`
+    descents into each of those), each with its delivery read by primary key in a lateral
+    sub-select that `OFFSET 0` keeps from becoming a join a plan could hash over the whole
+    table. It is read whenever `kept_sets` is not empty, which the request's label scope
+    alone decides, and never otherwise: the filter tests the parameter, which names no row.
+    Neither read names the heads found, so both run for each asked key whether or not it
+    holds a kept head, and neither grows with the shadow's other deliveries: the work is the
+    asked keys' descents and their own revisions in the journal. The backlog keeps each
+    journal row's payload as stored, unparsed, and each of its rows is then tested against
+    the heads by a sub-select, which Postgres hashes and `IS TRUE` keeps from becoming a
+    join that could skip the backlog when no head is found. A row that matches no row key
+    stands in the hash table beside the heads, so it is never empty and every backlog row
+    computes, hashes and looks up its row key whatever heads were found, where an empty
+    table would answer each row without its key. That row's marker column is an integer:
+    Postgres folds `true = x` to `x`, and a test that is not all operators is not hashed, so
+    each row would scan every head. The last branch counts the revisions that test keeps
+    under a filter no count meets: it returns no row, and the backlog is read and tested
+    whole whatever heads the asked keys hold. What depends on those heads is the revisions
+    of their row keys, whose payloads alone are parsed, once each (`OFFSET 0` keeps the
+    parsed row out of each field's expression), and aggregated, the count over their row
+    keys, and the hash table's build and the final join, each O(K) for K heads."""
     return pg.fetch(
         f"""WITH kept AS MATERIALIZED (
     SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.memory_id::text AS memory_id,
@@ -3765,15 +3778,20 @@ async def heads_with_undelivered(
     `scope` under one of `kept_sets`, deleted ones included, each with its version, its
     label set and `undelivered`: the revisions of its row key whose memory row ClickHouse's
     history lacks (`_kept_with_undelivered`). One statement for each `KEPT_KEYS_MAX` of
-    the asked identities. The journal is read by their memory keys, as the ladder's
+    the asked identities' distinct memory keys, which takes every asked identity of its
+    keys, so each key is read once. The journal is read by those keys, as the ladder's
     statement reads it, and a revision is matched to its identity by the test against the
     heads."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return []
-    held = [i for i in ids if not pg.unstorable(i)]
+    by_key: dict[str, list[tuple[str, str, str, str]]] = {}
+    for i in ids:
+        if not pg.unstorable(i):
+            by_key.setdefault(i[3], []).append(i)
+    keys = sorted(by_key)
     found: list[dict[str, Any]] = []
-    for at in range(0, len(held), KEPT_KEYS_MAX):
-        batch = held[at : at + KEPT_KEYS_MAX]
+    for at in range(0, len(keys), KEPT_KEYS_MAX):
+        batch = [i for k in keys[at : at + KEPT_KEYS_MAX] for i in by_key[k]]
         args: list[Any] = [org, namespace, *([i[n] for i in batch] for n in range(4))]
         args.append(list(kept_sets))
         scoped = pg_scope_and(scope, args)
@@ -3785,7 +3803,7 @@ async def heads_with_undelivered(
         )
         journal = (
             "(SELECT j.* FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
-            f"AND j.memory_key = ANY($6::text[]){scoped}) j"
+            f"AND j.memory_key = ANY($6::text[]) AND {_KEPT_JOURNAL_HOURS}{scoped}) j"
         )
         found += [dict(r) for r in await _kept_with_undelivered(heads, journal, "$7", args)]
     return found

@@ -425,8 +425,8 @@ async def test_a_kept_heads_statement_reads_the_journal_and_deliveries_of_the_as
     for each asked key whether or not it holds one. Fails when the deliveries are read by
     the namespace and their state (the shadow's whole owed and parked backlog, whose size
     then sets every such read's time, and grows while ClickHouse refuses inserts), when the
-    journal is read by anything but the asked keys, or when either read is driven by the
-    kept heads found."""
+    journal is read by anything but the asked keys, when it reads the empty partitions
+    ahead, or when either read is driven by the kept heads found."""
     send, _ = _KEPT_READS[read]
     await send("kept")
     ((sql, _),) = fake.calls
@@ -437,8 +437,11 @@ async def test_a_kept_heads_statement_reads_the_journal_and_deliveries_of_the_as
     probed = flat.split(probe, 1)[1].split(") d", 1)[0]
     assert probed.rstrip().endswith("OFFSET 0") and "$" not in probed
     backlog, _ = _kept_ctes(sql)
-    assert _JOURNAL_BY_KEY[read] in " ".join(backlog.split())
-    assert "loom.memory_journal j" in backlog and "kept" not in backlog
+    journal = " ".join(backlog.split()).split("FROM loom.memory_journal j", 1)[1].split(") j")[0]
+    assert _JOURNAL_BY_KEY[read] in journal
+    assert "kept" not in backlog
+    # Only the partitions whose hour starts before an hour past the statement's start.
+    assert f"AND {pg_memory._KEPT_JOURNAL_HOURS}" in journal
 
 
 @pytest.mark.asyncio
@@ -447,28 +450,41 @@ async def test_a_kept_heads_statement_reads_the_journal_and_deliveries_of_the_as
 async def test_a_kept_heads_statement_reads_at_most_its_cap_of_keys(
     fake: _PG, read: str, asked: int
 ) -> None:
-    """Each kept heads statement reads at most `KEPT_KEYS_MAX` asked keys, so its journal
-    read is at most that many index descents into each partition, and a request sends one
-    statement for each such many of its keys, whatever the statements find. Fails when one
-    statement reads every asked key, whose journal read then grows with the keys a request
-    asks, or when the statements sent depend on the rows found."""
+    """Each kept heads statement reads at most `KEPT_KEYS_MAX` distinct asked keys, so its
+    journal read is at most that many index descents into each partition it reads, and a
+    request sends one statement for each such many of its keys, whatever the statements
+    find, and answers every row each returns. A past-time read sends every asked identity
+    of a key in one statement, so each key is read once. Fails when one statement reads
+    every asked key, whose journal read then grows with the keys a request asks, when the
+    statements sent depend on the rows found, when a statement's rows are lost, or when a
+    key's identities are split across statements, which reads the key's journal rows
+    twice."""
     keys = [f"k{n}" for n in range(asked)]
     for rows in ([], [{"memory_key": "k0"}]):
         fake.calls.clear()
         fake.rows = rows
         if read == "ladder":
-            await pg_memory.kept_heads_at_keys("o", "n~derived", keys, [8], scope=WHOLE_NAMESPACE)
+            found = await pg_memory.kept_heads_at_keys(
+                "o", "n~derived", keys, [8], scope=WHOLE_NAMESPACE
+            )
+            sent = [list(args[2]) for _, args in fake.calls]
         else:
-            ids = [("a", "-", "-", k) for k in keys]
-            await pg_memory.heads_with_undelivered(
+            # Two identities of each key, the second agent's asked first.
+            ids = [(agent, "-", "-", k) for agent in ("b", "a") for k in keys]
+            found = await pg_memory.heads_with_undelivered(
                 "o", "n~derived", ids, [8], scope=WHOLE_NAMESPACE
             )
-        sent = [args[2] if read == "ladder" else args[5] for _, args in fake.calls]
+            sent = []
+            for _, args in fake.calls:
+                identities = list(zip(args[2], args[3], args[4], args[5], strict=True))
+                assert sorted(identities) == sorted(i for i in ids if i[3] in set(args[5]))
+                sent.append(sorted(set(args[5])))
         assert [len(b) for b in sent] == [
             min(pg_memory.KEPT_KEYS_MAX, asked - at)
             for at in range(0, asked, pg_memory.KEPT_KEYS_MAX)
         ]
         assert sorted(k for b in sent for k in b) == sorted(keys)
+        assert len(found) == len(rows) * len(sent)
 
 
 def _kept_ctes(sql: str) -> tuple[str, str]:
