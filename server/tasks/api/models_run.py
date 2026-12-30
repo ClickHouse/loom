@@ -1579,7 +1579,8 @@ class RunRelianceOutput(AudienceEcho):
     # request's wait or the wait found Postgres down or busy, the judgment did not end
     # within the op's budget or read more rows than its keys' ceiling, or the receipts
     # hold more than 5,000 items or name, with the report, more than 5,000 keys
-    # (`degraded` names `stored_keys_unread`, and the coverage's gaps `access_unchecked`).
+    # (`degraded` names `stored_keys_unread`, and the coverage's gaps name
+    # `access_unchecked`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
     # most recently, of those it lists, 500 recorded items in all (200 with

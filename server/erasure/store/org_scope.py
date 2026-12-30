@@ -38,6 +38,7 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    shard_replaced_tables,
 )
 from server.core.cell_ch import databases
 from server.core.ch import decision_reads, sequential_reads
@@ -622,7 +623,10 @@ async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
-    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
+    # A table content shards replace is left out under the Postgres authority: the guard
+    # refuses its delete, and the org's documents go with its content shard rows.
+    guarded = shard_replaced_tables.guarded()
+    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys() | guarded
     tables = {t: e for t, e in found.items() if t not in skipped}
     if pg.enabled():
         tables[BATCH_LOGS] = "MergeTree"

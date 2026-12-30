@@ -12,8 +12,9 @@ text, goes to the mirror first. Every narrowing item's edge leaves the collectio
 decision for its mirror decision, with the versions it supports.
 
 The part that stays keeps the decision's memory id and key. When nothing stays, the part
-of one list origin keeps them (`SplitPlan.keeper`): the originating item's when its part
-holds every version, else the first that does; with none, every part is a new decision.
+of one list origin keeps its memory id and history (`SplitPlan.keeper`), at the key its
+list origin derives: the originating item's when its part holds every version, else the
+first that does; with none, every part is a new decision.
 Whether a version stays is known only once its re-derivation is judged, so the keeper is
 named whatever stays, and the caller uses it only when nothing does. Pure: no I/O."""
 
@@ -64,8 +65,8 @@ class SplitPlan:
     versions: tuple[VersionSplit, ...]  # one per held version, oldest first
     parts: tuple[Part, ...]  # one per list origin holding a version, in origin order
     # The origin whose part holds every version, which keeps the decision's memory id and
-    # key when no version stays: the originating item's when it does, else the first that
-    # does; None when none does.
+    # history, at the key the origin derives, when no version stays: the originating
+    # item's when it does, else the first that does; None when none does.
     keeper: str | None
 
     def ids(self, *actions: Action) -> tuple[str, ...]:
