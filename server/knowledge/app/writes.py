@@ -421,7 +421,8 @@ class _RowSent:
         client = get_client()
         by = _settle_by()
         try:
-            listing = await _listing(client)
+            with decision_reads():
+                listing = await unconfirmed.listing(client)
             ids = sorted(self.unanswered)
             over: bool | None = not ids
             while over is False:
@@ -452,21 +453,6 @@ class _RowSent:
         return gone
 
 
-async def _listing(client: _CHClient) -> unconfirmed.Listing | None:
-    """The deployment's listing (`unconfirmed.listing`), as the settle reads it: None on
-    SharedMergeTree whatever `LOOM_CH_CLUSTER` names, since a read with sequential
-    consistency there sees every acknowledged insert. ListingMissing for a self-hosted
-    replicated one whose cluster cannot list every replica."""
-    try:
-        with decision_reads():
-            listing = await unconfirmed.listing(client)
-    except unconfirmed.ListingMissing as refused:
-        if refused.shared:
-            return None
-        raise
-    return None if listing is not None and listing.shared else listing
-
-
 async def _live_versions(
     org: str,
     namespace: str,
@@ -475,13 +461,13 @@ async def _live_versions(
     client: _CHClient,
 ) -> list[dict[str, int]]:
     """The live version of each of `source_uris` that each server asked holds, one dict
-    per server, in one statement. On one server or on SharedMergeTree (`listing` None), a
-    read with sequential consistency, which sees every insert acknowledged before it. On
-    a self-hosted replicated cluster, each replica's own read
+    per server, in one statement. On one server or on SharedMergeTree (`listing` None or
+    `shared`), a read with sequential consistency, which sees every insert acknowledged
+    before it. On a self-hosted replicated cluster, each replica's own read
     (`live_versions_on_replicas`): a sequentially consistent read there waits only for
     quorum inserts, so one replica may lack a row another acknowledged. A replica that
     does not answer fails the read."""
-    if listing is None:
+    if listing is None or listing.shared:
         with sequential_reads():
             return [await documents_repo.live_versions(org, namespace, source_uris, ch=client)]
     found = await documents_repo.live_versions_on_replicas(
