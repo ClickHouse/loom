@@ -1036,13 +1036,14 @@ async def _retry_belief_sources(
     row of a key would replace the capture's link under FINAL.
 
     A failure that names no key and no adopted row (a capture that only adopted, recorded
-    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`).
-    The rows found are linked. It fails while a row it names that `loom.memory` does not
-    show is a live head (`_unpublished`), so a later pass links that one; one deleted
-    since is waited for no longer. One that finds no row and names none by id, in
-    `memory_ids` or `adopted`, fails each pass. A delete leaves a row's links in place, so a
-    `memory.restore` or `namespace.rollback` that brings the row back under its id once the
-    failure is done brings it back without the capture's turns as its evidence."""
+    by a build that names no adopted row) is given up before any read (`NO_ROWS_NAMED`), and
+    one of rows stored apart that names no id fails each pass before any read, since no
+    pass links such a row by its key. The rows found are linked. It fails while a row it
+    names that `loom.memory` does not show is a live head (`_unpublished`), so a later pass
+    links that one; one deleted since is waited for no longer, whether named by id or by
+    key alone. A delete leaves a row's links in place, so a `memory.restore` or
+    `namespace.rollback` that brings the row back under its id once the failure is done
+    brings it back without the capture's turns as its evidence."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1057,6 +1058,8 @@ async def _retry_belief_sources(
     adopted = {(str(k), str(mid)) for k, mid in failure.payload.get("adopted") or ()}
     if not (failure.memory_keys or adopted):
         return NO_ROWS_NAMED
+    if apart and not named:
+        raise ValueError("memory_belief_sources_apart retry requires memory_ids")
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
@@ -1096,15 +1099,12 @@ async def _retry_belief_sources(
         if apart:
             linked = mid in ids
         else:
-            mine = owner is not None and key in own and row["session_id"] == owner[1]
+            mine = key in own and row["session_id"] == session
             if mine:
                 found_keys.add(key)
             linked = mine or (key, mid) in adopted
         if linked:
             links.append((key, mid))
-    if not (links or named or adopted):
-        # Rows named by key alone: an empty read does not tell that they were deleted.
-        raise ValueError("no live memories found for belief-source retry")
     if links:
         from server.memory.app.evidence import link_belief_sources
 
@@ -1126,8 +1126,6 @@ async def _retry_belief_sources(
         owner=owner,
         ch=ch,
     )
-    if waiting and not links:
-        raise ValueError("no live memories found for belief-source retry")
     if waiting:
         raise ValueError("a memory of the belief-source retry is not in ClickHouse yet")
     return ""  # each row not found was deleted since
@@ -1153,27 +1151,28 @@ async def _unpublished(
     waited for until an operator retries it or the memory is deleted: ending sooner would
     lose its link. A failed read raises, and the failure stays."""
     by_id = memory_ids | {mid for _, mid in adopted}
+    heads: Mapping[str, Any] = {}
     if by_id:
         from server.memory.store import heads_by_ids_for_write
 
         heads = await heads_by_ids_for_write(
             failure.org, failure.namespace, sorted(by_id), ch=ch, strong=True
         )
-        for mid, h in heads.items():
-            if h.agent != failure.agent:
-                continue
-            if mid in memory_ids and h.memory_key in failure.memory_keys:
-                if owner is None or (h.user_id, h.session_id) == owner:
-                    return True
-            if (h.memory_key, mid) in adopted and owner is not None and h.user_id == owner[0]:
-                return True
-    if owner is None or not keys or not pg.enabled():
-        # ClickHouse's read of the capture's keys was the store's own; rows stored apart
-        # are named by id.
+    live = [(mid, h) for mid, h in heads.items() if h.agent == failure.agent]
+    named = [h for mid, h in live if mid in memory_ids and h.memory_key in failure.memory_keys]
+    if owner is None:
+        # Rows stored apart: named by id under any user and session, with no adopted row.
+        return bool(named)
+    uid, session = owner
+    if any((h.user_id, h.session_id) == owner for h in named) or any(
+        (h.memory_key, mid) in adopted and h.user_id == uid for mid, h in live
+    ):
+        return True
+    if not keys or not pg.enabled():
+        # ClickHouse's read of the capture's keys was the store's own.
         return False
     from server.memory.store import pg_memory
 
-    uid, session = owner
     own = [(failure.org, failure.namespace, failure.agent, uid, session, k) for k in sorted(keys)]
     return bool(await pg_memory.live_ids_by_keys(own))
 
