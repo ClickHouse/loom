@@ -702,10 +702,20 @@ async def _finish_embeddings(
     rc = await _backfill_embed(repo, org, ns, args)
     if rc != 0:
         return rc
-    from server.code.app.index.bootstrap import settle_embedding_stage
-
-    await settle_embedding_stage(repo, org, ns)
+    await _settle_filled(repo, org, ns)
     return code
+
+
+async def _settle_filled(repo: Any, org: str, ns: str) -> None:
+    """Settle the stage only when the index phase left it `embedding`.
+
+    `enter_embedding` moves `queued` and a configured `cloning` there, and leaves
+    `error` and `indexing` to their writer. A fill must not overwrite those."""
+    from server.code.app.index.bootstrap import settle_embedding_stage
+    from server.code.domain.index.state import STAGE_KEY
+
+    if await repo.get_state(org, ns, STAGE_KEY) == "embedding":
+        await settle_embedding_stage(repo, org, ns)
 
 
 def prefix_coverage_note(all_paths: list[str], prefixes: tuple[str, ...], *, top: int = 6) -> str:
@@ -892,11 +902,13 @@ def _defer_embeddings(args: argparse.Namespace) -> bool:
     """A full index with `--embed` writes the structural index first, which lexical
     search already serves, then fills embeddings in the same run. A repair embeds
     inline: every re-read chunk is new. A twin label (`--embedding-model-suffix`)
-    embeds inline too, under the label it is building."""
+    embeds inline too, under the label it is building. A `--limit` sample embeds
+    inline as well: its coverage is not the tree, so it must not settle the stage."""
     return (
         bool(getattr(args, "embed", False))
         and getattr(args, "phase", "index") == "index"
         and not _is_repair(args)
+        and not getattr(args, "limit", None)
         and not str(getattr(args, "embedding_model_suffix", "") or "")
     )
 

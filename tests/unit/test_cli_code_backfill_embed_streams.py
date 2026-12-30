@@ -34,6 +34,28 @@ class _Local(_Hosted):
         self.shares.append(processes)
 
 
+def test_a_fill_settles_only_an_embedding_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    settled: list[str] = []
+
+    async def fake(_repo: object, org: str, ns: str) -> str:
+        settled.append(f"{org}/{ns}")
+        return "ready"
+
+    monkeypatch.setattr("server.code.app.index.bootstrap.settle_embedding_stage", fake)
+
+    class _Repo:
+        def __init__(self, stage: str) -> None:
+            self.stage = stage
+
+        async def get_state(self, _org: str, _ns: str, _key: str) -> str:
+            return self.stage
+
+    asyncio.run(code_backfill._settle_filled(_Repo("embedding"), "acme", "code"))
+    asyncio.run(code_backfill._settle_filled(_Repo("error"), "acme", "code"))
+    asyncio.run(code_backfill._settle_filled(_Repo("indexing"), "acme", "code"))
+    assert settled == ["acme/code"]
+
+
 def test_only_a_full_index_defers_its_embeddings() -> None:
     assert code_backfill._defer_embeddings(argparse.Namespace(embed=True, phase="index"))
     assert not code_backfill._defer_embeddings(argparse.Namespace(embed=True, phase="embed"))
@@ -49,6 +71,9 @@ def test_only_a_full_index_defers_its_embeddings() -> None:
     )
     assert not code_backfill._defer_embeddings(
         argparse.Namespace(embed=True, phase="index", embedding_model_suffix="-twin")
+    )
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", limit=20)
     )
 
 
