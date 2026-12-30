@@ -172,6 +172,54 @@ test("a tree reply that cannot be read is an error, and an abort is not a result
   );
 });
 
+test("a timeout while a GitHub body is read is a timeout", async () => {
+  const timedOut = () => Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  const tree = await checkRepository("acme/widgets", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => {
+          throw timedOut();
+        },
+      };
+    },
+  });
+  assert.equal(tree.ok, false);
+  assert.equal(tree.kind, "timeout");
+
+  const raw = await checkRepository("acme/widgets", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/")) {
+        return jsonResponse(200, {
+          truncated: false,
+          tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              throw Object.assign(new Error("aborted"), { name: "AbortError" });
+            },
+            cancel: async () => {},
+          }),
+        },
+      };
+    },
+  });
+  assert.equal(raw.ok, false);
+  assert.equal(raw.kind, "timeout");
+});
+
 test("a missing slash branch is not replaced by a shorter branch", async () => {
   const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2", {
     fetch: async (url) => {
@@ -435,4 +483,6 @@ test("pasting one file checks length and repeated lines, not paths", () => {
   const other = checkPaste(long, "AGENTS.md");
   assert.equal(other.report.summary.overLines, 1);
   assert.equal(other.report.files[0].overGuidance, false);
+  assert.match(reportMarkdown(other.report), /201 lines\. The 200 line guidance is for CLAUDE\.md\./);
+  assert.equal(reportMarkdown(other.report).includes("target under 200 lines"), false);
 });

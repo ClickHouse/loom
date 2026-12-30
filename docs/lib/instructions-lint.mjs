@@ -389,7 +389,9 @@ export function reportMarkdown(report) {
     }
     const guidance = file.overGuidance
       ? " Claude Code's docs say to target under 200 lines per CLAUDE.md (https://code.claude.com/docs/en/memory)."
-      : "";
+      : file.lines > LINE_GUIDANCE
+        ? " The 200 line guidance is for CLAUDE.md."
+        : "";
     lines.push(`${file.lines} ${file.lines === 1 ? "line" : "lines"}.${guidance}`, "");
     if (!report.pathsUnchecked && file.missing.length === 0) lines.push("No path in this file is missing.", "");
     for (const finding of file.missing) {
@@ -475,6 +477,12 @@ export function parseRepoInput(raw) {
   return { owner, repo, branch };
 }
 
+const TIMEOUT = { ok: false, kind: "timeout", message: "GitHub did not answer in time. Try again." };
+
+function isAbortError(error) {
+  return error?.name === "AbortError" || error?.name === "TimeoutError";
+}
+
 async function githubSend(fetchImpl, url, signal, headers) {
   const timeout = AbortSignal.timeout(20_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -482,8 +490,7 @@ async function githubSend(fetchImpl, url, signal, headers) {
     return { response: await fetchImpl(url, { headers, signal: combined }) };
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (timeout.aborted)
-      return { failure: { ok: false, kind: "timeout", message: "GitHub did not answer in time. Try again." } };
+    if (timeout.aborted) return { failure: TIMEOUT };
     return {
       failure: {
         ok: false,
@@ -520,6 +527,7 @@ async function githubJson(fetchImpl, url, signal) {
     body = await sent.response.json();
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (isAbortError(error)) return TIMEOUT;
     body = null;
   }
   if (!sent.response.ok) {
@@ -672,7 +680,14 @@ export async function checkRepository(input, options = {}) {
     if (!sent.response.ok) {
       return { path, skipped: `GitHub returned HTTP ${sent.response.status}`, text: "" };
     }
-    const read = await readCapped(sent.response, maxBytes);
+    let read;
+    try {
+      read = await readCapped(sent.response, maxBytes);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (isAbortError(error)) return { path, failure: TIMEOUT };
+      throw error;
+    }
     if (read.tooBig) return { path, skipped: `over ${MAX_FILE_BYTES.toLocaleString("en-US")} bytes`, text: "" };
     return { path, skipped: "", text: read.text };
   });
