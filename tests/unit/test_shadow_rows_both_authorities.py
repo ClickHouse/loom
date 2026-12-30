@@ -291,10 +291,15 @@ def _fakes(monkeypatch: pytest.MonkeyPatch, rows: tuple[_Row, ...]) -> None:
 
 async def _answers(
     authority: str, rows: tuple[_Row, ...], monkeypatch: pytest.MonkeyPatch
-) -> tuple[dict[tuple[str, str], tuple[str, int, str]], list[tuple[Any, ...]], int]:
+) -> tuple[
+    dict[tuple[str, str], tuple[str, int, str]],
+    list[tuple[Any, ...]],
+    list[tuple[str, dict[str, Any]]],
+]:
     """Today's rows of `IDS` and the rows at `KEYS` under `authority`, holding `rows`,
-    each as (namespace, version, value), and the ClickHouse statements the two reads sent.
-    Under Postgres a ClickHouse statement fails the test (a strict `RecordingCH`)."""
+    each as (namespace, version, value), and the ClickHouse statements the two reads sent,
+    each with its parameters. Under Postgres a ClickHouse statement fails the test (a
+    strict `RecordingCH`)."""
     ch: Any
     if authority == "clickhouse":
         monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -305,7 +310,10 @@ async def _answers(
         ch = RecordingCH()
     today = await past_time.rows_today(ORG, NS, IDS, scope=WHOLE_NAMESPACE, ch=ch)
     kinds = await reads.kind_heads(ORG, NS, KEYS, scope=WHOLE_NAMESPACE, ch=ch)
-    sent = len(ch.answers) if authority == "clickhouse" else len(ch.calls)
+    if authority == "clickhouse":
+        sent = [(sql, params) for sql, params, _ in ch.answers]
+    else:
+        sent = [(c.sql, c.params) for c in ch.calls]
     return (
         {(k[1], k[3]): (r.namespace, int(r.version), r.value) for k, r in today.items()},
         sorted((h.memory_key, h.user_id, h.namespace, h.version, h.text) for h in kinds),
@@ -323,13 +331,18 @@ async def test_both_reads_serve_the_rows_the_scope_reads_under_either_authority(
     her kept version as today's row of its key and both versions at the key, and another
     reader the shared one alone. Label state that could not be read serves fewer rows: no
     shadow row when the sets went unread, no row that carries a removal when the removals
-    did. A Postgres read of the namespace alone leaves out every shadow row and fails on
-    each case but `label sets unread`. Each ClickHouse read is one statement; under
-    Postgres neither sends one to ClickHouse."""
+    did. Each ClickHouse read is one statement; under Postgres neither sends one to
+    ClickHouse. The Postgres fake answers by the scope whatever a read's statement holds,
+    so a statement that reads the namespace alone is caught by
+    `test_each_postgres_read_binds_the_condition_for_its_table_in_one_statement`."""
     scope, today, kinds = CASES[case]
     _loads(monkeypatch, scope)
-    sent = 2 if authority == "clickhouse" else 0
-    assert await _answers(authority, ROWS, monkeypatch) == (today, kinds, sent)
+    got_today, got_kinds, sent = await _answers(authority, ROWS, monkeypatch)
+    assert (got_today, got_kinds, len(sent)) == (
+        today,
+        kinds,
+        2 if authority == "clickhouse" else 0,
+    )
 
 
 @pytest.mark.parametrize("authority", AUTHORITIES)
@@ -435,8 +448,9 @@ async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_state
     Every value is bound, and no namespace term of the read's own leaves out the shadow
     rows the condition reads. The scope reads a set on the reader's own rows alone and a
     requested version, so the render differs by table: only the read on `loom.memory`
-    tests the writer (`row->>'actor'`), and a read that swaps its table fails here. A read
-    of the namespace alone fails on the first assertion."""
+    tests the writer (`row->>'actor'`), and a read that swaps its table fails here. The
+    head check's read keeps a deleted head, as the ClickHouse heads leg does, and the
+    others leave one out. A read of the namespace alone fails on the first assertion."""
     sent: list[tuple[str, list[Any]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -451,8 +465,15 @@ async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_state
     await pg_memory.first_heads(ORG, [key], label=LIVE_ONLY, scope=own)
     await pg_memory.readable_key_heads(ORG, ["k"], label=LIVE_ONLY, scope=own)
     await pg_memory.served_key_heads(ORG, [key], label=LIVE_ONLY, scope=own)
-    tables = ((by_key, ""), (by_key, ""), ([ORG, ["k"]], ""), (by_key, "loom.memory"))
-    for (sql, args), (start, table) in zip(sent, tables, strict=True):
+    # the values bound ahead of the condition, the table, and whether a deleted head is read
+    expected = (
+        (by_key, "", False),
+        (by_key, "", True),
+        ([ORG, ["k"]], "", False),
+        (by_key, "loom.memory", False),
+    )
+    for (sql, args), (start, table, deleted) in zip(sent, expected, strict=True):
+        assert ("AND row->>'tombstoned_at' IS NULL" not in sql) == deleted
         bound, again, swapped = list(start), list(start), list(start)
         bind = label_scope.binder(bound)
         condition = label_scope.pg_namespaces_with_key(LIVE_ONLY, bind, table=table)

@@ -232,8 +232,10 @@ LISTED = NO_TABLE | {
 # lookups, the ask's identity predicate for its reader), `where_stored` (a hit's code link heads), `terms` (the ask's chunk lookup),
 # `fill` (the conflict peers' ids), `filled` (the curator's queue and printed lengths, the
 # vectors' entity spellings), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's
-# indexed writes), `read_names` (a snapshot under Postgres) and `where_pg` and
-# `pg_namespaces` (the Postgres heads by key).
+# indexed writes), `read_names` (a snapshot under Postgres), `where_pg` and
+# `pg_namespaces` (the Postgres heads by key), and `pg_namespaces_with_key` (the Postgres
+# heads by exact key on `loom.memory`, which the census sees through their builder,
+# `HEAD_BUILDERS`).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.app.ask.identity:memory_identity_where for server.memory.app.ask.reader:_trusted_in_pool",
@@ -259,6 +261,7 @@ NAMED = (
     "server.memory.app.snapshot_rows:_namespace_rows",
     "server.memory.store.pg_memory:head_by_key",
     "server.memory.store.pg_memory:live_heads_of_key",
+    "server.memory.store.pg_memory:served_key_heads",
 )
 
 

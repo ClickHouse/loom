@@ -23,7 +23,7 @@ import pytest
 from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.store import past_time, pg_memory
+from server.memory.store import past_time, pg_memory, reads
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.integration._stored_memory import seal_as_boot
@@ -200,8 +200,6 @@ async def _three_reads(
     """Today's row of each key, the rows at the keys and the version of the head the
     past-time head check holds of each key, as the authority answers them inside
     `scope`."""
-    from server.memory.store import reads
-
     today = await past_time.rows_today(org, NS, _IDS, scope=scope)
     kinds = await reads.kind_heads(org, NS, _KEYS, scope=scope)
     checked = await past_time._authority_heads(org, NS, _IDS, scope)
