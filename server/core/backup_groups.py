@@ -64,6 +64,7 @@ from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
 
 from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
+from server.settings.catalog import BACKUP_DESTINATION_RE
 
 Group = Literal["governance", "memory", "content"]
 GROUPS: Final[tuple[Group, ...]] = get_args(Group)
@@ -365,15 +366,11 @@ class Restore:
         return sorted(t for t in named if self.source(t) == group)
 
 
-# `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
-DESTINATION_RE: Final = re.compile(r"^(s3|disk):([A-Za-z_][A-Za-z0-9_]{0,127})$")
-
-
 def destination(setting: str, path: str) -> str:
     """The `BACKUP … TO` target for `path` under `backup_destination`. Both come from
     validated text: the setting's pattern and a path `backup_path` built, since a backup
     destination takes no query parameter."""
-    m = DESTINATION_RE.fullmatch(setting)
+    m = BACKUP_DESTINATION_RE.fullmatch(setting)
     if m is None or PATH_RE.fullmatch(path) is None:
         raise ValueError("a backup destination is s3:<named collection> or disk:<backup disk>")
     kind, name = m.groups()
