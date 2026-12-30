@@ -44,7 +44,7 @@ def _pg_org_tables() -> dict[str, str]:
 def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     classes = [set(cp.CARRIED), set(cp.DRAINED), set(cp.LEFT_BEHIND), set(cp.REBUILT)]
     erased = {t.table for t in org_scope.PG_ORG_BATCHES} | set(org_scope.PG_ORG_KEPT)
-    erased |= {org_scope.PG_ORG_PUBLISHED}
+    erased |= {org_scope.PG_ORG_PUBLISHED, *org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT}
     assert set().union(*classes) == {t.removeprefix("loom.") for t in erased}
     assert set().union(*classes) == set(_pg_org_tables())
     assert sum(len(c) for c in classes) == len(set().union(*classes)), "a table has two classes"
@@ -529,6 +529,10 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     monkeypatch.setattr(ia._Landing, "_track_orgs", lambda self, done, committed, say: None)
     # The check of the source before the commit and the landing has a case of its own.
     monkeypatch.setattr(ia._Landing, "refuse_taken_meanwhile", lambda self: None)
+    checked_orgs: list[list[str]] = []
+    monkeypatch.setattr(
+        ia._Landing, "_refuse_new_erasures", lambda self: checked_orgs.append(self.source_orgs)
+    )
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     monkeypatch.setattr(cc, "absorb_all", lambda a: seen.append(a) or cc.AbsorbReport())
     monkeypatch.setattr(
@@ -547,6 +551,7 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []
     landing.run(request, {}, {}, lines.append, lambda: False)
+    assert checked_orgs == ([] if postgres else [["globex"]])
     # The SLI roll-up first, in a pass while the source serves too.
     sli, a = seen
     assert sli == ("sli", ("team_telemetry", "loom_telemetry"))

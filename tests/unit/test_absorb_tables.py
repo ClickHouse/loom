@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,6 +25,38 @@ from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
 from tests.unit._absorb_client import FakeClient, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
+
+
+def test_absorb_waits_only_for_selected_orgs_and_stops_on_timeout_or_lost_lease(monkeypatch):
+    orgs = ["west", "east"]
+    pending = [("west", "one", False), ("east", "two", True)]
+    sleeps = []
+
+    class Ledger:
+        def query(self, sql, parameters, settings):
+            assert "erasure_requests FINAL" in sql and "status != 'completed'" in sql
+            assert instance_absorb.LIVE_SESSION_ROWS in sql
+            assert parameters == {"orgs": orgs} and settings == cc.FRESH_READS
+            return SimpleNamespace(result_rows=pending)
+
+    def pause(delay):
+        sleeps.append(delay)
+        pending[-1] = ("east", "two", False)
+
+    monkeypatch.setattr(instance_absorb, "time", SimpleNamespace(monotonic=lambda: 1, sleep=pause))
+    wait = instance_absorb._wait_for_erasures
+    with pytest.raises(instance_absorb.AbsorbRefused, match="stopped"):
+        wait(Ledger(), "example", orgs, 5, lambda: True)
+    with pytest.raises(instance_absorb.AbsorbRefused, match="have not completed"):
+        wait(Ledger(), "example", orgs, 0, lambda: False)
+    with pytest.raises(instance_absorb.AbsorbRefused, match="timed out"):
+        ticks = iter((1, 3))
+        monkeypatch.setattr(instance_absorb.time, "monotonic", lambda: next(ticks))
+        wait(Ledger(), "example", orgs, 1, lambda: False)
+    monkeypatch.setattr(instance_absorb.time, "monotonic", lambda: 1)
+    assert wait(Ledger(), "example", orgs, 5, lambda: False) == {("west", "one"), ("east", "two")}
+    assert sleeps == [1.0]
+
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
 # Org tables keyed across orgs whose rows an absorb may still append: why each is safe.
@@ -315,6 +348,8 @@ def test_an_applying_absorb_with_the_source_s_root_refuses_where_nothing_seals(
         from_postgres=None,
         orgs=["globex"],
         as_org=None,
+        wait_for_erasures=0,
+        person_addresses_file=None,
         source_secret_file=root,
         live=True,
         dry_run=False,
@@ -348,6 +383,8 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         from_postgres=None,
         orgs=[],
         as_org=None,
+        wait_for_erasures=0,
+        person_addresses_file=None,
         source_secret_file=None,
         live=False,
         dry_run=True,
@@ -433,6 +470,8 @@ def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
         from_postgres=None,
         orgs=["globex"],
         as_org=None,
+        wait_for_erasures=0,
+        person_addresses_file=None,
         source_secret_file=None,
         live=live,
         dry_run=dry_run,
@@ -524,6 +563,8 @@ class _Source:
             found = [tuple(_naive(row)[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
+        elif "erasure_requests FINAL" in sql:
+            found = []
         else:
             found = [(o,) for o in self.orgs]
         return argparse.Namespace(result_rows=found)
@@ -689,8 +730,9 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
     # The next version of a row the directory holds, a first row for an org it does not.
     assert (written["acme"]["version"], written["acme"]["origin"]) == (4, "admin")
     assert (written["initech"]["version"], written["initech"]["origin"]) == (1, "backfill")
-    # A first row writes '' to owner_email, a column that takes no Null.
-    assert written["initech"]["owner_email"] == ""
+    # A first row writes '' to the columns that take no Null.
+    for column in ("owner_email", "delete_requested_by", "delete_reason", "delete_receipt_sha256"):
+        assert written["initech"][column] == ""
     for row in written.values():
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
@@ -775,6 +817,9 @@ def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_lan
         (None, ["copying", "revocations", "moved", "fence"]),
         ("while it copies", ["copying"]),
         ("after its commit", ["copying", "revocations"]),
+        ("erasure during copy", ["copying"]),
+        ("erasure during live copy", ["copying"]),
+        ("erasure after commit", ["copying", "revocations"]),
     ],
 )
 def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhile(
@@ -804,6 +849,16 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
         def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
             events.append("fence")
 
+    def erasures(src, database, orgs, seconds, stop):
+        assert orgs == ["acme"] and not seconds
+        if fenced in {"erasure during copy", "erasure during live copy"} or (
+            fenced == "erasure after commit" and "revocations" in events
+        ):
+            return frozenset({("acme", "completed-between-checks")})
+        return frozenset()
+
+    monkeypatch.setattr(instance_absorb, "_wait_for_erasures", erasures)
+
     def refuse_moved_away(*_: Any) -> None:
         if taken["now"]:
             raise instance_absorb._Taken(
@@ -812,7 +867,8 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
 
     def absorb_all(a: Any) -> Any:
         taken["now"] = fenced == "while it copies"
-        a.commit()
+        if a.final:
+            a.commit()
         taken["now"] = taken["now"] or fenced == "after its commit"
         return argparse.Namespace(rows=1, tables=[])
 
@@ -835,9 +891,14 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     monkeypatch.setattr(cc, "absorb_telemetry", lambda a, pair: None)
     monkeypatch.setattr(cc, "absorb_all", absorb_all)
     landing = instance_absorb._Landing(checked, ["acme"], "absorb:d1:acme", None, Fence())  # type: ignore[arg-type]
-    request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
+    request = instance_absorb.Request(
+        clickhouse="http://source:8123", dry_run=False, live=fenced == "erasure during live copy"
+    )
     if fenced is None:
         assert landing.run(request, {}, {}, lambda line: None, lambda: False).landed
+    elif fenced.startswith("erasure"):
+        with pytest.raises(instance_absorb.AbsorbRefused, match="an erasure was requested"):
+            landing.run(request, {}, {}, lambda line: None, lambda: False)
     else:
         with pytest.raises(
             instance_absorb.AbsorbRefused,
@@ -1911,8 +1972,11 @@ def _absorb_units(
     return {k: sorted(v) for k, v in out.items()}
 
 
-@pytest.mark.parametrize("table_name", ["memory_projection_failures", "memory_extraction_queue"])
-def test_a_rename_copies_retry_progress_even_when_only_the_payload_changed(
+@pytest.mark.parametrize(
+    "table_name",
+    ["memory_projection_failures", "memory_extraction_queue", *cc.consolidate_people.COLUMNS],
+)
+def test_a_rename_copies_progress_even_when_only_a_rewritten_field_changed(
     monkeypatch: pytest.MonkeyPatch, table_name: str
 ) -> None:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
@@ -1922,6 +1986,9 @@ def test_a_rename_copies_retry_progress_even_when_only_the_payload_changed(
     unit = cc._Unit(a, None, dst, table, table, None)
     parts = {"all": move_ch.Partition("all", "first", 1, 1, False, 1)}
     done: dict[str, cc.Done] = {}
+    if table_name == "speaker_erasure_items":
+        # A live pass can have staged the same parts with confirmable previews.
+        done[move_ch.WHOLE] = cc.Done(cc.unit_parts(a.org_set, parts), 1, 7)
 
     def record(dst: Any, run: Any, table: str, pid: str, sets: str, tally: Any) -> None:
         done[pid] = cc.Done(sets, *tally)
@@ -2870,3 +2937,19 @@ def test_an_unrelated_or_unfinished_copy_cannot_fence_a_suspended_org(
         monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d1:hooli": ["hooli"]})
     _fence(src, ["initech"], here=("hooli",))
     assert src.inserts["deployment_moves"][0]["state"] == "copied"
+
+
+def test_the_plan_says_no_document_check_here_matches_a_copied_keyed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the absorb's plan leaves out that a copied audit row naming a document by a
+    keyed hash keeps the source's root secret's value, which no document check here
+    matches, and that the team's checks run on the source before the absorb."""
+    monkeypatch.setattr(cc, "org_tables", lambda client, database: {})
+    said: list[str] = []
+    source = SimpleNamespace(database="loom", describe="the team's ClickHouse")
+    request = SimpleNamespace(source_root="root", live=False)
+    instance_absorb._plan(None, source, ["acme"], request, False, said.append, sli=None)
+    text = " ".join(line.strip() for line in said)
+    assert "no document check here matches it" in text
+    assert "run the document checks the team needs on the source before the absorb" in text

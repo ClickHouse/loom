@@ -674,7 +674,8 @@ async def test_a_rollback_off_a_later_version_is_embedded_again(ch: Any, later: 
         else:
             moved = f"the {key} vault moved to the basement archive"
             await write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=moved))
-            assert [moved in e for e in await live_excerpts()] == [True]
+            # The vector follows the write's answer.
+            assert [moved in e for e in await eventually(live_excerpts)] == [True]
         from server.auth.context import set_current_auth
         from server.auth.jwt import AuthInfo
         from server.operations.base import Role

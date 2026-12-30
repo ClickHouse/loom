@@ -20,11 +20,12 @@ import { REASON_WORDS } from "../../lib/kinds";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { reviewDecided, useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
+import { LOOM_SUGGESTED, NOT_SHOWN } from "../../lib/worklistWords";
 import { ChangeRequests } from "./ChangeRequests";
 
 export const LOADING = "Loading suggestions";
 export const THINGS = "suggestions";
-export const HEADING = "Kinds and links Loom suggested";
+export const HEADING = LOOM_SUGGESTED;
 /** The tab holds nothing. */
 export const EMPTY = "No suggestions wait for review.";
 /** This half holds nothing, while a change an agent asks for may wait above it. */
@@ -74,7 +75,7 @@ export const rejectBody = (k: number) => `Loom will not suggest ${k === 1 ? "it"
 /** The suggestions read past that name a memory the caller cannot read, or one that changed
  *  or left since the suggestion was made; "more" only after a listed one. */
 export const hiddenLine = (n: number, more: boolean) =>
-  `${n}${more ? " more" : ""} ${n === 1 ? "suggestion names a memory" : "suggestions name memories"} you cannot read or that changed since.`;
+  `${n}${more ? " more" : ""} ${n === 1 ? "suggestion names a memory" : "suggestions name memories"} ${NOT_SHOWN}.`;
 
 /** What a decision did: how many suggestions it decided, then the words of those it left. */
 export function resultLine(decision: "accept" | "reject", done: number, notApplied: readonly string[]): string {

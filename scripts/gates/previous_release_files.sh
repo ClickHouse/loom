@@ -5,8 +5,8 @@
 #
 #   previous_release_files.sh VERSION CLICKHOUSE_IMAGE OUT_DIR
 #
-# The bundle is rebuilt with CLICKHOUSE_IMAGE, so the upgrade checks the
-# installer's files, settings and volumes, not a ClickHouse upgrade.
+# The bundle is rebuilt with CLICKHOUSE_IMAGE, the ClickHouse release the
+# published bundle names, so the upgrade starts from what its users run.
 set -euo pipefail
 
 version=${1:?version} clickhouse_image=${2:?clickhouse image} out=${3:?output directory}

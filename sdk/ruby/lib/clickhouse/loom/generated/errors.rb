@@ -440,6 +440,16 @@ module ClickHouse
       CODE = "DATE_RANGE_EMPTY"
     end
 
+    # `DEDUP_AMBIGUOUS_ID`: Server code
+    class DedupAmbiguousId < Error
+      CODE = "DEDUP_AMBIGUOUS_ID"
+    end
+
+    # `DEDUP_PAIR_CHANGED`: Server code
+    class DedupPairChanged < Error
+      CODE = "DEDUP_PAIR_CHANGED"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -1000,11 +1010,6 @@ module ClickHouse
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end
 
-    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
-    class OrgDeleteGrace < Error
-      CODE = "ORG_DELETE_GRACE"
-    end
-
     # `ORG_EXISTS`: HTTP 409. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory").
     class OrgExists < Error
       CODE = "ORG_EXISTS"
@@ -1035,12 +1040,7 @@ module ClickHouse
       CODE = "ORG_NOT_PLACED"
     end
 
-    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
-    class OrgNotSuspended < Error
-      CODE = "ORG_NOT_SUSPENDED"
-    end
-
-    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
     class OrgRegistryRequired < Error
       CODE = "ORG_REGISTRY_REQUIRED"
     end
@@ -1165,7 +1165,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat the call: send again only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key first.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end
@@ -1814,6 +1814,8 @@ module ClickHouse
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
+      "DEDUP_AMBIGUOUS_ID" => DedupAmbiguousId,
+      "DEDUP_PAIR_CHANGED" => DedupPairChanged,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,
@@ -1926,14 +1928,12 @@ module ClickHouse
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
-      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
-      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
       "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,

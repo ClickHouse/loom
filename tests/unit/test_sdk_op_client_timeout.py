@@ -15,9 +15,11 @@ from loom.reference_client import ReferenceClient
 from loom.transport import Transport
 
 from server.core import request_tail
+from server.memory.app import labels
 from server.memory.domain import corpus_synthesis as cs
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import Settings
 
 _Sent = list[tuple[float, float]]
 
@@ -57,6 +59,7 @@ def _calls(*calls: tuple[str, float | None]) -> Callable[[Agent], Awaitable[None
 _BODIES = {
     "memory.redact": {"memory_id": "m", "version": 1},
     "memory.get": {"memory_key": "k"},
+    "memory.bulk_set": {"entries": [{"memory_key": "k", "value": "v"}]},
     "knowledge.synthesize": {"source_uris": ["doc://made-up/one"], "task": "t"},
 }
 _CLIENT = {"base_url": "http://x", "api_key": "k", "auto_run": False}
@@ -69,6 +72,15 @@ def _agent(**kw: Any) -> Agent:
 def test_an_op_that_declares_a_timeout_waits_that_long_for_its_answer() -> None:
     sent = _timeouts(_agent(), _calls(("memory.redact", None), ("memory.get", None)))
     assert sent == [(PUBLISHER_WAIT_TIMEOUT_S, 60), (60, 60)]
+
+
+def test_a_bulk_write_waits_out_every_entry_written_alone() -> None:
+    """Fails when the SDK stops waiting, and resends under the same key, before a bulk write
+    whose every entry waits for its publication answers what it refused."""
+    turns = labels.ALONE_MAX / labels.ALONE_AT_ONCE + 1  # and the batch
+    bound = turns * Settings.model_fields["pg_publish_lease_seconds"].default
+    [(read, _)] = _timeouts(_agent(), _calls(("memory.bulk_set", None)))
+    assert read > bound
 
 
 def test_a_timeout_the_caller_set_applies_to_every_op() -> None:

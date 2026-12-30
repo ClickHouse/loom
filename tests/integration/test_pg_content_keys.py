@@ -194,6 +194,7 @@ _SERVED = {
     "export_memory_heads": ("value",),
     "heads_at_values": ("entities",),
     "head reader guidance_heads": (),
+    "head reader guidance_heads_in": (),
 }
 # The whole answer of a reader whose rows name no memory id.
 _ANSWERS = {

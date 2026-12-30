@@ -21,7 +21,7 @@ module ClickHouse
         "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name].freeze, %w[org].freeze),
-        "audit.mirror_purges" => OpSpec.new("audit.mirror_purges", "audit", "mirror_purges", true, false, "platform_admin", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until limit cursor fields].freeze, %w[org namespace].freeze),
+        "audit.mirror_purges" => OpSpec.new("audit.mirror_purges", "audit", "mirror_purges", true, false, "platform_admin", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until limit cursor fields document].freeze, %w[org namespace].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
@@ -155,7 +155,7 @@ module ClickHouse
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[owner decision_maker origin since until audience reply_chars org namespace agent query category top_k with_outcome_only namespaces page include_per_item].freeze, %w[org namespace query].freeze),
         "decision.purge_orphaned" => OpSpec.new("decision.purge_orphaned", "decision", "purge_orphaned", false, false, "admin", "experimental", %w[org namespace preview_sha256].freeze, %w[org namespace].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker owner due evidence caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
-        "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[audience org namespace memory_id action if_match_sha256 fields reason note proposed_revision_id dry_run include_per_item].freeze, %w[org namespace memory_id action].freeze),
+        "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[audience org namespace memory_id action if_match_sha256 if_version if_record_version fields reason note proposed_revision_id dry_run include_per_item].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin kind source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
         "delegation.admin_consent.revoke" => OpSpec.new("delegation.admin_consent.revoke", "delegation", "admin_consent_revoke", true, false, "org_admin", "experimental", %w[org bot group].freeze, %w[org bot group].freeze),
@@ -377,7 +377,7 @@ module ClickHouse
         "memory.cross_promote" => OpSpec.new("memory.cross_promote", "memory", "cross_promote", false, false, "viewer", "experimental", %w[from_org from_namespace from_memory_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace from_memory_id to_namespace].freeze),
         "memory.dedup_collapse" => OpSpec.new("memory.dedup_collapse", "memory", "dedup_collapse", true, false, "writer", "experimental", %w[org namespace prefix dry_run limit sample].freeze, %w[org namespace].freeze),
         "memory.dedup_list" => OpSpec.new("memory.dedup_list", "memory", "dedup_list", true, false, "admin", "stable", %w[org namespace limit].freeze, %w[org namespace].freeze),
-        "memory.dedup_resolve" => OpSpec.new("memory.dedup_resolve", "memory", "dedup_resolve", true, false, "admin", "stable", %w[org namespace canonical_id duplicate_id decision confirm_canonical_key canonical_key duplicate_key].freeze, %w[org namespace canonical_id duplicate_id decision confirm_canonical_key].freeze),
+        "memory.dedup_resolve" => OpSpec.new("memory.dedup_resolve", "memory", "dedup_resolve", true, false, "admin", "stable", %w[org namespace canonical_id duplicate_id decision confirm_canonical_key if_match_pair canonical_key duplicate_key].freeze, %w[org namespace canonical_id duplicate_id decision confirm_canonical_key].freeze),
         "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace term include_per_item].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[audience org namespace known_as_of include_per_item].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
@@ -515,7 +515,7 @@ module ClickHouse
         "org.admin.remove" => OpSpec.new("org.admin.remove", "org", "admin_remove", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
         "org.apply_ontology" => OpSpec.new("org.apply_ontology", "org", "apply_ontology", true, false, "org_admin", "experimental", %w[audience org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name owner_email].freeze, %w[name].freeze, false),
-        "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze, false),
+        "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason reissue_receipt].freeze, %w[name].freeze, false),
         "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
@@ -529,8 +529,8 @@ module ClickHouse
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.list_ontology" => OpSpec.new("org.list_ontology", "org", "list_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org kind status names files_source with_reach include_per_item].freeze, %w[org].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
-        "org.owner.get" => OpSpec.new("org.owner.get", "org", "owner_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
-        "org.owner.set" => OpSpec.new("org.owner.set", "org", "owner_set", true, false, "org_admin", "experimental", %w[org owner_email].freeze, %w[org owner_email].freeze),
+        "org.owner.get" => OpSpec.new("org.owner.get", "org", "owner_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
+        "org.owner.set" => OpSpec.new("org.owner.set", "org", "owner_set", true, false, "org_admin", "experimental", %w[org owner_email].freeze, %w[org owner_email].freeze, false),
         "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org].freeze),
         "org.platform_grants" => OpSpec.new("org.platform_grants", "org", "platform_grants", true, false, "org_admin", "experimental", %w[org limit].freeze, %w[org].freeze),
         "org.public_grants" => OpSpec.new("org.public_grants", "org", "public_grants", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
@@ -550,6 +550,7 @@ module ClickHouse
         "person.alias_add" => OpSpec.new("person.alias_add", "person", "alias_add", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
         "person.alias_confirm" => OpSpec.new("person.alias_confirm", "person", "alias_confirm", true, false, "viewer", "experimental", %w[org alias_id].freeze, %w[org alias_id].freeze, false),
         "person.alias_remove" => OpSpec.new("person.alias_remove", "person", "alias_remove", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
+        "person.remove" => OpSpec.new("person.remove", "person", "remove", false, false, "org_admin", "experimental", %w[org subject erase_rows dry_run].freeze, %w[org subject].freeze, false),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace decision limit].freeze, %w[org namespace].freeze),
         "policy.delete" => OpSpec.new("policy.delete", "policy", "delete", true, false, "admin", "experimental", %w[org namespace policy_id removed_by].freeze, %w[org namespace policy_id].freeze),
@@ -709,7 +710,7 @@ module ClickHouse
         "cost.summary" => { "measures" => "", "reply_offset" => "" }.freeze,
         "decision.precedents" => { "decision_maker" => "", "origin" => "", "owner" => "", "since" => "", "until" => "", "namespaces" => "", "page" => "", "audience" => "audience" }.freeze,
         "decision.record" => { "depends_on" => "", "due" => "people", "evidence" => "", "owner" => "people", "supersedes" => "", "audience" => "audience" }.freeze,
-        "decision.review" => { "dry_run" => "dry_run", "audience" => "audience" }.freeze,
+        "decision.review" => { "dry_run" => "dry_run", "if_version" => "", "if_record_version" => "", "audience" => "audience" }.freeze,
         "delegation.consent_link" => { "audiences" => "audiences", "client_state" => "", "code_challenge" => "", "platform_user_hint" => "", "return_url" => "" }.freeze,
         "erasure.list" => { "person_email" => "", "reply_offset" => "" }.freeze,
         "facts.list" => { "object_type" => "", "subject_type" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4718,13 +4719,13 @@ module ClickHouse
           call_op("org.model_calls", body, fields, request_options)
         end
 
-        # `org.owner.get` (org_admin, Idempotency-Key, experimental).
+        # `org.owner.get` (org_admin, Idempotency-Key, no replay, experimental).
         # Required: org.
         def owner_get(body = nil, request_options: nil, **fields)
           call_op("org.owner.get", body, fields, request_options)
         end
 
-        # `org.owner.set` (org_admin, Idempotency-Key, experimental).
+        # `org.owner.set` (org_admin, Idempotency-Key, no replay, experimental).
         # Required: org, owner_email.
         def owner_set(body = nil, request_options: nil, **fields)
           call_op("org.owner.set", body, fields, request_options)
@@ -4853,6 +4854,13 @@ module ClickHouse
         # Required: org, person, address.
         def alias_remove(body = nil, request_options: nil, **fields)
           call_op("person.alias_remove", body, fields, request_options)
+        end
+
+        # `person.remove` (org_admin, no replay, experimental).
+        # Remove a person from the org: their org admin row, tokens, sign-in sessions, the
+        # Required: org, subject.
+        def remove(body = nil, request_options: nil, **fields)
+          call_op("person.remove", body, fields, request_options)
         end
       end
 

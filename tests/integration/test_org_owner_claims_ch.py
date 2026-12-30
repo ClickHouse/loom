@@ -454,7 +454,8 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
             await org_claims.reissue_random(org, "operator:test")
         with acting_as(ADMIN), pytest.raises(NotFoundError):
             await handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="X"))
-        with acting_as(ADMIN), pytest.raises(NotFoundError):
+        owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
+        with acting_as(owner), pytest.raises(NotFoundError):
             await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="ann"))
         assert await local_orgs.configure({org}) == []
         lines: list[str] = []
@@ -895,9 +896,13 @@ async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
 
-    async def _no_deadline() -> float:
+    async def _no_deadlines() -> dict[str, float]:
+        return {}
+
+    async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
         return 0.0
 
+    monkeypatch.setattr(org_delete, "worker_deadlines", _no_deadlines)
     monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
     monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
     count = org_delete._count

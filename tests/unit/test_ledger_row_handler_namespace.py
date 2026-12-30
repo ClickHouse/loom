@@ -1160,7 +1160,8 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     async def _ready() -> bool:
         return True
 
-    async def _no_head(_row: Any) -> Any:
+    async def _no_head(_row: Any, collection: str) -> Any:
+        assert collection == ""
         return SimpleNamespace(head=await _head())
 
     @contextlib.asynccontextmanager
@@ -1361,7 +1362,10 @@ def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_
         return ["n"]
 
     async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+        return [
+            _held_row(memory_id=memory_id, agent="a" if memory_id == _MID else "b").model_dump()
+            for memory_id in live.get(inp.memory_key, [])
+        ]
 
     async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
         return heads.pop(0) if heads else None
@@ -1444,6 +1448,8 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
             session_id=head.session_id,
             record_json=json.dumps({"outcome": "as recorded"}),
             created_at=head.created_at,
+            record_id="rec-1",
+            version=10,
         )
 
     async def _unwritten(*_a: Any, **_k: Any) -> bool:
@@ -1466,8 +1472,11 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
+            active = SimpleNamespace(
+                record_id="rec-1", version=10, record={"outcome": "as recorded"}
+            )
             written = decision_review._correct(
-                review, head, [], "human:reviewer", sha, False, mark=""
+                review, head, [], "human:reviewer", sha, False, active=active, mark=""
             )
         else:
             mark = SimpleNamespace(review_id="r1")
@@ -1597,7 +1606,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the four checks that note the namespace they admitted the caller on, once each.
+    by the five checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the seventeen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
@@ -1758,11 +1767,12 @@ _FINDS_IT_FOR = {
     ("server/memory/app/publish_requests.py", "_own_kept_row"): {
         ("server/memory/app/publish_requests.py", "handle_publish_request")
     },
-    # Finds the collection a per-item decision read by id is served under, once the caller
-    # reaches it as a viewer: the call is filed there, never under the mirror.
+    # A per-item decision read or review is filed under the collection that granted
+    # access to the item. The mirror itself never grants access.
     ("server/memory/app/decision_mirror.py", "collection_of_id"): {
         ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
         ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+        ("server/memory/app/decision_review.py", "_reviewed_row"),
     },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names

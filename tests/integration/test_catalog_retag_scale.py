@@ -32,8 +32,10 @@ TAG = "team:support"
 # Statements of one batch, whatever its size up to RETAG_BATCH: the claim's take, stale
 # check and release for each wave of 100 keys, the heads read, the suite admission, the
 # chunk copy and its count check, the insert with its retirement, and the write effects
-# of each 100 documents. A statement for each copy would be RETAG_BATCH.
-BATCH_STATEMENTS = 32
+# of each 100 documents, 11 of them the link derivation: its rules, the links, owners
+# and derivation records it reads, and the links, aliases and records it writes. A
+# statement for each copy would be RETAG_BATCH.
+BATCH_STATEMENTS = 54
 GRANULE = 64  # loom.documents' index_granularity: a key range read reads whole granules
 # Rows each address holds once retagged: the copy and its rewrite.
 VERSIONS = 2

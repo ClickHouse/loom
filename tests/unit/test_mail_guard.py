@@ -17,7 +17,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import alias_rows, machines, scim
+from server.auth import alias_rows, machines, reach, scim
 from server.core import governance_journal
 from server.core import governance_journal_store as journal_store
 from server.core.datetimes import utc_now
@@ -1026,6 +1026,24 @@ async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWo
     with pytest.raises(BadConfigError) as e:
         catalog_admin.require_card_alone(update(mailboxes=[A], paused=True))
     assert e.value.extra["reason"] == "card_alone"
+
+
+@pytest.mark.source_controls
+async def test_a_mail_change_narrowed_to_an_audience_answers_no_mailbox(
+    mail_world: CardWorld,
+) -> None:
+    """A mail change answers a namespace admin each mailbox it sent, as a list shows a
+    mail source's mailboxes to one. On a request narrowed to an audience it writes its
+    row and answers no mailbox."""
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    source = mail_world.sources["team-chat"]
+    out = await catalog_admin.update_card(source, update(mailboxes=[A, B]))
+    assert [m.address for m in out.mailboxes or []] == [A, B]
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        out = await catalog_admin.update_card(source, update(mailboxes=[A]))
+    assert rules.mail_config(mail_world.written()[-1]["mail"]).mailboxes == (A,)  # type: ignore[union-attr]
+    assert out.mailboxes is None
 
 
 @pytest.mark.source_controls

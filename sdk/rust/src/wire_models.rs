@@ -2004,6 +2004,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
+    ("person.remove", false, false, &["org"], &[]),
     ("delegation.consent_link", true, false, &["org"], &[]),
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
@@ -3307,7 +3308,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "decision.review",
-        &[("dry_run", "dry_run"), ("audience", "audience")],
+        &[
+            ("dry_run", "dry_run"),
+            ("if_version", ""),
+            ("if_record_version", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "delegation.consent_link",
@@ -5070,10 +5076,13 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.owner.get",
+    "org.owner.set",
     "org.scim.issue",
     "org.sso.set",
     "org.update",
     "person.alias_confirm",
+    "person.remove",
     "question.ask",
     "skill.review",
     "usage.month",
@@ -18425,8 +18434,12 @@ pub struct AuditListOutput {
     pub rows: Vec<AuditListRow>,
     #[serde(default = "default_audit_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_audit_list_output_document_hmacs")]
+    pub document_hmacs: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
+    #[serde(default = "default_audit_list_output_document_sha256_of")]
+    pub document_sha256_of: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18814,6 +18827,12 @@ pub struct AuditMirrorPurgesInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
 }
 impl Default for AuditMirrorPurgesInput {
     fn default() -> Self {
@@ -18834,6 +18853,7 @@ impl AuditMirrorPurgesInput {
             limit: None,
             cursor: None,
             fields: None,
+            document: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18910,6 +18930,14 @@ impl AuditMirrorPurgesInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
         self
     }
     pub async fn send(
@@ -42841,6 +42869,8 @@ pub struct ConflictCandidateMemory {
     pub value: Value,
     pub pinned: bool,
     pub created_at: String,
+    #[serde(default = "default_conflict_candidate_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48945,6 +48975,12 @@ pub struct CuratorCorrectionLink {
 pub struct CuratorFinding {
     pub memory_id: String,
     pub memory_key: String,
+    #[serde(default = "default_curator_finding_agent")]
+    pub agent: Option<String>,
+    #[serde(default = "default_curator_finding_user_id")]
+    pub user_id: Option<String>,
+    #[serde(default = "default_curator_finding_session_id")]
+    pub session_id: Option<String>,
     pub code: String,
     pub title: String,
     #[serde(default = "default_curator_finding_count")]
@@ -50863,6 +50899,28 @@ pub enum DecisionReviewInputAction {
     Decline,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum DecisionReviewInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for DecisionReviewInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for DecisionReviewInputIfVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CorrectFieldsDue1 {
@@ -51065,6 +51123,18 @@ pub struct DecisionReviewInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub if_version: Option<Option<DecisionReviewInputIfVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_record_version: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub fields: Option<Option<CorrectFields>>,
     #[serde(
         default,
@@ -51106,6 +51176,8 @@ impl DecisionReviewInput {
             memory_id: memory_id.into(),
             action,
             if_match_sha256: None,
+            if_version: None,
+            if_record_version: None,
             fields: None,
             reason: None,
             note: None,
@@ -51132,6 +51204,22 @@ impl DecisionReviewInput {
     }
     pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
         self.if_match_sha256 = Some(if_match_sha256.into());
+        self
+    }
+    pub fn if_version(mut self, if_version: DecisionReviewInputIfVersion) -> Self {
+        self.if_version = Some(Some(if_version));
+        self
+    }
+    pub fn if_version_null(mut self) -> Self {
+        self.if_version = Some(None);
+        self
+    }
+    pub fn if_record_version(mut self, if_record_version: impl Into<String>) -> Self {
+        self.if_record_version = Some(Some(if_record_version.into()));
+        self
+    }
+    pub fn if_record_version_null(mut self) -> Self {
+        self.if_record_version = Some(None);
         self
     }
     pub fn fields(mut self, fields: CorrectFields) -> Self {
@@ -111429,6 +111517,8 @@ pub struct DedupDuplicate {
     pub agent: String,
     #[serde(default = "default_dedup_duplicate_created_at")]
     pub created_at: Option<String>,
+    #[serde(default = "default_dedup_duplicate_pair_revision")]
+    pub pair_revision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111443,6 +111533,8 @@ pub struct DedupCluster {
     pub canonical_created_at: Option<String>,
     #[serde(default = "default_dedup_cluster_bulk_revision")]
     pub bulk_revision: String,
+    #[serde(default = "default_dedup_cluster_ambiguous_ids")]
+    pub ambiguous_ids: Vec<String>,
     pub dup_count: Integer,
     #[serde(default = "default_dedup_cluster_duplicates")]
     pub duplicates: Vec<DedupDuplicate>,
@@ -111559,6 +111651,12 @@ pub struct MemoryDedupResolveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub if_match_pair: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub canonical_key: Option<String>,
     #[serde(
         default,
@@ -111581,6 +111679,7 @@ impl MemoryDedupResolveInput {
             duplicate_id: duplicate_id.into(),
             decision,
             confirm_canonical_key: confirm_canonical_key.into(),
+            if_match_pair: None,
             canonical_key: None,
             duplicate_key: None,
         }
@@ -111591,6 +111690,10 @@ impl MemoryDedupResolveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn if_match_pair(mut self, if_match_pair: impl Into<String>) -> Self {
+        self.if_match_pair = Some(if_match_pair.into());
         self
     }
     pub fn canonical_key(mut self, canonical_key: impl Into<String>) -> Self {
@@ -114784,6 +114887,8 @@ pub struct MemoryGetByIdOutput {
     pub status: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_review_text")]
     pub review_text: Option<DecisionReviewText>,
+    #[serde(default = "default_memory_get_by_id_output_review_record_version")]
+    pub review_record_version: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
@@ -146873,6 +146978,12 @@ pub struct OrgClaimed {
     pub deleting_at: Option<String>,
     #[serde(default = "default_org_claimed_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_claimed_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_claimed_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_claimed_delete_reason")]
+    pub delete_reason: String,
     pub owner_claim: String,
     pub claim_url: String,
     #[serde(default = "default_org_claimed_emailed")]
@@ -146923,7 +147034,14 @@ impl OrgCreateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Org {
+pub struct OrgLegalHold {
+    pub namespace: String,
+    pub hold_id: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDeleted {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -146938,12 +147056,51 @@ pub struct Org {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_suspended_at")]
+    #[serde(default = "default_org_deleted_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_deleting_at")]
+    #[serde(default = "default_org_deleted_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_deleted_at")]
+    #[serde(default = "default_org_deleted_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_deleted_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_deleted_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_deleted_delete_reason")]
+    pub delete_reason: String,
+    pub receipt: String,
+    pub receipt_url: String,
+    #[serde(default = "default_org_deleted_emailed")]
+    pub emailed: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub legal_holds: Option<Vec<OrgLegalHold>>,
+}
+impl std::fmt::Debug for OrgDeleted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgDeleted")
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("display_name", &self.display_name)
+            .field("legacy_name", &self.legacy_name)
+            .field("origin", &self.origin)
+            .field("cell", &self.cell)
+            .field("version", &self.version)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("owner_claim_version", &self.owner_claim_version)
+            .field("owner_claim_expires_at", &self.owner_claim_expires_at)
+            .field("claimed_at", &self.claimed_at)
+            .field("suspended_at", &self.suspended_at)
+            .field("deleting_at", &self.deleting_at)
+            .field("deleted_at", &self.deleted_at)
+            .field("delete_after", &self.delete_after)
+            .field("delete_requested_by", &self.delete_requested_by)
+            .field("delete_reason", &self.delete_reason)
+            .field("receipt_url", &self.receipt_url)
+            .field("emailed", &self.emailed)
+            .field("legal_holds", &self.legal_holds)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146962,6 +147119,12 @@ pub struct OrgDeleteInput {
         deserialize_with = "present_value"
     )]
     pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reissue_receipt: Option<bool>,
 }
 impl OrgDeleteInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -146969,6 +147132,7 @@ impl OrgDeleteInput {
             name: name.into(),
             immediate: None,
             reason: None,
+            reissue_receipt: None,
         }
     }
     pub fn immediate(mut self, immediate: bool) -> Self {
@@ -146979,11 +147143,15 @@ impl OrgDeleteInput {
         self.reason = Some(reason.into());
         self
     }
+    pub fn reissue_receipt(mut self, reissue_receipt: bool) -> Self {
+        self.reissue_receipt = Some(reissue_receipt);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgDeleted>, crate::CallFailure> {
         client.call("org.delete", &self, options).await
     }
 }
@@ -147309,6 +147477,67 @@ impl OrgExportOntologyInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgDeletion {
+    pub org: String,
+    pub state: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub delete_after: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleting_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleted_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub step: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub wait_ends_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub unreadable_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub backups_expire_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub counts: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub final_sums:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgWithDeletion {
+    pub name: String,
+    pub state: String,
+    pub display_name: String,
+    pub legacy_name: bool,
+    pub origin: String,
+    pub cell: String,
+    pub version: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub owner_claim_version: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub owner_claim_expires_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub claimed_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_suspended_at")]
+    pub suspended_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleted_at")]
+    pub deleted_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_with_deletion_delete_reason")]
+    pub delete_reason: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deletion: Option<OrgDeletion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgGetInput {
     pub name: String,
 }
@@ -147320,7 +147549,7 @@ impl OrgGetInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgWithDeletion>, crate::CallFailure> {
         client.call("org.get", &self, options).await
     }
 }
@@ -147561,7 +147790,7 @@ impl OrgIssuersSetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct OrgListOutputOrg {
+pub struct Org {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -147576,18 +147805,24 @@ pub struct OrgListOutputOrg {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_suspended_at")]
+    #[serde(default = "default_org_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleting_at")]
+    #[serde(default = "default_org_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleted_at")]
+    #[serde(default = "default_org_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_delete_reason")]
+    pub delete_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgListOutput {
-    pub orgs: Vec<OrgListOutputOrg>,
+    pub orgs: Vec<Org>,
     pub next_cursor: String,
     #[serde(default = "default_org_list_output_unregistered")]
     pub unregistered: Vec<String>,
@@ -150403,6 +150638,79 @@ impl AliasRemoveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AliasRemoveOutput>, crate::CallFailure> {
         client.call("person.alias_remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonRemoveOutput {
+    pub org: String,
+    pub subject: String,
+    pub org_admin_revoked: bool,
+    pub subjects: Vec<String>,
+    pub sessions: Integer,
+    pub tokens: Integer,
+    pub grants_revoked: Integer,
+    pub released: Vec<String>,
+    pub erased_namespaces: Vec<String>,
+    pub shared_owned: Vec<String>,
+    pub erasure_ids: Vec<String>,
+    #[serde(default = "default_person_remove_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_person_remove_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersonRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub erase_rows: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl PersonRemoveInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+            erase_rows: None,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn erase_rows(mut self, erase_rows: bool) -> Self {
+        self.erase_rows = Some(erase_rows);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<PersonRemoveOutput>, crate::CallFailure> {
+        client.call("person.remove", &self, options).await
     }
 }
 

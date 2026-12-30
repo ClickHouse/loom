@@ -11,7 +11,13 @@ from typing import Any
 
 import pytest
 from loom import NotAppliedError, OlderReplicaError
-from loom._not_applied import GUARD_FIELD, audience_sent, missing_fields, not_applied_error
+from loom._not_applied import (
+    GUARD_FIELD,
+    audience_sent,
+    check_applied,
+    missing_fields,
+    not_applied_error,
+)
 from loom.ops import APPLIED_FIELDS
 
 VECTORS = Path(__file__).resolve().parents[2] / "sdk" / "testdata" / "not_applied_vectors.json"
@@ -56,7 +62,14 @@ def test_each_vector_gives_its_outcome(vector: dict[str, Any]) -> None:
         assert names == []
         return
     assert names == raises["fields"]
-    err = not_applied_error(vector["op"], names, stored=not vector["read_only"])
+    if applied is None:
+        with pytest.raises(NotAppliedError) as raised:
+            check_applied(
+                vector["op"], vector["payload"], vector["answer"], headers=vector["headers"]
+            )
+        err = raised.value
+    else:
+        err = not_applied_error(vector["op"], names, stored=not vector["read_only"])
     assert (err.fields, err.stored) == (tuple(raises["fields"]), raises["stored"])
     assert (err.category, err.retryable) == ("dependency", not raises["stored"])
     if GUARD_FIELD in names:

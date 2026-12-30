@@ -132,7 +132,8 @@ _ADMITTED = (
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
-    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+    "and `upstream_reads.pg_head_versions` judges each, so the list a hidden head is under "
+    "answers as missing"
 )
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
@@ -147,7 +148,8 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "plan's test of the keys it located and a sync's of the memories its stored refs name "
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
@@ -210,7 +212,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
             "server.knowledge.store.chunks:count_active_for_doc",
-            "server.knowledge.store.chunks:count_matching_chunk_hashes",
             "server.knowledge.store.chunks:count_revision",
             "server.knowledge.store.chunks:count_version",
             "server.knowledge.store.chunks:delete_versions",
@@ -286,7 +287,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
@@ -568,12 +568,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
-            "server.memory.store.past_time:before_retained_history",
             "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
-            "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
         ),
@@ -1084,7 +1082,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),
@@ -1092,6 +1089,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.app.evidence_transfer:read_admitted": (
+        "reads the hashes of the chunks at a page's positions under the label condition "
+        "the export took from label_scope for its page (`where`); it serves no row, the "
+        "hashes only choose the links that name a served chunk and hold it back "
+        "(`_links_of`)"
+    ),
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1281,6 +1284,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.decision_moves:keys_of_ids",
+            "server.memory.store.decision_purge:ids_at_other_keys",
+            "server.memory.store.pg_memory:head_keys_by_ids",
+        ),
+        (
+            "the keys that hold a decision's memory or record ids, whatever their labels: a "
+            "narrowing removes every key a move of the decision whole wrote at "
+            "(`decision_narrowing._keys_moved_to`), and a purge by id leaves out an id a row "
+            "at another key holds (`decision_purge._own_ids`), so a row this read left out "
+            "would leave a copy of the decision behind or take what another decision holds; "
+            "it serves no row"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
@@ -1323,6 +1341,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (
@@ -1398,7 +1422,20 @@ PLAIN_SCOPE: dict[str, str] = {
         "what a session sends to a team is compared with every note of its person and the "
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
-    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.copy_rules:_evaluate": (
+        "a copy rule decides each candidate on every row at its key, under the destination "
+        "and its derived shadow, so a run never writes over a copy blind; each row says "
+        "whether the request's scope admits it, and the answer tells the caller nothing of "
+        "a row it does not read"
+    ),
+    "server.memory.store.copy_rules:copies": (
+        "the bound of a rule's undecided proposals counts every one of them, under the "
+        "destination and its derived shadow, so a run never holds more than the bound: no "
+        "count of an answer serves it, though the outcomes show it when the bound is full, "
+        "as a write's draft limits do; the run record's count takes the destination's own "
+        "rows that carry no label set or removal entry, which every reader reads; the "
+        "counts and rows served take the request's scope"
+    ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.move:_old_key_held": (

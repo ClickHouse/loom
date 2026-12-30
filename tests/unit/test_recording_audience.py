@@ -1245,7 +1245,7 @@ def test_removing_one_of_two_attendees_sources_retires_its_copies_alone(
     monkeypatch.setattr(app, "_require_no_erasure", _no_erasure)
     now = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=100)
-    asyncio.run(source_retirements._retire(entry, run))
+    asyncio.run(source_retirements._retire(entry, run, source_retirements.Expired()))
     assert cleared == [leads.source_id] and _copies(world) == kept
     mirrored.rows.clear()
     asyncio.run(source_sync.run_sync())

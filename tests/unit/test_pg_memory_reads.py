@@ -19,9 +19,12 @@ import pytest
 from server.core import pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.app import instructions
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory, reads
+from server.memory.store.instructions import RefRow
 from server.memory.store.rows import Identity
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
@@ -32,16 +35,22 @@ _ORG_WIDE = LabelScope(targets=None)
 
 
 class _PG:
-    """Records each statement and answers it with `rows`."""
+    """Records each statement and answers it with `rows`; with `projects`, each row holds
+    only the columns the statement selects (`c.<name>` or `AS <name>`)."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.status = "INSERT 0 0"
+        self.projects = False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
-        return self.rows
+        if not self.projects:
+            return self.rows
+        selected = sql.split("FROM", 1)[0]
+        names = set(re.findall(r"\bc\.(\w+)", selected)) | set(re.findall(r"\bAS (\w+)", selected))
+        return [{k: v for k, v in row.items() if k in names} for row in self.rows]
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.calls.append((sql, args))
@@ -393,6 +402,29 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     assert args == (uuid.UUID(mid), "o", ["n"], "u")
 
 
+@pytest.mark.asyncio
+async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    key = ("bot", "u", "session-1", "runbook")
+    assert (
+        await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n", at_key=key) is None
+    )
+    sql, args = fake.only()
+    assert args == (uuid.UUID(mid), "o", ["n"], "n", *key, "u")
+    for i, column in enumerate(
+        ("namespace", "agent", "user_id", "session_id", "memory_key"), start=4
+    ):
+        assert f"{column} = ${i}" in sql
+    assert "memory_id = $1" in sql and "tombstoned_at" in sql
+    assert (
+        await pg_memory.head_by_id(
+            mid, scope=OWN_USER, org="o", namespace="n", at_key=("bot", "u", "-", NUL)
+        )
+        is None
+    )
+    assert len(fake.calls) == 1
+
+
 def _whole_head(mid: str) -> dict[str, Any]:
     """A head with every column a `MemoryRow` needs."""
     return _head(
@@ -425,6 +457,30 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
     assert "DISTINCT ON (memory_id)" in sql and "ORDER BY memory_id, version DESC" in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
     assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+
+
+@pytest.mark.asyncio
+async def test_head_keys_by_ids_fold_every_key_an_id_has_a_head_at(fake: _PG) -> None:
+    """Every key of each id, tombstoned and expired heads included, as a delete by
+    (namespace, id) takes them: no pick of one head per id, which would hide a second key
+    of the same id."""
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert await pg_memory.head_keys_by_ids(NUL, "n", [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", NUL, [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", "n", []) == {}
+    assert fake.calls == []
+    fake.rows = [
+        {"memory_id": uuid.UUID(a), "memory_key": "k1"},
+        {"memory_id": uuid.UUID(a), "memory_key": "k2"},
+        {"memory_id": uuid.UUID(b), "memory_key": "k1"},
+    ]
+    assert await pg_memory.head_keys_by_ids("o", "n", [a, b]) == {a: {"k1", "k2"}, b: {"k1"}}
+    sql, args = fake.only()
+    assert args == ("o", [uuid.UUID(a), uuid.UUID(b)], "n")
+    assert sql == (
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3"
+    )
 
 
 @pytest.mark.asyncio
@@ -1237,3 +1293,72 @@ async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authori
     ]
     sql, args = fake.only()
     assert args[1] == ["k"] and "tombstoned_at' IS NULL" in sql
+
+
+async def test_label_heads_with_deleted_ones_carry_their_source_trace(fake: _PG) -> None:
+    """With deleted heads the authority's label heads carry `source_trace`, which tells the
+    version a move left (`labels.left_by_a_move`), as the ClickHouse read does; a read of
+    live heads alone selects neither. Fails when the Postgres read drops the column, which
+    judges a ref under the name a move left by that version."""
+    key = ("o", "n", "a", "u", "-", "k")
+    await pg_memory.label_heads_by_identity_keys([key], include_tombstoned=True)
+    sql, args = fake.only()
+    assert "coalesce(row->>'source_trace', '') AS source_trace" in sql
+    assert "row->>'tombstoned_at' AS tombstoned_at" in sql
+    assert "tombstoned_at' IS NULL" not in sql and args[5] == ["k"]
+    fake.calls.clear()
+    await pg_memory.label_heads_by_identity_keys([key])
+    sql, _ = fake.only()
+    assert "source_trace" not in sql and "tombstoned_at' IS NULL" in sql
+
+
+async def test_a_postgres_head_a_move_left_judges_a_ref_by_the_other_name(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the sync judges a stored ref by the authority's heads
+    (`instructions.unserved_refs`). A ref under `n`, whose key a labelled write moved into
+    `n~derived` under set 22: the head under `n` is deleted with the move's trace, so the
+    ref is judged by the shadow's head, hidden from a caller who reads set 21 and served
+    to one who reads set 22. Fails when the authority's head carries no `source_trace`,
+    which judges the ref by the version the move left, served to every reader of `n`."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.projects = True
+    identity = {"org": "o", "agent": "a", "user_id": "u", "session_id": "-", "memory_key": "k"}
+    labels = {"input_namespaces": [], "reach_removed": [], "actor": "", "expired": False}
+    fake.rows = [
+        identity
+        | labels
+        | {
+            "namespace": "n",
+            "version": 2,
+            "label_set_id": 0,
+            "tombstoned_at": "2026-12-01T00:00:00",
+            "source_trace": SUPERSEDED_TRACE,
+        },
+        identity
+        | labels
+        | {
+            "namespace": "n~derived",
+            "version": 3,
+            "label_set_id": 22,
+            "tombstoned_at": None,
+            "source_trace": "",
+        },
+    ]
+    ref = RefRow(
+        namespace="n",
+        memory_id=str(uuid.uuid4()),
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key="k",
+    )
+    for read, hidden in ((21, {("o", "n", "a", "u", "-", "k")}), (22, set())):
+        label = LabelScope(targets=("n",), shadows={"n~derived": (read,)})
+        assert await instructions.unserved_refs("o", [ref], label) == hidden
+    sql, args = fake.calls[0]
+    assert "AS source_trace" in sql and args[1] == ["n", "n~derived"]
+    # The same head deleted as itself, beside a person's kept version, judges the ref.
+    fake.rows[0]["source_trace"] = ""
+    label = LabelScope(targets=("n",), shadows={"n~derived": (21,)})
+    assert await instructions.unserved_refs("o", [ref], label) == set()

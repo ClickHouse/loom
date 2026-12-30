@@ -63,7 +63,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
 
+from server.core import shard_replaced_tables
 from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
+from server.settings.catalog import BACKUP_DESTINATION_RE
 
 Group = Literal["governance", "memory", "content"]
 GROUPS: Final[tuple[Group, ...]] = get_args(Group)
@@ -280,9 +282,11 @@ def _in_a_group(table: str) -> bool:
     takes its name from these suffixes, and no migration creates a table under either
     (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any
     group either: the migration runner's tables, a provider change's copies and a
-    restore's structure copies."""
+    restore's structure copies. Nor is a table content shards replace under the Postgres
+    authority (`shard_replaced_tables.guarded`): its shards' own backups hold its rows."""
     return (
         table not in NOT_BACKED_UP
+        and table not in shard_replaced_tables.guarded()
         and not table.startswith("loom._")
         and not table.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
@@ -365,15 +369,11 @@ class Restore:
         return sorted(t for t in named if self.source(t) == group)
 
 
-# `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
-DESTINATION_RE: Final = re.compile(r"^(s3|disk):([A-Za-z_][A-Za-z0-9_]{0,127})$")
-
-
 def destination(setting: str, path: str) -> str:
     """The `BACKUP … TO` target for `path` under `backup_destination`. Both come from
     validated text: the setting's pattern and a path `backup_path` built, since a backup
     destination takes no query parameter."""
-    m = DESTINATION_RE.fullmatch(setting)
+    m = BACKUP_DESTINATION_RE.fullmatch(setting)
     if m is None or PATH_RE.fullmatch(path) is None:
         raise ValueError("a backup destination is s3:<named collection> or disk:<backup disk>")
     kind, name = m.groups()

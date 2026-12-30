@@ -211,6 +211,8 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
 | `action` | `Literal['confirm', 'correct', 'reject', 'withdraw', 'accept', 'decline']` | required | confirm: you confirm the decision as written (for a decision mined from a meeting, a chat conversation, an email thread or an issue: that its discussion decided it, not that you agree), its owner and decision maker included; correct: edit… |
 | `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct, reject and accept, ignored for withdraw and decline. |
+| `if_version` | `int \| str \| None` | `None` | Send version_text from memory.get_by_id to refuse a review of a different memory row. |
+| `if_record_version` | `str \| None` | `None` | Send review_record_version from the same edit read to check the owner and other record fields. |
 | `fields` | `CorrectFields \| None` | `None` | correct only (refused with another action: fields): the fields you changed. |
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |

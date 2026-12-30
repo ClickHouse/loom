@@ -95,8 +95,9 @@ READS = {
     ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
-        "it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes",
+        "it lists the original and its copies. Skip groups with ambiguous_ids."
+        " For `memory.dedup_resolve`, use the two ids, the original's key and the copy's"
+        " pair_revision as if_match_pair",
     ),
     "proposal": ("proposals show REF --namespace team", ""),
     "link_suggestion": (
@@ -940,10 +941,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " in its brackets)"
     )
     # The duplicates are read in the pairs list, which holds what their settle takes.
-    assert headers["duplicate"][2] == (
-        "  read one with `python -m loom call memory.dedup_list --namespace team --org acme`"
-        " (it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes)"
+    assert headers["duplicate"][2] == _read(
+        "call memory.dedup_list --namespace team", "duplicate", READS["duplicate"][1]
     )
     # A possibly stale term is read by its name, and the line names the confirm command.
     assert headers["stale_term"][2] == (
@@ -1115,9 +1114,12 @@ def test_the_commands_it_prints_parse(
             continue
         assert words[:3] == ["python", "-m", "loom"]
         # A refused command line raises SystemExit here. A call's field follows the flags,
-        # where the command takes it as a token (`cli.parse`).
+        # where some Python releases take it as a field and others leave it over.
         args, extra = parser.parse_known_args(given[3:])
-        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
+        if kind in cli_worklist.ENTRY_CALLS:
+            assert [*args.fields, *extra] == ["memory_id=x"], command
+        else:
+            assert extra == [], command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {

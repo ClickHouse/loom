@@ -648,6 +648,11 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 ]
 
 
+# The cached answers and the precedents that list a row a user step deletes under the
+# row's own key: deleted before the step's rows and again after them. The step stamps
+# those rows first, a table and a slice at a time, before it reads their keys.
+_ANSWERS = ((D, "loom.llm_response_cache"), (D, "loom.memory_ask_precedents"))
+
 # The memory rows the later steps read the user's keys from are stamped first and
 # deleted, with the summaries built from them, in `memory.retire`.
 USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -670,8 +675,18 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
-    # the copies' search rows again, then the copies
-    ("shared.tombstone", ((L, "loom.memory_embeddings"), (D, "loom.shared"))),
+    # the copies stamped; then the copies' search rows again and the copies, between the
+    # two deletes of the answers that list a copy
+    (
+        "shared.tombstone",
+        (
+            (U, "loom.shared"),
+            *_ANSWERS,
+            (L, "loom.memory_embeddings"),
+            (D, "loom.shared"),
+            *_ANSWERS,
+        ),
+    ),
     ("shared_versions.delete", ((D, "loom.shared_versions"),)),
     _MEMORY_VECTORS_USER,
     (
@@ -707,7 +722,19 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "change_requests.delete",
         ((D, "loom.memory_change_requests"), (U, "loom.memory_change_requests")),
     ),
-    ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
+    # the user's chunks and the summaries' stamped, then deleted between the two deletes
+    # of the answers that list one
+    (
+        "memory_chunks.tombstone",
+        (
+            (U, "loom.memory_chunks"),
+            (U, "loom.memory_chunks"),
+            *_ANSWERS,
+            (L, "loom.memory_chunks"),
+            (L, "loom.memory_chunks"),
+            *_ANSWERS,
+        ),
+    ),
     _MEMORY_CHUNK_VECTORS_USER,
     _MEMORY_COPIES_USER,
     (
@@ -744,17 +771,24 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "summaries.tombstone",
         (
+            (U, "loom.session_summaries"),
+            (U, "loom.entity_summaries"),
+            *_ANSWERS,
             (L, "loom.session_summaries"),
             (L, "loom.entity_summaries"),
+            *_ANSWERS,
         ),
     ),
     (
         "records.tombstone",
         (
+            (U, "loom.memory_records"),
+            *_ANSWERS,
             (D, "loom.memory_record_fields"),
             (D, "loom.memory_record_conflicts"),
             (D, "loom.memory_records"),
             (D, "loom.memory_record_versions"),
+            *_ANSWERS,
         ),
     ),
     ("session_outcomes.delete", ((D, "loom.session_outcomes_by_user"),)),
@@ -764,8 +798,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             # the user's late rows stamped, the summaries' and the user's search rows
             # deleted, the answers that quoted either, the shared copies with their search
-            # rows and what a summary written since fed, the spelling counts rebuilt after
-            # the last search row's delete, then the rows
+            # rows and what a summary written since fed (the copies and the chunks each
+            # stamped, then deleted between the two deletes of the answers that list one),
+            # the spelling counts rebuilt after the last search row's delete, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
@@ -775,11 +810,18 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
+            (U, "loom.shared"),
+            *_ANSWERS,
             (L, "loom.memory_embeddings"),
             (D, "loom.shared"),
+            *_ANSWERS,
             (D, "loom.shared_versions"),
+            (U, "loom.memory_chunks"),
+            (U, "loom.memory_chunks"),
+            *_ANSWERS,
             (L, "loom.memory_chunks"),
             (L, "loom.memory_chunks"),
+            *_ANSWERS,
             (L, "loom.entity_vectors"),
             (L, "loom.entity_vectors"),
             (D, "loom.entity_triples"),

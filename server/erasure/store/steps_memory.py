@@ -110,6 +110,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_key_pairs,
     user_summary_rows,
 )
@@ -615,6 +616,20 @@ async def delete_shared_by_user(
     return total
 
 
+async def tombstone_shared_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Stamp `tombstoned_at` on the loom.shared rows `delete_shared_by_user` deletes by
+    `_PROMOTED_FROM`, with its bound values, a slice at a time. No stamp is sent by a
+    removed head's key and version (`_delete_listed`): a version of it that
+    `_PROMOTED_FROM` does not match is deleted unstamped. Returns the rows counted."""
+    ch = ch or _default_client()
+    total = 0
+    for params in await _promoted_slices(org, user_id, ch=ch):
+        total += await tombstone_scoped(
+            "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch, final=False
+        )
+    return total
+
+
 def _versions_before(
     where: str, params: dict[str, Any], before: datetime | None
 ) -> tuple[str, dict[str, Any]]:
@@ -664,17 +679,8 @@ async def delete_shared_embeddings_by_user(
     key alone would reach another namespace's shared row of the same spelling.
     """
     ch = ch or _default_client()
-    found: set[tuple[str, str]] = set()
-    for params in await _promoted_slices(org, user_id, ch=ch):
-        rows = await ch.query_all(
-            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
-            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
-            params={"org": org, **params},
-        )
-        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
-    pairs = sorted(found)
     total = 0
-    for part in chunks(pairs):
+    for part in chunks(await _copy_pairs(org, user_id, ch=ch)):
         total += await delete_scoped(
             "loom.memory_embeddings",
             org=org,
@@ -688,6 +694,30 @@ async def delete_shared_embeddings_by_user(
             "loom.memory_embeddings", org, scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
+
+
+async def _copy_pairs(org: str, user_id: str, *, ch: _CHClient) -> list[tuple[str, str]]:
+    """The (namespace, memory_key) of the shared copies `_PROMOTED_FROM` matches, sorted."""
+    found: set[tuple[str, str]] = set()
+    for params in await _promoted_slices(org, user_id, ch=ch):
+        rows = await ch.query_all(
+            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
+            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
+            params={"org": org, **params},
+        )
+        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
+    return sorted(found)
+
+
+async def user_copy_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str]:
+    """The keys of the shared copies `delete_shared_by_user` deletes, the key a window
+    lists a copy under: those of the copies ClickHouse holds and, under Postgres, of the
+    heads the saga's Postgres pages removed (`_shared_erased`). Read as a decision: these
+    keys alone select the answers the step deletes, and no census counts an answer by them."""
+    with decision_reads():
+        keys = {key for _, key in await _copy_pairs(org, user_id, ch=ch)}
+        keys.update(key for _, key, _ in (await _shared_erased(org))[0])
+    return sorted(keys)
 
 
 async def delete_memory_by_namespace(
@@ -1936,30 +1966,61 @@ async def delete_memory_chunks_by_user(
     user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
     the user's, read from loom.memory (tombstoned rows included — the memory
     step runs first and the chunks must follow it, not escape it). Another
-    user's chunks of a shared key stay (`CHUNK_KEYS_IN`). The chunks of a summary of
-    the user's memories go too, by the summary's agent, user and key."""
+    user's chunks of a shared key stay (`CHUNK_KEYS_IN`), matched under their names'
+    targets (`under_targets`). The chunks of a summary of the user's memories go too, by
+    the summary's agent, user and key. One delete for each entry of `_user_chunk_scopes`,
+    in its order."""
     ch = ch or _default_client()
     total = 0
-    for part in slices_or_one_empty(await user_key_pairs(org, user_id, ch=ch)):
+    for scope_where, params in await _user_chunk_scopes(org, user_id, ch=ch):
         total += await delete_scoped(
             "loom.memory_chunks",
             org=org,
-            scope_where=CHUNK_KEYS_IN,
-            params={"uid": user_id, "keys": part},
+            scope_where=scope_where,
+            params=params,
             tombstoned_by=tombstoned_by,
             ch=ch,
         )
+    return total
+
+
+async def _user_chunk_scopes(
+    org: str, user_id: str, *, ch: _CHClient
+) -> list[tuple[str, dict[str, Any]]]:
+    """The predicate and the bound values of each statement on the user's chunks, in
+    order: `CHUNK_KEYS_IN` for each slice of the user's (namespace, key) pairs under their
+    names' targets (one empty slice when there are none), then `SUMMARY_CHUNKS_IN` for
+    each slice of the identities of the summaries of the user's memories."""
+    pairs = under_targets(await user_key_pairs(org, user_id, ch=ch))
+    scopes: list[tuple[str, dict[str, Any]]] = [
+        (CHUNK_KEYS_IN, {"uid": user_id, "target_keys": part})
+        for part in slices_or_one_empty(pairs)
+    ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
     # a legacy '-' chunk of the summary too, as the write path retires it as its own
     legacy = {(ns, agent, "-", key) for ns, agent, _, key in identities}
-    for rows in chunks(sorted(set(identities) | legacy)):
-        total += await delete_scoped(
+    scopes += [
+        (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | legacy))
+    ]
+    return scopes
+
+
+async def tombstone_memory_chunks_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Stamp `tombstoned_at` on the chunks `delete_memory_chunks_by_user` deletes: one
+    stamp for each entry of `_user_chunk_scopes`, in its order. Returns the rows
+    counted."""
+    ch = ch or _default_client()
+    total = 0
+    for scope_where, params in await _user_chunk_scopes(org, user_id, ch=ch):
+        total += await tombstone_scoped(
             "loom.memory_chunks",
             org=org,
-            scope_where=SUMMARY_CHUNKS_IN,
-            params={"rows": rows},
-            tombstoned_by=tombstoned_by,
+            scope_where=scope_where,
+            params=params,
             ch=ch,
+            final=False,
         )
     return total
 

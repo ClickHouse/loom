@@ -5898,10 +5898,10 @@ async def test_a_status_flip_read_before_a_lock_answers_contended(
     )
     assert locked.json()["locked"] is True, locked.text
 
-    async def _stale_by_id(*_: Any, **__: Any) -> Any:
-        return stale
+    async def _stale_heads(*_: Any, **__: Any) -> Any:
+        return {str(stale.memory_id): stale}
 
-    monkeypatch.setattr(dedup, "get_by_id", _stale_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _stale_heads)
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await dedup.clear_duplicate_tag(
@@ -8141,7 +8141,10 @@ async def test_an_erasure_holds_no_lock_between_its_pages(
                         "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
                     )
                 )
-            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE NOWAIT")
+            # The erasure waits for this call, so a lock it kept would outlast any wait; the
+            # server's own short reads of the table end within this one.
+            await pg_conn.execute("SET LOCAL lock_timeout = '5s'")
+            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE")
             free.append(True)
         finally:
             await tx.rollback()
@@ -10340,6 +10343,45 @@ async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
 
 
 @pytest.mark.usefixtures("process_ch")
+async def test_the_writer_can_conditionally_revise_a_row_it_cannot_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the writer clause again when the conditional update locks the key."""
+    from server.core import label_scope, naming
+    from server.memory.api.models_crud import MemoryGetByIdInput, MemoryUpdateByIdInput
+    from server.memory.app import handlers, update
+    from server.memory.domain.provenance import pipeline_actor
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    row = _written(org, shadow, "rotation", "Friday", label_set_id=7)
+    await _commit(row)
+    await _published(pg_conn, org)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    mid = str(row["memory_id"])
+    get = MemoryGetByIdInput(org=org, memory_id=mid)
+    edit = MemoryUpdateByIdInput(
+        org=org, memory_id=mid, value="Tuesday", if_match_sha256=row["content_sha256"]
+    )
+    with pipeline_actor("human:elsewhere"):
+        assert not (await update.handle_memory_update_by_id(edit)).updated
+    with pipeline_actor(row["actor"]):
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+        revised = await update.handle_memory_update_by_id(edit)
+        assert revised.updated
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, shadow, "rotation")
+    assert (str(head["memory_id"]), head["version"]) == (mid, revised.new_version)
+    assert head["label_set_id"] == 7
+    assert json.loads(head["value"]) == "Tuesday"
+
+
+@pytest.mark.usefixtures("process_ch")
 @pytest.mark.parametrize("parked", [True, False])
 async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
     own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, parked: bool
@@ -11717,15 +11759,16 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
+    # The notes differ by one word: at the default threshold they open a conflict, and a
+    # merge takes no row of one.
+    quiet = {"namespace": ns, "agent": "a", "owner_email": "", "conflict_threshold": 1.0}
+    registered = await call("namespace.register", quiet)
+    assert registered.status_code == 200, registered.text
     notes = {"k1": "on Monday", "k2": "on Thursday", "k3": "on Sunday"}
     for key, day in notes.items():
         body = _set(ns, key, f"The office plant is watered {day}.", entities=["plant"])
         made = await call("memory.set", {**body, "classify": False})
         assert made.status_code == 200, made.text
-    # The third fact conflicts with the first, so its request commits the row again as
-    # `conflicted`. A flush that read the head before that mark is refused the search
-    # document and sends it once more onto the marked row; one refused again leaves it to
-    # the delivery worker, which the server under test may not run.
     await _published_or_delivered(pg_conn, org)
 
     async def previewed() -> dict[str, Any] | None:

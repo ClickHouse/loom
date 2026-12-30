@@ -644,6 +644,10 @@ class _Table:
             "deleted_at": None,
             "owner_email": "",
             "owner_claim_opens_at": None,
+            "delete_after": None,
+            "delete_requested_by": "",
+            "delete_reason": "",
+            "delete_receipt_sha256": "",
         }
         self.audited: list[dict[str, Any]] = []
 
@@ -681,6 +685,26 @@ async def test_with_no_router_a_suspension_sets_and_keeps_and_a_reactivation_cle
     await local_orgs.update("acme", 4, "admin", state="suspended")
     renamed = await local_orgs.update("acme", 5, "admin", display_name="Acme")
     assert renamed["state"] == "suspended"
+
+
+async def test_with_no_router_only_a_suspended_orgs_schedule_survives_a_suspension(
+    table: _Table,
+) -> None:
+    """A schedule is in force only on a suspended org: a suspension of an active org leaves
+    none, whatever the row held, so the due list never starts a stale one."""
+    schedule = {
+        "delete_after": local_orgs._now(),
+        "delete_requested_by": "ann",
+        "delete_reason": "moving off",
+        "delete_receipt_sha256": "ab" * 32,
+    }
+    table.row.update(schedule)
+    held = await local_orgs.update("acme", 1, "admin", state="suspended")
+    assert held["delete_after"] is None and held["delete_receipt_sha256"] is None
+    assert (held["delete_requested_by"], held["delete_reason"]) == ("", "")
+    table.row.update(schedule)
+    again = await local_orgs.update("acme", 2, "admin", state="suspended")
+    assert again["delete_requested_by"] == "ann" and again["delete_after"]
 
 
 async def test_with_no_router_a_suspension_waits_for_every_replica_to_refuse_it(

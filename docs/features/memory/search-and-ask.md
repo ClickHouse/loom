@@ -140,7 +140,10 @@ answers as if those memories had never been written: it returns no computed answ
 serves its other results. A question that names a category is the exception. When the
 predicate has live memories in other categories, the search computes over those and marks
 the answer `[category filter broadened]`. A revised memory is live: the amounts written
-with the value it replaced still count beside those of its current value.
+with the value it replaced still count beside those of its current value. Each listed
+item names the memory it was read from (`memory_key`), and the row that carries the
+answer in `results` names the memories of the items it prints and, for a sum, of the item
+its unit was read from (`derived_from`).
 
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
 to every other read: a search also skips the spelling-fix embedding and runs no
@@ -201,6 +204,23 @@ no user. An entity summary restates memories of every session and an entity vect
 memory's key, and neither stores a session to test, so a search bounded to a session or to
 a set of sessions serves no entity summary and adds no entity-vector match to a row's
 entity boost.
+
+These reads beside the legs take the same conditions: the `recent_first` and
+`anchor_first` rows, the rows a chunk takes its parent's entity overlap, dates and classes
+from, the entities `mention_boost` weighs and a hit's `include_usage` counters. The
+`recent_first` and `anchor_first` rows are those of the session the search is bounded to,
+inside the set of sessions when it names one too; a search bounded to a set alone reads
+the rows of the set's sessions, and one bounded to neither reads the rows written for no
+session. The rows that give a chunk its parent's entity overlap, dates and classes are the
+rows of the parent key inside the read's agent, user, session and run bounds, under either
+memory authority. The entities `mention_boost` weighs are read from the rows inside the
+read's user, session, set of sessions and run and, when the search names an agent, among
+that agent's rows and the shared rows. A hit's `include_usage` counters are read from the
+rows of the read's user, session and set of sessions; the folded reinforcement they are
+compared with is kept per user, not per session. `retrieval_cost_estimate` counts the
+reads that run: no entity-vector query and no entity embedding under a session bound, and
+no graph query or triple call for a search the graph stages do not run for (one bounded to
+a user, a session, a set of sessions or a run, and a private search of one agent's rows).
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -1049,15 +1069,28 @@ others a share. The prompt names the role of a source turn or a dated turn as `u
 `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
 included; a dated turn that stores no role is named `user`.
 
+The rows and chunks an ask adds beside its searches are read under the agent, the user and
+the session its search reads under: the rows and chunks the question names outright and
+each hop of their chase, the chunks of the sessions its dates mention, the rows that
+state each option of a multiple-choice question, and bridge and facet completion. An ask
+bounded to a session (`session_id`, or `read_scope` `own_session`) adds no row or chunk of
+another session there, and a chunk it adds takes its parent's classes, and the hold of an
+unattested `external` parent, from the rows of the parent key under that agent, user and
+session.
+
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
 [session reach](../../architecture/security.md#session-reach) and the request's read
-scope. The turns that state a value a count question names and the turns of a batch still
-waiting for extraction are read inside the same reach and scope, the first only from the
-user the ask names, when it names one. Where the caller reads only its own sessions,
-another writer's turn joins no pool and counts as no statement. Under an `audience` that
-narrows the read, an ask reads these turns only from a namespace that records
-conversations, and there only the turns stored for no one user
+scope. The turns an ordering question reads from the time window it names, and those
+recalled for the second reading of an answer that says the memories do not record the
+fact, are those of the session the ask is bounded to, when it is bounded to one. The turns
+that state a value a count question names and the turns of a batch still waiting for
+extraction are read inside the same reach and scope and, for an ask bounded to a session,
+from that session alone, the first only from the user the ask names, when it names one.
+Where the caller reads only its own sessions, another writer's turn joins no pool and
+counts as no statement. Under an `audience` that narrows the read, an ask reads these
+turns only from a namespace that records conversations, and there only the turns stored
+for no one user
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)). The
 source turns behind the selected facts are the evidence of memories the caller reads. A
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
@@ -1088,15 +1121,27 @@ premise check among them, are cached under the request's `llm_cache` and the rul
 [response cache](../../architecture/llm-architecture.md#response-cache). The ask
 publishes one list of keys when its window is settled, and every model response it caches
 from then on lists it: the keys of each row of the window and of each ranked row the
-window leaves out. A hit is listed under its own key and, where it carries them, under
-the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`), the
-memories a session digest compressed, and the memory a current-state observation repeats.
-A synthesis prompt stands for the ranked rows the window leaves out with one line (their
-count, a date span and some of their keys), the choice of the facts whose source turns to
-open prints them as candidates, and the consistency check reads an answer written from
-such a prompt. A hit that carries no key of a memory row (an entity summary, a computed
-row, a typed record or a session passage with no parent memory) is listed under its own
-key.
+window leaves out. A model call of the ask that prints memory rows while the list is
+empty runs outside the cache. A hit is listed under its own key and under the keys of the
+memories it quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`),
+the memories a session digest compressed, the memory a current-state observation repeats
+and the memories whose derived facts a derived aggregate lists (`derived_from`). A
+derived aggregate is a count, a sum or a date span over derived facts, and lists the
+object, amount and date of up to eight of them; a sum also prints the unit of the first
+fact that carries one, and names that fact's memory. The count, the total and a span's two
+dates are computed over every matching fact and add no key. A synthesis prompt stands for
+the ranked rows the window leaves out with one line (their count, a date span and some of
+their keys), the choice of the facts whose source turns to open prints them as candidates,
+and the consistency check reads an answer written from such a prompt. An entity summary
+restates memories and carries none of their keys, so a call that prints one runs outside
+the cache too. A hit that neither quotes nor restates a memory row (the interval between
+two event dates, which prints the dates alone, and a typed record or a session passage
+with no parent memory) is listed under its own key. A stored answer lists each hit of its
+window under the hit's own key alone, since the read that serves it compares that list
+with the fresh window. So an answer is not stored when its window holds an entity summary,
+or a hit that quotes a memory under another key (a chunk with a parent memory, a digest of
+memories it names, an observation, a derived aggregate) while no hit of the window has
+that memory's key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

@@ -22,7 +22,7 @@ import httpx
 import pytest
 
 from server.core.read_envelope import NextCall
-from server.operations.toolsets import MCP_TOOLSETS
+from server.operations.toolsets import ASSISTANT_TOOLSET, MCP_TOOLSETS, RECALL_TOOLSET
 from server.transport.lean_results import EVIDENCE_DEFAULTS
 from server.transport.mcp_tools import listed_tool_names
 from server.transport.next_render import Listing, render_next
@@ -36,7 +36,12 @@ from tests.integration._resources import (
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 SEARCH_TOOL = "loom_search"
-TOOLSETS = tuple(t for t in MCP_TOOLSETS if SEARCH_TOOL in listed_tool_names(t))
+# The listings that read documents: the recall toolset's search serves memories alone, and
+# it lists no tool that reads a document.
+READING = tuple(t for t in MCP_TOOLSETS if t != RECALL_TOOLSET)
+TOOLSETS = tuple(t for t in READING if SEARCH_TOOL in listed_tool_names(t))
+# The listings whose search hits are trimmed: the assistant toolset reads the full answer.
+TRIMMED = tuple(t for t in TOOLSETS if t != ASSISTANT_TOOLSET)
 # The most continuations one read is followed through before the test gives up.
 MAX_STEPS = 20
 # A reply budget that cuts the document's read into a few pages.
@@ -168,7 +173,7 @@ def _read_by_address(t: Tenant, toolset: str, hit: dict[str, Any], listing: List
     return _followed(t, toolset, fetch, listing)
 
 
-@pytest.mark.parametrize("toolset", TOOLSETS)
+@pytest.mark.parametrize("toolset", TRIMMED)
 def test_a_document_hit_reads_whole_by_its_address_or_its_http_next(
     tenant: Tenant, toolset: str
 ) -> None:
@@ -202,7 +207,29 @@ def test_a_document_hit_reads_whole_by_its_address_or_its_http_next(
     assert _read_by_address(tenant, toolset, hit, listing) == whole
 
 
-@pytest.mark.parametrize("toolset", MCP_TOOLSETS)
+def test_an_assistants_document_hit_keeps_every_field_and_its_next_reads_whole(
+    tenant: Tenant,
+) -> None:
+    """Fails when a document hit on the assistant toolset, which reads the full answer,
+    leaves out a default evidence value or its `next`, or when that `next`, called as
+    given, reads less than the whole document."""
+    listing = tenant.listing(ASSISTANT_TOOLSET)
+    hit = _search_hit(tenant, ASSISTANT_TOOLSET)
+    assert {k: hit.get(k) for k in EVIDENCE_DEFAULTS} == EVIDENCE_DEFAULTS
+    assert _followed(tenant, ASSISTANT_TOOLSET, hit["next"], listing) == _whole(tenant)
+
+
+def test_the_recall_listing_reads_no_document(tenant: Tenant) -> None:
+    """Fails when the recall toolset's search serves a document hit, or a tool it lists
+    reads a document: the continuation cases above would then cover it too."""
+    listing = tenant.listing(RECALL_TOOLSET)
+    answer = tenant.call(RECALL_TOOLSET, SEARCH_TOOL, {"query": f"{tenant.word} rota north gate"})
+    assert not (answer.get("knowledge") or {}).get("results"), answer
+    address = {"source_uri": tenant.uri, "namespace": tenant.ns}
+    assert render_next(NextCall(op="knowledge.get", arguments=address), listing) is None
+
+
+@pytest.mark.parametrize("toolset", READING)
 def test_the_pages_of_a_cut_document_read_replay_on_every_listing(
     tenant: Tenant, toolset: str
 ) -> None:
