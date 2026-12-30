@@ -49,7 +49,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_selected
+from server.memory.app.read_receipts import note_selected, note_served_rows
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -583,7 +583,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         return [held for g in by_display.values() if (held := [n for n in g if n in kept])]
 
     with traced("ch.query.memory.related", memory_key=input.memory_key):
-        source_entities, rows, stored_class = await memory_repo.find_related_by_entities(
+        source_entities, rows, source = await memory_repo.find_related_by_entities(
             identity,
             input.memory_key,
             top_k=input.top_k,
@@ -593,17 +593,27 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
 
     if not source_entities:
-        # Distinguish "row missing" from "row exists but no entities".
-        src = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
-        reason = "source_not_found" if src is None else "source_has_no_entities"
-        return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
+        # Distinguish "row missing" from "row exists but no entities"; an expired source
+        # is missing, as the source read has it.
+        src = await memory_repo.get_by_key(
+            identity, input.memory_key, fresh=True, scope=scope, include_expired=False
+        )
+        if src is None:
+            return MemoryRelatedOutput(results=[], source_entities=[], reason="source_not_found")
+        # The reason says the row exists: the run's record takes it with its label.
+        note_served_rows([src])
+        return MemoryRelatedOutput(results=[], source_entities=[], reason="source_has_no_entities")
 
-    # A related row's receipt takes the version read here, with no hash: the statement
-    # selects none.
+    # The answer serves the source's entities and each match's excerpt: each row goes to
+    # the run's record under the namespace it is stored in, a derived shadow's with its
+    # label set. A related row's receipt takes the version read here, with no hash: the
+    # statement selects none.
+    note_served_rows([source])
     note_selected(input.namespace, rows)
-    source_class = copied_of(stored_class)
-    hits = [
-        _MemoryRelatedHit(
+    source_class = copied_of(str(source.get("source_class") or ""))
+    hits: list[_MemoryRelatedHit] = []
+    for r in rows:
+        hit = _MemoryRelatedHit(
             memory_key=r["memory_key"],
             memory_type=r["memory_type"],
             content_excerpt=r["content_excerpt"],
@@ -611,12 +621,12 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             shared_entities=list(r["shared_entities"]),
             source_class=copied_of(str(r.get("source_class") or "")),
         )
-        for r in rows
-    ]
-    await apply_head_trust(
-        input.org,
-        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
-    )
+        hit._row_namespace = str(r["namespace"])
+        hits.append(hit)
+    # A decision's head is read under the scope the scan read it in: a version written
+    # since under a set the request lacks lends it no trust field.
+    label = await label_scope.scope(input.org, [input.namespace])
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)), label=label)
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

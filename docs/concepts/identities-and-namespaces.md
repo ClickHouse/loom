@@ -446,6 +446,10 @@ than `namespace`:
   version it read, put back a removed chunk only when a row inside the scope serves it; when
   the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
   user the delete named counts.
+- `memory.provenance` lists in `links` only a link whose other end holds a live row inside
+  the scope that the caller may read, whatever the row's status, or is a session digest
+  inside the scope that it is served, so a link to a key only another user holds is left
+  out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 - The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
   where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
   request's ledger row keeps the store figures

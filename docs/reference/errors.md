@@ -211,8 +211,8 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   the error's `detail`; the Go client's error carries the code and the message. A list or
   object of an op's input, or of the declared body of a route that is not an op, that
   states no maximum length, and an object whose values are checked, stops at its first
-  invalid item, so the errors listed for it are that item's; so does the widest list of
-  an input whose stated maxima multiply past 20,000 errors, such as `entries` of
+  invalid item, so the errors listed for it are that item's; so does a list whose stated
+  maximum lets its input build more than 20,000 errors, such as `entries` of
   `memory.bulk_set`. A nested object that takes no unknown key and holds more than 20
   keys over its fields is one error of type `too_many_keys`, with `max_keys` and `keys`
   in `ctx`; in the declared body of a route that is not an op that object can be the body

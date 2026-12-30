@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any, Final
 
@@ -91,6 +91,18 @@ class MinedOn:
     # by (`records.judged_record_labels`), which the caller reads, carries a label. False
     # for a per-item decision, which is counted apart.
     carries_label: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PerItemOn:
+    """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
+    those it left out because the copy of the item each governs from could not be
+    confirmed now (`decision_mirror.CountedRecords.unconfirmed`)."""
+
+    found: list[MinedOn] = field(default_factory=list)
+    # Their quotes and memory ids alone: the people fields are not taken, so whether the
+    # gold of an item one quotes is found is not known.
+    unconfirmed: list[MinedOn] = field(default_factory=list)
 
 
 async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
@@ -196,7 +208,7 @@ async def per_item_on_items(
     mirror: str,
     items: Sequence[tuple[str, str, int]],
     plan: ReadPlan | None,
-) -> list[MinedOn]:
+) -> PerItemOn:
     """The per-item decisions of `mirror`, the mirror a read of `collection` folds in
     (`decision_mirror.item_mirror`), with a live edge on one of `items` at that revision,
     as `mined_on_items` reads them, each kept only while the list of the item it governs
@@ -207,20 +219,24 @@ async def per_item_on_items(
     then, once, the records of the decisions they name (`decision_mirror.counted_records`),
     whose people fields are taken only for those the check admits. The check serves and
     marks nothing, so the request's statements and answer are the same whether refused
-    per-item decisions quote `items` or not. Raises BackendUnavailableError when the
-    check's read failed: a count under it was never taken."""
+    per-item decisions quote `items` or not. A decision whose governing item's copy is
+    past its source's recheck age with no live answer from the source is left out, not
+    refused, and answered in `PerItemOn.unconfirmed`. Raises BackendUnavailableError when
+    the check's read failed: a count under it was never taken."""
     if not mirror or not items or plan is None:
-        return []
+        return PerItemOn()
     with private_work():
         edges = await edges_on_items(org, [mirror], items)
     quotes = _located(edges)
     if not quotes:
-        return []
-    held = await decision_mirror.counted_records(
+        return PerItemOn()
+    counted = await decision_mirror.counted_records(
         plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
-    people = {(mirror, r.memory_key): _people_of(r) for r in held}
-    return _mined_on(quotes, people, _newest_ids(edges))
+    ids = _newest_ids(edges)
+    people = {(mirror, r.memory_key): _people_of(r) for r in counted.admitted}
+    unread = {(mirror, key): People() for key in counted.unconfirmed}
+    return PerItemOn(_mined_on(quotes, people, ids), _mined_on(quotes, unread, ids))
 
 
 def not_held(own: Sequence[MinedOn], mirrored: Sequence[MinedOn]) -> list[MinedOn]:
@@ -441,6 +457,7 @@ __all__ = [
     "PENDING",
     "STATED_BASES",
     "MinedOn",
+    "PerItemOn",
     "Review",
     "corrected_people",
     "item_reviews",
