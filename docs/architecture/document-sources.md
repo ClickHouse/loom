@@ -6316,9 +6316,11 @@ its held set and its cut-off, and fails `gate_missing` before any request when n
 bound. Of the four it reads only the legal holds again, by address: before each of its
 purge calls and before it writes a thread without its messages past retention, and an
 archive import's judgement of such a thread reads them too, its preview's included
-([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
-that lost `reactions:read` while an opt-out reaction is set ends the turn
-`credential_invalid` before any read, since every listing would then answer no reaction.
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A write a
+[keep-out entry](speaker-erasure.md#legal-holds-and-release) hits also reads the legal
+holds, at that write. A token that lost `reactions:read` while an opt-out reaction is set
+ends the turn `credential_invalid` before any read, since every listing would then answer
+no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 
