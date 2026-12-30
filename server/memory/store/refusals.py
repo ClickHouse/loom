@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import re
 from collections.abc import (
     AsyncIterator,
+    Awaitable,
     Callable,
     Iterable,
     Iterator,
@@ -35,10 +37,11 @@ from server.core import (
     retention_stamps,
     rmt_carry,
 )
-from server.core.ch import sequential_reads, set_query_tag, write_limit_s
+from server.core.ch import op_named, sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import (
     canonical_json,
@@ -125,6 +128,28 @@ class ErasureUnfinished(BackendUnavailableError):
     def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
         super().__init__(message)
         self.whole_namespace = whole_namespace
+
+
+@contextmanager
+def uncounted_reads() -> Iterator[None]:
+    """Refusal reads as private work under their op (`ch.op_named`). What they read, and
+    how many statements follow the first, depend on the refusals of both names of a key
+    (`naming.key_names`), the derived shadow's among them, which their caller may not
+    read. So the request's counted work (`Server-Timing`, its ledger row) and its logs
+    leave them out, whatever the scopes hold; `system.query_log` still names their op."""
+    with private_work(), op_named():
+        yield
+
+
+def _uncounted[**P, R](read: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """`read` inside `uncounted_reads`."""
+
+    @functools.wraps(read)
+    async def uncounted(*args: P.args, **kwargs: P.kwargs) -> R:
+        with uncounted_reads():
+            return await read(*args, **kwargs)
+
+    return uncounted
 
 
 # A row's refusal scopes: its user's own under each name its key is held under (`names`,
@@ -749,6 +774,7 @@ def _refuse_erased_since(rows: Sequence[Mapping[str, Any]], namespace: str) -> N
         )
 
 
+@_uncounted
 async def _matches_clickhouse(
     ch: _CHClient,
     key: _Key,
@@ -950,6 +976,7 @@ async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
     await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
 
 
+@_uncounted
 async def _matches_postgres(
     conn: Any,
     key: _Key,
@@ -1233,8 +1260,10 @@ def _reached(probes: Sequence[ReadProbe], held_kind: str, holder: str) -> Iterat
 
 
 def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str, Any]:
-    """What `_IN_SCOPES` binds for `probes`, all of one namespace, under the users `uids`."""
-    scopes = {probe.key[:2] for probe in probes}
+    """What `_IN_SCOPES` binds for `probes`, all of one namespace or of its derived shadow,
+    under the users `uids`: the names its keys are held under, the same for both, as one
+    check group is keyed by the target (`_group_key`)."""
+    scopes = {(probe.key[0], target_of(probe.key[1])) for probe in probes}
     if len(scopes) != 1:
         raise ValueError("a read's refusal probes are of the namespace it reads")
     org, ns = next(iter(scopes))
@@ -1289,11 +1318,12 @@ def sizes_of(
     return [sorted(own) for own in sizes]
 
 
+@_uncounted
 async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[int]]:
-    """The sizes each of `probes`, all of one namespace, finds in its own scope
-    (`sizes_of`): `read_sizes_leg` as a statement of its own, for a caller with no
-    statement to add the leg to. User ids past one parameter's size take a statement
-    for each batch."""
+    """The sizes each of `probes`, all of one namespace under either of its names, finds
+    in its own scope (`sizes_of`): `read_sizes_leg` as a statement of its own, for a
+    caller with no statement to add the leg to. User ids past one parameter's size take a
+    statement for each batch."""
     held: list[tuple[str, str, str, int]] = []
     for uids in chunks(sorted({probe.key[2] for probe in probes})):
         leg, binds = read_sizes_leg(probes, uids)
@@ -1360,6 +1390,7 @@ async def _matched_in_scopes(
     )
 
 
+@_uncounted
 async def refused_sized(
     ch: _CHClient, reads: Sequence[tuple[ReadProbe, Sequence[int]]]
 ) -> list[bool]:
@@ -1595,8 +1626,8 @@ def _shifted(sql: str, *, by: int) -> str:
 # A write's probe of one key (`_probe_postgres`), in one statement so that its anchors
 # take no round trip of their own inside the commit's locks: whether a scope holds one
 # of its fingerprints, by `_PG_CANDIDATES`' lookups, and the anchors the scopes hold, by
-# `_PG_ANCHORS`'. The anchors' parameters after the org and namespace follow the
-# candidates' twelve arrays ($3-$14): their $3, the longest text, becomes $15.
+# `_PG_ANCHORS`'. The anchors' parameters after the org and the names ($1, $2) follow
+# the candidates' twelve arrays ($3-$14): their $3, the longest text, becomes $15.
 _PG_PROBE = (
     "SELECT true AS found, NULL::integer[] AS units, NULL::text AS digest WHERE EXISTS ("
     + _PG_CANDIDATES
@@ -1688,6 +1719,7 @@ async def _found_many_postgres(
     return found
 
 
+@_uncounted
 async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
     one statement reads the sizes of every probe's scopes, then, for the probes whose
@@ -1719,10 +1751,11 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
 
 
 async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
-    """For each of `probes`, all of one namespace, whether the Postgres refusal policy of
-    its key matches any of its values: `refused_values` for many keys on one connection,
-    in a number of statements bounded by the pairs of user and fingerprint, not by the
-    users. No connection is taken when no probe has a value."""
+    """For each of `probes`, all of one namespace under either of its names, whether the
+    Postgres refusal policy of its key matches any of its values: `refused_values` for
+    many keys on one connection, in a number of statements bounded by the pairs of user
+    and fingerprint, not by the users. No connection is taken when no probe has a
+    value."""
     if not any(probe.inspected for probe in probes):
         return [False] * len(probes)
     async with pg.connection() as conn:
@@ -1736,6 +1769,7 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
 _HASHED_AT_ONCE = 100
 
 
+@_uncounted
 async def refused_whole_texts(
     ch: _CHClient, org: str, ns: str, texts: Sequence[tuple[str, str]]
 ) -> list[bool]:

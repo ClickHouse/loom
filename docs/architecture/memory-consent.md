@@ -31,7 +31,10 @@ A key is held under two names, its namespace and the derived shadow that stores 
 labelled rows (`naming.key_names`, [labels](labels.md#erasure)). A refusal is recorded
 under the name its row is stored in, and every check of a write, and every read that
 predicts or mirrors one, reads the refusals of both names in the same statement, so a
-value deleted or erased under one name is refused under the other.
+value deleted or erased under one name is refused under the other. The cost is one bit: a
+writer or reader without a label's grant learns that a value contains a text deleted from
+a row it may not read, and the reads run as private work so their counted cost tells it
+nothing more ([labels](labels.md#erasure)).
 
 Canonical values are compared after JSON decoding. Literal comparisons normalize Unicode,
 letter case and whitespace, and check passages within later strings. Wrapping a deleted

@@ -4738,8 +4738,22 @@ Postgres write tries the namespace lock of each, so a deletion or an erasure und
 name holds it back while it records. A write refused for a text deleted from a row stored
 under the other name gets the answer a write refused under its own name does: 422
 `VALIDATION_FAILED`, reason `forgotten`, from the same statements. It names no key, row,
-namespace or label set, so a refusal that a row hidden from the caller recorded tells it
-nothing a refusal of a row it reads would not.
+namespace or label set.
+
+The cost is one bit. A writer of the namespace without the grant of a label learns that the
+value it writes contains a text, as the policy compares texts after normalising them, that
+was deleted or erased under one of the key's names, from a row it may not read. A reader
+learns the same bit: a read of the past withholds a version whose value contains such a
+text, a listing marks its restore refused, and a change request lists it as refused. A
+writer of another label set in the same shadow learned it already, since the shadow's
+refusals bind every write there. Not refusing would let a writer of the namespace store a
+deleted text again under the other name, for readers the deletion meant to keep it from.
+What the reads cost tells no more: how many statements follow a check's first read, and
+what each reads, depend on the refusals both names hold, so every refusal read runs as
+private work under its op (`refusals.uncounted_reads`). The request's `Server-Timing`, its
+ledger row and its logs leave them out whatever the scopes hold, while
+`system.query_log` still groups them under the op. The check's wall time still grows with
+what the scopes hold, as it does for refusals under one name.
 
 The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second

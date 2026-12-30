@@ -16,13 +16,16 @@ deleted row's would, and costs the same statements.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import naming
+from server.core import ch as ch_module
+from server.core import naming, request_work
 from server.core.errors import ValidationError
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_bulk import _BulkSetEntry as BulkEntry
@@ -209,9 +212,10 @@ async def test_a_postgres_write_tries_the_refusal_lock_of_both_names(stored: str
 # ---- the Postgres check ------------------------------------------------------------------
 
 
-class _DeletedUnderPG(_Policy):
-    """Postgres's `loom.memory_refusals` holding `values` under the name `name` alone: a
-    statement answers them only when the names it binds ($2) include `name`."""
+class _HeldUnder(_Policy):
+    """`loom.memory_refusals` holding `values` under the name `name` alone, as either store
+    answers it: a statement answers them only when the names it binds (`$2` on Postgres,
+    `names` on ClickHouse) include `name`."""
 
     def __init__(self, name: str, *values: Any) -> None:
         super().__init__(*values)
@@ -225,16 +229,145 @@ class _DeletedUnderPG(_Policy):
             return []
         return await super().fetch(sql, *args)
 
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        names = list(params["names"])
+        self.bound.append(names)
+        if self.name not in names:
+            return []
+        return await super().query_all(sql, params)
+
 
 @pytest.mark.parametrize(("recorded", "written"), ACROSS, ids=ACROSS_IDS)
 async def test_the_postgres_check_reads_the_refusals_of_both_names(
     recorded: str, written: str
 ) -> None:
     """Fails when the policy read and the probe bind the stored name alone."""
-    conn = _DeletedUnderPG(recorded, DELETED)
+    conn = _HeldUnder(recorded, DELETED)
     with pytest.raises(ValidationError, match="refused by a previous deletion"):
         await refusals.check_postgres(conn, [_row(written, SAID)])
     assert conn.bound and all(names == naming.key_names(N) for names in conn.bound)
+
+
+@pytest.mark.parametrize("recorded", [N, SHADOW])
+async def test_a_batch_of_both_names_reads_the_refusals_of_both(
+    monkeypatch: pytest.MonkeyPatch, recorded: str
+) -> None:
+    """A read whose keys lie under both names of one namespace, a page of the past or a
+    search at a time, matches them in one batch on either store. Fails when the batch
+    takes the two names for two namespaces and refuses to read them together, or reads
+    the refusals of one name alone."""
+    probes = [
+        refusals.read_probe(("o", N, "u"), [SAID], erasure_only=False),
+        refusals.read_probe(("o", SHADOW, "u"), [SAID], erasure_only=False),
+        refusals.read_probe(("o", SHADOW, "u"), [KEPT], erasure_only=False),
+    ]
+    conn = _HeldUnder(recorded, DELETED)
+    assert await refusals._matched_many_postgres(conn, probes) == [True, True, False]
+    ch = _HeldUnder(recorded, DELETED)
+    monkeypatch.setattr(refusals.pg, "enabled", lambda: False)
+    sizes = await refusals._read_sizes(ch, probes)
+    matched = await refusals.refused_sized(ch, list(zip(probes, sizes, strict=True)))
+    assert matched == [True, True, False]
+    for store in (conn, ch):
+        assert store.bound and all(names == naming.key_names(N) for names in store.bound)
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize(("recorded", "written"), ACROSS, ids=ACROSS_IDS)
+async def test_a_restore_marks_a_text_deleted_under_the_other_name(
+    monkeypatch: pytest.MonkeyPatch, native: bool, recorded: str, written: str
+) -> None:
+    """The restore marks of a listing (`refused_whole_texts`) hold a whole text deleted
+    under the other name of its key as refused, as `memory.restore`'s write would."""
+    store = _HeldUnder(recorded, DELETED)
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[_HeldUnder]:
+        yield store
+
+    monkeypatch.setattr(refusals.pg, "enabled", lambda: native)
+    monkeypatch.setattr(refusals.pg, "connection", connection)
+    texts = [("u", DELETED), ("u", KEPT)]
+    assert await refusals.refused_whole_texts(store, "o", written, texts) == [True, False]
+    assert store.bound and all(names == naming.key_names(N) for names in store.bound)
+
+
+class _Counted(_HeldUnder):
+    """`_HeldUnder` that keeps, for each statement, whether the request counts it: whether
+    it ran outside private work, and whether it would leave `system.query_log` its op."""
+
+    def __init__(self, name: str, *values: Any) -> None:
+        super().__init__(name, *values)
+        self.counted: list[tuple[bool, bool]] = []
+
+    def _note(self) -> None:
+        self.counted.append((request_work.current() is not None, ch_module._op_named_var.get()))
+
+    async def fetch(self, sql: str, *args: Any) -> Any:
+        self._note()
+        return await super().fetch(sql, *args)
+
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        self._note()
+        return await super().query_all(sql, params)
+
+
+async def _each_read(store: _Counted, native: bool) -> None:
+    """Every read of the policy a write or a read of the past sends, on one store: the
+    write's check of a text the shadow refuses and of one it does not, the batched match
+    of a page, and a listing's restore marks."""
+    check = refusals.check_postgres if native else refusals.check_clickhouse
+    with pytest.raises(ValidationError):
+        await check(store, [_row(N, SAID)])
+    await check(store, [_row(N, KEPT)])
+    probes = [refusals.read_probe(("o", N, "u"), [SAID, KEPT], erasure_only=False)]
+    if native:
+        await refusals._matched_many_postgres(store, probes)
+    else:
+        sizes = await refusals._read_sizes(store, probes)
+        await refusals.refused_sized(store, list(zip(probes, sizes, strict=True)))
+    await refusals.refused_whole_texts(store, "o", N, [("u", DELETED)])
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_refusal_read_leaves_no_part_in_the_requests_counted_work(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    """What a check reads, and how many statements follow its first, depend on the
+    refusals the shadow holds, which a writer or a reader of `n` may not read. Fails when
+    one of its statements is counted in the request's work (`Server-Timing`, its ledger
+    row), where its rows read and their count would tell such a caller whether the shadow
+    holds a refusal; each still names its op in `system.query_log`."""
+    store = _Counted(SHADOW, DELETED)
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[_Counted]:
+        yield store
+
+    monkeypatch.setattr(refusals.pg, "enabled", lambda: native)
+    monkeypatch.setattr(refusals.pg, "connection", connection)
+    with request_work.bind(request_work.RequestWork()):
+        await _each_read(store, native)
+    assert store.counted and set(store.counted) == {(False, True)}
+
+
+async def test_a_read_of_the_past_reads_its_refusal_sizes_uncounted() -> None:
+    """The erasure ledger read a read of the past folds its probes' sizes into runs
+    uncounted, as the rest of the probe does, and counted when it folds none in."""
+    from server.memory.store import past_time as past_store
+
+    sent: list[tuple[bool, bool]] = []
+
+    class _Ledger:
+        async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            sent.append(("memory_refusals" in sql, request_work.current() is not None))
+            return []
+
+    probes = [refusals.read_probe(("o", N, "u"), [SAID], erasure_only=False)]
+    with request_work.bind(request_work.RequestWork()):
+        await past_store.ledger_and_sizes("o", N, 0, 0, probes, ch=_Ledger())
+        await past_store.ledger_and_sizes("o", N, 0, 0, [], ch=_Ledger())
+    assert sent == [(True, False), (False, True)]
 
 
 # ---- each write path that checks a row ---------------------------------------------------
