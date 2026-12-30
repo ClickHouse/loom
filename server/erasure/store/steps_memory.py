@@ -110,6 +110,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_key_pairs,
     user_summary_rows,
 )
@@ -1965,9 +1966,10 @@ async def delete_memory_chunks_by_user(
     user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
     the user's, read from loom.memory (tombstoned rows included — the memory
     step runs first and the chunks must follow it, not escape it). Another
-    user's chunks of a shared key stay (`CHUNK_KEYS_IN`). The chunks of a summary of
-    the user's memories go too, by the summary's agent, user and key. One delete for
-    each entry of `_user_chunk_scopes`, in its order."""
+    user's chunks of a shared key stay (`CHUNK_KEYS_IN`), matched under their names'
+    targets (`under_targets`). The chunks of a summary of the user's memories go too, by
+    the summary's agent, user and key. One delete for each entry of `_user_chunk_scopes`,
+    in its order."""
     ch = ch or _default_client()
     total = 0
     for scope_where, params in await _user_chunk_scopes(org, user_id, ch=ch):
@@ -1986,12 +1988,13 @@ async def _user_chunk_scopes(
     org: str, user_id: str, *, ch: _CHClient
 ) -> list[tuple[str, dict[str, Any]]]:
     """The predicate and the bound values of each statement on the user's chunks, in
-    order: `CHUNK_KEYS_IN` for each slice of the user's (namespace, key) pairs (one
-    empty slice when there are none), then `SUMMARY_CHUNKS_IN` for each slice of the
-    identities of the summaries of the user's memories."""
+    order: `CHUNK_KEYS_IN` for each slice of the user's (namespace, key) pairs under their
+    names' targets (one empty slice when there are none), then `SUMMARY_CHUNKS_IN` for
+    each slice of the identities of the summaries of the user's memories."""
+    pairs = under_targets(await user_key_pairs(org, user_id, ch=ch))
     scopes: list[tuple[str, dict[str, Any]]] = [
-        (CHUNK_KEYS_IN, {"uid": user_id, "keys": part})
-        for part in slices_or_one_empty(await user_key_pairs(org, user_id, ch=ch))
+        (CHUNK_KEYS_IN, {"uid": user_id, "target_keys": part})
+        for part in slices_or_one_empty(pairs)
     ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
     # a legacy '-' chunk of the summary too, as the write path retires it as its own

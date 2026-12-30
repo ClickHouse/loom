@@ -4524,8 +4524,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_content_lexical_completion_more_namespaces: Annotated[int, LIVE] = Field(
         default=1600, ge=1, le=10_000
     )
-    # How many of each leg's best a content search fuses by reciprocal rank, whatever the
-    # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
+    # The least of each leg's best a content search fuses by reciprocal rank, whatever the
+    # number of rescoring rounds: it fuses three times the page, at least 20, when that is
+    # more, as knowledge.search does. The vector leg sends at least as many to rescoring, up
+    # to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it
+    # completes (docs/architecture/content-shards.md#a-content-search).
     knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Share of an org's code rows the caller's readable namespaces must hold for a whole-org
     # content search to scan the org's lists, not each namespace's: below it the org's lists

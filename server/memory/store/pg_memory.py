@@ -4002,6 +4002,27 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def head_keys_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, set[str]]:
+    """Every key at which the authority holds a head of each of `memory_ids` in
+    `namespace`, a tombstoned or expired one too, keyed by the id: what a delete by
+    (namespace, id) takes (`delete_pg_memory_keys`). One statement."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await pg.fetch(
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3",
+        org,
+        [UUID(mid) for mid in memory_ids],
+        namespace,
+    )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["memory_id"]), set()).add(str(r["memory_key"]))
+    return out
+
+
 async def live_versions_by_ids(
     org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
 ) -> dict[str, int]:
@@ -5060,10 +5081,11 @@ async def usage_rows(
     memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
     when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
     heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
-    given, inside the request's label scope: the copies the reader may see. The three are
-    required, so no caller counts every user's or session's heads by leaving them out. A
-    set none of whose sessions Postgres can store names no head. None of those fields is
-    sealed, so the rows are not opened."""
+    given, inside the request's label scope with no version an open publication request
+    lets in, which no search serves (`label_scope.without_requested`): the copies the
+    reader may see. The three are required, so no caller counts every user's or session's
+    heads by leaving them out. A set none of whose sessions Postgres can store names no
+    head. None of those fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
@@ -5073,7 +5095,7 @@ async def usage_rows(
         return []
     args: list[Any] = [org, memory_keys]
     in_label = await label_scope.where_pg(
-        args, org=org, targets=namespaces, alias="c", table="loom.memory"
+        args, org=org, targets=namespaces, alias="c", table="loom.memory", requested=False
     )
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
