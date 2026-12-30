@@ -10,17 +10,21 @@ to the reader; the items a read starts from are found by address (`seed_refs`). 
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
-read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut or
-cursor tells that an unreadable link exists, nor does the answer's `Server-Timing` or
-ledger row, which leave out the request's store figures (`node_links`). A node's degree,
-cut and state count the links its read gathered, served or not, so an answer that lists
-the node notes their rows (`counted_rows`). `knowledge.get` with `links` walks its
-item's links, those of the items it names or those of the entity record it reads, hop by
-hop (`read_links`, `read_item_links`), with `links.derived` adds the links its
-namespace's derived rules compute from the item read (`links_derived`), fits the graph
-to what the reply budget leaves (`answer_graph`, `Room`), and retains the proof of each
-mirrored copy its answer serves, so access that ends before it is sent refuses it. A
-search with `expand` reads those of every hit it serves at once, at depth 1 (`expand`).
+read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
+or cursor tells that an unreadable link exists. A node's degree, cut and state count the
+links its read gathered, served or not, so an answer that lists the node notes their
+rows (`counted_rows`). `knowledge.get` with `links` walks its item's links, those of
+the items it names or those of the entity record it reads, hop by hop (`read_links`,
+`read_item_links`), with `links.derived` adds the links its namespace's derived rules
+compute from the item read (`links_derived`), fits the graph to what the reply budget
+leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
+serves, so access that ends before it is sent refuses it. A search with `expand` reads
+those of every hit it serves at once, at depth 1 (`expand`).
+
+The statements that read the items a read starts from (`seed_refs`), the aliases of its
+seeds' keys (`with_keys`) and its pages (`node_links`) count in no part of the request's
+work (`_uncounted`): their rows and bytes follow rows the reader may not read, which the
+checks drop after the read.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from collections.abc import (
     Callable,
     Collection,
     Container,
+    Coroutine,
     Hashable,
     Iterable,
     Mapping,
@@ -45,14 +50,20 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
+from server.core.ch import (
+    decision_reads,
+    plain_reads,
+    query_step_tag,
+    query_tag,
+    uncounted_in_request,
+)
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
-from server.core.diagnostics import codes_only
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
@@ -391,7 +402,9 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     forms of it, then those of the addresses its aliases name it by: the aliases it
     asserts whose canonical address is its stored one or, for a mirrored copy, its
     `address` without the suffix. One alias read serves every item a form field holds; an
-    item at an address no link can name keeps no key."""
+    item at an address no link can name keeps no key. The alias read runs uncounted in
+    the request (`_uncounted`): a ref no check admitted, such as the issue a closure reads
+    the links at, reads the aliases of whatever item is stored at its address."""
     own = [
         _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
     ]
@@ -399,8 +412,8 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     for r, keys in zip(refs, own, strict=True):
         if keys:
             names.setdefault(_at(r), set()).update((r.source_uri, r.address))
-    aliases = await store.owned_alias_addresses(
-        org, {at: sorted(named) for at, named in names.items()}
+    aliases = await _uncounted(
+        store.owned_alias_addresses(org, {at: sorted(named) for at, named in names.items()})
     )
     return [
         replace(r, keys=tuple(dict.fromkeys([*keys, *_keys(org, aliases.get(_at(r), ()))])))
@@ -479,10 +492,11 @@ async def seed_refs(
     address finds it, by the read check alone (`visible` with `named`). An item missing,
     deleted or unreadable is absent. One node, one seed: of the items at one address, or
     at one address key (spellings that differ by a web fragment or the case of a host),
-    the first named."""
+    the first named. The candidates' heads are read and checked uncounted in the request
+    (`_uncounted`): a hidden candidate's head is read before the check refuses it."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
-    heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
-    seen = await visible(scope.org, scope, heads.values(), named=True)
+    wanted = {a for found in candidates.values() for a in found}
+    heads, seen = await _uncounted(_named_heads(scope, wanted))
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
         if (at := next((a for a in where if a in seen), None)) is None:
@@ -509,6 +523,30 @@ async def seed_refs(
         seeds.setdefault(ref.node_key if ref.keys else ref.address, ref)
     proofs = (seen[_at(ref)] for ref in seeds.values())
     return list(seeds.values()), tuple(p for p in proofs if p is not None)
+
+
+async def _named_heads(
+    scope: LinkScope, wanted: Iterable[Address]
+) -> tuple[dict[Address, HeadRow], dict[Address, Admitted | None]]:
+    """The heads of `wanted`, items a caller names, and the admission of each the reader
+    may read live (`visible` with `named`)."""
+    heads = await head_rows(scope.org, wanted)
+    return heads, await visible(scope.org, scope, heads.values(), named=True)
+
+
+async def _uncounted[T](work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s answer, its statements counted in no part of the request
+    (`ch.uncounted_in_request`): a read whose statements, rows and bytes follow rows the
+    reader may not read, which its checks drop after the read. Its logs are logged once it
+    ends, the time stays in the request's, and a check it could not verify still marks
+    the answer the server's (`note_answered_unverified`), as `audit_pages.unseen` keeps
+    it. Inside private work it runs as that work does, and outside a request as written.
+    `work` is an unstarted coroutine, awaited inside the block."""
+    with uncounted_in_request():
+        answer, unverified = await noting_unverified(work)
+    if unverified:
+        note_answered_unverified()
+    return answer
 
 
 async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
@@ -1334,12 +1372,8 @@ async def node_links(
     is read: every caller passes the derived rules' names of the registry its relations
     resolve in (`RelationIndex.derived_names`), whose links are computed at read.
     How many pages a seed reads, and the rows and bytes each statement reads, follow the
-    rows the checks drop, a mirror bound or not. So the request holds its store parts back
-    (`request_work.withhold_store_parts`) before the first row is read, whatever the
-    checks drop. Work run private holds nothing back, as no part of the request counts
-    its statements."""
-    if not codes_only():
-        request_work.withhold_store_parts()
+    rows the checks drop, a mirror bound or not, so each page's statement and its checks
+    run uncounted in the request (`_uncounted`)."""
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
@@ -1356,18 +1390,20 @@ async def node_links(
     checked = set(readable)
     pending = reads
     while pending:
-        rows = await store.end_rows(
-            scope.org,
-            [k for read in pending for k in read.unended],
-            owner_namespaces,
-            pairs=pairs,
-            direction=direction,
-            terms=terms,
-            after={k: p for read in pending for k, p in read.pos.items() if k in read.unended},
-            per_end=per_end,
-            at=at,
-            valid_at=valid_at,
-            skip=skip,
+        rows = await _uncounted(
+            store.end_rows(
+                scope.org,
+                [k for read in pending for k in read.unended],
+                owner_namespaces,
+                pairs=pairs,
+                direction=direction,
+                terms=terms,
+                after={k: p for read in pending for k, p in read.pos.items() if k in read.unended},
+                per_end=per_end,
+                at=at,
+                valid_at=valid_at,
+                skip=skip,
+            )
         )
         got: dict[int, list[EndRow]] = {}
         for r in rows:
@@ -1383,7 +1419,7 @@ async def node_links(
             }
         )
         owners = {(r.namespace, r.owner_uri) for mine in whole for r in mine} - checked
-        found, seen, owned = await _resolve(scope, others, owners, readable=readable)
+        found, seen, owned = await _uncounted(_resolve(scope, others, owners, readable=readable))
         checked |= owners
         readable |= seen
         owner_rows |= owned

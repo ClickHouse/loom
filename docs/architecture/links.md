@@ -1547,16 +1547,19 @@ each node at the last link its read kept, for a link that is no form of a kept l
 
 How many pages a read sends, and the rows and bytes each statement reads, follow the rows
 the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
-may not read takes a place in a page, so the read sends one more. So a request that reads
-links holds its store parts back (`request_work.withhold_store_parts`), from the start of
-its first `node_links` call, before any row is read, and whatever the checks drop. Its
-`Server-Timing` carries no `ch` or `pg` part, and its ledger row none of its statements'
-figures ([held rows](../guides/debugging.md#1-capture-the-requests-ids)). A read run as
-private work holds nothing back, as no part of the request counts its statements. Each
-read that serves links does this: `knowledge.get` with `links`, a search's link expansion
-and link filters, the decision chain, a tracker's edges over Loom's store, the code
-plane's closing changes and `code.bisect_candidates`. Their time still grows with the
-pages read.
+may not read takes a place in a page, so the read sends one more. The read of the items a
+read starts from (`seed_refs`) reads a hidden item's head before the check refuses it, and
+the alias read of a seed's keys (`with_keys`) reads the aliases of whatever item is stored
+at its address. So inside an HTTP request each of these reads, and each page of the end
+read with its checks, runs as private work (`ch.uncounted_in_request`). Its statements
+count in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
+figures, and they carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s
+compute CPU leaves them out. The rest of the request stays counted: a `code.search` whose
+history route reads the links that close an issue counts its ledger and index reads. A
+check inside that could not verify still marks the answer the server's, the records it
+logs are logged once the read ends, and its time counts in the request's. Inside private
+work the reads run as that work does, and a worker's pass counts them as it counts its
+own.
 
 ### Resolution and visibility
 

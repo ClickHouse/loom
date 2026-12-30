@@ -577,22 +577,40 @@ def _counted(read: Any) -> Any:
 
     async def call(*args: Any, **kw: Any) -> Any:
         got = await read(*args, **kw)
-        summary = {"read_rows": 10 * len(got), "read_bytes": 4096 * len(got), "elapsed_ns": 10**6}
-        request_work.note_ch_summary(summary)
+        request_work.note_ch_summary(
+            {"read_rows": 10 * len(got), "read_bytes": 4096 * len(got), "elapsed_ns": 10**6}
+        )
         return got
 
     return call
 
 
-async def test_the_pages_a_refused_row_costs_show_in_no_store_part_of_the_answer(
+# One statement the request sends outside a links read.
+_OWN = {"read_rows": 5, "read_bytes": 2048, "elapsed_ns": 2 * 10**6}
+_OWN_TIMING = 'app;dur=9, handler;dur=8, ch;dur=2.0;desc="1 statement, 2 kB"'
+
+
+async def _work_of(read: Any) -> tuple[Any, str, dict[str, str]]:
+    """`read`'s answer in an HTTP request that sends one statement of its own first, with
+    the request's `Server-Timing` and its ledger row's figures."""
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        request_work.note_ch_summary(dict(_OWN))
+        got = await read
+        header = server_timing_header(9, 8, narrowed=False)
+    return got, header, request_work_columns(bag)
+
+
+async def test_the_pages_a_refused_row_costs_count_in_no_part_of_the_request(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when what a links read sends past rows its checks drop shows in the answer:
+    """Fails when what a links read sends past rows its checks drop counts in the request:
     on a scope that binds no mirror, links toward two documents the reader may not read
-    take places in the first pages, so the read sends a third, and the request's
-    `Server-Timing` and its ledger row's figures still read as they do without those
-    links. Fails too when the read holds back the store parts of a request it runs in
-    private work for, whose statements count in no part of it."""
+    take places in the first pages, so the read sends a third. The request's
+    `Server-Timing` and its ledger row's figures are those of the one statement it sent
+    outside the read, with those links or without them. Fails too when the read leaves
+    the request's own statement out, and when a read inside private work answers
+    otherwise."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
     monkeypatch.setattr(item_links_read.store, "end_rows", _counted(world.end_rows))
     monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
@@ -606,12 +624,10 @@ async def test_the_pages_a_refused_row_costs_show_in_no_store_part_of_the_answer
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
     async def answered() -> tuple[list[str], str, dict[str, str], int]:
-        bag, pages = request_work.RequestWork(), len(world.pages)
-        with request_work.bind(bag):
-            got = await links_of(scope, seed, 1)
-            header = server_timing_header(9, 8, narrowed=False)
+        pages = len(world.pages)
+        got, header, columns = await _work_of(links_of(scope, seed, 1))
         ends = sorted(link.other_address for link in got.links)
-        return ends, header, request_work_columns(bag), len(world.pages) - pages
+        return ends, header, columns, len(world.pages) - pages
 
     readable = await answered()
     for t in hidden:
@@ -619,13 +635,45 @@ async def test_the_pages_a_refused_row_costs_show_in_no_store_part_of_the_answer
     refused = await answered()
     assert (readable[3], refused[3]) == (2, 3)
     assert readable[0] == shown[:2]
+    assert readable[1] == _OWN_TIMING
+    assert readable[2]["out_ch_statements"] == "1"
+    assert readable[2]["out_ch_read_bytes"] == "2048"
     assert refused[:3] == readable[:3]
-    assert readable[1] == "app;dur=9, handler;dur=8"
-    bag = request_work.RequestWork()
-    with request_work.bind(bag):
-        with private_work():
-            await links_of(scope, seed, 1)
-        assert not request_work.store_parts_withheld()
+    with private_work():
+        nested = await links_of(scope, seed, 1)
+    assert sorted(link.other_address for link in nested.links) == shown[:2]
+
+
+@pytest.mark.parametrize("read", ["seed_refs", "linked_to"])
+async def test_a_hidden_starting_item_costs_what_a_missing_one_does(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when the head read that finds the item a links read starts from counts in the
+    request: a hidden item's head is read before the check refuses it, so its rows and
+    bytes would tell it from an address that holds no item, whose read finds none. Both
+    the seeds of a tracker's edges (`seed_refs`) and a search's `linked_to` item
+    (`link_filters._seed`) answer no seed, with the `Server-Timing` and the ledger row's
+    figures of the request's one statement of its own."""
+    from server.knowledge.app import link_filters
+
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    world.doc("docs/hidden.md")
+    world.withheld.add(("pub", "docs/hidden.md"))
+    scope = await item_links_read.scope_for(ORG, "pub")
+
+    async def seeded(uri: str) -> list[Any]:
+        if read == "linked_to":
+            seed = await link_filters._seed(scope, uri, "pub")
+            return [] if seed is None else [seed]
+        return (await item_links_read.seed_refs(scope, [("pub", uri)]))[0]
+
+    reads = len(world.head_reads)
+    hidden = await _work_of(seeded("docs/hidden.md"))
+    missing = await _work_of(seeded("docs/missing.md"))
+    assert len(world.head_reads) - reads == 2
+    assert hidden[0] == missing[0] == []
+    assert hidden[1:] == missing[1:]
+    assert hidden[1] == _OWN_TIMING and hidden[2]["out_ch_statements"] == "1"
 
 
 async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWorld) -> None:

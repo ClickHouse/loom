@@ -28534,22 +28534,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reply_shaping.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1111. **A request that reads links holds its store parts back** (no migration, no
-      setting, no wire field; no stored row changes shape). On N every request whose
-      handler reads an item's links (`item_links_read.node_links`, outside private work)
-      holds its store parts back (`request_work.withhold_store_parts`) from the start of
-      the read: `knowledge.get` with `links`, a search's link expansion and link filters,
-      the decision chain, a tracker's edges over Loom's store, the code plane's closing
-      changes and `code.bisect_candidates`. Its `Server-Timing` has no `ch` and no `pg`
-      part, and its ledger row none of the statement figures rule 1101 names, as the
-      pages the read sends follow the rows its checks drop. N-1 sends both parts to such
-      a request that reads the whole namespace and is not marked, and writes every figure
-      on its row. While both serve, the header and the row carry the figures or not by
-      the build that served the request, and `erasure.export` serves the figures of a
-      row N-1 wrote until ledger retention removes it. The answer itself is the same on
-      both builds. An operator finds the request's statements in `system.query_log` by
-      its request id. A rollback needs no step. `tests/unit/test_item_links_read.py`
-      checks N's side; the mixed-version gate does not check this rule.
+1111. **A links read counts in no request's work** (no migration, no setting, no wire
+      field; no stored row changes shape). Inside an HTTP request, N runs as private work
+      (`ch.uncounted_in_request`) the head read that finds the items a links read starts
+      from (`item_links_read.seed_refs`), the alias read of a seed's keys (`with_keys`)
+      and each page of the end read with its checks (`node_links`), whose statements
+      follow the rows the reader's checks drop. Those statements count in no `ch` or `pg`
+      part of `Server-Timing` and in none of the ledger row's statement figures, and
+      carry no request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute
+      CPU leaves them out. The rest of each request stays counted. Every read of links
+      takes this: `knowledge.get` with `links`, a search's link expansion and link
+      filters, the decision chain, a tracker's edges and item graph over Loom's store,
+      `code.bisect_candidates`, and the closing read behind `code.search`'s history
+      route, `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check`
+      and `memory.ask`'s change grounding. N-1 counts those statements in the request.
+      While both serve, a request's figures and its compute CPU include its links reads
+      or not by the build that served it; its answer is the same on both. A rollback
+      needs no step. `tests/unit/test_item_links_read.py` and
+      `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
