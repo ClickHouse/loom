@@ -1070,23 +1070,6 @@ of `memory.upstream` take, and `holders_at`, `key_of_id` and the Postgres heads 
 under a plain one, which a write passes whatever its caller reads and which it cannot tell
 from the request's own, it holds the figures back where labels may be, as below.
 
-A read of a document by address that serves the caller reads the target's head at each
-address whatever label columns it carries, counted in the request, and judges it by the
-request's scope of the target after the read: `source_claims.served_document`
-(`knowledge.get`, at a past time too, `knowledge.outline`, `knowledge.synthesize` and the
-`memory.ask` and `memory.brief` answered through it, and the reads of a report's, a
-correction's or a tracker item's document), `served_heads` (`knowledge.search` and
-`search.query` at a past time, `run.reliance`) with `served_document_heads`
-(`knowledge.citations.check`, a proposal's document source and the citation checks of
-`memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each holds the request's store figures back when that scope
-leaves rows of the target itself out (`LabelScope.leaves_out`: a removal entry its caller
-does not hold, removals it could not read, or a scope of the shadows alone), decided before
-the read, whatever it finds (`source_claims._hold_figures`). The shadow's read runs
-uncounted ([one current version per key](#one-current-version-per-key)), so a scope that
-reads every row of the target keeps them, one that reads a set of the shadow too.
-
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -1140,6 +1123,23 @@ Another replica learns of the org's first label set or removal entry when it see
 watermark move, up to `acl_watermark_poll_seconds` after the write that stored it
 (`grant_cache.org_value`); until then that replica's answers keep their figures, as for an
 org with no labelled row. Private work counts no statement and holds nothing back.
+
+A read of a document by address that serves the caller reads the target's head at each
+address whatever label columns it carries, counted in the request, and judges it by the
+request's scope of the target after the read: `source_claims.served_document`
+(`knowledge.get`, at a past time too, `knowledge.outline`, `knowledge.synthesize` and the
+`memory.ask` and `memory.brief` answered through it, and the reads of a report's, a
+correction's or a tracker item's document), `served_heads` (`knowledge.search` and
+`search.query` at a past time, `run.reliance`) with `served_document_heads`
+(`knowledge.citations.check`, a proposal's document source and the citation checks of
+`memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
+`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows). Each holds the request's store figures back when that scope
+leaves rows of the target itself out (`LabelScope.leaves_out`: a removal entry its caller
+does not hold, removals it could not read, or a scope of the shadows alone), decided before
+the read, whatever it finds (`request_work.withhold_store_parts_under`). The shadow's read
+runs uncounted ([one current version per key](#one-current-version-per-key)), so a scope
+that reads every row of the target keeps them, one that reads a set of the shadow too.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

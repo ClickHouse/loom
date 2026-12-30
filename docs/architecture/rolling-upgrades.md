@@ -29174,21 +29174,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1127. **A read of a document by address under a scope that leaves rows of the target out
-      holds the request's store figures back** (no migration, no setting, no stored form,
-      no wire field; `source_claims._hold_figures`). N holds back the statement count,
-      rows and bytes read of a request whose `source_claims.served_document`,
-      `served_heads` or `served_documents` reads under a scope that leaves rows of the
-      target itself out (`LabelScope.leaves_out`): `knowledge.get`, `knowledge.outline`,
-      `knowledge.synthesize`, `knowledge.bulk_add`, `knowledge.citations.check`,
-      `memory.proposals`, `run.reliance`, and `knowledge.search` at a past time among
-      them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
-      counts them, so while both builds serve, the figures N-1 reports for such a request
-      still grow with a document at the address that carries a removal the caller does not
-      hold. Both builds answer the same body and write the same rows. A rollback needs no
-      step. `tests/unit/test_shadow_document_reads_work.py` checks N's side; the
-      mixed-version gate does not check this rule.
+1127. **A read of a document by address under a scope that leaves rows of the target out holds the
+      request's store figures back** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`). N holds back the statement count, rows and bytes
+      read of a request whose `source_claims.served_document`, `served_heads` or `served_documents`
+      reads under a scope that leaves rows of the target itself out (`LabelScope.leaves_out`):
+      `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add`,
+      `knowledge.citations.check`, `memory.proposals`, `run.reliance`, and `knowledge.search` at a
+      past time among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a document
+      at the address that carries a removal the caller does not hold. Both builds answer the same
+      body and write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

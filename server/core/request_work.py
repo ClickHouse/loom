@@ -1333,6 +1333,22 @@ def store_parts_withheld() -> bool:
     )
 
 
+def withhold_store_parts_under(scope: label_scope.LabelScope, target: str) -> None:
+    """`withhold_store_parts` for a read of the heads at addresses under `target` and its
+    derived shadow that judges them by `scope` after the read, when the scope leaves rows
+    of the target itself out (`LabelScope.leaves_out`: a removal entry its caller does not
+    hold, removals it could not read, a scope of the shadows alone). The target's read
+    counts in the request and takes its head at an address whatever label columns it
+    carries, so the rows and bytes it reads, and under the Postgres authority the
+    statements a head takes, would tell a head the scope hides from none. Decided by the
+    scope before the read, whatever it finds. A shadow's read of such a reader runs
+    uncounted (`documents._newest`), so a scope that reads every row of the target keeps
+    the figures, one that reads a set of the shadow too: unlike a memory read at keys,
+    which reads both names in one counted statement."""
+    if scope.leaves_out(target):
+        withhold_store_parts()
+
+
 def mirror_marked() -> bool:
     bag = _current.get()
     return bag is not None and bag.mirror_marked

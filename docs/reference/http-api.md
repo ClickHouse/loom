@@ -578,9 +578,11 @@ for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
 private check, clears a row's namespace on a miss (as `memory.get_by_id` does), calls
 `audit.list` with filters that allow `memory.sensitive_read`, calls `memory.delete_version`
 on a key that moved on after the caller's read or whose recovery reads the key's head, reads
-memory by key or id under a label scope that can leave out a version at the key, reads a
-document by address under one that can leave out a document of the namespace itself, or, in
-an org that may hold a labelled row, reads a key's head or versions for a write
+memory by key or id under a label scope that can leave out a version at the key, reads the
+document `knowledge.get` serves at an address (as `knowledge.get`, `knowledge.outline`,
+`knowledge.synthesize`, `knowledge.bulk_add` and `knowledge.citations.check` do) under one
+that can leave out a document of the namespace itself, or, in an org that may hold a
+labelled row, reads a key's head or versions for a write
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a

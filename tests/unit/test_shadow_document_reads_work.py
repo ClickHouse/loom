@@ -12,19 +12,20 @@ below note, one for each read the store sends, each ClickHouse one with the
 `log_comment` the client would send (`ch.query_settings`).
 
 The target's own read counts, and takes its row at an address whatever label columns it
-carries. So a request whose scope leaves rows of the target itself out (a removal entry
-its caller does not hold, or removals it could not read) holds its store figures back
-(`request_work.withhold_store_parts`), decided by the scope before the read, and the
-answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are the
-same whether the target holds such a row at an address or nothing there. A caller whose
-scope reads every row of the target keeps them."""
+carries. So a request whose `source_claims.served_document`, `served_heads` (sized or not)
+or `served_documents` reads under a scope that leaves rows of the target itself out (a
+removal entry its caller does not hold, or removals it could not read) holds its store
+figures back (`request_work.withhold_store_parts_under`), decided by the scope before the
+read, and the answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*`
+columns are the same whether the target holds such a row at an address or nothing there.
+A caller whose scope reads every row of the target keeps them."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -445,13 +446,23 @@ async def _documents_at_both() -> Any:
     return {u: (h["namespace"], h["version"]) for u, h in heads.items()}
 
 
+class _AddressRead(NamedTuple):
+    read: Callable[[], Awaitable[Any]]
+    # The answer while the target's document at `URI` is hidden or absent, and while it is
+    # served; `URI2` holds a document every scope below reads.
+    hidden: Any
+    served: Any
+
+
+_BOTH = {URI: (NS, 1), URI2: (NS, 1)}
+_BOTH_SIZED = {URI: (NS, 1, 4), URI2: (NS, 1, 4)}
 # The readers of the target's heads at addresses, judged by the request's scope after the
 # read: `served_document` at `URI`, the others at `URI` and `URI2`.
-_ADDRESS_READERS: dict[str, Callable[[], Awaitable[Any]]] = {
-    "served_document": _document_at_uri,
-    "served_heads": _heads_at_both,
-    "sized_served_heads": _sized_heads_at_both,
-    "served_documents": _documents_at_both,
+_ADDRESS_READERS: dict[str, _AddressRead] = {
+    "served_document": _AddressRead(_document_at_uri, None, (NS, 1)),
+    "served_heads": _AddressRead(_heads_at_both, {URI2: (NS, 1)}, _BOTH),
+    "sized_served_heads": _AddressRead(_sized_heads_at_both, {URI2: (NS, 1, 4)}, _BOTH_SIZED),
+    "served_documents": _AddressRead(_documents_at_both, {URI2: (NS, 1)}, _BOTH),
 }
 
 
@@ -503,13 +514,11 @@ async def test_a_target_row_the_caller_cannot_read_tells_nothing_by_the_figures(
     del world["heads"][(NS, URI)], world["rows"][(NS, URI)]
     _store(world, _row(NS, 1, uri=URI2))
     read = _ADDRESS_READERS[reader]
-    missing = await _figures(read)
+    missing = await _figures(read.read)
     _store(world, {**_row(NS, 2), "reach_removed": [REMOVED]})
-    hidden = await _figures(read)
+    hidden = await _figures(read.read)
     assert hidden == missing
-    answer, timing, ledger, withheld = missing
-    assert answer in (None, {URI2: (NS, 1)}, {URI2: (NS, 1, 4)})
-    assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
+    assert missing == (read.hidden, "app;dur=5", {}, True)
 
 
 @pytest.mark.parametrize("scope", list(_READ_EVERY_TARGET_ROW))
@@ -529,8 +538,26 @@ async def test_a_caller_who_reads_every_target_row_keeps_its_figures(
     _scope_is(monkeypatch, _READ_EVERY_TARGET_ROW[scope])
     _store(world, {**_row(NS, 1), "reach_removed": [REMOVED]})
     _store(world, _row(NS, 1, uri=URI2))
-    answer, timing, ledger, withheld = await _figures(_ADDRESS_READERS[reader])
-    assert answer in ((NS, 1), {URI: (NS, 1), URI2: (NS, 1)}, {URI: (NS, 1, 4), URI2: (NS, 1, 4)})
+    read = _ADDRESS_READERS[reader]
+    answer, timing, ledger, withheld = await _figures(read.read)
+    assert answer == read.served
     assert not withheld
     assert "ch;" in timing and ledger["out_ch_statements"] == "1"
     assert ("pg;" in timing) is postgres
+
+
+@pytest.mark.parametrize(
+    ("scope", "held"),
+    [
+        *((scope, True) for scope in _LEAVE_TARGET_ROWS_OUT.values()),
+        *((scope, False) for scope in _READ_EVERY_TARGET_ROW.values()),
+    ],
+    ids=[*_LEAVE_TARGET_ROWS_OUT, *_READ_EVERY_TARGET_ROW],
+)
+def test_the_scope_of_the_target_alone_decides_the_hold(scope: LabelScope, held: bool) -> None:
+    """`request_work.withhold_store_parts_under` holds the figures back exactly where the
+    scope leaves rows of the target out, whatever it reads of the shadow."""
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        request_work.withhold_store_parts_under(scope, NS)
+    assert work.store_parts_withheld is held
