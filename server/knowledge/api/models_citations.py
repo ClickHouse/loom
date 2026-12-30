@@ -243,6 +243,11 @@ class CitationAnswer(BaseModel):
     # `found` answer only for a caller inside the server that asked for passages.
     _passage: str = PrivateAttr(default="")
     _quote_spans: list[list[int]] = PrivateAttr(default_factory=list)
+    # Not on the wire: the stored words that passage was cut from, whole words with each
+    # run of whitespace one space, which its field-class masking reads the word edges
+    # in. None unless the check set them: such a passage is masked as one whose words
+    # are not known.
+    _passage_source: str | None = PrivateAttr(default=None)
     # Not on the wire: where the document row a `found` answer was compared with is
     # stored, (namespace, address), set on every `found` answer. A passage's field-class
     # masking and the answer's credit read it.

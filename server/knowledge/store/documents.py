@@ -479,10 +479,11 @@ async def known_uris(
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
     and head is all it reads, and the label columns too while the label condition leaves
-    rows of the namespace out, so a head it leaves out is unknown."""
+    rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
+    is judged under its target's scope (`label_hidden`)."""
     if not source_uris:
         return set()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await label_scope.scope(org, [target_of(namespace)])
     return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
 
 
@@ -654,12 +655,14 @@ async def admitted_heads(
     """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
     `columns` and the label columns, less the heads the label condition leaves out: what a
     read that serves a head's existence, revision or labels without its text answers
-    from."""
+    from. A derived shadow's head is judged under its target's scope with its entries too,
+    which a capped shadow's head is judged by (`label_scope.admits`)."""
     if not source_uris:
         return {}
-    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    entries = ("input_namespaces",) if is_shadow(namespace) else ()
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS, *entries)
     heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
-    return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
+    return _admitted(heads, namespace, await label_scope.scope(org, [target_of(namespace)]))
 
 
 def _admitted(
@@ -685,13 +688,18 @@ async def label_hidden(
 ) -> set[str]:
     """The sources among `source_uris` whose newest row, a deleted one included, the label
     condition leaves out: each answers as missing, at every time. Empty, with no read,
-    while the condition leaves no row of the namespace out. `own_write` is as in
-    `get_many_by_uris`. `scope` is the request's scope of `namespace` when the caller took
-    it already."""
+    while the condition leaves no row of the namespace out; a derived shadow is always
+    read, its rows judged by label set under its target's scope (`label_scope.scope`).
+    Outside a request (a worker, auth off, a process with no loader) that scope is the
+    plain filter of the target, which reads no set of its shadow, so every shadow source
+    answers as missing there, as it does from `revision_heads`, `known_uris` and
+    `admitted_heads`: a worker that reads a shadow's heads does not call them.
+    `own_write` is as in `get_many_by_uris`. `scope` is the request's scope of
+    `namespace`'s target when the caller took it already."""
     if not source_uris:
         return set()
     if scope is None:
-        scope = await label_scope.scope(org, [namespace])
+        scope = await label_scope.scope(org, [target_of(namespace)])
     if not scope.leaves_out(namespace):
         return set()
     return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
@@ -738,7 +746,8 @@ async def _by_label(
     into the rows `scope` keeps of those each is judged by, by address, and the sources
     whose judged rows it keeps none of. Under `namespace` alone a source is judged by its
     newest row, whose label columns are read only while `scope` leaves rows of the
-    namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
+    namespace out, and under a derived shadow with its entries, which a capped shadow's
+    row is judged by; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`), read uncounted in a request.
     Each name is read apart, the reads sent at once (`_newest`): one statement of
     `loom.documents`, and under the Postgres authority a read of the name's committed
@@ -748,7 +757,7 @@ async def _by_label(
     ClickHouse showed, for a head at such a record's address that is matched, gone or at
     another version, or, with `own_write`, for a row no head answers for."""
     names = key_names(namespace) if both_names else [namespace]
-    if both_names:
+    if both_names or is_shadow(namespace):
         columns = _SOURCE_JUDGED
     else:
         columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
@@ -1751,15 +1760,17 @@ async def revision_heads(
     it is. A head is not confirmed against ClickHouse here: one that owes nothing
     answers though ClickHouse holds no row at its version. Inside a request a derived
     shadow's are read uncounted, as `_newest` reads them, and the label scope
-    `label_hidden` judges them by is taken first, whatever the shadow holds: built inside
-    the read, which takes it only for a live head, it would fill the request's memo of
-    scopes only where the shadow holds one."""
+    `label_hidden` judges them by, their target's, is taken first, whatever the shadow
+    holds: built inside the read, which takes it only for a live head, it would fill the
+    request's memo of scopes only where the shadow holds one."""
     from server.core import pg
 
     if not source_uris:
         return {}
     shadow = is_shadow(namespace)
-    scope = await label_scope.scope(org, [namespace]) if shadow and hidden is None else None
+    scope = (
+        await label_scope.scope(org, [target_of(namespace)]) if shadow and hidden is None else None
+    )
     ch = ch or _default_client()
     authority = pg.enabled()
     with uncounted_in_request(shadow):

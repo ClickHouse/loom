@@ -183,10 +183,11 @@ class _SentText:
     """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
-    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent, and `fenced` says the structured content is
-    sent fenced (`_AdmittedCall.fenced_structured`)."""
+    rendered where that measure was of the fitted payload, and is rendered once more where
+    the fit settled on a payload it measured earlier. `lead` is the length of the text
+    blocks the reply sends before the text, `seed` a payload and the text already rendered
+    of it, shaped only when it is measured or sent, and `fenced` says the structured
+    content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
@@ -556,11 +557,16 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
+        # The text block is the structured content fenced (`tool_text`), for every client,
+        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
+        # unfenced, the content is the longer block where its escapes outgrow the fence's
+        # markers: an item is then measured as the longer of the two.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
-            fenced=sent.fenced,
+            fenced=True,
+            also_unfenced=not sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,

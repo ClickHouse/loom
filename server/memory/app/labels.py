@@ -56,6 +56,7 @@ import contextvars
 import dataclasses
 import logging
 import math
+import re
 import secrets
 from collections.abc import (
     Awaitable,
@@ -3340,9 +3341,9 @@ def refusal_text(e: LoomServerError) -> str:
 
 def refused_detail(e: HTTPException | LoomServerError) -> dict[str, Any]:
     """The wire detail of the 4xx `e` that refused a bulk entry, for its label or its write
-    alone, with a code and a message: a Loom error's message as the request's transport
-    words it (`refusal_text`), a detail that is text as the message, and the status as the
-    code of a detail that names none."""
+    alone, or of the 5xx that left it unwritten, with a code and a message: a Loom error's
+    message as the request's transport words it (`refusal_text`), a detail that is text as
+    the message, and the status as the code of a detail that names none."""
     if isinstance(e, LoomServerError):
         detail = {**e.to_detail(), "message": refusal_text(e)}
     elif isinstance(e.detail, Mapping):
@@ -3350,6 +3351,20 @@ def refused_detail(e: HTTPException | LoomServerError) -> dict[str, Any]:
     else:
         detail = {"message": str(e.detail or "")}
     return {**detail, "code": str(detail.get("code", "")) or str(e.status_code)}
+
+
+# The codes whose `reason` is a word the server chose. Any other's can be text a person
+# wrote, as a lock's and a blacklist entry's are.
+_REASONED: Final = frozenset(
+    {"AUTH_INSUFFICIENT", "DRAFT_LIMIT", "OVERLOADED", "PRECONDITION_FAILED", "VALIDATION_FAILED"}
+)
+_WORD: Final = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def refusal_word(code: str, reason: str) -> str:
+    """The one word that says why a bulk entry was refused: the refusal's `reason` where it
+    is a word of the server's own, else its `code`."""
+    return reason if code in _REASONED and _WORD.fullmatch(reason) else code
 
 
 def reply_fields(label: LabelSet, *, stored: bool) -> dict[str, Any]:

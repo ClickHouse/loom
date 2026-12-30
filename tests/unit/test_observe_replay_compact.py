@@ -100,9 +100,7 @@ def test_the_worker_replays_under_suppression() -> None:
     src = inspect.getsource(replay._extract_replay)
     # The `with` may enter another context beside it (the replay's own notes).
     assert "with suppress_chunk_layer()" in src
-    assert src.index("with suppress_chunk_layer()") < src.index(
-        "handle_memory_set_from_messages(extract_in)"
-    )
+    assert src.index("with suppress_chunk_layer()") < src.index("replay_extraction(extract_in)")
 
 
 _SESSION = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "s"}
