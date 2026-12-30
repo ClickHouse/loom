@@ -721,6 +721,18 @@ the row's: the fence reads a conflict row's people as copied text, beside any ba
 extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
+A read that serves a decision whose sensitivity is `high` without its value writes no audit row, and serves it without
+its people fields and its check flags too. `memory.list`, `conflicts.list`, `namespace.worklist` and `memory.inspect`
+leave the people fields out of such a row, under a `fields` whitelist that names them too, and serve its `check_flags`
+empty, as the review queue does. `memory.related` and `memory.timeline` list no `high` row; a decision labelled `high`
+after they located it is served the same way. `memory.get_by_id` with `omit_high_value` answers the same way too, serves
+the decision's `quote` with an empty `text` and decides its `use_guidance` with no people and no check flag, while its
+`review_kinds` still name a `people_lead`. The review queue row of such a decision, which lists the reviews it waits
+for, keeps `people_unconfirmed` in its guidance. The row names its own class in `source_class`, since it carries no
+people of its record, and keeps its key, its id, its type, `sensitivity`, `origin` and `confirmation`. `memory.get`,
+`memory.get_by_id` without `omit_high_value` and `memory.evidence` serve the decision's value in a read that is audited,
+and its people and check flags with it.
+
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
   keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
@@ -959,7 +971,8 @@ restated later in a meeting serves that meeting's flags on its quote alone. A me
 its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
 `decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds; a
 new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
-decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
+decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps. A read that serves a `high`
+decision without its value serves no flag ([who decided, who owns it](#who-decided-who-owns-it)).
 
 Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
 section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
@@ -1343,8 +1356,9 @@ read decides it with the decision's trust fields. Its `reasons` gain four values
 after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
 `people_unconfirmed` only when it serves the people fields or a field of the review
 (`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
-`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
-name `use_guidance` and none of those leaves it out:
+`caller_review`, `review_kinds`, `proposed_revision`) and never for a `high` decision it
+serves without its value, so a `memory.get` whose `fields` name `use_guidance` and none
+of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |

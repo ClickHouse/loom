@@ -648,6 +648,7 @@ _ASSIGNED = {
             "reader",
             "ref",
             "selection",
+            "sender_exclusions",
             "terms.note",
             "worker_subject",
         ),

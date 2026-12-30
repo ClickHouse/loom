@@ -739,19 +739,37 @@ async def test_a_namespace_whose_waits_fail_leaves_the_others_to_run(
 ) -> None:
     noted = _noting(monkeypatch)
     waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
-    waits.fails = {21}
+    # The team's namespace is walked first, so the lab's runs after a failure.
+    waits.fails = {11}
     result = content_holds.Released()
     await ce.finish_waits(result, FOREVER)
-    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
-    assert result.waits == 1 and result.failed == ["acme/lab"]
+    assert waits.erased == [(21, [b"C"])] and waits.done == [(21, b"C")]
+    assert result.waits == 1 and result.failed == ["acme/team"]
     assert noted == ["content hold waits namespace"]
     # The wait the failed run left has no done row, so the next call reads and runs it.
     waits.fails = set()
     again = content_holds.Released()
     await ce.finish_waits(again, FOREVER)
-    assert waits.erased == [(11, [b"A"]), (21, [b"C"])]
-    assert waits.done == [(11, b"A"), (21, b"C")]
+    assert waits.erased == [(21, [b"C"]), (11, [b"A"])]
+    assert waits.done == [(21, b"C"), (11, b"A")]
     assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits namespace"]
+
+
+async def test_a_namespace_whose_holds_cannot_be_read_is_counted_and_not_noted(
+    waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when holds that cannot be read are noted on the pass as a failure, or stop the
+    namespaces walked after theirs: the namespace is counted `unreadable` and its waits
+    stay."""
+    noted = _noting(monkeypatch)
+    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
+    # The team's holds, read first, cannot be read; the lab's can.
+    fakes.holds = [-1, 1]
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(21, [b"C"])] and waits.done == [(21, b"C")]
+    assert (result.unreadable, result.waits, result.failed) == (1, 1, [])
+    assert noted == []
 
 
 async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(

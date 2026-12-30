@@ -4,9 +4,10 @@ The chart renders as release `loom` in namespace `loom`, with the Postgres autho
 every group renders, and its job is `loom/loom.loom`: the job every series and expected
 label in deploy/helm/loom/rules/tests/*.test.yaml carries. `promtool check rules` reads
 the rendered groups, then `promtool test rules` runs each test file against them, with the
-placeholders replaced as a release would see them. The objectives' cases run a second time
-with the latency fast burn at critical, the severity it moves to once the op budgets are
-confirmed on a production deployment.
+placeholders replaced as a release would see them. Each case evaluates every rendered rule
+over all of its simulated time, up to days, so the files run side by side, one a core. The
+objectives' cases run a second time with the latency fast burn at critical, the severity it
+moves to once the op budgets are confirmed on a production deployment.
 
     python -m scripts.gates.alerts_promtool
 
@@ -14,10 +15,12 @@ Needs `helm` and promtool on PATH, and PyYAML."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +84,9 @@ def main() -> int:
             shutil.copy(test, tmp)
         if promtool("check", "rules", RENDERED, cwd=tmp):
             return 1
-        if promtool("test", "rules", *(t.name for t in tests), cwd=tmp):
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            failed = list(pool.map(lambda t: promtool("test", "rules", t.name, cwd=tmp), tests))
+        if any(failed):
             return 1
     objectives = yaml.safe_load((TESTS / OBJECTIVES).read_text(encoding="utf-8"))
     at_critical(groups, objectives)

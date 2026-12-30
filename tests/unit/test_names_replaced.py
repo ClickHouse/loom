@@ -665,6 +665,25 @@ async def test_a_departure_that_was_undone_dates_no_replacement(
     assert mark.changed_at == team.last(STORE)
 
 
+async def test_a_kept_version_deleted_beside_the_shared_one_dates_the_shared_text_s_return(
+    team: Team,
+) -> None:
+    """The decision's shared version names Redis, its holder's newer kept version beside
+    it names Kafka, the holder deletes the kept version, and the shared row then drops
+    Redis. Fails when the shared text's return at the delete is read by the delete's own
+    version, which holds the kept text: Redis then reads as dropped when the kept version
+    replaced it, before a memory written while Redis stood again."""
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.", namespace=NS)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW)
+    gone = team.last(STORE) + timedelta(seconds=30)
+    team.write(STORE, "Sessions live in Kafka.", namespace=SHADOW, tombstoned_at=gone)
+    team.write(NOTE, EXPORT, "semantic")
+    team.write(STORE, "Sessions live in Postgres.", namespace=NS)
+    (mark,) = (await _marks()).marks
+    assert (mark.name, mark.changed_at) == ("REDIS_URL", team.last(STORE))
+
+
 async def test_a_redaction_dates_no_replacement(team: Team) -> None:
     """Fails when the mark names the day of the redaction, and a memory confirmed between
     the replacement and the redaction is marked."""

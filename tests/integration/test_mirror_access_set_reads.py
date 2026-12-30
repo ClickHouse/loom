@@ -1,12 +1,12 @@
 """An access mirror's semantic search through `knowledge.search` on a real ClickHouse,
 read over the key ranges of the reader's access sets (`source_search._ranged`) and read
-whole, with the rows each read takes from `system.query_log`.
+whole, with the bytes each read takes from `system.query_log`.
 
 The mirror holds 20,000 one-chunk documents in five access lists; four people read 1, 5,
 15 and 50 percent of it. The first `NEAR` documents of each list lie near the query, each
 at an angle of its own, and the rest lie square to it, so every reader's answer is known
 in advance. A defect these fail on: a ranged read whose answer is not the whole read's,
-document for document and in order; one that reads as many rows as the whole read; a
+document for document and in order; one that reads as many bytes as the whole read; a
 reader past `vector_access_set_fallback_share` read over the ranges, or one inside it read
 whole; a person taken off a list still served the document, or one put on it not served
 it once the write moved its copy rows.
@@ -98,7 +98,6 @@ def expected(name: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Cost:
-    read_rows: int
     read_bytes: int
     ranged: int  # the statements that read the ranges of the reader's sets
 
@@ -200,7 +199,7 @@ async def seeded(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
 
 
 async def _cost(prefix: str) -> Cost:
-    """The rows the statements under `prefix` read, once every one of them has ended: a
+    """What the statements under `prefix` read, once every one of them has ended: a
     stream the search closed early ends after its answer."""
     from server.core.ch import get_client
 
@@ -211,7 +210,6 @@ async def _cost(prefix: str) -> Cost:
         row = await ch.query_one(
             "SELECT countIf(type = 'QueryStart') AS started, "
             "countIf(type != 'QueryStart') AS ended, "
-            "sumIf(read_rows, type != 'QueryStart') AS read_rows, "
             "sumIf(read_bytes, type != 'QueryStart') AS read_bytes, "
             # The log holds the statement with its parameters bound.
             "countIf(type != 'QueryStart' AND position(query, '(namespace, set_id) IN') > 0) "
@@ -224,7 +222,7 @@ async def _cost(prefix: str) -> Cost:
 
     row = await eventually(ended, description="every statement of the search ended")
     assert row is not None
-    return Cost(int(row["read_rows"]), int(row["read_bytes"]), int(row["ranged"]))
+    return Cost(int(row["read_bytes"]), int(row["ranged"]))
 
 
 async def _search(s: Seeded, name: str, *, share: float, top_k: int = 0) -> tuple[list[str], Cost]:
@@ -275,7 +273,7 @@ async def _relist(m: world.Mirror, n: int, names: tuple[str, ...]) -> Any:
     return WriteContext.stored(row, route="test", actor="sync", prior=prior)
 
 
-async def test_each_readers_ranged_search_answers_as_the_whole_read_from_fewer_rows(
+async def test_each_readers_ranged_search_answers_as_the_whole_read_from_fewer_bytes(
     seeded: Seeded,
 ) -> None:
     read: dict[str, tuple[Cost, Cost]] = {}
@@ -284,7 +282,8 @@ async def test_each_readers_ranged_search_answers_as_the_whole_read_from_fewer_r
         whole, by_whole = await _search(seeded, name, share=0.01)
         assert ranged == whole == expected(name), (name, ranged, whole)
         assert by_ranges.ranged > 0 and by_whole.ranged == 0, (name, by_ranges, by_whole)
-        assert by_ranges.read_rows < by_whole.read_rows, (name, by_ranges, by_whole)
+        # Not the rows: both look their hits up by key, a granule at a time, and how many
+        # granules that takes depends on the parts other tenants' writes left.
         assert by_ranges.read_bytes < by_whole.read_bytes, (name, by_ranges, by_whole)
         read[name] = (by_ranges, by_whole)
     for name, (by_ranges, by_whole) in read.items():
