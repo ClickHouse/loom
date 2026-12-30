@@ -2621,8 +2621,8 @@ links answer notes each document it serves with the label columns of its head, a
 with the rows of the node that lists it, of its other end and of each item that asserts
 it, and a node it lists with the rows of each link its degree, cut and state count, as a
 page that replays the walk does for each node it reads and does not list
-([links](links.md#resolution-and-visibility)); with derived links it notes the rows of
-every link the walk served, and a derived rule that warns of a bound or a hub, or that a
+([links](links.md#resolution-and-visibility)); when a derived rule runs it notes the rows
+of every link the walk served, and a derived rule that warns of a bound or a hub, or that a
 later wave follows, those of every link its reads gathered. The code plane's closure, the
 bisect's causes and a decision chain note the rows of the items asserting each link they
 serve, a cut chain those of every link it read and found past a node's read and of each

@@ -474,6 +474,47 @@ async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
     }
 
 
+async def test_a_read_past_nodes_that_kept_different_counts_reads_as_far_as_the_most(
+    world: LinkWorld,
+) -> None:
+    """Two nodes read past in one read: the seed kept six links, three of them the first
+    forms of items whose later forms alone lie past them, and Q kept two with one new link
+    past. Fails when the read wants as few links as the node that kept fewest: the seed's
+    three later forms then fill it, and the seed reads as holding more."""
+    forms = [(f"kb/g{i}", f"docs/g{i}.md") for i in (1, 2, 3)]
+    plain = [f"docs/h{i}.md" for i in (1, 3, 4)]
+    kept = [first for first, _ in forms] + plain
+    assert max(key(ORG, u) for u in kept) < min(key(ORG, later) for _, later in forms)
+    for first, later in forms:
+        world.alias(first, later, reason="lookup_form")
+        world.doc(later)
+        world.link(SEED, SEED, first)
+        world.link(SEED, SEED, later)
+    for uri in plain:
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    qs = sorted((f"docs/q{i}.md" for i in (1, 2, 3)), key=lambda u: key(ORG, u))
+    for uri in qs:
+        world.doc(uri)
+        world.link(Q, Q, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms = item_links_read.authority_terms(scope, "strong")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    q = item_links_read.SeedRef("pub", Q, Q, "pub", (key(ORG, Q),))
+
+    async def read(ref: item_links_read.SeedRef, want: int) -> item_links_read.NodeLinks:
+        got = await item_links_read.node_links(scope, [ref], [], terms, want, hub_degree=2, skip=())
+        return got[ref]
+
+    reads = [(seed, await read(seed, 5)), (q, await read(q, 1))]
+    assert [len(nl.links) for _, nl in reads] == [6, 2]
+    assert all(nl.degree_bounded for _, nl in reads)
+
+    more = await item_links_read.holds_more(scope, reads, [], terms, hub_degree=2, skip=())
+
+    assert list(more) == [q] and [x.other_address for x in more[q].links] == [qs[-1]]
+
+
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

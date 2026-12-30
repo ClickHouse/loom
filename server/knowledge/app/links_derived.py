@@ -131,7 +131,10 @@ async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
     (`walk.seeded` None) and on a later page of a paged read (`links.cursor`), whose
     first page served the derived links. Those two walk nothing and keep the links
     read's budget shape; any other read is priced as DERIVED_SHAPE, unless the read noted
-    a shape priced higher before it (`fresh`), which it keeps."""
+    a shape priced higher before it (`fresh`), which it keeps. The rules' node budget
+    counts every node the links read served, so when a rule runs, the derived links carry
+    the rows of every link served, those a reply budget leaves out included, for the
+    answer to note (`LinkWalk.note`)."""
     req = input.links
     assert req is not None
     if not req.derived:
@@ -147,6 +150,8 @@ async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
     left = seeded.lim.max_nodes - len(walk.seeds) - sum(s.node is not None for s in walk.served)
     with query_tag("knowledge.links.derived"), plain_reads():
         found = await evaluate(seeded, rules, authority=req.authority, nodes_left=left)
+    if rules:  # `left` counted every node served
+        found.rows += tuple(r for s in walk.served for r in s.rows)
     found.warnings[:0] = warnings
     return replace(walk, derived=found)
 

@@ -1540,10 +1540,10 @@ names: how far past that link its last page reached follows the rows the checks 
 Since each link is checked with all its rows and its other end is resolved from them
 alone, which links a read serves does not move with the size of its pages. A bounded read
 keeps `want + 1` links whether or not more follow: before the decision chain sets `cut`
-or a derived rule warns of its node budget for it, each reads past the last link each
-bounded read kept, in one `node_links` call for all of them that starts each node at
-its own position, for a link that is no form of a kept link (`holds_more`), and notes
-the rows of the links that read found.
+or a derived rule warns of its node budget, it reads past its bounded reads in one
+`node_links` call for each batch of nodes that share no key (`disjoint`), which starts
+each node at the last link its read kept, for a link that is no form of a kept link
+(`holds_more`), and notes the rows of the links that read found.
 
 ### Resolution and visibility
 
@@ -1955,8 +1955,8 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   that warns of a bound or a hub notes the rows of every link its reads gathered, as
   those tell that links the answer does not serve exist, and so does each rule of a wave
   another follows, whose share counts the items that rule charged. The budget the links
-  read left counts every node it served, so an answer with derived links notes the rows
-  of every link the walk served, those a reply budget leaves out included.
+  read left counts every node it served, so when a rule runs the answer notes the rows of
+  every link the walk served, those a reply budget leaves out included.
 - **The answer.** Each item where a path ends is an edge from the item read under the
   rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
   `via` the addresses it passed and `authority` `lead` when a link on the path is a

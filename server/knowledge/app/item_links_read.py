@@ -1503,27 +1503,27 @@ async def holds_more(
     seed with its `node_links` read of resolved ends with the same arguments. A bounded
     read keeps `want + 1` links whether or not more follow, so a caller that tells the
     reader more exist asks this first, and notes the rows of the links it answers, whose
-    existence its answer then tells. One `node_links` call for every seed, each past the
-    last link its read kept, of one link more than the most links a read kept: the forms
-    of a node's kept links there join into one link each, so they are no more than it
-    kept."""
-    bounded = {seed: nl for seed, nl in reads if nl.last_key is not None}
-    if not bounded:
-        return {}
-    kept = {seed: {_joined_by(nl, x) for x in nl.links} for seed, nl in bounded.items()}
-    past = await node_links(
-        scope,
-        list(bounded),
-        pairs,
-        terms,
-        max(len(k) for k in kept.values()),
-        hub_degree=hub_degree,
-        skip=skip,
-        direction=direction,
-        after={seed: nl.last_key for seed, nl in bounded.items() if nl.last_key is not None},
-        at=at,
-        valid_at=valid_at,
-    )
+    existence its answer then tells. One `node_links` call for each batch of seeds that
+    share no key (`disjoint`), each seed past the last link its read kept, of one link
+    more than the most links a read of the batch kept: the forms of a node's kept links
+    there join into one link each, so they are no more than it kept."""
+    after = {seed: nl.last_key for seed, nl in reads if nl.last_key is not None}
+    kept = {seed: {_joined_by(nl, x) for x in nl.links} for seed, nl in reads if seed in after}
+    past: dict[SeedRef, NodeLinks] = {}
+    for batch in disjoint(list(after)):
+        past |= await node_links(
+            scope,
+            batch,
+            pairs,
+            terms,
+            max(len(kept[seed]) for seed in batch),
+            hub_degree=hub_degree,
+            skip=skip,
+            direction=direction,
+            after={seed: after[seed] for seed in batch},
+            at=at,
+            valid_at=valid_at,
+        )
     return {
         seed: nl
         for seed, nl in past.items()
@@ -1709,11 +1709,8 @@ class LinkWalk:
         (`served_rows`), those each node listed counts in its state, degree and cut
         (`_Served.rows`, `counted_rows`) and those each derived link's path draws on. A
         write drawn from the answer then carries the label of each labelled item it
-        serves or counts. The derived rules' node budget counts every node the walk
-        served (`links_derived.add`), so with them the rows of every link served are
-        noted, those a reply budget leaves out included."""
-        listed = self.served if self.derived is not None else self.served[:n]
-        held = [*self.rows, *(r for s in listed for r in s.rows)]
+        serves or counts."""
+        held = [*self.rows, *(r for s in self.served[:n] for r in s.rows)]
         if self.derived is not None:
             held += self.derived.rows
         note_served(held)

@@ -506,6 +506,38 @@ async def test_every_served_link_the_rules_budget_counts_is_noted_past_a_reply_b
     assert served.label_sets == {(shadow, 7)}
 
 
+@pytest.mark.parametrize("walked", ["past_a_cursor", "no_rule"])
+async def test_a_read_whose_rules_spend_no_budget_notes_only_what_it_serves(
+    world: LinkWorld, derived: Derived, walked: str
+) -> None:
+    """Fails when an answer that asks for derived links but runs no rule notes the rows of
+    a served link the reply budget leaves out: a page read past a cursor walks no rule,
+    nor does a namespace with no rule, so no budget counted the second issue's link to a
+    note, which a labelled document asserts at hop 2. A write drawn from the answer would
+    carry the label of a document it never served or counted."""
+    shadow = naming.shadow_of("pub")
+    labelled, note = "docs/labelled.md", "docs/note.md"
+    world.shadows[shadow] = (7,)
+    world.doc(labelled, ns=shadow, label_set_id=7)
+    world.doc(note)
+    world.link(labelled, ISSUE_2, note, ns=shadow)
+    derived.defs = [] if walked == "no_rule" else [rule("owned_by", FIXES, MEMBER_OF)]
+    links: dict[str, Any] = {"derived": True, "depth": 2}
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links=links)
+    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    if walked == "past_a_cursor":
+        links = {**links, "cursor": "the-cursor-a-cut-carried"}
+    asked = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links=links)
+    walk = await links_derived.add(asked, walk)
+    room = item_links_read.Room(1, lambda graph: len(graph.edges), "reply_budget")
+
+    with request_work.collect_served() as served:
+        graph = item_links_read.answer_graph(walk, room).model_dump(mode="json")
+
+    assert [(e["relation"], e["to"]) for e in graph["edges"]] == [("fixes", ISSUE_1)]
+    assert served.label_sets == set()
+
+
 async def test_a_step_past_the_frontier_bound_stops_the_walk(
     derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
