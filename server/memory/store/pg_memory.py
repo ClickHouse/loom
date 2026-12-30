@@ -3330,22 +3330,18 @@ async def head_versions_at_keys(
     inside `scope`, deleted heads included: what the history must hold for a reader of the
     keys' versions to be caught up. The namespace is read by `label`'s names alone
     (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
-    (`upstream_reads.pg_head_versions`). `held` says whether ClickHouse's history holds the
-    head's revision: no unsettled delivery of it owes the memory row, but one parked with
-    nothing to send (`PAYLOAD_CLEARED`), which the history holds; one probe of the
-    deliveries' primary key a head. For a request that reads a set of the shadow, a head of
-    the shadow carries in `undelivered` the revisions of its row key the history lacks
-    (`_undelivered`), which tell whether another person's kept head stands over one; any
-    other head carries none."""
+    (`upstream_reads.pg_head_versions`). For a request that may read a row of the shadow, a
+    head of the shadow carries in `undelivered` the revisions of its row key the history
+    lacks (`_undelivered`), which stand for another person's kept head; any other head
+    carries none. The gate is the shadows the request may read a row of on `loom.memory`,
+    which names its writer, so a request that reads a set of the shadow on its own rows
+    alone (`LabelScope.own_only`) sends the statement with the deliveries' read too, and
+    has no kept head to use it on: its statements do not depend on the sets the shadow
+    holds."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     args: list[Any] = [org, keys]
-    held = (
-        "NOT EXISTS (SELECT 1 FROM loom.memory_deliveries d WHERE d.org = c.org "
-        "AND d.namespace = c.namespace AND d.seq = c.seq AND NOT d.settled "
-        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}') AS held"
-    )
     cte, undelivered, joined = "", "'[]'::jsonb", ""
     if label_scope.reads_shadows(label, [namespace], table="loom.memory"):
         args.append(shadow_of(namespace))
@@ -3353,7 +3349,7 @@ async def head_versions_at_keys(
         joined = f"{_UNDELIVERED_JOIN} AND c.namespace = $3"
     rows = await pg.fetch(
         f"{cte}SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.memory_id::text AS memory_id, c.version, {_LABEL_FIELDS}, {held}, "
+        f"c.memory_id::text AS memory_id, c.version, {_LABEL_FIELDS}, "
         f"{undelivered} AS undelivered FROM loom.memory_current c{joined} "
         "WHERE c.org = $1 AND c.memory_key = ANY($2::text[]) "
         f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
@@ -3651,15 +3647,19 @@ def _undelivered(org: str, namespace: str) -> str:
     memory row ClickHouse's history lacks, in `revisions`: an unsettled delivery owes it,
     owed (memory_deliveries_owed) or parked (memory_deliveries_parked), but one parked with
     nothing to send (`PAYLOAD_CLEARED`), which the history holds. Each revision is its label
-    columns and a head's fields (`version`, `status`, and `created_at`, `tombstoned_at` and
-    `expires_at` as the stored row's text), read from the journal by primary key. The
-    deliveries are read once a statement, whatever the number of heads it joins them to."""
-    leg = (
-        "SELECT d.org, d.namespace, d.seq, d.committed_at FROM loom.memory_deliveries d "
-        f"WHERE d.org = {org} AND d.namespace = {namespace} AND /*state*/ "
-        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'"
-    )
-    owed, parked = (leg.replace("/*state*/", s) for s in (_OWED_DELIVERY, _PARKED_DELIVERY))
+    columns and a head's fields (`memory_id`, `version`, `status`, and `created_at`,
+    `tombstoned_at` and `expires_at` as the stored row's text), read from the journal by
+    primary key. The deliveries are read once a statement, whatever the number of heads it
+    joins them to, and the whole namespace's are read: what the CTE costs is the
+    namespace's owed and parked deliveries, whatever keys the statement asks for."""
+
+    def leg(state: str) -> str:
+        return (
+            "SELECT d.org, d.namespace, d.seq, d.committed_at FROM loom.memory_deliveries d "
+            f"WHERE d.org = {org} AND d.namespace = {namespace} AND {state} "
+            f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'"
+        )
+
     row = "j.payload->'row'"
     return f"""WITH undelivered AS MATERIALIZED (
     SELECT j.agent AS u_agent, j.user_id AS u_user, j.session_id AS u_session,
@@ -3667,10 +3667,11 @@ def _undelivered(org: str, namespace: str) -> str:
             'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0),
             'input_namespaces', {row}->'input_namespaces',
             'reach_removed', {row}->'reach_removed',
-            'version', j.version, 'status', coalesce({row}->>'status', 'active'),
+            'memory_id', j.memory_id::text, 'version', j.version,
+            'status', coalesce({row}->>'status', 'active'),
             'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at',
             'expires_at', {row}->>'expires_at')) AS revisions
-    FROM (({owed}) UNION ALL ({parked})) d
+    FROM (({leg(_OWED_DELIVERY)}) UNION ALL ({leg(_PARKED_DELIVERY)})) d
     JOIN loom.memory_journal j ON {_POINTED}
     GROUP BY j.agent, j.user_id, j.session_id, j.memory_key
 )

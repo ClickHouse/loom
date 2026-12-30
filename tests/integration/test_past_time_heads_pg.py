@@ -335,10 +335,11 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads:
     the history lacks, deleted as it was stored. A revision parked with nothing to send,
     which the history holds, and one under the kept set the reader does not read are not
     taken; an owed one is, since a past-time read waits only for its target namespace's
-    deliveries. `head_versions_at_keys` reads the same revisions beside a shadow head, and
-    says a head whose own delivery still owes its memory row is not held. Fails when either
-    statement does not run on Postgres, reads parked revisions alone, reads a revision the
-    history holds, or reads a revision's fields wrong."""
+    deliveries. Once the kept head's own revision is owed too, the history need hold no
+    version at or above it (`answer.heads` binds 0). `head_versions_at_keys` reads the same
+    revisions beside a shadow head, each with its memory id. Fails when either statement
+    does not run on Postgres, reads parked revisions alone, reads a revision the history
+    holds, or reads a revision's fields wrong."""
     org = unique_org("past-time-undelivered-pg")
     await _write(
         heads,
@@ -377,19 +378,18 @@ async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads:
     head, status = newest.head
     assert (head.version, head.tombstoned_at, status) == (8, _DELETED, "active")
 
-    # The head of `other` (seq 2) still owes its memory row; that of `kept` (seq 1) owes none.
-    await heads.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
-        "committed_at) VALUES ($1, $2, 2, $3, now() + interval '1 day', now())",
-        org,
-        SHADOW,
-        pg_memory.MEMORY_ROW,
-    )
+    # The kept head's own revision (version 9) still owes its memory row.
+    await _revision(heads, org, 14, 9, UNREAD_SET, parked=False)
+    answer = await past_time._authority_kept(org, NS, [kept, other], WHOLE_NAMESPACE, label)
+    assert answer is not None and answer.heads == [(kept, 0)]
+    assert answer.undelivered[kept].version == 8
+
     rows = {
         r["memory_key"]: r
         for r in await pg_memory.head_versions_at_keys(
             org, NS, ["kept", "other"], scope=WHOLE_NAMESPACE, label=label
         )
     }
-    assert {k: r["held"] for k, r in rows.items()} == {"kept": True, "other": False}
-    assert lacking(rows["kept"]) == expected and rows["other"]["undelivered"] == []
+    assert lacking(rows["kept"]) == [*expected, (9, UNREAD_SET, True)]
+    assert rows["other"]["undelivered"] == []
+    assert all(uuid.UUID(r["memory_id"]) for r in rows["kept"]["undelivered"])

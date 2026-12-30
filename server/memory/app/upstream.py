@@ -28,13 +28,13 @@ import asyncio
 import itertools
 import logging
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import naming
+from server.core import label_scope, naming, pg
 from server.core.ch import plain_reads, sequential_reads, statement_timeout
 from server.core.datetimes import as_aware_utc
 from server.core.label_scope import LabelScope
@@ -280,13 +280,32 @@ async def read_ladder(
     request's label scope of the namespace when None) and, with `states`, the versions'
     kind states. An identity whose head the label scope hides reads as cut with no
     version, as the ladder reads one whose hidden head the history holds: a version the
-    history holds below it would otherwise stand for the key."""
-    (versions, cut), (heads, hidden) = await asyncio.gather(
-        upstream_reads.ladder_versions(
+    history holds below it would otherwise stand for the key.
+
+    For a request that may read a row of the shadow, whose Postgres heads carry the
+    revisions the history lacks (`pg_memory.head_versions_at_keys`, on the same gate), the
+    Postgres heads are read before the ladder: those revisions stand for another person's
+    kept head (`upstream_reads.pg_head_versions`), and one delivered between the two reads
+    is then in the ladder, where read the other way round it would be in neither."""
+    shadow_first = False
+    if pg.enabled():
+        if label is None:
+            label = await label_scope.scope(org, [namespace])
+        shadow_first = bool(label_scope.reads_shadows(label, [namespace], table="loom.memory"))
+
+    def ladder() -> Awaitable[tuple[dict[str, list[Version]], set[KeyId]]]:
+        return upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
-        ),
-        upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
-    )
+        )
+
+    def pg_heads() -> Awaitable[tuple[dict[KeyId, tuple[str, int]], set[KeyId]]]:
+        return upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label)
+
+    if shadow_first:
+        heads, hidden = await pg_heads()
+        versions, cut = await ladder()
+    else:
+        (versions, cut), (heads, hidden) = await asyncio.gather(ladder(), pg_heads())
     for key in {key_id[3] for key_id in hidden} & versions.keys():
         versions[key] = [v for v in versions[key] if v.identity not in hidden]
     return KeysRead(versions, cut | hidden, heads)

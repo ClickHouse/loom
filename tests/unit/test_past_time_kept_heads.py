@@ -12,30 +12,34 @@ delete and after it, in a list (`memory.list`) and the heads its history lacks, 
 guards of a history (`memory.history`) and in the changes and their counts
 (`memory.changes`). The holder of the kept version is served it. Under the
 Postgres authority the authority's heads are taken the same way, from ClickHouse's history.
-Where the history does not hold the stored head's own version the history is behind it, and
-the row key gives no head, as before: nothing the history may lack is served. Under the
-Postgres authority a revision below the kept head that the history lacks, owed or parked,
-is the row key's head as where the kept version was never written: a delete drops the key,
-a write answers that the history is behind, and one the reader may not read leaves no head.
-A head taken from the history beside the namespace's own head is picked as any two heads of
-a key are, a served one first. The upstream rule's ladder, of one list an identity, leaves
-the kept version out too, and under the Postgres authority a kept head the history holds is
-no head of it, unless a revision below it the reader does not leave out has not reached the
-history.
+Where the history does not hold the stored head's own version and nothing says what it
+lacks, the history is behind it, and the row key gives no head, as before: nothing the
+history may lack is served. Under the Postgres authority the revisions the history lacks
+are read from their deliveries: a revision below the kept head that the history lacks,
+owed or parked, is the row key's head as where the kept version was never written (a delete
+drops the key, a write answers that the history is behind, and one the reader may not read
+leaves no head), and a kept head whose own delivery is owed leaves the history's head
+standing. A head taken from the history beside the namespace's own head is picked as any
+two heads of a key are, a served one first. The upstream rule's ladder, of one list an
+identity, leaves the kept version out too; under the Postgres authority a kept head is no
+head of it, the newest revision below it that the history lacks standing in its place, and
+the Postgres heads of a reader of the shadow are read before the ladder.
 
 A defect these fail on: a heads statement that reads the stored head under the whole label
 condition alone, so another person's kept version leaves the row key with no head and the
 head check drops the key at every bound; one that takes the head from the history for a
 head the request reads, or past a hidden version that is not kept; one that serves the
 history's newest readable version while the history is behind the stored head or lacks a
-newer revision, owed or parked; one that drops the namespace's head beside such a
-revision, or serves one the reader may not read; or a ladder that cuts an identity on
-another person's kept version, or leaves an older version standing over one the history
-lacks.
+newer revision, owed or parked; one that drops the key while the kept head's own delivery
+is owed; one that drops the namespace's head beside such a revision, or serves one the
+reader may not read; or a ladder that cuts an identity on another person's kept version,
+cuts one where a namespace that never held it reports it as lagging, or leaves an older
+version standing over one the history lacks.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -49,6 +53,7 @@ from server.memory.app import past_time, upstream
 from server.memory.app.past_time import ReadRule, head_verdict
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import past_time as store
+from server.memory.store import upstream_reads
 from server.memory.store.past_time import HeadFilters, ScopeQuery
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 from tests.unit.test_past_time_kept_versions import (
@@ -305,6 +310,7 @@ def _revision(version: int, label: int, *, deleted: bool = False) -> dict[str, A
         "label_set_id": label,
         "input_namespaces": None,
         "reach_removed": None,
+        "memory_id": MEMORY_ID,
         "version": version,
         "status": "active",
         "created_at": "2026-01-01T00:00:00",
@@ -385,17 +391,89 @@ async def test_the_authority_heads_take_the_head_from_the_history(
     assert {k: h.version for k, h in held.items()} == {KEY_ID: V3}
 
 
-async def test_an_authority_head_the_history_lacks_gives_no_head(
+async def test_an_authority_head_the_history_lacks_with_no_delivery_owing_it_gives_no_head(
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority, an authority head that is another person's kept version
-    above every version ClickHouse's history holds gives no head: the history is behind it.
-    Fails when the history's newest readable version stands in for it."""
+    above every version ClickHouse's history holds, with no delivery owing its memory row,
+    gives no head: the history is behind it and what it lacks is not known. Fails when the
+    history's newest readable version stands in for it."""
     ch = _store(SHARED_LINE[:1], (KEPT_OVER,))
     _authority(ch, monkeypatch)
     served_by(ch, READER)
     _, found, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
     assert found == {}
+
+
+# Under the Postgres authority another person's kept version is the row key's head while
+# its own delivery is still owed: the history lacks it, and may lack a shared revision
+# below it too. A namespace that never held the kept version holds the row key's newest
+# other version as its head. Each case: the history and heads with the kept version, the
+# same without it, the revisions the history lacks (the kept head's own among them), and
+# the heads and verdict both give.
+OWED_KEPT = _revision(V3, KEPT)
+WINDOW: dict[str, tuple[Any, ...]] = {
+    "a shared version below": (
+        ((SHARED_LINE[0],), (KEPT_OVER,)),
+        ((SHARED_LINE[0],), (SHARED_LINE[0],)),
+        [OWED_KEPT],
+        ({KEY_ID: (V1, False)}, "serve"),
+    ),
+    "a shared write below owed too": (
+        ((SHARED_LINE[0],), (KEPT_OVER,)),
+        ((SHARED_LINE[0],), (_row(SHADOW, V2, "C", label=LABELLED),)),
+        [_revision(V2, LABELLED), OWED_KEPT],
+        ({KEY_ID: (V2, False)}, "pending"),
+    ),
+    "a shared write owed over a version the reader may not read": (
+        ((_row(SHADOW, V1, "A", label=OTHER),), (KEPT_OVER,)),
+        ((_row(SHADOW, V1, "A", label=OTHER),), (_row(SHADOW, V2, "C", label=LABELLED),)),
+        [_revision(V2, LABELLED), OWED_KEPT],
+        ({KEY_ID: (V2, False)}, "pending"),
+    ),
+    "a shared write owed over no history": (
+        ((), (KEPT_OVER,)),
+        ((), (_row(SHADOW, V2, "C", label=LABELLED),)),
+        [_revision(V2, LABELLED), OWED_KEPT],
+        ({KEY_ID: (V2, False)}, "pending"),
+    ),
+    "no other version": (
+        ((), (KEPT_OVER,)),
+        ((), ()),
+        [OWED_KEPT],
+        ({}, "drop"),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(WINDOW))
+async def test_a_kept_head_whose_own_delivery_is_owed_is_judged_as_where_it_was_never_written(
+    case: str, served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, a reader of the shared set whose row key's head is
+    another person's kept version still owed to the history gets the head a namespace that
+    never held the kept version gives, by the same calls and statements: the history's
+    newest version the reader does not leave out, or a newer revision the history lacks,
+    which stands whether the reader may read the history's version or not and where the
+    history holds no other version. Fails when the key is dropped because the history lacks
+    the kept head, when the history's version the reader may not read leaves the row key no
+    head over a newer revision, or when a row key with no version in the history gives no
+    head over one."""
+    kept, never, lacking, expected = WINDOW[case]
+
+    async def judged(ch: _Local) -> tuple[Any, ...]:
+        calls = _authority(ch, monkeypatch, lacking)
+        served_by(ch, READER)
+        bounds, found, _ = await store.bounds_and_heads(
+            ORG, NS, [KEY_ID], V4 + 1, scope=WHOLE_NAMESPACE
+        )
+        verdict = head_verdict(found.get(KEY_ID), bounds.get(KEY_ID), None, START)
+        heads = {k: (h.version, h.tombstoned_at is not None) for k, h in found.items()}
+        return heads, verdict, calls, [sql for sql, _ in ch.sent]
+
+    answer = await judged(_store(*kept))
+    assert answer[:2] == expected
+    assert answer == await judged(_store(*never))
 
 
 async def test_a_reader_of_no_set_of_the_shadow_reads_no_history_head(
@@ -525,21 +603,6 @@ async def test_a_revision_under_the_kept_set_changes_nothing(
     assert head_verdict(found.get(KEY_ID), bounds.get(KEY_ID), None, START) == "serve"
 
 
-async def test_a_revision_the_history_lacks_gives_no_head_where_it_lacks_the_kept_head(
-    served_by: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Under the Postgres authority, where the history lacks the kept head too, the row key
-    has no head whatever revision below it the history lacks, and the key is dropped: the
-    history's head, which a newer revision would replace, is not known. Fails when the
-    revision the history lacks stands as the head without the history's head beside it."""
-    ch = _store(SHARED_LINE[:1], (KEPT_OVER,))
-    _authority(ch, monkeypatch, [_revision(V2, LABELLED), _revision(V3, KEPT)])
-    served_by(ch, READER)
-    bounds, found, _ = await store.bounds_and_heads(ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE)
-    assert found == {}
-    assert head_verdict(found.get(KEY_ID), bounds.get(KEY_ID), None, START) == "drop"
-
-
 # -- the upstream ladder ----------------------------------------------------------------
 # The shared version in the namespace and a person's kept version beside it in the shadow,
 # under the same identity: one list of the ladder.
@@ -565,23 +628,18 @@ async def test_the_ladder_leaves_out_another_persons_kept_version(served_by: Any
 
 
 def _pg_heads(
-    ch: _Local,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    held: bool = True,
-    undelivered: Sequence[dict[str, Any]] = (),
+    ch: _Local, monkeypatch: pytest.MonkeyPatch, undelivered: Sequence[dict[str, Any]] = ()
 ) -> None:
-    """Installs the Postgres heads the ladder reads beside it over `ch`'s `loom.memory`,
-    each held by the history or not (`held`), the shadow's with the `undelivered`
-    revisions of its row key."""
+    """Installs the Postgres heads the ladder reads over `ch`'s `loom.memory`, the shadow's
+    with the `undelivered` revisions of its row key, the namespace's first."""
 
     async def head_versions_at_keys(
         org: str, namespace: str, keys: Sequence[str], *, scope: Any, label: LabelScope
     ) -> list[dict[str, Any]]:
-        rows = await LocalCH.query_all(ch, "SELECT * FROM loom.memory FINAL")
+        rows = await LocalCH.query_all(ch, "SELECT * FROM loom.memory FINAL ORDER BY namespace")
         lacking = list(undelivered)
         return [
-            r | {"held": held, "undelivered": lacking if r["namespace"] == SHADOW else []}
+            r | {"undelivered": lacking if r["namespace"] == SHADOW else []}
             for r in rows
             if r["memory_key"] in keys
         ]
@@ -592,41 +650,107 @@ def _pg_heads(
     )
 
 
-async def test_a_postgres_kept_head_the_history_holds_is_no_head_of_the_ladder(
+async def _pg_ladder(
+    ch: _Local,
+    monkeypatch: pytest.MonkeyPatch,
+    served_by: Any,
+    undelivered: Sequence[dict[str, Any]] = (),
+) -> tuple[Any, ...]:
+    """The ladder a reader of the shared set reads over `ch` under the Postgres authority,
+    the identities it reports as lagging and the statements it sent."""
+    _pg_heads(ch, monkeypatch, undelivered)
+    read, sent = await _ladder(ch, READER, served_by)
+    return read, upstream.lagging_ids(read.versions, read.heads), sent
+
+
+async def test_a_postgres_kept_head_is_no_head_of_the_ladder(
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority, the ladder's heads for a reader of the shared set leave
-    out another person's kept head once the history holds it: the namespace's head stands
-    and the identity is not cut, as for a namespace that never held the kept version. Until
-    the history holds it, the kept head hides the identity as any hidden head does. Fails
-    when a kept head the history holds is judged as a hidden head, which cuts the
-    identity's shared versions."""
-    kept = _store(LADDER, LADDER)
-    _pg_heads(kept, monkeypatch)
-    read, sent = await _ladder(kept, READER, served_by)
-    assert read.heads == {KEY_ID: (MEMORY_ID, V1)} and read.cut == set()
-    never = _store(LADDER[:1], LADDER[:1])
-    _pg_heads(never, monkeypatch)
-    assert (read, sent) == await _ladder(never, READER, served_by)
-    behind = _store(LADDER[:1], LADDER)
-    _pg_heads(behind, monkeypatch, held=False)
-    late, _ = await _ladder(behind, READER, served_by)
-    assert late.cut == {KEY_ID} and late.versions[KEY] == []
+    out another person's kept head, whether the history holds it or its own delivery is
+    still owed: the namespace's head stands, and the identity is neither cut nor lagging,
+    as for a namespace that never held the kept version, by the same statements. Fails when
+    a kept head is judged as a hidden head, which cuts the identity's shared versions, or
+    when one the history lacks cuts it."""
+    never = await _pg_ladder(_store(LADDER[:1], LADDER[:1]), monkeypatch, served_by)
+    read, lagging, _ = never
+    assert read.heads == {KEY_ID: (MEMORY_ID, V1)} and read.cut == set() and lagging == set()
+    assert await _pg_ladder(_store(LADDER, LADDER), monkeypatch, served_by) == never
+    owed = [_revision(V2, KEPT)]
+    assert await _pg_ladder(_store(LADDER[:1], LADDER), monkeypatch, served_by, owed) == never
 
 
-async def test_a_postgres_kept_head_over_a_revision_the_history_lacks_cuts_the_ladder(
-    served_by: Any, monkeypatch: pytest.MonkeyPatch
+# A revision of the shadow's row key below the kept head that the history lacks, and the
+# shadow's head where the kept version was never written: the reader reads it, a delete;
+# the reader may not read it; it is under the kept set, which leaves the shadow no head.
+LADDER_LACKING = {
+    "readable": (_revision(V1 + 1, LABELLED, deleted=True), LABELLED),
+    "hidden": (_revision(V1 + 1, OTHER), OTHER),
+}
+
+
+@pytest.mark.parametrize("case", list(LADDER_LACKING))
+async def test_a_revision_the_history_lacks_below_a_postgres_kept_head_is_the_ladders_head(
+    case: str, served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the Postgres authority, a kept head the history holds over a revision of its
-    row key that the history lacks and the reader does not leave out hides the identity, as
-    any hidden head does: that revision may be the reader's newest version, which a
-    namespace that never held the kept version reports as lagging. One under the kept set
-    changes nothing. Fails when the identity's older shared version stands for the key
-    while a newer one the reader reads has not reached the history."""
-    kept = _store(LADDER, LADDER)
-    _pg_heads(kept, monkeypatch, undelivered=[_revision(V1 + 1, LABELLED, deleted=True)])
-    read, _ = await _ladder(kept, READER, served_by)
-    assert read.cut == {KEY_ID} and read.versions[KEY] == []
-    _pg_heads(kept, monkeypatch, undelivered=[_revision(V1 + 1, KEPT)])
-    read, _ = await _ladder(kept, READER, served_by)
-    assert read.cut == set() and [v.version for v in read.versions[KEY]] == [V1]
+    """Under the Postgres authority, a revision below the kept head that the history lacks
+    and the reader does not leave out is the identity's head, as in a namespace that never
+    held the kept version, by the same statements: one the reader reads is reported as
+    lagging, one it may not read cuts the identity. One under the kept set changes nothing.
+    Fails when the identity is cut where that namespace reports it as lagging, or when its
+    older shared version stands while a newer one the reader reads has not reached the
+    history."""
+    lacking, label = LADDER_LACKING[case]
+    deleted = lacking["tombstoned_at"] is not None
+    owed = _row(SHADOW, V1 + 1, "C", label=label, deleted=deleted)
+    read, lagging, sent = await _pg_ladder(
+        _store(LADDER, LADDER), monkeypatch, served_by, [lacking]
+    )
+    never = await _pg_ladder(
+        _store(LADDER[:1], (LADDER[0], owed)), monkeypatch, served_by, [lacking]
+    )
+    assert (read, lagging, sent) == never
+    if case == "readable":
+        assert read.heads == {KEY_ID: (MEMORY_ID, V1 + 1)} and read.cut == set()
+        assert lagging == {KEY_ID}
+    else:
+        assert read.cut == {KEY_ID} and read.versions[KEY] == []
+    kept, lagging, _ = await _pg_ladder(
+        _store(LADDER, LADDER), monkeypatch, served_by, [_revision(V1 + 1, KEPT)]
+    )
+    assert kept.cut == set() and [v.version for v in kept.versions[KEY]] == [V1]
+    assert lagging == set()
+
+
+@pytest.mark.parametrize("shadow", [True, False], ids=["shadow reader", "plain reader"])
+async def test_the_ladder_reads_the_postgres_heads_first_for_a_reader_of_the_shadow(
+    shadow: bool, served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, a reader of a set of the shadow reads the Postgres heads
+    before the ladder starts, so a revision delivered between the two reads is in the
+    ladder; a reader of no set of the shadow reads both side by side. Fails when a reader of
+    the shadow reads them side by side, where a revision owed below a kept head when the
+    ladder was read and delivered before the heads were read is in neither."""
+    events: list[str] = []
+
+    async def ladder_versions(*_: Any, **__: Any) -> tuple[dict[str, Any], set[Any]]:
+        events.append("ladder")
+        await asyncio.sleep(0)
+        events.append("ladder done")
+        return {KEY: []}, set()
+
+    async def pg_head_versions(*_: Any, **__: Any) -> tuple[dict[Any, Any], set[Any]]:
+        events.append("heads")
+        await asyncio.sleep(0)
+        events.append("heads done")
+        return {}, set()
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    monkeypatch.setattr(upstream_reads, "pg_head_versions", pg_head_versions)
+    served_by(_store((), ()), READER if shadow else LabelScope(targets=(NS,)))
+    await upstream.read_ladder(ORG, NS, [KEY], [KEY], WHOLE_NAMESPACE)
+    if shadow:
+        assert events == ["heads", "heads done", "ladder", "ladder done"]
+    else:
+        assert events.index("heads") < events.index("ladder done")

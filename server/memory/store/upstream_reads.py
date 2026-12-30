@@ -34,9 +34,9 @@ where it would need the versions below. Under the Postgres authority the heads r
 the ladder are judged the same way, so an identity whose head is hidden reads as cut even
 before the history holds that head. Another person's kept version is the exception: the
 ladder of one list an identity leaves it out (`label_scope.unkept_and`), and a Postgres
-head that is one, once the history holds it and every revision of its row key the request
-does not leave out, is no head, so the identity's shared versions stand as where it was
-never written.
+head that is one is no head: the newest revision of its row key the history lacks that the
+request does not leave out stands in its place, else nothing, so the identity's shared
+versions stand as where it was never written.
 """
 
 from __future__ import annotations
@@ -425,12 +425,15 @@ async def pg_head_versions(
 
     A head in the shadow under a kept set the request does not read
     (`label_scope.kept_unread`) is another person's kept version, which `ladder_versions`
-    leaves out of the identity's list: it is no head here either, so the identity's shared
-    versions stand as where it was never written, once the history holds it (`held`) and
-    every revision of its row key that the history lacks (`undelivered`) is under such a
-    set too. Until then it hides the identity as any hidden head does: a revision the
-    history lacks below it may be the newest version the request reads, which a namespace
-    that never held the kept version would hold as its head and report as lagging."""
+    leaves out of the identity's list: it is no head here either, and the newest revision
+    of its row key that the history lacks (`undelivered`, owed or parked) under no such
+    set stands in its place, as the head a namespace that never held the kept version
+    holds: the identity's head where the request may read it, which the history lacks and
+    so reports as lagging (`upstream.lagging_ids`), and hidden where it may not. With no
+    such revision the identity's shared versions stand as where the kept version was never
+    written, its own delivery still owed or not. That revision is not compared with the
+    history's newest version of the row key: one parked below a newer one the history holds
+    reports the identity as lagging, where that namespace's head is the newer one."""
     if not pg.enabled():
         return {}, set()
     if label is None:
@@ -446,14 +449,14 @@ async def pg_head_versions(
             str(r["session_id"]),
             str(r["memory_key"]),
         )
+        if r["namespace"] == shadow and int(r["label_set_id"] or 0) in unread:
+            lacking = [u for u in r["undelivered"] if int(u["label_set_id"] or 0) not in unread]
+            if not lacking:
+                continue
+            r = {**max(lacking, key=lambda u: int(u["version"])), "namespace": shadow}
         if label_scope.admits(r, label):
             heads[key_id] = (str(r["memory_id"]), int(r["version"]))
-        elif not (
-            r["namespace"] == shadow
-            and int(r["label_set_id"] or 0) in unread
-            and r["held"]
-            and all(int(u["label_set_id"] or 0) in unread for u in r["undelivered"])
-        ):
+        else:
             hidden.add(key_id)
     return heads, hidden
 

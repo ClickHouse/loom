@@ -1148,19 +1148,24 @@ The other labelled tables follow the same placement:
   (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads as cut with
   no version, never as lagging, even while the history holds only an older, readable
   version. A head under a kept set of the shadow the request does not read is no head
-  there once the history holds its revision and every revision of its row key that the
-  history lacks is under such a set too, which the same statement reads from their
-  deliveries; until then it hides the identity as any hidden head does, since a revision
-  below it the history lacks may be the newest version the request reads. A statement that
-  only names keys or versions, or reads a fact of a key's whole history (its newest
-  version, whether any version is `high`), reads the names alone, and the text of a
-  version is read again under the whole condition. The upstream notes and the marks of a
-  replaced decision read a served shadow row under the shadow's target
-  (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
-  its label sets and reads every row of it, and the row's edges are stored under the
-  target. Each row is still answered under the name it was served from, with the marks of
-  its own text, so a kept version and the shared one at its key are marked apart. They are
-  dated together: a kept version stored under the identity of the shared one keeps its
+  there: the newest revision of its row key that the history lacks and the request does
+  not leave out, which the same statement reads from their deliveries, stands in its
+  place, as the head a namespace that never held the kept version holds, so the identity
+  reads as lagging where the request may read that revision and as cut where it may not,
+  and with no such revision the identity's shared versions stand, whether the kept head's
+  own delivery is owed or not. A request that may read a row of the shadow reads these
+  heads before the ladder, so a revision delivered between the two reads is in the ladder.
+  That revision is not compared with the history's newest version of its row key: one
+  parked below a newer one the history holds reads as lagging, where that namespace's head
+  is the newer one. A statement that only names keys or versions, or reads a fact of a
+  key's whole history (its newest version, whether any version is `high`), reads the names
+  alone, and the text of a version is read again under the whole condition. The upstream
+  notes and the marks of a replaced decision read a served shadow row under the shadow's
+  target (`upstream.RowRef.under_target`): a condition whose target is the shadow holds
+  none of its label sets and reads every row of it, and the row's edges are stored under
+  the target. Each row is still answered under the name it was served from, with the marks
+  of its own text, so a kept version and the shared one at its key are marked apart. They
+  are dated together: a kept version stored under the identity of the shared one keeps its
   `memory_id`, so the confirmation reads both as one memory's versions, and a mark is
   dated by the newest of them the caller may read; a newer one it may not read cuts the
   history there, and the memory takes no mark. The list of replaced decisions a process
@@ -1196,21 +1201,25 @@ The other labelled tables follow the same placement:
   target namespace's deliveries, so a shadow revision can still be owed when the kept
   version over it has landed. Of the revisions of a kept row key that the history lacks
   and the request does not leave out, the newest is the row key's head where it is newer
-  than the history's head, as it is where the kept version was never written: a delete
-  drops the key, a write answers that the history is behind, and one the request may not
-  read (`label_scope.admits`) leaves the row key no head. A row key whose history holds no
-  version at or above its stored head, a version not yet delivered there that may be a
-  delete, gives no head, whatever revision below it the history lacks, and a kept head
-  whose set the loader did not reach stays a hidden head: each way the key is dropped. On
-  ClickHouse a write cut off between its row and its history row below a kept head the
-  history holds is not detected: the history's newest version the request does not leave
-  out stands in for it, so a delete lost there serves the version below it, where a
-  namespace that never held the kept version drops the key. `heads_behind` reads the
-  stored heads: a head taken from the history is one of its rows. A kept version beside
-  the shared one under another row key leaves the shared one's head as it is. A holder
-  whose past-time read reads the kept set reads the newer of the kept version and the
-  shared version. A holder that reads the set only on its own rows, a set that carries
-  items under `include_per_item: "own"` or one read on its own rows alone
+  than the history's head, whether the request may read the history's head or not, as it
+  is where the kept version was never written: a delete drops the key, a write answers
+  that the history is behind, and one the request may not read (`label_scope.admits`)
+  leaves the row key no head. The kept head's own delivery may still be owed: the
+  history's head then stands for the row key as where the kept version was never written,
+  or that newer revision does, and a row key whose history holds no version the request
+  does not leave out takes that revision as its head, or has none. A row key whose history
+  holds no version at or above its stored head while no delivery owes that head, so that
+  what the history lacks is not known, gives no head, whatever revision below it the
+  history lacks, and a kept head whose set the loader did not reach stays a hidden head:
+  each way the key is dropped. On ClickHouse a write cut off between its row and its
+  history row below a kept head the history holds is not detected: the history's newest
+  version the request does not leave out stands in for it, so a delete lost there serves
+  the version below it, where a namespace that never held the kept version drops the key.
+  `heads_behind` reads the stored heads: a head taken from the history is one of its rows.
+  A kept version beside the shared one under another row key leaves the shared one's head
+  as it is. A holder whose past-time read reads the kept set reads the newer of the kept
+  version and the shared version. A holder that reads the set only on its own rows, a set
+  that carries items under `include_per_item: "own"` or one read on its own rows alone
   (`LabelScope.own_only`), reads it at no past time, since `loom.memory_versions` names no
   writer to read it on, and neither does a reader an open publication request admits to
   the kept version: under ClickHouse such a reader gets the shared version. Under the
@@ -1249,7 +1258,7 @@ The other labelled tables follow the same placement:
   term. The rows a statement reads still include the shadow's kept rows, which the term
   drops after their granules are read, so the bytes the `ch` part of `Server-Timing`
   reports grow with them, as with every hidden row. A kept head also makes the heads
-  statement read its row key's history again: 3,970 rows more for 1,000 keys of which 500
+  statement read its row key's history again: 2,176 rows more for 1,000 keys of which 500
   hold one, on a namespace of 720,000 versions. The sets are bound in as many parameters
   as they take and tested with `has` (`ch_params.one_of_unfolded`), so `label_set_id` is
   read whether the list is empty or not, and the query condition cache can hold the

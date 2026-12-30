@@ -438,8 +438,10 @@ def _heads_taken(keyed: str, history_keys: str, unkept: str) -> str:
     request leaves out, which a subquery over those heads names: `history_keys` is a
     cheaper test than `keyed` where `keyed` holds a subquery of its own, which would
     otherwise run twice. So a kept head also makes the statement read its row key's history
-    again. The term is tested twice, over both reads at once and in that subquery, since
-    each test costs the memory of its sets."""
+    again. The term is tested twice, over both reads at once and in that subquery, which
+    reads `loom.memory` on its own. Each test is a `has` over the bound sets
+    (`ch_params.one_of_unfolded`), which builds no set; only a capped shadow whose sets are
+    stored in ClickHouse runs the term's subquery over `loom.label_sets` in each."""
     return f"""
             SELECT {_KEY_COLS}, picked.1 AS version, picked.2 AS created_at,
                    picked.3 AS tombstoned_at, picked.4 AS expires_at, picked.5 AS status
@@ -906,16 +908,25 @@ def _head(r: Any) -> Head:
 _StatusedHead = tuple[Head, str]
 
 
+# The `head` of a row of `_authority_heads_taken` whose pick the request may not read, or
+# that holds no version the request does not leave out (`newest` 0).
+_UNREAD_PICK = 3
+
+
 def _authority_heads_taken(params: dict[str, Any], kept: Sequence[tuple[KeyId, int]]) -> str:
     """A leg of the bounds statement of a request that reads the shadow (`_LINE_BOUNDS_SQL`),
-    in the columns of its heads leg: the head `_heads_taken` takes from the history for each
-    key of `kept`, whose head under the Postgres authority is another person's kept version
-    in the shadow at the version beside it, with the head's status as the second part of
-    `newest_state`. A key whose history holds no version at or above that head gives no
-    row, as there. The keys are bound as a table in `params` (`bound_rows`, one empty chunk
-    for none), so the leg is the same whether any key is kept or not, but for how many
-    parameters bind the keys past one form field of them, which the `arrayConcat` of their
-    chunks names."""
+    in the columns of its heads leg: for each key of `kept`, whose head under the Postgres
+    authority is another person's kept version in the shadow, the newest version of its row
+    key in the history that the request does not leave out, as `_heads_taken` picks it,
+    with its status as the second part of `newest_state`. `head` is 1 where the request may
+    read the pick and `_UNREAD_PICK` where it may not or where the history holds no such
+    version (`newest` 0), so a revision the history lacks above it can still stand for the
+    row key (`_authority_bounds_and_heads`). The version beside each key is the least
+    version its history must hold: a key whose history holds no version at or above it
+    gives no row, as there, and so does one whose history holds no version. The keys are
+    bound as a table in `params` (`bound_rows`, one empty chunk for none), so the leg is the
+    same whether any key is kept or not, but for how many parameters bind the keys past one
+    form field of them, which the `arrayConcat` of their chunks names."""
     rows = bound_rows(
         params,
         "authority_kept",
@@ -925,7 +936,8 @@ def _authority_heads_taken(params: dict[str, Any], kept: Sequence[tuple[KeyId, i
     )
     return f"""
         UNION ALL
-        SELECT 1 AS head, {_KEY_COLS}, picked.1 AS newest, 0 AS last_delete,
+        SELECT toUInt8(if(picked.6, 1, {_UNREAD_PICK})) AS head, {_KEY_COLS},
+               picked.1 AS newest, 0 AS last_delete,
                {_LINE_COLUMNS}0 AS next_above, 0 AS high, 0 AS anonymized_through,
                NULL AS anonymized_at, picked.2 AS first_write,
                ('', toString(picked.5)) AS newest_state,
@@ -942,7 +954,7 @@ def _authority_heads_taken(params: dict[str, Any], kept: Sequence[tuple[KeyId, i
             GROUP BY {_KEY_COLS}
         ) AS history
         INNER JOIN ({rows}) AS stored USING ({_KEY_COLS})
-        WHERE picked.6 AND stored.version <= held
+        WHERE stored.version <= held
         """
 
 
@@ -956,9 +968,9 @@ async def _bounds(
     *,
     label: LabelScope,
     kept: Sequence[tuple[KeyId, int]] | None,
-) -> tuple[dict[KeyId, KeyBounds], dict[KeyId, _StatusedHead]]:
+) -> tuple[dict[KeyId, KeyBounds], dict[KeyId, _KeptLine]]:
     """`KeyBounds` of each key, and with `kept` (`_authority_kept`) the head the history
-    gives each key of it, with its status (`_authority_heads_taken`)."""
+    gives each key of it (`_authority_heads_taken`)."""
     params = {**_base(org, ids), "k": int(record_ns), "anonymized": ANONYMIZED_REASON}
     two = _two_names(label, namespace, params)
     sql = _bounds_legs(two)[0]
@@ -966,19 +978,20 @@ async def _bounds(
         sql += _authority_heads_taken(params, kept)
     sql = await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
     bounds: dict[KeyId, KeyBounds] = {}
-    taken: dict[KeyId, _StatusedHead] = {}
+    taken: dict[KeyId, _KeptLine] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
-        if int(r["head"]):
-            taken[_key_id(r)] = (_head(r), str(r["newest_state"][1]))
+        if leg := int(r["head"]):
+            head = (_head(r), str(r["newest_state"][1])) if leg != _UNREAD_PICK else None
+            taken[_key_id(r)] = _KeptLine(int(r["newest"]), head)
         else:
             bounds[_key_id(r)] = _key_bounds(r, namespace, two)
     return bounds, taken
 
 
-class _Undelivered(NamedTuple):
-    """The newest revision of a kept row key that the history lacks and the request does
-    not leave out: its version, and it as a head with its status, None when the request may
-    not read it."""
+class _KeptLine(NamedTuple):
+    """The newest version of a kept row key that the request does not leave out, in the
+    history or among the revisions it lacks: its version, 0 for none, and it as a head with
+    its status, None for none or where the request may not read it."""
 
     version: int
     head: _StatusedHead | None
@@ -986,20 +999,20 @@ class _Undelivered(NamedTuple):
 
 class _AuthorityKept(NamedTuple):
     """`_authority_kept`'s answer: each key whose head in the shadow is another person's
-    kept version, with that head's version, and of those whose history lacks a revision the
-    request does not leave out, the newest such revision."""
+    kept version, with the least version its history must hold, and of those whose history
+    lacks a revision the request does not leave out, the newest such revision."""
 
     heads: list[tuple[KeyId, int]]
-    undelivered: dict[KeyId, _Undelivered]
+    undelivered: dict[KeyId, _KeptLine]
 
 
-def _undelivered_head(revision: Mapping[str, Any], shadow: str, label: LabelScope) -> _Undelivered:
+def _undelivered_head(revision: Mapping[str, Any], shadow: str, label: LabelScope) -> _KeptLine:
     """A revision the history lacks (`pg_memory.heads_with_undelivered`), its times a stored
     row's text (`pg_memory.DATETIME_COLS`: ISO, naive UTC), judged under `label` as a head
     of `shadow` is (`label_scope.admits`)."""
     version = int(revision["version"])
     if not label_scope.admits({**revision, "namespace": shadow}, label):
-        return _Undelivered(version, None)
+        return _KeptLine(version, None)
 
     def at(field: str) -> datetime | None:
         text = revision[field]
@@ -1007,43 +1020,46 @@ def _undelivered_head(revision: Mapping[str, Any], shadow: str, label: LabelScop
 
     created_at = datetime.fromisoformat(revision["created_at"])
     head = Head(version, at("tombstoned_at"), at("expires_at"), created_at)
-    return _Undelivered(version, (head, str(revision["status"])))
+    return _KeptLine(version, (head, str(revision["status"])))
 
 
 async def _authority_kept(
     org: str, namespace: str, ids: Sequence[KeyId], scope: ReadFilters, label: LabelScope
 ) -> _AuthorityKept | None:
     """Each key of `ids` inside `scope` whose head in the shadow under the Postgres
-    authority is another person's kept version, with that head's version: its label set is
-    one of the shadow's kept sets the request does not read (`label_scope.kept_unread`).
-    None when the request reads no set of the shadow, and so none of its rows. One
-    statement reads the shadow's heads of every key, whatever their sets, so the statements
-    do not depend on whether any is kept. A kept set the loader did not reach (a shadow read
-    short, a set stored since the request's copy was loaded) is not among them: such a head
-    stays one the request may not read, and its key has no head there, which fails
-    closed.
+    authority is another person's kept version: its label set is one of the shadow's kept
+    sets the request does not read (`label_scope.kept_unread`). None when the request reads
+    no set of the shadow, and so none of its rows. One statement reads the shadow's heads
+    of every key, whatever their sets, so the statements do not depend on whether any is
+    kept. A kept set the loader did not reach (a shadow read short, a set stored since the
+    request's copy was loaded) is not among them: such a head stays one the request may not
+    read, and its key has no head there, which fails closed.
 
     The same statement reads each revision of those row keys whose memory row the history
-    lacks, owed or parked (`pg_memory.heads_with_undelivered`). Of those the request does
-    not leave out, the newest is `undelivered`: where it is above the history's head, it is
-    the row key's head, as it is in a namespace that never held the kept version, so an
-    undelivered delete drops the key and an undelivered write answers that the history is
-    behind (`app.past_time.head_verdict`), and one the request may not read leaves the row
-    key no head, as a head it may not read does there. One under a kept set the request
-    does not read is one that namespace lacks too, and changes nothing."""
+    lacks, owed or parked (`pg_memory.heads_with_undelivered`). Beside each key is the
+    least version its history must hold: the kept head's, or 0 where the kept head's own
+    revision is among those, since every revision the history lacks is then listed. Of
+    them, the newest the request does not leave out is `undelivered`: where it is above the
+    history's head, it is the row key's head, as it is in a namespace that never held the
+    kept version, so an undelivered delete drops the key and an undelivered write answers
+    that the history is behind (`app.past_time.head_verdict`), and one the request may not
+    read leaves the row key no head, as a head it may not read does there. One under a kept
+    set the request does not read is one that namespace lacks too, and changes nothing."""
     if not label_scope.reads_shadows(label, [namespace]):
         return None
     unread = label_scope.kept_unread(label, namespace)
     shadow = naming.shadow_of(namespace)
     heads: list[tuple[KeyId, int]] = []
-    undelivered: dict[KeyId, _Undelivered] = {}
+    undelivered: dict[KeyId, _KeptLine] = {}
     for head in await pg_memory.heads_with_undelivered(org, shadow, ids):
         if int(head["label_set_id"] or 0) not in unread or not row_in_read_scope(
             scope, str(head["user_id"]), str(head["session_id"])
         ):
             continue
-        heads.append((_key_id(head), int(head["version"])))
-        lacking = [r for r in head["undelivered"] if int(r["label_set_id"] or 0) not in unread]
+        version, revisions = int(head["version"]), head["undelivered"]
+        owed = any(int(r["version"]) == version for r in revisions)
+        heads.append((_key_id(head), 0 if owed else version))
+        lacking = [r for r in revisions if int(r["label_set_id"] or 0) not in unread]
         if lacking:
             newest = max(lacking, key=lambda r: int(r["version"]))
             undelivered[_key_id(head)] = _undelivered_head(newest, shadow, label)
@@ -1093,8 +1109,11 @@ async def _authority_bounds_and_heads(
     bounds were read before the heads; of the authority's head of a key and the head the
     history gives it, the one a read by key serves. The history's head of a kept row key
     gives way to a newer revision of it that the history lacks
-    (`_AuthorityKept.undelivered`), as one name's newer head does, and a kept row key whose
-    history gives no head has none, whatever revision it lacks."""
+    (`_AuthorityKept.undelivered`), as one name's newer head does, whether the request may
+    read the history's head or not, and a kept row key whose history holds no version the
+    request does not leave out has the newest such revision as its head, or none. A kept
+    row key whose history is behind its head with no delivery owing the versions between
+    has no head, whatever revision it lacks: what the history lacks there is not known."""
     label = await label_scope.scope(org, [namespace])
     found = await _authority_kept(org, namespace, ids, scope, label)
     kept = None if found is None else found.heads
@@ -1103,16 +1122,22 @@ async def _authority_bounds_and_heads(
         key: (Head(int(row.version), row.tombstoned_at, row.expires_at, row.created_at), row.status)
         for key, row in (await _authority_heads(org, namespace, ids, scope, label)).items()
     }
+    least = {} if found is None else dict(found.heads)
     undelivered = {} if found is None else found.undelivered
 
     def kept_line(key: KeyId) -> _StatusedHead | None:
-        line, newer = taken.get(key), undelivered.get(key)
-        if line is None or newer is None or newer.version < line[0].version:
-            return line
-        return newer.head
+        line = taken.get(key)
+        if line is None:
+            if least.get(key) != 0:
+                return None
+            line = _KeptLine(0, None)
+        newer = undelivered.get(key)
+        if newer is not None and newer.version >= line.version:
+            return newer.head
+        return line.head
 
     heads: dict[KeyId, Head] = {}
-    for key in {*authority, *taken}:
+    for key in {*authority, *least}:
         line = [h for h in (authority.get(key), kept_line(key)) if h is not None]
         if line:
             heads[key] = _served_first(line)
