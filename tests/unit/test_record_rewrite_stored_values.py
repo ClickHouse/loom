@@ -447,7 +447,7 @@ async def test_a_copy_completes_over_the_stored_values_a_field_refuses(
     held = _install(monkeypatch, whole, stored)
     _copy(monkeypatch, held)
     copied = await record_app.copy_records(
-        ORG, KEY, from_namespace=MIRROR, to_namespace=NS, set_keys={"scope": ""}
+        ORG, KEY, from_namespace=MIRROR, to_namespace=NS, to_key=KEY, set_keys={"scope": ""}
     )
     assert copied == 2
     by_id = {str(r["record_id"]): _strict(r["record_json"]) for r in held.copied}
