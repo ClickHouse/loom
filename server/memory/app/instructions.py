@@ -755,16 +755,14 @@ async def _unwritable(
     only by a marker counts only while its watermark is older than the commit: a sync of it
     at the commit already applied the markers. A declined, kept or undeclined id always
     counts. An id no namespace tried can hold is left alone, whatever refs it has; once any
-    other id is left, the namespaces the token reads are checked, whatever refs it has. A
-    stored ref holds its namespace only where the token reads the namespace and the request
+    other id is left, the token's reach on the namespaces tried is checked, whatever refs it
+    has. A stored ref holds its namespace only where the token reads the namespace and the request
     serves its memory (`_hidden_refs`). A marker's, decline's or keep's id is known by a
     served ref of the call's namespaces, or of a readable namespace this call tried, and is
     located as one no ref knows otherwise, so a ref of a namespace the token does not read
     changes no answer; an undeclined id is never located. A failed read of the refs' heads
     serves none of the refs it was to judge and locates no id one of them knows, noted.
     Writes nothing."""
-    if not candidates or not (markers or reviewed or undeclined):
-        return []
 
     def holds(namespace: str, *, by_marker: bool) -> bool:
         target = target_of(namespace)
@@ -772,13 +770,18 @@ async def _unwritable(
             not by_marker or refs.watermark(target) < input.committed_at
         )
 
+    # With no namespace tried older than the commit, no marker can name one, whatever refs
+    # its id has; a declined, kept or undeclined id can name any namespace tried.
+    if not any(holds(ns, by_marker=True) for ns in candidates):
+        markers = []
+    if not candidates or not (markers or reviewed or undeclined):
+        return []
+
     # The stored refs that can hold a namespace, and the ids with no served ref of the call
     # whose refs include one of a namespace tried, both judged once the namespaces the token
     # reads are known.
     stored: list[RefRow] = []
     tried_by: list[tuple[str, list[RefRow], list[str]]] = []
-    # Whether an id passed the gate: the reach checks run then, whatever refs it has.
-    passed = False
     unknown_markers: list[str] = []
     unknown_reviewed: list[str] = []
     for ids, by_marker, unknown in (
@@ -787,9 +790,6 @@ async def _unwritable(
         (undeclined, False, None),
     ):
         for p in ids:
-            if not any(holds(ns, by_marker=by_marker) for ns in candidates):
-                continue
-            passed = True
             found = refs.served(p)
             stored += [ref for ref in found if holds(ref.namespace, by_marker=by_marker)]
             if unknown is None or any(target_of(r.namespace) in refs.namespaces for r in found):
@@ -799,8 +799,6 @@ async def _unwritable(
                 tried_by.append((p, tried, unknown))
             else:
                 unknown.append(p)
-    if not passed:
-        return []
     readable = await _readable(input.org, candidates, limit=MAX_DEFAULT_NAMESPACES)
     if not readable:
         return []

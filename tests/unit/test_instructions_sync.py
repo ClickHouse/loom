@@ -1389,6 +1389,32 @@ async def test_an_undo_whose_only_ref_sits_in_an_unread_namespace_checks_the_sam
     assert seen == [(1, [], ["X", "W"])] * 2
 
 
+async def test_a_ref_of_an_unread_namespace_leaves_its_marker_unresolved_and_judged(
+    world: World,
+) -> None:
+    """P applies the commit and holds memory 1, as does X, a restored copy the call takes
+    up and reads but cannot write. W, which the call takes up and cannot read, holds a ref
+    of memory 1 in one case. Without it the marker is looked up in P and recorded there,
+    and `unwritable_namespaces` checks no reach. With it the marker's id is held by a ref,
+    so it is not looked up and stays unmatched, as a ref of any other namespace leaves it,
+    and `unwritable_namespaces` then checks reach on X and W, looks the id up and names X.
+    It pins that stated behaviour; fails when either answer changes."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    world.memory(1, "P")
+    world.memory(1, "X")
+    seen = []
+    for with_ref in (False, True):
+        world.table = []
+        world.reaches.clear()
+        if with_ref:
+            world.ref(1, "W", state="present")
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answer = (out.present, out.unmatched, out.unwritable_namespaces, world.viewer_checks())
+        seen.append(answer)
+    assert seen == [(1, 0, [], []), (0, 1, ["X"], ["X", "W"])]
+
+
 async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
