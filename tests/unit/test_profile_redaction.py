@@ -425,13 +425,20 @@ _LABELLED = "00000000-0000-0000-0000-00000000000c"
 async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monkeypatch) -> None:
     """A labelled memory is stored in the derived shadow of its namespace, and an ask
     names that namespace by its target, so the answers and the precedent that listed the
-    memory's key are stored under the target's name. The redact deletes and counts them.
-    Fails when the count reads the rows stored under the shadow's name: no ask stores one
-    there, so the reply says nothing was deleted while the answers went."""
+    memory's key are stored under the target's name. The redact, by a caller who reads
+    the label (one who does not is answered as for a missing version), deletes and counts
+    them. Fails when the count reads the rows stored under the shadow's name: no ask stores
+    one there, so the reply says nothing was deleted while the answers went."""
+    from server.core import label_scope
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.app import curation
 
     ch = _redact_setup(monkeypatch)
+
+    async def reads_the_label(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "admits_row", reads_the_label)
     ch.setup += [
         "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, value, memory_id, content_sha256, version) VALUES "
