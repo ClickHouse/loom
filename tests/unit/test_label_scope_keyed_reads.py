@@ -350,7 +350,7 @@ async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_s
     ref = CitationRef(namespace=NS, key=URI, version=version)
     pending = citations._Pending(index=0, ref=ref, needle="quarterly", token="")
     answers: dict[int, Any] = {}
-    needed = await citations._identified(ORG, {NS: [pending]}, answers)
+    needed = await citations._identified(ORG, {NS: [pending]}, answers, noted=False)
     citations._within_budget(needed, answers)
     assert answers[0].reason == ("missing" if unheld else visible)
     assert len(ch.statements(_SERVED)) == 1 and not ch.statements(_LABELS)
@@ -628,18 +628,20 @@ async def test_a_deleted_hidden_document_stays_hidden_from_stewardship(
     assert heads == ({} if unheld else {URI: rules.ABSENT})
 
 
-async def test_a_shared_write_citing_one_users_hidden_head_is_refused(
+async def test_a_shared_write_citing_one_users_head_is_refused_only_when_the_writer_reads_it(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whether a row every reader of the namespace reads may cite an address is decided
-    on every head: one user's document is refused whether or not the writer may read it,
-    on the label columns read beside the heads, with no label read apart."""
+    on every head, read whatever the writer may read: one user's document is refused when
+    the writer reads it, and one an entry hides from the writer answers as no document,
+    as the check answers it missing, on the label columns read beside the heads, with no
+    label read apart."""
     from server.knowledge.api.models_citations import Citation
     from server.knowledge.app import citations
 
     ch = _hashed_heads(monkeypatch, user_id="alice")
     cited = Citation.model_validate({"ref": {"key": URI, "version": 1}, "quote": "plan"})
-    assert await citations.first_unshared(ORG, NS, [cited]) == 0
+    assert await citations.first_unshared(ORG, NS, [cited]) == (None if unheld else 0)
     assert [s.params["ns"] for s in ch.statements(_SHARE)] == [NS, f"{NS}~derived"]
     assert not ch.statements(_LABELS)
 
