@@ -4365,19 +4365,19 @@ tombstoned one included.
   record last and on its own, once the rest of what it writes is in, so an end that fails
   before it leaves the record as it was: live when its delete's effects did not land,
   which the reconcile then runs. After a store that may have landed, or an insert of that
-  record the end sent and saw fail, the record stays so. It keeps the instant its delete tombstoned it at, so a
-  restore of that document within the revive window, a day inside the tombstone purge's
-  horizon, finds what that delete left and revives the record at the restored version
-  (`anchoring.revive`). Past that window, or when that revive fails, the restored
-  document's parse and its owner's next write over the deleted document both read the
-  record as none and key every section anew. The count of the chunks the write supersedes
-  is read as at any address and answered as none. So, for a write that stores its row, the
-  statements the request counts are those of a write at an address that holds nothing, but
-  for the confirm reads the Postgres authority sends for a head in its state. The
-  `Server-Timing` of every `knowledge.upsert` and `knowledge.bulk_add` carries no store
-  part, decided by the request alone (`request_work.withhold_store_parts`): the bytes
-  their reads read follow the documents at the address, read before any refusal. Their
-  ledger rows carry none of the statement figures either; an operator finds those
+  record the end sent and saw fail, the record stays so. It keeps the instant its delete
+  tombstoned it at, so a restore of that document within the revive window, a day inside
+  the tombstone purge's horizon, finds what that delete left and revives the record at
+  the restored version (`anchoring.revive`). Past that window, or when that revive fails,
+  the restored document's parse and its owner's next write over the deleted document both
+  read the record as none and key every section anew. The count of the chunks the write
+  supersedes is read as at any address and answered as none. So, for a write that stores
+  its row, the statements the request counts are those of a write at an address that
+  holds nothing, but for the confirm reads the Postgres authority sends for a head in its
+  state. The `Server-Timing` of every `knowledge.upsert` and `knowledge.bulk_add` carries
+  no store part, decided by the request alone (`request_work.withhold_store_parts`): the
+  bytes their reads read follow the documents at the address, read before any refusal.
+  Their ledger rows carry none of the statement figures either; an operator finds those
   statements in `system.query_log` by the request id. `cost.summary` still counts the
   compute of their counted statements, which it joins by request id
   (`insights.store.usage_measures`), so that compute still follows those documents.

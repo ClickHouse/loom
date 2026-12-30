@@ -2134,12 +2134,12 @@ async def commit_text(
     person's kept version the request is not served, a shared version under a kept write,
     the caller's own kept version beside a newer version it is served. The write is
     HeadMoved (409), and its retry's read of the address refuses it (422 `row_key_held` or
-    `kept_beside_shared`, `labels.refuse_over_other_side`). A write committed
-    but not yet published retires the document it replaces under the other name
-    (`_retire_beside`) and runs its effects, both within the claim's time, then raises
-    PublicationPending with its result (`pg_lease.answered`) and, when the `derived_from`
-    or `replaces` it sent could not be applied, with that failure
-    (`PublicationPending.unapplied`), which its caller raises in the refusal's place."""
+    `kept_beside_shared`, `labels.refuse_over_other_side`). A write committed but not yet
+    published retires the document it replaces under the other name (`_retire_beside`) and
+    runs its effects, both within the claim's time, then raises PublicationPending with
+    its result (`pg_lease.answered`) and, when the `derived_from` or `replaces` it sent
+    could not be applied, with that failure (`PublicationPending.unapplied`), which its
+    caller raises in the refusal's place."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(
