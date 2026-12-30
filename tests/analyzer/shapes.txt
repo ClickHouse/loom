@@ -43,6 +43,7 @@
 01145050034a	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND status != ? AND tombstoned_at IS NULL AND status != ? AND user_id =
 011ada8b4a9f	ALTER TABLE loom.dataset_rows DELETE WHERE ((org = {org:String} AND namespace = {ns:String}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Strin
 011c6d5201a8	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
+012242c8e743	SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory WHERE memory_id IN (SELECT memory_id FROM ids) AND org = {org:String} AND namespace = {ns:String} SETTINGS select_sequential_con
 0122b6382162	SELECT if(consumer = ?, args[?], consumer) AS consumer_key, count() AS calls, countIf(NOT success) AS errors, countIf(NOT success AND error_code = ?) AS server_errors, round(errors / calls, ?) AS erro
 01320f79f631	SELECT namespace, agent, user_id, session_id, memory_key, toString(status) AS row_status, duplicate_of AS canonical_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace, agent, user_id, s
 013b1fb68f20	INSERT INTO loom.code_repos SELECT * REPLACE ({forge:String} AS forge, {depends_on:Array(String)} AS depends_on, {org_readable:UInt8} AS org_readable, {github_token_enc:String} AS github_token_enc, to

@@ -182,11 +182,28 @@ async def unlink_moved(
     is not judged by it. A writer that stores such a row under a label admitting more
     readers retires its links before its insert and again after it, so a link written
     between those two is caught by one side: this read sees the new version, or the
-    writer's second retirement sees the link."""
-    from server.memory.app.labels import links_wider
+    writer's second retirement sees the link. The reads, the judgement and the retirement
+    depend on versions the capture may not be served, so they run as private work under
+    the op's name (`labels.privately`)."""
+    from server.memory.app.labels import privately
 
     if not linked:
         return
+    with privately(True):
+        await _unlink_moved(org, shadow, linked, evidence_ids, ch=ch)
+
+
+async def _unlink_moved(
+    org: str,
+    shadow: str,
+    linked: Mapping[str, tuple[str, int, LabelIds | None]],
+    evidence_ids: Collection[str],
+    *,
+    ch: Any | None,
+) -> None:
+    """`unlink_moved`'s reads, judgement and retirement."""
+    from server.memory.app.labels import links_wider
+
     target = (org, naming.target_of(shadow))
     own: dict[str, Any] = {}
     beside: dict[str, list[Any]] = {}

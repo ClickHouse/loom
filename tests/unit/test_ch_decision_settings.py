@@ -3443,8 +3443,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["00000000-0000-4000-8000-00000000000b"],
         ch=c,
     ),
-    # Which rows a restore puts back in a derived shadow under a label wider than a head of
-    # their ids there, whose links it retires.
+    # Which rows a restore puts back in a derived shadow under a label wider than the head
+    # of their ids at their identity there, or than every head under their key, whose links
+    # it retires.
     "restored rows' link retirement": _restored_link_retirement,
     # What a write that lands in a derived shadow where it has no head is judged by: every
     # head of its id under its key there.

@@ -769,8 +769,11 @@ _HEAD_COLUMNS = (
 class ShadowHeads:
     """The heads of the ids a restore writes in derived shadows, at every identity and key,
     deleted ones too, by (org, namespace, id) and identity key: read once, before its
-    first batch (`read`), and kept as each batch lands (`landed`), so a batch is judged by
-    what the batches before it wrote. Only the columns a judgement reads are kept."""
+    first batch (`read`), read again before a batch for the ids of its rows that find no
+    head of their id held at their own identity, and kept as each batch lands (`landed`),
+    so a batch is judged by what the batches before it wrote. Only the columns a judgement
+    reads are kept. The reads and judgements depend on versions the request may not be
+    served, so they run as private work (`labels.privately`)."""
 
     held: dict[tuple[str, str, str], dict[IdentityKey, dict[str, Any]]]
     # The id each identity key's head holds, so a row that gives a key another id takes
@@ -784,38 +787,33 @@ class ShadowHeads:
         consistency and the decision settings; none for a restore that stores no row in
         a shadow."""
         heads = cls({}, {})
-        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
-        for found in (await labels.heads_of_ids(shadowed, ch=ch)).values():
-            heads._hold(found)
+        await heads._read([r for r in rows if naming.is_shadow(str(r["namespace"]))], ch=ch)
         return heads
 
-    async def widened(self, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    async def widened(
+        self, rows: Sequence[Mapping[str, Any]], *, ch: Any = None
+    ) -> list[Mapping[str, Any]]:
         """Of a restore batch's `rows`, those stored in a derived shadow whose links to
-        turns stored there may reach readers the turns were not read for
-        (`labels.links_wider_than_heads`): a row that leaves out an entry, a removal or an
-        item of a head of its id under its key there, at any identity, a deleted one too,
-        and a row whose id has no head under its key there. Links name a key and an id,
-        not an identity, so every such head reads them: a row the restore writes at
-        another agent, or files under its person, reads the links of the id's version at
-        the identity the snapshot held it. Links of an id with no version there have no
-        label to be judged by: the memory retention window removes a key's versions and
-        leaves its links and turns, which no window reaches, and a write since that gave
-        the key another id left them too. In a shadow that holds none of the ids, as one
-        the restore creates, the retirements read no link and write nothing. Nothing is
-        read but the items of label sets the entries and removals leave open."""
-        landings = [
-            (
-                r,
-                [
-                    h
-                    for h in self.held.get(_id_of(r), {}).values()
-                    if h["memory_key"] == str(r["memory_key"])
-                ],
-            )
-            for r in rows
-            if naming.is_shadow(str(r["namespace"]))
-        ]
-        wider = await labels.links_wider_than_heads(landings)
+        turns stored there may reach readers the turns were not read for, judged as
+        `labels.landings_wider` judges a write that carries an id. A row over a head of
+        its id held at its own identity, a deleted one too, is judged by that head: a link
+        stands only while no head reads it wider than its turn's label
+        (`labels.links_wider_than_heads`), and a version another writer stores at that
+        identity after the heads were read outranks the restore's, drawn before its first
+        read (`namespace_snapshot`). A row with none is judged by every head of its id
+        under its key there, at the other identities, read again before its batch, since
+        a capture may have linked one of them since the restore read them, before the row
+        was there for its recheck to judge: links name a key and an id, not an identity,
+        so every such head reads them. It reads them wider when it reads them wider than
+        every such head, or there is none: the memory retention window removes a key's
+        versions and leaves its links and turns, which no window reaches, and a write
+        since that gave the key another id left them too. Nothing else is read but the
+        items of label sets the entries and removals leave open."""
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        await self._read([r for r in shadowed if self._own(r) is None], ch=ch)
+        landings = [(r, self._judging(r)) for r in shadowed]
+        with labels.privately(True):
+            wider = await labels.links_wider_than_heads(landings)
         return [row for (row, _), w in zip(landings, wider, strict=True) if w]
 
     def landed(self, rows: Sequence[Mapping[str, Any]]) -> None:
@@ -826,6 +824,28 @@ class ShadowHeads:
                 key=lambda r: int(r["version"]),
             )
         )
+
+    async def _read(self, rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+        """Read the heads of the ids of `rows` again, in place of those held."""
+        if not rows:
+            return
+        with labels.privately(True):
+            found = await labels.heads_of_ids(rows, ch=ch)
+        for held in {_id_of(r) for r in rows}:
+            for at in self.held.pop(held, {}):
+                if self.owner.get(at) == held:
+                    del self.owner[at]
+        for heads in found.values():
+            self._hold(heads)
+
+    def _own(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        return self.held.get(_id_of(row), {}).get(identity_key(row))
+
+    def _judging(self, row: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if (own := self._own(row)) is not None:
+            return [own]
+        key = str(row["memory_key"])
+        return [h for h in self.held.get(_id_of(row), {}).values() if h["memory_key"] == key]
 
     def _hold(self, heads: Iterable[Any]) -> None:
         for head in heads:
@@ -926,13 +946,15 @@ async def insert_version_rows(
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
     set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
-    put an id back in a derived shadow under a label wider than a head of it there, or
-    where it has none (`ShadowHeads.widened`, the heads read once before the first batch
-    and kept as each lands), have their links to turns stored there retired around the
-    batch's insert or commit (`labels.links_retired`), each pass of it: a retirement that
-    fails before it refuses the restore with the batches before it in, and one after it
-    runs once the batch was sent, whatever a later batch does, recording a failure for
-    repair when it fails or the batch is not confirmed in."""
+    put an id back in a derived shadow wider than its head at their identity there, or,
+    with none there, wider than every head of the id under their key, or where it has none
+    (`ShadowHeads.widened`: the heads read once before the first batch, read again for
+    rows with no head at their identity, and kept as each lands), have their links to
+    turns stored there retired around the batch's insert or commit
+    (`labels.links_retired`), each pass of it: a retirement that fails before it refuses
+    the restore with the batches before it in, and one after it runs once the batch was
+    sent, whatever a later batch does, recording a failure for repair when it fails or
+    the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -946,7 +968,7 @@ async def insert_version_rows(
         """One pass over a batch: the rows of it that went in."""
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
-        wider = await heads.widened(kept)
+        wider = await heads.widened(kept, ch=ch)
         async with labels.links_retired(wider, op="namespace.restore", ch=ch) as landing:
             try:
                 await store.insert_memory_versions(

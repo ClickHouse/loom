@@ -1787,7 +1787,7 @@ async def retire_narrowed_links(
     read of the heads it is judged by or of their items."""
     hidden = await _retiring(row, served, head, items)
     if hidden is not None:
-        with _private(hidden):
+        with privately(hidden):
             await apart_turns.retire_links(
                 str(row["org"]),
                 str(row["namespace"]),
@@ -1807,7 +1807,7 @@ async def retire_narrowed_links_landed(
     Nothing is read again before it."""
     if hidden is None:
         return
-    with _private(hidden):
+    with privately(hidden):
         await retire_landed_rows([row], op=op, confirmed=confirmed)
 
 
@@ -1821,16 +1821,16 @@ async def _retiring(
     deleted head too, whose label columns its tombstone carries; or `row`, carrying the id
     of the version it is served, lands where that version is not (`landings_wider`): on a
     head there at its identity whose label it reads wider, or that holds another id, or on
-    no head there, and then over the heads of its id under its key at the other identities
-    there, or none. A keyed write stores the union of the served label, so only a writer
-    under the other name leaves such a head: a put-back writer that tombstoned the shadow
-    version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into the
-    target), whose links stayed; and a restore that wrote the id at another agent, or
+    no head there, and then wider than every head of its id under its key at the other
+    identities there, or none. A keyed write stores the union of the served label, so only
+    a writer under the other name leaves such a head: a put-back writer that tombstoned
+    the shadow version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into
+    the target), whose links stayed; and a restore that wrote the id at another agent, or
     filed it under its person, leaves its heads at another identity. The turns those links
     name were read under such a head's label, and a read judges them by the label of the
     version whose link it follows. A row stored in the target reads no link of the shadow,
     so a version it leaves keeps its links. The heads and items it reads, which depend on
-    versions the request may not be served, are read as private work (`_private`)."""
+    versions the request may not be served, are read as private work (`privately`)."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
     if not naming.is_shadow(shadow):
@@ -1854,7 +1854,7 @@ async def _retiring(
     if not carried or (here(head) and _same_version(head, served)):
         return None
     set_id = int(row.get("label_set_id") or 0)
-    with _private(True):
+    with privately(True):
         (wider,) = await landings_wider(
             [(head if here(head) else None, row)],
             items={set_id: tuple(items)} if set_id else None,
@@ -1870,11 +1870,11 @@ def _same_version(a: Any, b: Any) -> bool:
 
 
 @contextmanager
-def _private(hidden: bool) -> Iterator[None]:
-    """The block a retirement runs in, under the op's name (`op_named`): as private work
-    when it is over a version the request may not be served, so the request's counted work
-    and ledger row do not tell that the version is there; its log lines follow the
-    block."""
+def privately(hidden: bool) -> Iterator[None]:
+    """The block a retirement, or a read or judgement of heads it depends on, runs in,
+    under the op's name (`op_named`): as private work when it is over a version the
+    request may not be served, so the request's counted work and ledger row do not tell
+    that the version is there; its log lines follow the block."""
     with private_work(logs_after=True) if hidden else nullcontext(), op_named():
         yield
 
@@ -1918,7 +1918,9 @@ async def landings_wider(
     too, or None for none: whether its links may reach readers the turns they name were
     not read for. Over a head, as `links_wider` judges; over none, by the heads of its id
     under its key there at the other identities (`heads_under_keys`, one read for every
-    such row), as `links_wider_than_heads` judges them."""
+    such row), as `links_wider_than_heads` judges them. No key is held on those heads: a
+    capture that revises one of them after this read rechecks its link against the row
+    once it lands (`evidence.unlink_moved`)."""
     found = iter(await heads_under_keys([row for head, row in pairs if head is None], ch=ch))
     landings = [(row, [head] if head is not None else next(found)) for head, row in pairs]
     return await links_wider_than_heads(landings, items=items)
@@ -1933,14 +1935,19 @@ async def links_wider_than_heads(
     shadow and `heads` every head of its id under its key there, at every identity,
     deleted ones too: whether its links may reach readers the turns they name were not
     read for. A link names a key and an id, not an identity, so each of those heads reads
-    them. The row reads them wider when it reads them wider than one of the heads
-    (`links_wider`, one read of items for them all), or when there is no head to judge
-    them by: the memory retention window removes a key's versions and leaves its links and
-    turns, which no window reaches, and a write that gave the key another id left them
-    too."""
+    them. A link stands only while no such head reads it wider than the label its turn
+    was read under: the capture's recheck retires it otherwise (`evidence.unlink_moved`),
+    deleted heads included, and every writer since retired it before storing a head that
+    reads it wider. So the row reads them wider only when it reads them wider than every
+    head (`links_wider`, one read of items for them all): a row no wider than one head
+    reads them no wider than their turns' label. With no head to judge them by, it reads
+    them wider: the memory retention window removes a key's versions and leaves its links
+    and turns, which no window reaches, and a write that gave the key another id left
+    them too. A link an older build wrote was not rechecked against every head (rolling
+    upgrade rule 1099)."""
     pairs = [(head, row) for row, heads in landings for head in heads]
     judged = iter(await links_wider(pairs, items=items))
-    return [any([next(judged) for _ in heads]) or not heads for _, heads in landings]
+    return [all([next(judged) for _ in heads]) for _, heads in landings]
 
 
 async def heads_of_ids(
@@ -2053,10 +2060,10 @@ async def links_retired(
     refused there is not sent; a ClickHouse insert is sent from inside its fences, past
     every refusal. A write refused before it was sent records nothing. The retirements
     depend on the label of a version the request may not be served, so they run as
-    private work under the op's name (`_private`)."""
+    private work under the op's name (`privately`)."""
     from server.memory.app.high_fence import may_have_landed
 
-    with _private(True):
+    with privately(True):
         for (org, shadow), group in _by_shadow(rows).items():
             await apart_turns.retire_links_of(
                 org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
@@ -2070,7 +2077,7 @@ async def links_retired(
         raise
     finally:
         if landing.sent and rows:
-            with _private(True):
+            with privately(True):
                 await retire_landed_rows(rows, op=op, confirmed=landing.confirmed, ch=ch)
 
 

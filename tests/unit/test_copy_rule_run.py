@@ -795,7 +795,9 @@ async def test_a_copy_that_carries_its_copys_id_into_the_shadow_is_judged_by_its
     identity there. Fails when its links to the turns stored in the shadow stay live with
     no head of the id under its key there to judge them by, or beside a head of it at
     another identity under `k` and `legal`; or when one beside a head under `k` retires
-    them."""
+    them; or when those heads, which the request may not be served, are read on its
+    counted work."""
+    from server.core import diagnostics
     from server.memory.app import handlers
     from server.memory.store import apart_turns
 
@@ -803,6 +805,7 @@ async def test_a_copy_that_carries_its_copys_id_into_the_shadow_is_judged_by_its
     asked: list[list[Any]] = []
 
     async def heads(rows: list[Any], **_: Any) -> list[list[Any]]:
+        assert diagnostics.codes_only()
         asked.append([(r["namespace"], r["memory_id"], r["memory_key"]) for r in rows])
         if beside is None:
             return [[]]

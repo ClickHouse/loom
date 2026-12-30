@@ -504,11 +504,12 @@ async def _store_label_state(w: _SetWrite) -> None:
     request is not served (`early_admission.refuse_hidden_text`). A row stored in the
     shadow that drops the kept entry of a version it is written over there under its id,
     the one it is served or the head it lands on, a deleted one too, or that lands where
-    the version it is served is not and reads the links wider than a head of its id there,
-    or finds none, first retires the links it would read to the turns stored beside them
-    (`labels.retire_narrowed_links`), and keeps that judgement for the retirement once the
-    row is sent (`_SetWrite.retiring`); a retirement, or a read it is judged by, that fails
-    refuses the write with nothing stored. A dry run stores none."""
+    the version it is served is not and reads the links wider than the head at its
+    identity there, or, with none there, than every head of its id under its key at the
+    others, or finds none, first retires the links it would read to the turns stored
+    beside them (`labels.retire_narrowed_links`), and keeps that judgement for the
+    retirement once the row is sent (`_SetWrite.retiring`); a retirement, or a read it is
+    judged by, that fails refuses the write with nothing stored. A dry run stores none."""
     input = w.input
     if input.dry_run:
         return

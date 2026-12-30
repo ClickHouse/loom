@@ -1522,8 +1522,9 @@ async def _after_stored(w: _SetWrite) -> None:
     the head. Last, whatever those did, and whether or not the row was answered as in, the
     links the row reads in the derived shadow are retired again when the judgement before
     the insert retired them (`_SetWrite.retiring`): the row drops a kept entry of a
-    version it is written over, or reads them for more readers than a head of its id
-    there, or finds none. That catches a capture's link written since the retirement
+    version it is written over, or reads them for more readers than the head at its
+    identity there, or, with none there, than every head of its id under its key at the
+    others, or finds none. That catches a capture's link written since the retirement
     before the insert; a failure, or a write not confirmed in, is recorded for repair,
     never answered (`labels.retire_narrowed_links_landed`)."""
     try:

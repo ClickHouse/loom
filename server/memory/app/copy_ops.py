@@ -261,7 +261,7 @@ async def copy_one(
     copy; a live version under the other name is superseded. A copy stored in the shadow
     under a label that leaves out an entry, a removal or an item of the head it replaces
     there, or over a head of another id, or with its copy's id from the other name over
-    no head there and a head of that id at another identity it reads wider, or none
+    no head there and wider than every head of that id at another identity, or than none
     (`labels.landings_wider`), has its id's links to the turns stored there retired
     before its insert and again once it was sent. The destination's blacklist, a label
     that cannot be stored, a lock on a row the copy would replace, a retirement that
@@ -332,13 +332,13 @@ async def copy_one(
     # A copy that replaces a version in the shadow under a label admitting more readers
     # would serve the turns that version's links name to them (`labels.links_retired`);
     # one that carries its copy's id from the other name onto no head there is judged by
-    # the heads of that id under its key at other identities, or retires with none. A
-    # fresh id has no link.
-    shadowed = (
-        naming.is_shadow(store)
-        and (head is not None or replaced is not None)
-        and (await labels.landings_wider([(head, row)], ch=ch))[0]
-    )
+    # the heads of that id under its key at other identities, or retires with none, which
+    # the request may not be served, so they are read as private work. A fresh id has no
+    # link.
+    shadowed = False
+    if naming.is_shadow(store) and (head is not None or replaced is not None):
+        with labels.privately(True):
+            (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
     wider = [row] if shadowed else []
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
         # `exact`: the key is held to the head read, under the fences every memory insert

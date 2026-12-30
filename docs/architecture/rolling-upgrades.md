@@ -28079,28 +28079,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       memory.set served the target's version whose row lands in the shadow on a head of
       another version it reads wider, N's `namespace.rollback` and copy rule run whose
       row, put back in the shadow, leaves out an entry, a removal or an item of the head
-      it replaces or lands over a head of another id, N's memory.set, revision by id and
-      copy rule run whose row carries an id onto no head at its identity in the shadow and
-      leaves out an entry, a removal or an item of a head of that id under its key at
-      another identity, or finds none, and N's `namespace.restore` (per batch, in
-      `snapshot_rows.insert_version_rows`, by heads read once per restore and kept as each
-      batch lands) whose row leaves out an entry, a removal or an item of a head of its id
-      under its key the shadow holds, at any identity, a deleted one too, or carries an id
-      the shadow holds no version of under its key, write a tombstone version of each of
-      the row's links in the shadow that names a turn stored there
-      (`apart_turns.retire_links_of`), before the row's insert and again once its insert
-      or commit is sent, whatever that and the steps after it answered. A declassify
-      confirm that supersedes a row left live in the shadow behind a newer version in the
-      target retires that row's links first. A retirement over a version the request may
-      not be served runs as private work under the op's name. So `memory.evidence`,
-      `memory.ask`'s deep pass and search's source passages no longer open those turns
-      through the row's new version or a later version of its id stored in the shadow
-      again. A kept row's copy into the target retires nothing. A failure of the second
-      retirement, or a write whose row was sent and not confirmed in, is recorded as a
-      `memory_belief_sources_retire` projection failure with its writer's clock as its
-      bound (`through`), one per identity of the write's rows; a refusal before the insert
-      was sent, or by a Postgres commit that wrote nothing, records none. Its repair on N
-      waits until its clock is past `through` plus
+      it replaces or lands over a head of another id, N's memory.set and copy rule run
+      whose row carries an id onto no head at its identity in the shadow and leaves out an
+      entry, a removal or an item of every head of that id under its key at the other
+      identities, or finds none, and N's `namespace.restore` (per batch, in
+      `snapshot_rows.insert_version_rows`) whose row leaves out an entry, a removal or an
+      item of the head of its id at its identity in the shadow, a deleted one too, or,
+      with none there, of every head of its id under its key there, read again before the
+      batch, or carries an id the shadow holds no version of under its key, write a
+      tombstone version of each of the row's links in the shadow that names a turn stored
+      there (`apart_turns.retire_links_of`), before the row's insert and again once its
+      insert or commit is sent, whatever that and the steps after it answered. A
+      declassify confirm that supersedes a row left live in the shadow behind a newer
+      version in the target retires that row's links first. A retirement over a version
+      the request may not be served, and the reads and judgements of heads it depends on,
+      run as private work under the op's name. A link this build wrote stands only while
+      no head of its id under its key, a deleted one included, reads it wider than its
+      turn's label, which N's capture recheck (rule 1099) and these retirements keep, so a
+      row judged by the heads at the other identities retires none when it is no wider
+      than one of them; a link N-1 wrote had no such recheck, as rule 1099 says. So `memory.evidence`, `memory.ask`'s deep pass and search's source
+      passages no longer open those turns through the row's new version or a later version
+      of its id stored in the shadow again. A kept row's copy into the target retires
+      nothing. A failure of the second retirement, or a write whose row was sent and not
+      confirmed in, is recorded as a `memory_belief_sources_retire` projection failure
+      with its writer's clock as its bound (`through`), one per identity of the write's
+      rows; a refusal before the insert was sent, or by a Postgres commit that wrote
+      nothing, records none. Its repair on N waits until its clock is past `through` plus
       `projection_failures.LINKS_RETIRE_MARGIN_S`, retires the row's links written by
       then, and gives up one with no bound with nothing retired; N-1 leaves it active as
       `unsupported_projection` (rule 17). N-1 writes no tombstone, so a row it
@@ -28140,8 +28144,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ignores `versions`, links by the ids alone and reads no row again, so a link N-1
       writes, from a capture or a failure N recorded, can name the turns under the row's
       later version, a declassified one included, until every replica runs N, unless the
-      second retirement of a write N makes runs after it lands. A rollback needs no step
-      and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
+      second retirement of a write N makes runs after it lands. N's writers judge a row
+      with no head at its identity by every head of its id (rule 1098), so they keep such
+      a link when the row is no wider than a head that already serves it. A rollback needs
+      no step and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 
