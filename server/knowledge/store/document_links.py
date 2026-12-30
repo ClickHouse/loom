@@ -196,18 +196,25 @@ async def naming(
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
     `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`. With `after`, only the edges whose
-    declaring address sorts after it, the next ones of a read that took those up to it."""
+    one target cannot take another's share of `limit`: the reverse read, decided on its
+    own newest versions, takes as many keys of each target key, so the read returns at
+    most that many edges of each. With `after`, only the edges whose declaring address
+    sorts after it, the next ones of a read that took those up to it, compared column by
+    column so the primary indexes read only the range past it."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
-    each, past = "", ""
+    each, keyed, past, final = "", "", "", ""
     bound: dict[str, Any] = {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
-        bound = {"each": per_target}
+        keyed = (
+            " ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id"
+            " LIMIT {each:UInt32} BY target_namespace, target_key"
+        )
+        final, bound = " FINAL", {"each": per_target}
     if after is not None:
-        past = " AND (namespace, source_uri) > {after:Tuple(String, String)}"
-        bound |= {"after": after}
+        past = " AND " + after_key_sql(("namespace", "source_uri"), ("String", "String"))
+        bound |= after_key_params(after)
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -217,10 +224,10 @@ async def naming(
             SELECT * FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND kind = {{kind:String}}
               AND (org, namespace, source_uri, kind, edge_id) IN (
-                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
+                  SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}{final}
                   WHERE org = {{org:String}}
                     AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}}{live}{past})
+                    AND kind = {{kind:String}}{live}{past}{keyed})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}
               {live}{past}
               {each}
@@ -331,7 +338,8 @@ async def resting_pages(
 ) -> list[tuple[str, str]]:
     """(namespace, source_uri) of the documents with a live rests_on edge to any of the
     decisions `keys` of `namespace`, in that order, at most `limit`, with `after` only
-    those that sort after it: a prefix read of the reverse table, decided on its newest
+    those that sort after it, compared column by column so the primary index reads only
+    the range past it: a prefix read of the reverse table, decided on its newest
     versions, as `resting_term` reads one key."""
     if not keys:
         return []
@@ -343,8 +351,8 @@ async def resting_pages(
     }
     past = ""
     if after is not None:
-        past = " AND (namespace, source_uri) > {after:Tuple(String, String)}"
-        params["after"] = after
+        past = " AND " + after_key_sql(("namespace", "source_uri"), ("String", "String"))
+        params |= after_key_params(after)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT namespace, source_uri FROM {TARGETS_TABLE} FINAL

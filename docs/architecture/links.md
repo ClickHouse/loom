@@ -1597,14 +1597,22 @@ decision, run the same way, and their bounds count only rows the reader may read
 `derived_into` reads `loom.document_links` through its reverse table, where an edge of a
 page the reader may not read takes a place in a read and so decides whether the document
 reads on and which pages are checked and titled: every statement it sends, the titles read
-included, runs as private work. A document reads on from the last page it read until it
-holds 101 readable live pages or its edges end, at most 10,000 edges a read, so that bound
-never cuts what it lists or `derived_into_more`. The documents that rest on a decision
-(`resting_documents`) are found by reads of `loom.document_link_targets` whose rows include
-documents the caller may not read. Those reads and the checks of what they found run as
-private work, 1,000 rows a read, until they hold 1,000 documents the caller may know of or
-the rows end, so a document it may not read takes no place among the 1,000 counted. The
-heads and titles of the documents the caller may know of count as the caller's own work.
+included, runs as private work. A document reads on from the last page it read, twice as
+many edges each time up to 10,000, until it holds 101 readable live pages or its edges
+end, so no bound cuts what it lists or `derived_into_more`. Each read returns at most its
+edges, which are decided before the next read runs, and its cursor is compared column by
+column: of a document that E live edges name, a read reads at most the E rows of its key
+in the reverse table, from its cursor on, and the granules of `loom.document_links` that
+hold the edges it returns. Its reads number at most 7 + ⌈(E − 12,827)/10,000⌉, so in all
+they read at most that many times E rows of the reverse table. The documents that rest on
+a decision (`resting_documents`) are found by reads of `loom.document_link_targets` whose
+rows include documents the caller may not read. Those reads and the checks of what they
+found run as private work: 1,000 rows, then twice as many each time up to 10,000, each
+from the last document the one before took, until they hold 1,000 documents the caller may
+know of or the rows end, so a document it may not read takes no place among the 1,000
+counted. Of the R documents resting on the keys, a read reads at most the R rows from its
+cursor on, over at most 4 + ⌈(R − 15,000)/10,000⌉ reads. The heads and titles of the
+documents the caller may know of count as the caller's own work.
 
 Rows the reader may not read decide how far past the answer's last row these reads go,
 since a read takes a fixed number of edges or rows. So their checks hold what they note
@@ -1677,16 +1685,16 @@ the audience's cut, which marks the reply's coverage. So a row that is dropped o
 withheld leaves none of them. A check that could not be verified reads no withheld copy
 and gets nothing back, unless it noted an audience cut, which is noted again only for a
 kept row; where the gate marks the answer the server's for it, the mark stays: a check
-that cannot decide fails closed. A read that checks addresses a caller names, rather than
-rows it found, takes `link_targets.readable`, where every check notes what it admits, so
-an address that holds nothing and one that holds a withheld document leave the same
-notes. A labelled document's row is reached through its target, since the gate refuses
-every caller a derived shadow, and the label scope alone judges its label set: a link
-that ends at a document of a set the reader lacks resolves to nothing for that reader, as
-one that names nothing, and a link such a document asserts is dropped with its owner. A
-row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX` label sets, is judged
-by the entries its `input_namespaces` hold, which every head read selects
-(`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
+that cannot decide fails closed. A read that checks addresses a caller or a stored link
+names, rather than rows it found, takes `link_targets.readable`, where every check notes
+what it admits, so an address that holds nothing and one that holds a withheld document
+leave the same notes. A labelled document's row is reached through its target, since the
+gate refuses every caller a derived shadow, and the label scope alone judges its label
+set: a link that ends at a document of a set the reader lacks resolves to nothing for
+that reader, as one that names nothing, and a link such a document asserts is dropped
+with its owner. A row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX`
+label sets, is judged by the entries its `input_namespaces` hold, which every head read
+selects (`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A mirrored copy the caller did not name is readable, as the other end
 of a link or as the item that asserts a link or an alias, only where search and listing
@@ -2333,18 +2341,17 @@ The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs
 only the extractors of knowledge sources. For a caller they add the strong `fixes` links
 at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
-scope of a links read addressed to the code namespace, at the keys of each end's address,
-its stored forms and the aliases of the item stored there where the caller may read that
-item live (`address_keys`), the ends kept as stored, so a `github` source's links count
-only where the caller reads the item that asserts them.
-An end counts when it is the entry repository's change or issue, and a change only when
-the namespace's ledger holds it. A source's link that adds an end calls
-`degradations.unkeepable()`: the code plane's own links are the same for every reader of
-the namespace, a source's only for the callers who read it, so no cache keeps a response
-built on one, and notes the rows of the items asserting it on the run's record of the
-caller's reads ([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's
-link to an end the code plane's own links already name adds nothing and is noted
-nowhere.
+scope of a links read addressed to the code namespace, at the keys of each end's
+address, its stored forms and the aliases of the item stored there where the caller may
+read that item live (`address_keys`), the ends kept as stored, so a `github` source's
+links count only where the caller reads the item that asserts them. An end counts when
+it is the entry repository's change or issue, and a change only when the namespace's
+ledger holds it. A source's link that adds an end calls `degradations.unkeepable()`:
+the code plane's own links are the same for every reader of the namespace, a source's
+only for the callers who read it, so no cache keeps a response built on one, and notes
+the rows of the items asserting it on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's link to an end
+the code plane's own links already name adds nothing and is noted nowhere.
 
 ### Re-deriving after a profile change
 
