@@ -345,13 +345,13 @@ async def test_namespace_hints_name_only_a_namespace_holding_a_live_decision(org
     await _set_columns(org, key, namespace="hint-expired", expires_at=_second(-60))
     await _anonymize(org, key, namespace="hint-anonymized")
     # Each namespace still holds the decision's active record.
-    assert await records.namespaces_holding(org, key, limit=10) == [
+    assert list(await records.namespaces_holding(org, key, limit=10)) == [
         NS,
         "hint-anonymized",
         "hint-expired",
         "hint-live",
     ]
-    assert await records.namespaces_holding(org, key, limit=2) == [NS, "hint-anonymized"]
+    assert list(await records.namespaces_holding(org, key, limit=2)) == [NS, "hint-anonymized"]
 
     async def reads(ns: str) -> bool:
         return True

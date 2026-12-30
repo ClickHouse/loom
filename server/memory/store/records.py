@@ -440,9 +440,11 @@ WHERE org = {{org:String}}
   AND memory_key IN {{keys:Array(String)}}
   AND memory_type = {{schema:String}}/*scope*/"""
 
-# Who may know of each key, and who wrote each row's newest version.
+# Who may know of each key, who wrote each row's newest version, and where the row is
+# stored with its label columns, which the run's record takes (`ScopedRow`).
 _DECISION_ROWS_IN_SCOPE = f"""
-SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
+SELECT memory_key, user_id, session_id, actor, version, namespace, label_set_id,
+  reach_removed,{_SCOPED_DECISION_ROWS}"""
 
 # A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
 # block names, with a row for each identity that wrote one. A slice that reaches it is
@@ -455,11 +457,12 @@ _KEY_ROW_FACTS = f"""
 SELECT memory_key, agent, user_id, session_id, tags, sensitivity, files,{_SCOPED_DECISION_ROWS}
 LIMIT {KEY_ROW_FACTS_LIMIT}"""
 
-# The namespaces holding an active record at one key: the candidates of a bare key's
-# namespace hint. The org prefix of the sort key, then the `record_memory_bloom` index on
-# the key.
+# The namespaces holding an active record at one key, each with the removals its records
+# there carry: the candidates of a bare key's namespace hint. The org prefix of the sort
+# key, then the `record_memory_bloom` index on the key. `AS removals`, never
+# `AS reach_removed`: the alias would shadow the column the label condition tests.
 _NAMESPACES_HOLDING = """
-SELECT DISTINCT namespace
+SELECT namespace, arraySort(groupUniqArrayArray(reach_removed)) AS removals
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND /*label*/
@@ -467,6 +470,7 @@ WHERE org = {org:String}
   AND memory_key = {key:String}
   AND status = 'active'
   AND tombstoned_at IS NULL
+GROUP BY namespace
 ORDER BY namespace
 LIMIT {lim:UInt32}"""
 
@@ -571,13 +575,18 @@ class RecordHistory(NamedTuple):
 
 
 class ScopedRow(NamedTuple):
-    """A decision row inside a read scope."""
+    """A decision row inside a read scope, with the namespace it is stored in (a derived
+    shadow's for a labelled row) and its label columns, as the run's record takes a row
+    (`request_work.note_served_row`)."""
 
     user_id: str
     session_id: str
     actor: str  # the writer of the row's newest version
     version: int  # that version
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
+    namespace: str = ""
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
@@ -1420,6 +1429,9 @@ async def decision_rows_in_scope(
                 str(r["actor"] or ""),
                 int(r["version"]),
                 bool(r["live"]),
+                str(r["namespace"]),
+                int(r["label_set_id"] or 0),
+                tuple(str(e) for e in r["reach_removed"] or ()),
             )
         )
     return out
@@ -1502,18 +1514,21 @@ async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[
 
 async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
-) -> list[str]:
+) -> dict[str, tuple[str, ...]]:
     """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order; under Postgres those holding its head. The statement reads the records
+    in name order, each with the removals (`reach_removed`) its records there carry, which
+    the request's label scope admitted them by; under Postgres those holding its head,
+    with none, as that lookup applies no label condition. The statement reads the records
     of namespaces the caller cannot reach too, so its caller runs it apart from the
     request (`decision_targets.namespace_hints`)."""
     if pg.enabled():
-        return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
+        held = await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
+        return dict.fromkeys(held, ())
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}
     # Every namespace of the org the request's label scope admits a record in.
     sql = await label_scope.filled(_NAMESPACES_HOLDING, params, org=org, targets=None)
     rows = await (ch or _default_client()).query_all(sql, params=params)
-    return [str(r["namespace"]) for r in rows]
+    return {str(r["namespace"]): tuple(str(e) for e in r["removals"] or ()) for r in rows}
 
 
 # ---- The decision maker backfill's reads (`server/memory/app/decision_backfill.py`) ----
