@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
-from loom import file_behaviors, file_field_comparison, file_preview_evidence
+from loom import file_behaviors, file_field_comparison, file_passage_links, file_preview_evidence
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_candidate_lines import _lines, _test_matches, _vector_head, _verified
@@ -20,6 +20,7 @@ from loom.file_passages import Match
 from loom.file_selection import (
     _GO_FUNCTION,
     _GO_METHOD,
+    _GO_SIGNATURE,
     _file_match,
     _function_names,
     _locations,
@@ -90,7 +91,7 @@ def _support(
 
 
 _Owner = tuple[str, int, int]
-_GO_NESTED = re.compile(r"\b(?:func|interface|struct)\b")
+_GO_GROUPED = re.compile(r"func[ \t]+" + _GO_SIGNATURE + r"\([\w \t,.*\[\]]+\)[ \t]*\{", re.ASCII)
 
 
 def _python_owners(text: str) -> set[_Owner]:
@@ -114,22 +115,48 @@ def _python_owners(text: str) -> set[_Owner]:
     }
 
 
-def _go_owners(rows: set[_Owner], lines: list[str]) -> set[_Owner]:
-    # Every Go closure requires func. Without a grammar, accept only a
-    # complete named signature and no nested function or type signatures.
-    markers = [n for n, line in enumerate(lines, 1) if _GO_NESTED.search(line)]
+def _go_blocks(path: str, text: str) -> set[tuple[int, int]]:
+    # The same scan that finds nested signatures masks braces in strings,
+    # rune literals and comments. Match only outer blocks.
+    regions = file_passage_links._Regions(text)
+    markers = [
+        line
+        for line, word, _, _ in file_passage_links._words(path, text, regions)
+        if word in ("func", "struct", "interface")
+    ]
+    blocks = set()
+    first = depth = 0
+    for brace in re.finditer(r"[{}]", text):
+        if regions.mask[brace.start()] != 1:
+            continue
+        if brace[0] == "{":
+            if not depth:
+                first = bisect_right(regions.starts, brace.start())
+            depth += 1
+            continue
+        if not depth:
+            return set()
+        depth -= 1
+        if not depth:
+            last = bisect_right(regions.starts, brace.start())
+            if bisect_right(markers, first) == bisect_right(markers, last):
+                blocks.add((first, last))
+    return set() if depth else blocks
+
+
+def _go_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) -> set[_Owner]:
+    blocks = _go_blocks(path, text)
     result = set()
     for name, first, last in rows:
-        if len(lines[first - 1]) > terms._MAX_LINE:
+        if (first, last) not in blocks or len(lines[first - 1]) > terms._MAX_LINE:
             continue
         line = lines[first - 1].strip()
-        signature = _GO_FUNCTION.fullmatch(line) or _GO_METHOD.fullmatch(line)
-        if (
-            signature
-            and signature.groups()[-1] == name
-            and lines[last - 1].strip() == "}"
-            and bisect_right(markers, first) == bisect_right(markers, last)
-        ):
+        signature = (
+            _GO_FUNCTION.fullmatch(line)
+            or _GO_METHOD.fullmatch(line)
+            or _GO_GROUPED.fullmatch(line)
+        )
+        if signature and signature.groups()[-1] == name and lines[last - 1].strip() == "}":
             result.add((name, first, last))
     return result
 
@@ -141,7 +168,7 @@ def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) ->
     else:
         parser = file_behaviors._parser(".go" if suffix == ".go" else ".ts")
         if not parser:
-            return _go_owners(rows, lines) if suffix == ".go" else set()
+            return _go_owners(path, text, lines, rows) if suffix == ".go" else set()
         try:
             root = parser.parse(text.encode()).root_node
         except (ValueError, OverflowError):
@@ -194,11 +221,13 @@ def _bodies(
     }
     if not rows:
         return ()
-    if doc.path.endswith(".py"):
+    python = doc.path.endswith(".py")
+    if python:
         owners = _python_owners(text) if doc.header else set()
     else:
         owners = _braced_owners(doc.path, text, lines, rows)
-    return tuple(range(start + 1, end + 1) for _, start, end in rows & owners)
+    # An adjacent declaration can start on the closing brace's line.
+    return tuple(range(start + 1, end + 1 if python else end) for _, start, end in rows & owners)
 
 
 def suggest(

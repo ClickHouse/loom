@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
 
@@ -10,7 +11,7 @@ import pytest
 from loom import file_behaviors, file_test_preview
 from loom import file_passage_terms as terms
 from loom.file_selection import FileSelection
-from loom.file_sources import _digest
+from loom.file_sources import SourceCatalog, _digest
 
 from tests.unit.test_sdk_file_field_comparison import _HEAD, _case
 
@@ -451,8 +452,15 @@ def test_a_quoted_lambda_is_not_a_closure() -> None:
     assert _python_lines(source)[0] == ("fees.py", (3, 4))
 
 
+def _with_end(index: SourceCatalog, name: str, end: int) -> SourceCatalog:
+    owners = dict(index.catalog._owners)
+    (row,) = owners[name]
+    owners[name] = (replace(row, end=end),)
+    return replace(index, catalog=replace(index.catalog, _owners=owners))
+
+
 def _script_lines(
-    body: str, *, suffix: str = "ts", stale: bool = False
+    body: str, *, suffix: str = "ts", stale: bool = False, end: int = 0
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
     path = f"fees.{suffix}"
     files = {
@@ -461,6 +469,8 @@ def _script_lines(
         f"report.{suffix}": "export function title() {\n    return 'discount takes priority'\n}\n",
     }
     index = _case(files, query=_QUERY, linked=False, stale=path if stale else "").sources
+    if end:
+        index = _with_end(index, "price", end)
     choice = _choice(
         test=_test(
             path="fees.test.ts",
@@ -540,3 +550,61 @@ def test_go_requires_a_complete_unambiguous_body_without_a_grammar(
     for line in ("f := func(x int) int { return 0 }", "type Extra interface { rate(x int) }"):
         changed = [*lines[:2], line, *lines[3:]]
         assert not owners(_PATH, "\n".join(changed), changed, rows)
+
+
+@pytest.mark.parametrize(("suffix", "grammar"), [("ts", "typescript"), ("js", "javascript")])
+def test_a_closing_line_cannot_supply_evidence_from_the_next_declaration(
+    suffix: str, grammar: str
+) -> None:
+    pytest.importorskip(f"tree_sitter_{grammar}")
+    body = "    return item.cost;\n} const unrelated = (surcharge, discount) => {\n    return 0;"
+    assert not _script_lines(body, suffix=suffix, end=3)
+    supported = body.replace("return item.cost;", "return item.surcharge + item.discount;")
+    assert _script_lines(supported, suffix=suffix, end=3)[0] == (f"fees.{suffix}", (2,))
+
+
+@pytest.mark.parametrize(
+    ("source", "stale_end"),
+    [
+        (
+            "package billing\nfunc rate(item Item) int {\n    return item.Cost\n}\n"
+            "var defaults = Fees{\n    Surcharge: 0, Discount: 0,\n}\n",
+            7,
+        ),
+        (_FILES[_PATH], 5),
+    ],
+)
+def test_go_without_a_grammar_requires_the_matching_closing_brace(
+    monkeypatch: pytest.MonkeyPatch, source: str, stale_end: int
+) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    files = _FILES | {_PATH: source}
+    index = _case(files, query=_QUERY, linked=False).sources
+    changed = _with_end(index, "rate", stale_end)
+    assert not _choice().candidate_lines(
+        _QUERY, sources=changed, texts=files, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize("receiver", ["", "(s *Store) "])
+def test_go_without_a_grammar_accepts_simple_grouped_results(
+    monkeypatch: pytest.MonkeyPatch, receiver: str
+) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    source = f"func {receiver}rate(item Item) (int, error) {{\n    return item.Cost, nil\n}}\n"
+    rows = {("rate", 1, 3)}
+    assert file_test_preview._braced_owners(_PATH, source, source.splitlines(), rows) == rows
+
+
+def test_go_without_a_grammar_ignores_braces_in_comments_and_literals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    source = (
+        "func rate(item Item) int {\n"
+        "    show(\"quoted }\", '{') // func {\n"
+        "    show(`raw\n}\n`) /* } struct */\n"
+        "    if item.Surcharge > 0 {\n        return item.Discount\n    }\n    return 0\n}\n"
+    )
+    rows = {("rate", 1, 10)}
+    assert file_test_preview._braced_owners(_PATH, source, source.splitlines(), rows) == rows

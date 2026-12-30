@@ -445,8 +445,10 @@ nested routine can supply unrelated words, so the comparison skips the
 enclosing routine. Python checks module functions and direct methods of
 classes. JavaScript and TypeScript need the optional parser grammars in
 the `scip` extra. For Go and scripts, the first line must contain the
-complete signature and open the body. Without a Go grammar, only simple
-named functions and methods with no sign of a nested signature qualify.
+complete signature and open the body. Only lines between the opening and
+closing braces can supply evidence. Without a Go grammar, the comparison
+matches the outer braces of simple named functions and methods, including
+those with grouped results. A nested signature rules out the match.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
