@@ -28775,7 +28775,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1117. **A document, a working-memory block, a context offload and a conversation turn wait
+1118. **A document, a working-memory block, a context offload and a conversation turn wait
       for an unfinished erasure that may reach them, on N only** (no migration, no stored
       form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
       ledger right before it stores a document's row (under the Postgres authority its
