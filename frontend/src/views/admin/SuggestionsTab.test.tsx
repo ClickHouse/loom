@@ -611,7 +611,7 @@ describe("the Suggestions tab", () => {
     seed("viewer");
     render(<SuggestionsPanel />);
     expect(await screen.findByText(words)).toBeVisible();
-    // The empty text waits for the change requests' own read, which can end after this one.
+    // The panel hears of the change requests' empty list in an effect, a render after the paused sentence shows.
     expect(await screen.findByText(EMPTY)).toBeVisible();
   });
 
@@ -638,6 +638,8 @@ describe("the Suggestions tab", () => {
     render(<SuggestionsPanel />);
     expect(await screen.findByRole("button", { name: "Load more" })).toBeVisible();
     expect(screen.getByText(hiddenLine(500, false))).toBeVisible();
+    // Either text: the panel shows the first until it hears the change requests' list is empty.
+    expect(screen.queryByText(NONE)).toBeNull();
     expect(screen.queryByText(EMPTY)).toBeNull();
   });
 });
