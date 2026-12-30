@@ -10093,6 +10093,9 @@ fn default_grants_invite_output_expires_at() -> Option<String> {
 fn default_grants_invite_output_emailed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_grants_invite_output_signs_up() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_grants_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -18723,6 +18726,9 @@ fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
 }
 fn default_memory_copy_rule_list_output_unattended_runs_enabled() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_copy_rule_list_output_project_rule_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_copy_rule_run_output_source_counts() -> MemoryCopyRuleRunOutputSourceCounts {
     serde_json::from_str("\"served\"").expect("schema default")

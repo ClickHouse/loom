@@ -9313,6 +9313,7 @@ export interface GrantsInviteOutput {
   url?: string;
   expires_at?: string | null;
   emailed?: boolean;
+  signs_up?: boolean;
 }
 
 export interface GrantsListInput {
@@ -21859,6 +21860,7 @@ export interface CopyRuleLastRun {
 export interface MemoryCopyRuleListOutput {
   rules?: CopyRule[];
   unattended_runs_enabled?: boolean;
+  project_rule_id?: string;
 }
 
 export interface MemoryCopyRuleRunInput {

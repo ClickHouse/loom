@@ -24,7 +24,15 @@ async def test_a_date_difference_whose_operands_did_not_embed_is_named() -> None
     ctx: Any = SimpleNamespace(
         temporal_diff_cache={},
         temporal_diff_spec={"operands": ["the move", "the wedding"], "to_observation": False},
-        input=SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", run_id=""),
+        input=SimpleNamespace(
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            run_id="",
+            session_id=None,
+            session_ids=[],
+        ),
         embedder=_Embedder(),
         actual_work={"embedding_calls": 0},
         obs_date=None,

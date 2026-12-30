@@ -21,6 +21,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import claim_codes, passwords
 from server.auth.jwt import verify_token
+from server.core.errors import SelfSignupDisabledError
 from tests.unit import org_connection_fake
 
 
@@ -205,9 +206,8 @@ async def test_signup_is_gated_like_the_human_route(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "self_signup", "off")
-    with pytest.raises(HTTPException) as e:
+    with pytest.raises(SelfSignupDisabledError):
         await _signup(_open)
-    assert e.value.status_code == 404 and e.value.detail["code"] == "SELF_SIGNUP_DISABLED"
     monkeypatch.setattr(settings, "self_signup", "open")
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     with pytest.raises(HTTPException) as e:

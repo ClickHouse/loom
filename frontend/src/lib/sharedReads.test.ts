@@ -84,10 +84,10 @@ describe("sharedHealth", () => {
     );
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken(token("alice"));
+      await setToken(token("alice"));
       await sharedHealth();
       invalidateShared();
-      setToken(token("bob"));
+      await setToken(token("bob"));
       await sharedHealth();
       expect(sent).toEqual([`Bearer ${token("alice")}`, null]);
     } finally {

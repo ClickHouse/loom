@@ -2263,6 +2263,7 @@ jobs:
           tests/integration/test_label_item_upkeep_pg.py
           tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_invite_signup.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_org_scim_pg.py
@@ -3734,12 +3735,14 @@ jobs:
             "ruff==0.16.9"
           uv pip check --python "$RUNNER_TEMP/pipecat-venv/bin/python"
       - name: Test, typecheck and lint the installed package
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
         run: |
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m pytest -q \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/tests"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m mypy --strict \
-            --python-version "${{ matrix.python }}" \
+            --python-version "$PYTHON_VERSION" \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/src/pipecat_clickhouse_loom"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m ruff check \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom"
