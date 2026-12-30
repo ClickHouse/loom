@@ -355,8 +355,8 @@ new head, since the purge call that follows reads the holds again. A person's er
 them the same way: its rewrite step (`speaker.rewrite`) before each page of at most 20
 documents, its purge of versions before each page of at most 500 records, and its release
 runner before each page it judges and each purge call of at most 500 addresses. A hold
-placed after a read is seen by the next one: the window is one page of at most 20 rewrites
-or one purge call of at most 500 addresses.
+placed after a read is seen by the next one: the window is one page of at most 20 rewrites,
+one page of at most 500 records or one purge call of at most 500 addresses.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next

@@ -1250,18 +1250,15 @@ async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step
     assert SHIP in world.head(PLANNING).text
 
 
-def _held_as_planning_is_written(
-    world: World, monkeypatch: pytest.MonkeyPatch, uri: str, hold: tuple[int, ...] = (7,)
-) -> None:
-    """A hold of the numbers `hold` is placed on `uri` as the rewrite of PLANNING is
-    stored, with the hold read by address itself: a held set handed to it holds only what
-    that set read."""
+def _held_as_planning_is_written(world: World, monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    """A hold is placed on `uri` as the rewrite of PLANNING is stored, with the hold read
+    by address itself: a held set handed to it holds only what that set read."""
     rewrite = speaker_documents.rewrite_document
 
     async def placing(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
         r = await rewrite(org, ns, d, *args, **kw)
         if d.source_uri == PLANNING:
-            world.holds[(NS, uri)] = hold
+            world.holds[(NS, uri)] = (7,)
         return r
 
     monkeypatch.setattr(speaker_documents, "rewrite_document", placing)

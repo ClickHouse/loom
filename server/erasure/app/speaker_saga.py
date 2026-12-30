@@ -3633,11 +3633,11 @@ async def erase_released(
     (`_release_deleted`). The holds are read for each page judged and again beside each
     purge call below the live heads and of the documents with no head left
     (`_release_below`, `_release_headless`). ReleaseLeft for those held at either read,
-    with a head ClickHouse does
-    not hold at its version (`speaker_documents.unpublished_heads`), written again as
-    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged. Decision
-    statements: a short read reports a document erased with the person still stored."""
+    with a head ClickHouse does not hold at its version
+    (`speaker_documents.unpublished_heads`), written again as their removal ran, deleted
+    or purged as their rewrite ran, conflicted twice, leaky, still holding the person,
+    or with a decision not confirmed purged. Decision statements: a short read reports a
+    document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
