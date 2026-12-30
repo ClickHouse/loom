@@ -2484,6 +2484,9 @@ async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
     assert item.model_dump(exclude={"apply"}) == {
         "memory_id": _id(1),
         "memory_key": "refund-window",
+        "agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
         "code": "problem_reported",
         "title": "Reported incorrect or outdated",
         "count": 2,
@@ -3567,7 +3570,7 @@ async def test_a_fact_that_is_no_longer_live_when_its_revision_is_read_is_left_o
 
     async def one_left(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
         # Row 1 was deleted, or rewritten on the memory authority, after the sections read it.
-        return {_id(2): {"memory_id": _id(2), "memory_key": "b", "content_sha256": _sha(2)}}
+        return {_id(2): _revision(live[1])}
 
     monkeypatch.setattr(curator_status, "revisions_for", one_left)
     out = await _status()

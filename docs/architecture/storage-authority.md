@@ -3564,12 +3564,15 @@ A privacy removal (`document_removals.privacy_remove`) whose call holds such a s
 refused with the 409 of a list delete before it writes a removal record, a tombstone or
 an audit row for any address of the call; `knowledge.source.set_rules` answers it for a
 `document` rule's copy with the rule stored, and a pass, a turn or an erasure step that
-removes for privacy fails where it called. The hold release leg fails with the same 409
-before it cancels a record, or marks one removed whose document is not live, at such a
-source, and the governance pass's store leg before it cancels a candidate it judged on
-the row it read, or its stale-copy step before it drops a `rule_stale` entry without a
-removal, or its owed thread purges before one is settled with nothing purged, at one:
-those records, entries and owed purges stay as they were. A user or
+removes for privacy fails where it called. A removal's delete tombstones an address only
+at the version the removal read, under either authority: an address written after that
+read answers the 409 of a moved head, and the removal's caller asks again ([removal
+records](decision-lineage.md#removal-records)). The hold release leg fails with the 409
+of a list delete before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, or its owed thread purges before one is settled with nothing purged,
+at one: those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
