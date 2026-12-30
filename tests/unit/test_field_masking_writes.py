@@ -42,6 +42,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import correction_plan as plans
+from server.knowledge.domain.citations import compared_text, locate_each, passage
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import document_drafts, mirrors
 from server.knowledge.store import field_classes as store
@@ -121,6 +122,51 @@ def test_a_corrections_passage_is_masked_with_its_quote_moved(
     assert cited["quote_spans"] == [[0, 25]]
     assert (kept["passage"], kept["quote_spans"]) == (text, [[0, 28]])
     assert world.counted == [("customer_id", "corrections", 1)]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param("ACME\u00a0Corp", id="no-break space"),
+        pytest.param("ACME  Corp", id="run of spaces"),
+        pytest.param("ACME\tCorp", id="tab"),
+        pytest.param("\uff21\uff23\uff2d\uff25 Corp", id="full-width letters"),
+        pytest.param("Su\ufb03x Corp", id="ligature"),
+        pytest.param("Socie\u0301te\u0301 Corp", id="decomposed accent"),
+    ],
+)
+async def test_a_corrections_passage_masks_a_value_in_the_form_quotes_are_compared_in(
+    world: ClassedWorld, stored: str
+) -> None:
+    """The passage around a quote is cut from the compared form of its document. Fails
+    when a mask does not find there the compared form of a value of a class the writer
+    lacks, whole or as the part of it a cut passage begins or ends with, when the quote's
+    span does not select the quote in the masked passage, or when the passage is not
+    counted once."""
+    world.value("t/1", stored)
+    quote = "the plan is the annual one"
+    form = compared_text(stored)
+    text = compared_text(f"Opening words. The renewal call with {stored}: {quote}. Closing words.")
+    ((token, _),) = locate_each(text, [quote])
+    around, spans = passage(text, token)
+    assert form in around and form != stored
+
+    async def served(excerpt: str, quoted: list[list[int]]) -> tuple[str, str]:
+        """The masked passage and what its quote span selects in it."""
+        ((shown,),) = await citation_passage.masked(
+            ORG, [[_passage("t/1", excerpt, quoted)]], written=False
+        )
+        ((low, high),) = shown.quote_spans
+        return shown.passage, shown.passage[low:high]
+
+    assert await served(around, spans) == (around.replace(form, MASKED), quote)
+    assert world.counted == [("customer_id", "corrections", 1)]
+    # A passage cut inside the compared form, at its start and at its end.
+    begins, ends = f"{form[2:]}: {quote}.", f"{quote} for {form[:-2]}"
+    at = len(form[2:]) + 2
+    assert await served(begins, [[at, at + len(quote)]]) == (f"{MASKED}: {quote}.", quote)
+    assert await served(ends, [[0, len(quote)]]) == (f"{quote} for {MASKED}", quote)
+    assert world.counted == [("customer_id", "corrections", 1)] * 3
 
 
 @pytest.mark.parametrize(
