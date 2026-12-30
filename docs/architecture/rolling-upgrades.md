@@ -28008,7 +28008,69 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1097. **A write that stores a memory under a label admitting more readers retires its
+1097. **A citation check, an outline and a proposal's document source read a labelled
+      document where `knowledge.get` serves it, and a proposal or a correction item for
+      the whole namespace may not cite a document of one user the writer is served from
+      the derived shadow** (no migration, no wire field, no stored form;
+      `citations.served_revision_heads`, `citations.first_unshared`,
+      `handle_knowledge_outline`, `proposal_sources._documents`). N reads each address
+      under the namespace and, when the request's label scope may read a row there, its
+      derived shadow, and keeps the newest head the scope admits
+      (`source_claims.served_document`, `served_document_heads`), so a labelled document
+      stored in the shadow is `found` or `not_in_cited_revision` in
+      `knowledge.citations.check`, resolves in a draft check, is outlined by
+      `knowledge.outline` and is a `readable` source of a proposal for a reader whose
+      labels admit it. N-1 reads the namespace alone and answers the same document
+      `missing`, `found: false` or `unavailable`. For a person whose kept version in the
+      shadow is newer than the shared document under the namespace, N-1 outlines the
+      shared document where N outlines the kept version. A shadow document the scope
+      leaves out answers as an absent one on both builds. Under the Postgres authority N
+      confirms a published head whose version ClickHouse does not hold, as after a restore
+      of ClickHouse before the reconcile, and answers from ClickHouse's row as
+      `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
+      proposal source answers such a head `readable` where N answers `unavailable` when
+      ClickHouse holds no row of the document. N's citation check and a proposal's
+      document source note each document row they serve on the run's record with its label
+      columns, beside the reply's own rows: a reply that also reads a memory (a draft's
+      memory citation, a correction plan's target, the target an accept reads again)
+      records the document's set whatever it notes and in whatever order, one that notes
+      no row of its own still records every set its label scopes admit, and the record
+      names the document's namespace, so a citation of an unlabelled document of a
+      namespace the call does not address is recorded there. N-1 notes none: its record of
+      a reply that noted a memory row takes the noted memory rows alone, and it leaves out
+      the namespace of a cited unlabelled document the call does not address. The outline
+      notes no row on either build, so its record takes every set its label scopes admit.
+      N refuses a proposal or a correction item every reader of the namespace reads, with
+      422 `citation_not_shared`, when it cites a live document of one user that the writer
+      reads under the namespace, or one under the shadow that is the head the writer is
+      served; a one-user head the writer does not read or is not served answers as no
+      document, and the citation is checked against the document the writer is served. N-1
+      refuses any live document of one user under the namespace and none under the shadow.
+      On N-1 the check answers a citation of a document in the shadow `missing`, or
+      `superseded` where a shared document stays under the namespace beside a kept version
+      (revisions number once per source across both names); on N it answers `missing` for
+      a one-user head the writer does not read at an address that serves the writer
+      nothing else. Either answer stores the citation as a missed reference of a proposal
+      (`citations.cite`) and refuses a correction item with 422 `citation_unchecked`
+      (`correction_plan._references`). A correction plan N stored with a citation of a
+      document in the derived shadow keeps a token N-1 checks against the namespace alone:
+      N-1 answers it `missing`, which its plan read serves naming no document, or
+      `superseded` where a shared document stays under the namespace beside a kept
+      version, which it serves naming the document (`citation_pointer.read_head`), and
+      either way a reviewer's `knowledge.corrections.apply` that reaches N-1 stores the
+      plan `stale` and refuses with 412 (`corrections_apply._accept`), after which the
+      author opens a new attempt. After a rollback every open plan that cites such a
+      document goes stale on its next accept, and N-1 refuses the new attempt's citation
+      of that document with 422 `citation_unchecked`, so until N serves again its author
+      can submit it only without that citation; the rest needs no step, as both builds
+      read the rows each build writes. `tests/unit/test_citation_check.py`,
+      `tests/unit/test_citation_check_text.py`, `tests/unit/test_knowledge_outline.py`,
+      `tests/unit/test_proposal_sources.py`, `tests/unit/test_correction_plan.py`,
+      `tests/unit/test_proposal_citations_write.py` and
+      `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1098. **A write that stores a memory under a label admitting more readers retires its
       links to the turns stored beside it in the shadow** (no migration, setting or wire
       field). N's `governance.declassify`, its disclosure of a labelled row, and N's
       memory.set or share by id whose row, stored in the shadow, drops the kept entry of a
@@ -28033,7 +28095,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_storage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1098. **A link of a fact stored apart is checked against the version its capture stored**
+1099. **A link of a fact stored apart is checked against the version its capture stored**
       (no migration, setting or wire field). N records a `memory_belief_sources_apart`
       failure with `versions` in its payload: each row's id to the version the capture
       stored and that version's `label_set_id` and `reach_removed`. N's retry reads the
@@ -28060,7 +28122,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1099. **A link's retirement finds the turns its links name through a skip index both
+1100. **A link's retirement finds the turns its links name through a skip index both
       builds keep** (`533_memory_evidence_id_bloom.sql`): the migration adds a bloom
       filter skip index on `loom.memory_evidence.evidence_id`, a metadata change N-1
       neither reads nor writes around. Inserts and merges on either build write it into
