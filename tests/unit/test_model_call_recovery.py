@@ -405,6 +405,7 @@ def test_chunk_repairs_use_the_user_recorded_in_the_source_evidence(writers, mon
         projection="memory_chunks",
         memory_keys=["k"],
         source_resource_id="memory.set_from_messages:s1:source",
+        payload={},
     )
     with customer.for_org("acme", namespace=AGENT_NS, subject=AGENT_8):
         asyncio.run(projection_failures._retry_memory_chunks(failure, ch=CH()))

@@ -3,10 +3,14 @@ the capture linked: those of its keys under its identity, which `loom.memory` ho
 key. `loom.memory_belief_sources` keeps one link per key and turn (its sort key holds no
 memory id), so a second row of a key would take the capture's turns and, under FINAL or
 once the parts merge, leave one of the two rows without its link. The failure records the
-capture's session; one an older build recorded names it only in its source name."""
+capture's session; one an older build recorded names it only in its source name, read when
+the name splits into exactly its operation, session and run. Otherwise the retry, and a
+chunk retry alike, reads and writes nothing and gives the failure up: a session read from
+part of the name would serve the capture's turns or links to another session."""
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +19,7 @@ import pytest
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import projection_failures as pf
 from server.memory.app.pipeline_state import WorkflowState
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 MINE = "00000000-0000-0000-0000-000000000001"
 MINE_TOO = "00000000-0000-0000-0000-000000000002"
@@ -116,14 +120,145 @@ async def test_each_memory_the_retry_links_keeps_its_link_under_final(tmp_path: 
     assert await ch.query_all(f"{_LINKS} ORDER BY memory_key") == expected
 
 
-async def test_a_failed_link_is_recorded_with_the_capture_session(
-    monkeypatch: pytest.MonkeyPatch,
+# The source name an older build's failure holds for a capture whose session id holds `:`,
+# that session, and the row a read of part of the name as the session would take: `proj`'s
+# for `proj:42`, and the row of no session for `:42`.
+_UNREAD = [
+    ("memory.set_from_messages:proj:42:-", "proj:42", ("u1", "proj", "k1", MINE)),
+    ("memory.set_from_messages::42:-", ":42", ("u1", "-", "k1", MINE)),
+]
+_UNREAD_IDS = ["proj:42", ":42"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("source", "session", "row"), _UNREAD, ids=_UNREAD_IDS)
+async def test_a_failure_whose_source_name_holds_no_exact_session_links_nothing(
+    tmp_path: Path, source: str, session: str, row: tuple[str, str, str, str]
 ) -> None:
-    """Fails when a capture's failed evidence link is recorded without its session: the
-    retry would read it from the source name, whose `:` separators a session id may hold."""
+    """Fails when an older build's failure that names no session is retried under a session
+    read from part of its source name: that session's row of the key would take the
+    capture's turns. No later pass reads the session either, so the failure is given up
+    with its reason."""
+    ch = _store(tmp_path, row)
+    failure = dataclasses.replace(_failure(["k1"]), source_resource_id=source)
+    retried = await pf._retry(failure, ch=ch)
+    assert (retried.resolved, retried.abandoned) == (False, True)
+    assert retried.reason == pf.UNREAD_SESSION
+    assert await ch.query_all(_LINKS) == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("source", "session", "row"), _UNREAD, ids=_UNREAD_IDS)
+async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    session: str,
+    row: tuple[str, str, str, str],
+) -> None:
+    """Fails when an older build's failed chunk write that names no session is retried
+    under a session read from part of its source name: the capture's turns, chunked under
+    that session, would be served to its readers. The retry reads the turns by the whole
+    name, so it finds them."""
+    from tests.unit.test_apart_turns_sql import _chunking
+
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_evidence"),
+        ddl("memory_chunk_sources"),
+        ddl_less_vector_codec("memory_chunks"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, version) VALUES ('o', 'n', 'a', '{}', '{}', '{}', '{}', 1)".format(*row),
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
+        " source_resource_id, evidence_id, role, content) VALUES ('o', 'n', 'a', 'u1',"
+        f" '{session}', '{source}', '{TURN}', 'user', 'the launch moves to the spring')",
+    )
+    _chunking(monkeypatch, ch)
+    failure = dataclasses.replace(
+        _failure(["k1"]), projection="memory_chunks", source_resource_id=source, payload={}
+    )
+    retried = await pf._retry(failure, ch=ch)
+    assert (retried.resolved, retried.abandoned) == (False, True)
+    assert retried.reason == pf.UNREAD_SESSION
+    assert await ch.query_all("SELECT session_id FROM loom.memory_chunks") == []
+
+
+async def _pipeline_capture(monkeypatch: pytest.MonkeyPatch, request: Any) -> None:
+    """The projections of a pipeline capture that wrote `k1` under the call's identity."""
     from server.memory.app.extract import handler
     from tests.unit.test_extraction_stored_apart import project
 
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def chunks(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("insert failed")
+
+    monkeypatch.setattr(handler, "write_memory_chunks", chunks)
+    monkeypatch.setattr(handler, "_write_session_summary", nothing)
+    state = WorkflowState(written=[{"memory_key": "k1", "memory_id": MINE, "version": 1}])
+    msgs = [{"role": "user", "content": "hi"}]
+    await project(request, msgs, state, [TURN], handler._Turns(request))
+
+
+async def _record_capture(monkeypatch: pytest.MonkeyPatch, request: Any) -> None:
+    """A capture in record mode (`record_schema`) that wrote the record `k1` under the
+    call's identity."""
+    from unittest.mock import AsyncMock
+
+    from server.llm.client import LLMResult
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, _BulkSetResult
+    from server.memory.app.extract import ExtractedRecord, handler
+    from server.memory.app.labels import Attribution
+    from server.memory.domain.labels import LabelSet
+
+    async def attribute(_ctx: Any) -> Attribution:
+        return Attribution(LabelSet((), (), "person", "person"), "u1")  # not stored apart
+
+    async def evidence(*_a: Any, **_k: Any) -> list[str]:
+        return [TURN]
+
+    async def typed(*_a: Any, **_k: Any) -> tuple[ExtractedRecord, LLMResult]:
+        return (
+            ExtractedRecord(record={"amount": 4.5}),
+            LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
+        )
+
+    async def extracted(_bulk: Any, **_k: Any) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+        row = _BulkSetResult(memory_key="k1", version=2, memory_id=MINE)
+        return MemoryBulkSetOutput(written=[row]), frozenset()
+
+    async def inline(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr("server.memory.store.refusals.check_intake", AsyncMock())
+    monkeypatch.setattr(handler.labels, "attribution_of", attribute)
+    monkeypatch.setattr(handler.labels, "record_write", AsyncMock())
+    monkeypatch.setattr(handler, "_write_source_evidence", evidence)
+    monkeypatch.setattr(handler, "write_extracted", extracted)
+    monkeypatch.setattr(handler, "_write_inline_record_projection", inline)
+    monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", typed)
+    await handler.handle_memory_set_from_messages(
+        request.model_copy(update={"memory_key": "k1", "record_schema": {"amount": "number"}})
+    )
+
+
+@pytest.mark.parametrize(
+    "capture", [_pipeline_capture, _record_capture], ids=["pipeline", "record"]
+)
+async def test_a_failed_link_is_recorded_with_the_capture_session(
+    monkeypatch: pytest.MonkeyPatch, capture: Any
+) -> None:
+    """Fails when a capture's failed evidence link, from a pipeline capture or one in
+    record mode, or a pipeline capture's failed chunk write, is recorded without its
+    session: the retry would read it from the source name, whose `:` separators a session
+    id may hold, and give the failure up."""
+    from server.memory.app.extract import handler
+    from tests.unit.test_set_from_messages_fail_closed import _stub_projections
+
+    _stub_projections(monkeypatch)
     failures: list[dict[str, Any]] = []
 
     async def link(*_a: Any, **_k: Any) -> int:
@@ -132,24 +267,21 @@ async def test_a_failed_link_is_recorded_with_the_capture_session(
     async def record(_input: Any, **kw: Any) -> None:
         failures.append(kw)
 
-    async def nothing(*_a: Any, **_k: Any) -> None:
-        return None
-
     monkeypatch.setattr(handler, "_link_written_memories_to_evidence", link)
     monkeypatch.setattr(handler, "record_input_projection_failure", record)
-    monkeypatch.setattr(handler, "write_memory_chunks", nothing)
-    monkeypatch.setattr(handler, "_write_session_summary", nothing)
     request = MemorySetFromMessagesInput(
         org="o",
         namespace="n",
         agent="a",
         user_id="u1",
         session_id="chat:s1",
-        messages=[{"content": "hi"}],
+        messages=[{"role": "user", "content": "hi"}],
     )
-    state = WorkflowState(written=[{"memory_key": "k1", "memory_id": MINE, "version": 1}])
-    msgs = [{"role": "user", "content": "hi"}]
-    await project(request, msgs, state, [TURN], handler._Turns(request))
-    (failure,) = [f for f in failures if f["projection"] == "memory_belief_sources"]
-    assert failure["memory_keys"] == ["k1"]
-    assert failure["payload"] == {"evidence_ids": [TURN], "session_id": "chat:s1"}
+    await capture(monkeypatch, request)
+    by_projection = {f["projection"]: f for f in failures}
+    linked = by_projection["memory_belief_sources"]
+    assert linked["memory_keys"] == ["k1"]
+    assert linked["payload"] == {"evidence_ids": [TURN], "session_id": "chat:s1"}
+    if capture is _pipeline_capture:
+        chunked = by_projection["memory_chunks"]
+        assert chunked["payload"] == {"message_count": 1, "session_id": "chat:s1"}

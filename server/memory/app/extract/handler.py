@@ -590,7 +590,11 @@ async def _project_extraction(
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
-            payload: dict[str, Any] = {"message_count": len(msgs)}
+            # The retry stores the chunks under this session (`_failure_session`).
+            payload: dict[str, Any] = {
+                "message_count": len(msgs),
+                "session_id": turns.input.session_id,
+            }
             if turns.apart:
                 # The shadow holds other captures' turns of the session under other labels:
                 # the retry chunks this call's turns alone, by their ids.

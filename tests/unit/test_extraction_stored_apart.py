@@ -514,6 +514,7 @@ async def test_the_chunks_of_turns_stored_apart_carry_their_label_and_name_a_fac
     assert kw["memory_keys"] == ["k1", "k2"]
     assert kw["payload"] == {
         "message_count": 1,
+        "session_id": "s1",
         "label_set_id": 7,
         "reach_removed": [],
         "evidence_ids": ["e1"],
@@ -558,7 +559,7 @@ async def test_a_retry_of_chunks_stored_apart_writes_them_with_their_label(
         agent="a",
         projection=pf.CHUNKS_APART,
         source_operation="memory.set_from_messages",
-        source_resource_id="memory.set_from_messages:s1",
+        source_resource_id="memory.set_from_messages:s1:-",
         memory_keys=["k1"],
         error_type="RuntimeError",
         error_message="insert failed",
