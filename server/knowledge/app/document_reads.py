@@ -114,6 +114,7 @@ from server.knowledge.domain import (
     provenance,
     rolling,
     section_split,
+    serving,
     source_fields,
     unfurl,
 )
@@ -1109,6 +1110,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             _outline_marks(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
+        # The chunks stored with the document outlined: a person's kept document in the
+        # derived shadow at its address is another document.
+        rows = [r for r in rows if r.namespace == doc.namespace]
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
@@ -2699,7 +2703,9 @@ async def served_chunks(
 ) -> tuple[list[CorpusChunk], int]:
     """The document's served chunks for the current embedding model, in document order, each
     with its section path, the revision it was written as and its locator; and how many
-    chunks the original hid were left out. A chunk the original hid is read only with
+    chunks the original hid were left out. When a person's kept document stands beside
+    the shared one at the address, the chunks are those of the newest, as a read of the
+    address serves it (`serving.served_name`). A chunk the original hid is read only with
     `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
     its label for the model. Empty for a document chunked under another model, until
     `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
@@ -2714,6 +2720,10 @@ async def served_chunks(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    # One document's chunks when the target and its derived shadow both hold one at the
+    # address: the one a read of the address serves.
+    name = serving.served_name((r.namespace, r.doc_version) for r in rows)
+    rows = [r for r in rows if r.namespace == name]
     for r in rows:
         # The call's audit rows name a labelled document only to the readers of its label.
         audit_label.note(r)

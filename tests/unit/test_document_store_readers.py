@@ -195,6 +195,7 @@ READS: dict[str, frozenset[str]] = {
             "hidden_text_by_reason",
             "hidden_text_health",
             "ingestion_health",
+            "live_names",
             "longer_document_uris",
             "newest_documents",
             "one_document",

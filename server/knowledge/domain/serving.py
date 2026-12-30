@@ -11,7 +11,7 @@ docs/architecture/storage-authority.md, "Knowledge search".
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from typing import NamedTuple
 
 
@@ -68,3 +68,22 @@ def behind_newest(versions: Iterable[tuple[str, str, int]]) -> list[bool]:
         if doc_version > newest.get(key, -1):
             newest[key] = doc_version
     return [v < newest[(namespace, source_uri)] for namespace, source_uri, v in listed]
+
+
+def served_name(chunks: Iterable[tuple[str, int]]) -> str | None:
+    """Of the `(namespace, doc_version)` of the served chunks at one address, the name
+    whose document a read of the address serves: the one holding the highest version.
+    The target and its derived shadow each hold a document there when a person's kept
+    document stands beside the shared one, and a read serves the newest the request
+    admits (`source_claims.served_document`). None for no chunk."""
+    return max(chunks, key=lambda c: c[1], default=(None, 0))[0]
+
+
+def in_history_of(name: str, stored_in: str, live: Set[str]) -> bool:
+    """Whether an ingestion stored under `stored_in` at an address is in the history of
+    the document stored under `name` there, given the names that hold a live document at
+    the address (`live`): one of its own name, or of a name that holds none, where a
+    document that moved between the target and its derived shadow (a labelled write over
+    an unlabelled one) left its earlier ingestions. A person's kept document and the
+    shared one beside it each hold a live document, so each keeps its own."""
+    return stored_in == name or stored_in not in live

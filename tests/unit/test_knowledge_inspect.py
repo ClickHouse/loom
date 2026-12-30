@@ -71,8 +71,20 @@ T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 V_LIVE = 1_767_312_000_000_000_000
 V_FIRST = 1_767_225_600_000_000_000
 INGESTIONS = [
-    {"source_uri": "docs/b.md", "doc_version": V_LIVE, "revision": 3, "passages": 4},
-    {"source_uri": "docs/b.md", "doc_version": V_FIRST, "revision": 0, "passages": 2},
+    {
+        "namespace": "ns",
+        "source_uri": "docs/b.md",
+        "doc_version": V_LIVE,
+        "revision": 3,
+        "passages": 4,
+    },
+    {
+        "namespace": "ns",
+        "source_uri": "docs/b.md",
+        "doc_version": V_FIRST,
+        "revision": 0,
+        "passages": 2,
+    },
 ]
 RETIREMENTS = {("docs/b.md", V_FIRST): T1}
 MODEL = "embed-a"
@@ -280,6 +292,7 @@ EXTRACTION = {
 }
 CHUNKS = [
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md",
         "live": 5,
         "searchable": 4,
@@ -405,7 +418,9 @@ class Stubs:
             "chunk_health": HEALTH,
             "newest_documents": NEWEST,
             "document_chunks": CHUNKS,
-            "document_retired_versions": {"docs/b.md": 2},
+            "document_retired_versions": {("ns", "docs/b.md"): 2},
+            # Each listed document is the one live document at its address.
+            "live_names": {"docs/b.md": frozenset({"ns"}), "docs/b.md#v2": frozenset({"ns"})},
             # docs/b.md#v3 extends a listed document and is not listed itself.
             "longer_document_uris": ["docs/b.md#v2", "docs/b.md#v3"],
             "ingestion_health": INGEST_HEALTH,
@@ -614,6 +629,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
     # declares and the pages built from it; and the document check over it
     assert set(stubs.calls) == {
         "one_document",
+        "live_names",
         "document_ingestions",
         "retirements",
         "marks_for",
@@ -1139,6 +1155,7 @@ async def test_a_narrowed_scope_runs_no_audit(stubs: Stubs) -> None:
         ("newest_documents", "listed"),
         ("document_chunks", "listed.chunks"),
         ("document_retired_versions", "listed.retired_versions"),
+        ("live_names", "listed.live_names"),
         ("longer_document_uris", "decisions.longer_documents"),
         ("ingestion_health", "ingestions"),
         ("sources_without_document", "ingestions.without_document"),
@@ -1169,6 +1186,9 @@ async def test_a_failed_store_read_is_skipped_and_its_fields_are_null(
         assert out.decisions.all_documents is None and "decisions" not in stubs.calls
     elif read == "document_chunks":
         assert all(d.chunks is None for d in out.listed)
+    elif read == "live_names":
+        # Without the names, nothing says whose history a retirement is.
+        assert all(d.retired_versions is None and d.revisions is None for d in out.listed)
     elif read == "ingestion_health":
         i = out.ingestions
         assert i.sources is None and i.pending is None and i.without_document is None
@@ -1977,6 +1997,54 @@ async def test_under_postgres_a_listed_labelled_document_is_checked_where_it_is_
     authority.served = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
     await ki.handle_knowledge_inspect(_inp())
     assert authority.heads_read == [("ns", ["docs/b.md", "docs/b.md#v2"])]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apart(
+    stubs: Stubs,
+) -> None:
+    """A person's kept document in the derived shadow beside the shared one in the
+    target, at one address, is two listed documents, each with its own chunks, retired
+    versions and revisions: fails when a listed document takes the reads of its address
+    whole, which gives both the pair's combined numbers. A document that moved to the
+    shadow (a labelled write over an unlabelled one) keeps the history it left in the
+    target, where no document is live."""
+    from server.core import naming
+
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    kept = {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6}
+    shared = {**NEWEST[0], "source_uri": uri, "version": 4}
+    stubs.answers["newest_documents"] = [kept, shared]
+    stubs.answers["document_chunks"] = [
+        {**CHUNKS[0], "namespace": shadow, "source_uri": uri, "live": 5},
+        {**CHUNKS[0], "source_uri": uri, "live": 3},
+    ]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
+    stubs.answers["live_names"] = {uri: frozenset({"ns", shadow})}
+    # Newest first across both names, as the read orders them.
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3), (shadow, 2))
+    ]
+    stubs.answers["retirements"] = {}
+
+    async def listed() -> list[tuple[int, int | None, int | None, list[int]]]:
+        out = await ki.handle_knowledge_inspect(_inp())
+        return [
+            (
+                d.version,
+                d.chunks.live if d.chunks else None,
+                d.retired_versions,
+                [r.doc_version for r in d.revisions or []],
+            )
+            for d in out.listed
+        ]
+
+    assert await listed() == [(6, 5, 2, [6, 5, 2]), (4, 3, 1, [4, 3])]
+
+    stubs.answers["newest_documents"] = [kept]
+    stubs.answers["live_names"] = {uri: frozenset({shadow})}
+    assert await listed() == [(6, 5, 3, [6, 5, 4, 3, 2])]
 
 
 @pytest.mark.asyncio

@@ -3827,6 +3827,13 @@ rule compares the versions among the hits, not the published one: chunks left by
 that failed before its document row, and whose cleanup also failed, are served in place
 of the published version until the address is written again.
 
+A person's kept document in the target's derived shadow beside the shared one in the
+target is a second address of the same `source_uri` under either authority, and each
+keeps its own served version. `knowledge.outline` reads the chunks of the document it
+outlines, and the chunks `knowledge.synthesize` reads are those of the newer of the two,
+the one `knowledge.get` serves (`served_name` in `server/knowledge/domain/serving.py`).
+`knowledge.inspect` lists each as a document of its own.
+
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any
 live version at or before its position as the document's answer: a version left out for

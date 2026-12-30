@@ -7,31 +7,27 @@ beside them (`label_scope.read_names`), as the search legs do: `knowledge.dedup_
 chunk clusters, `knowledge.inspect`'s chunk counts, a document's chunks
 (`chunks.list_for_doc`) and the near-duplicate rule's reads. `knowledge.inspect`'s retired
 counts count a retirement whose ingestion has a chunk the condition admits, so a labelled
-document's retired versions leave the live counts for the retired ones, and its listed
-revisions are dated by the retirements filed under the shadow. A row the caller's labels
-hide changes none of those answers, and a scope that reads no shadow binds no shadow name.
+document's retired versions leave the live counts for the retired ones. A row the
+caller's labels hide changes none of those answers, and a scope that reads no shadow binds
+no shadow name. A person's kept document in the shadow beside the shared one in the target
+at one address is two documents, and each per-document read answers them apart.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.knowledge.api.models_inspect import InspectDocument, KnowledgeInspectInput
-from server.knowledge.app import inspect as inspect_app
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import inspect as inspect_repo
 from server.knowledge.store import near_duplicates as near
 from server.knowledge.store import past_time as past_store
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -40,10 +36,6 @@ OLD_MODEL = "embed-old"
 SHADOW = naming.shadow_of("ns")
 READ_SET, HIDDEN_SET = 7, 8
 BOILERPLATE = "Every page ends with the same footer."
-# When the labelled document's version 2 retired its version 1, and when its attempt at
-# version 3 was retired; every other retirement is filed at the first.
-REPLACED_AT = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
-ATTEMPT_RETIRED_AT = REPLACED_AT + timedelta(minutes=5)
 
 
 def _doc(namespace: str, uri: str, version: int, label: int = 0) -> str:
@@ -64,13 +56,11 @@ def _chunk(
     )
 
 
-def _retired(
-    namespace: str, uri: str, version: int, *, model: str = MODEL, at: datetime = REPLACED_AT
-) -> str:
+def _retired(namespace: str, uri: str, version: int, *, model: str = MODEL) -> str:
     return (
         "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
         f"doc_version, superseded_at) VALUES ('o', '{namespace}', '{model}', '{uri}', "
-        f"{version}, '{at:%Y-%m-%d %H:%M:%S}')"
+        f"{version}, now())"
     )
 
 
@@ -90,15 +80,15 @@ PLAIN = [
     _chunk("ns", "docs/plain.md", 2, BOILERPLATE),
 ]
 # A document stored in the shadow under a set the reader reads, at version 2: version 1,
-# written under a former model and retired by version 2, and version 3, an attempt that
-# never published, are retired, and both hold the footer.
+# written under a former model, and version 3, an attempt that never published, are
+# retired, and both hold the footer.
 LABELLED = [
     _doc(SHADOW, "docs/l.md", 2, READ_SET),
     _chunk(SHADOW, "docs/l.md", 1, BOILERPLATE, label=READ_SET, model=OLD_MODEL),
     _retired(SHADOW, "docs/l.md", 1, model=OLD_MODEL),
     _chunk(SHADOW, "docs/l.md", 2, "The labelled text.", label=READ_SET),
     _chunk(SHADOW, "docs/l.md", 3, BOILERPLATE, label=READ_SET),
-    _retired(SHADOW, "docs/l.md", 3, at=ATTEMPT_RETIRED_AT),
+    _retired(SHADOW, "docs/l.md", 3),
 ]
 # A document stored in the shadow under a set the reader does not read: live chunks of
 # two versions and two models, one of them the footer, and a retired attempt.
@@ -108,6 +98,20 @@ HIDDEN = [
     _chunk(SHADOW, "docs/h.md", 2, BOILERPLATE, label=HIDDEN_SET),
     _chunk(SHADOW, "docs/h.md", 3, "An attempt.", label=HIDDEN_SET),
     _retired(SHADOW, "docs/h.md", 3),
+]
+
+# A person's kept document in the shadow beside the shared one in the target, at one
+# address: the shared one at version 4 with version 3 retired, the kept one at version 6
+# with version 5 retired.
+KEPT_PAIR = [
+    _doc("ns", "docs/k.md", 4),
+    _chunk("ns", "docs/k.md", 3, "The shared draft."),
+    _retired("ns", "docs/k.md", 3),
+    _chunk("ns", "docs/k.md", 4, "The shared text."),
+    _doc(SHADOW, "docs/k.md", 6, READ_SET),
+    _chunk(SHADOW, "docs/k.md", 5, "The kept draft.", label=READ_SET),
+    _retired(SHADOW, "docs/k.md", 5),
+    _chunk(SHADOW, "docs/k.md", 6, "The kept text.", label=READ_SET),
 ]
 
 
@@ -194,7 +198,7 @@ def test_a_retired_ingestion_of_a_labelled_document_is_not_counted_live(
         "spans": [],
         "other_models": 0,
         "retired": 3,
-        "retired_of": {"docs/plain.md": 1, "docs/l.md": 2},
+        "retired_of": {("ns", "docs/plain.md"): 1, (SHADOW, "docs/l.md"): 2},
     }
 
 
@@ -213,33 +217,50 @@ def test_the_rows_a_label_hides_change_no_count(monkeypatch: pytest.MonkeyPatch)
     assert ch.bound and not [p for p in ch.bound if SHADOW in json.dumps(p, default=str)]
 
 
-def test_a_labelled_documents_revisions_are_dated_by_the_shadows_retirements(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`knowledge.inspect`'s revisions of the labelled document, newest first: the attempt
-    retired at `ATTEMPT_RETIRED_AT`, version 2 live, and version 1 retired by it at
-    `REPLACED_AT`. Fails when the retirements are read under the target's name alone,
-    which would date neither retired version. The hidden document's retired attempt is
-    listed nowhere, and a caller who reads no set of the shadow is listed no revision of
-    the labelled document."""
-    tables = KeptCH(tmp_path, *TABLES, *PLAIN, *LABELLED, *HIDDEN)
-    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
-    monkeypatch.setattr(inspect_app.document_drafts, "published_notes", AsyncMock(return_value={}))
-    monkeypatch.setattr(inspect_app.store, "head_notes", AsyncMock(return_value={}))
-
-    def revisions() -> dict[str, list[tuple[int, datetime | None]]]:
-        report = inspect_app._Inspect(KnowledgeInspectInput(org="o", namespace="ns"))
-        docs = [InspectDocument.model_construct(source_uri=u) for u in ("docs/l.md", "docs/h.md")]
-        asyncio.run(report.revisions(docs))
-        assert not report.skipped
-        return {
-            d.source_uri: [(r.doc_version, r.retired_at) for r in d.revisions or []] for d in docs
-        }
-
-    _reader(monkeypatch, reads_shadow=True)
-    assert revisions() == {
-        "docs/l.md": [(3, ATTEMPT_RETIRED_AT), (2, None), (1, REPLACED_AT)],
-        "docs/h.md": [],
+async def _per_document(ch: LocalCH) -> dict[str, Any]:
+    """What each per-document read answers at the kept pair's address."""
+    uris = ["docs/k.md"]
+    health = await inspect_repo.chunk_health("o", "ns", MODEL, ch=ch)
+    chunks = await inspect_repo.document_chunks("o", "ns", uris, MODEL, ch=ch)
+    ingestions = await past_store.document_ingestions("o", "ns", uris, ch=ch)
+    assert health is not None
+    return {
+        "live_docs": int(health["live_docs"]),
+        "mixed": list(health["mixed_versions_uris"]),
+        "chunks": sorted(
+            (r["namespace"], int(r["live"]), int(r["versions"]), int(r["max_chars"]))
+            for r in chunks
+        ),
+        "retired": await inspect_repo.document_retired_versions("o", "ns", uris, ch=ch),
+        "ingestions": [(r["namespace"], int(r["doc_version"])) for r in ingestions],
+        "live": await inspect_repo.live_names("o", "ns", uris, ch=ch),
     }
+
+
+def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a per-document read groups by address alone: the shared and the kept
+    document's live chunks would read as one document of two versions (`mixed_versions`
+    for both), their chunk counts, retired versions and ingestions would be summed into
+    one entry. A caller who reads no set of the shadow is answered of the shared document
+    alone."""
+    _reader(monkeypatch, reads_shadow=True)
+    assert asyncio.run(_per_document(LocalCH(*TABLES, *KEPT_PAIR))) == {
+        "live_docs": 2,
+        "mixed": [],
+        "chunks": [("ns", 1, 1, 16), (SHADOW, 1, 1, 14)],
+        "retired": {("ns", "docs/k.md"): 1, (SHADOW, "docs/k.md"): 1},
+        "ingestions": [(SHADOW, 6), (SHADOW, 5), ("ns", 4), ("ns", 3)],
+        "live": {"docs/k.md": frozenset({"ns", SHADOW})},
+    }
+
     _reader(monkeypatch, reads_shadow=False)
-    assert revisions() == {"docs/l.md": [], "docs/h.md": []}
+    assert asyncio.run(_per_document(LocalCH(*TABLES, *KEPT_PAIR))) == {
+        "live_docs": 1,
+        "mixed": [],
+        "chunks": [("ns", 1, 1, 16)],
+        "retired": {("ns", "docs/k.md"): 1},
+        "ingestions": [("ns", 4), ("ns", 3)],
+        "live": {"docs/k.md": frozenset({"ns"})},
+    }

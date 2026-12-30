@@ -1347,9 +1347,11 @@ async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`knowledge.inspect`'s revisions, on the real tables, for a reader of one label set
-    of the namespace's derived shadow (`_shadow_revisions`). Fails when the shadow
-    ingestion retired under the shadow's name reads as live, or when the ingestion of the
-    set the reader does not hold is listed."""
+    of the namespace's derived shadow (`_shadow_revisions`), of the document stored there,
+    the namespace's own ingestion included as the history it left there. Fails when the
+    shadow ingestion retired under the shadow's name reads as live, or when the ingestion
+    of the set the reader does not hold is listed. A reader of no set of the shadow is
+    listed none of the shadow's ingestions."""
     from server.knowledge.api.models_inspect import InspectDocument, KnowledgeInspectInput
     from server.knowledge.app import inspect as ki
 
@@ -1359,17 +1361,25 @@ async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
     monkeypatch.setattr(past_store, "_default_client", lambda: tables)
     monkeypatch.setattr(ki.document_drafts, "published_notes", AsyncMock(return_value={}))
     monkeypatch.setattr(ki.store, "head_notes", AsyncMock(return_value={}))
-    _reads_shadow(True)
-    report = ki._Inspect(KnowledgeInspectInput(org=ORG, namespace=NS))
-    doc = InspectDocument.model_construct(source_uri=URI)
-    await report.revisions([doc])
-    assert not report.skipped and doc.revisions is not None
     retired = at.replace(tzinfo=UTC)
-    assert [(r.doc_version, r.retired_at) for r in doc.revisions] == [
+
+    async def revisions(stored_in: str, live: frozenset[str]) -> list[tuple[int, datetime | None]]:
+        report = ki._Inspect(KnowledgeInspectInput(org=ORG, namespace=NS))
+        doc = InspectDocument.model_construct(source_uri=URI)
+        await report.revisions([doc], [stored_in], {URI: live})
+        assert not report.skipped and doc.revisions is not None
+        return [(r.doc_version, r.retired_at) for r in doc.revisions]
+
+    # The shadow's document is the one live at the address.
+    _reads_shadow(True)
+    assert await revisions(_SHADOW, frozenset({_SHADOW})) == [
         (k - 10, None),
         (k - 20, retired),
         (k - 30, retired),
     ]
+    # A reader of no set of the shadow reads no live document there.
+    _reads_shadow(False)
+    assert await revisions(NS, frozenset()) == [(k - 30, retired)]
 
 
 @needs_clickhouse

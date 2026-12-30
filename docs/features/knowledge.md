@@ -12193,7 +12193,11 @@ default 20) bounds the listed documents and every finding's samples.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
-  model, distinct versions, characters per chunk) and its decisions. `listed_complete`
+  model, distinct versions, characters per chunk) and its decisions. A person's kept
+  document in the namespace's derived shadow beside the shared one at its address is
+  listed as a document of its own, with its own chunks, retired versions and
+  `revisions`; a document a labelled write moved to the shadow keeps the retired versions
+  and revisions it left in the namespace. `listed_complete`
   says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres

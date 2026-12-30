@@ -185,9 +185,11 @@ def test_retired_versions_count_each_document_version_once() -> None:
     # docs/a.md's first version, the deleted gdrive document's, and the ingest attempt
     # that never published, which no revision numbers.
     assert _go(store.retired_versions("o", "ns", ch=_Local())) == 3
-    assert _go(store.document_retired_versions("o", "ns", [INGEST], ch=_Local())) == {INGEST: 1}
+    assert _go(store.document_retired_versions("o", "ns", [INGEST], ch=_Local())) == {
+        ("ns", INGEST): 1
+    }
     assert _go(store.document_retired_versions("o", "ns", ["docs/a.md", "x"], ch=_Local())) == {
-        "docs/a.md": 1
+        ("ns", "docs/a.md"): 1
     }
 
 

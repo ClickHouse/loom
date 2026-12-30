@@ -104,7 +104,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.document_rules import ReaderDoc, text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
-from server.knowledge.domain import check_rules, hidden_text, mark_notes
+from server.knowledge.domain import check_rules, hidden_text, mark_notes, serving
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
@@ -1150,6 +1150,13 @@ class _Inspect:
         if not rows:
             return []
         uris = [str(r["source_uri"]) for r in rows]
+        # A document's reads are keyed by the namespace that stores it and its address: a
+        # person's kept document in the derived shadow and the shared one in the target at
+        # one address are two listed documents, each with its own history.
+        stored = [str(r["namespace"]) for r in rows]
+        live = await self.guarded(
+            "listed.live_names", lambda: store.live_names(i.org, i.namespace, uris), None
+        )
         # Without the server's model, nothing says which chunks search reads.
         chunks = (
             await self.guarded(
@@ -1160,7 +1167,7 @@ class _Inspect:
             if model
             else None
         )
-        by_uri = {str(c["source_uri"]): c for c in chunks or []}
+        by_doc = {(str(c["namespace"]), str(c["source_uri"])): c for c in chunks or []}
         retired = await self.guarded(
             "listed.retired_versions",
             lambda: store.document_retired_versions(i.org, i.namespace, uris),
@@ -1175,9 +1182,9 @@ class _Inspect:
         )
         jobs_by_uri = {str(j["source_uri"]): _source_jobs(j) for j in jobs or []}
         out = []
-        for r in rows:
+        for r, ns in zip(rows, stored, strict=True):
             uri = str(r["source_uri"])
-            c = by_uri.get(uri)
+            c = by_doc.get((ns, uri))
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
@@ -1188,14 +1195,14 @@ class _Inspect:
                 revision=int(r["revision"]),
                 ingestion_id=str(r["ingestion_id"]),
                 ingested_at=r["ingested_at"],
-                retired_versions=None if retired is None else retired.get(uri, 0),
+                retired_versions=_retired_of(retired, live, ns, uri),
                 extraction=_extraction(r),
                 jobs=jobs_by_uri.get(uri),
             )
             if chunks is not None:
                 doc.chunks = _document_chunks(c)
             out.append(doc)
-        await asyncio.gather(self.revisions(out), self.links(out))
+        await asyncio.gather(self.revisions(out, stored, live), self.links(out))
         return out
 
     async def living(
@@ -1240,11 +1247,21 @@ class _Inspect:
             None,
         )
 
-    async def revisions(self, listed: list[InspectDocument]) -> None:
+    async def revisions(
+        self,
+        listed: list[InspectDocument],
+        stored: list[str],
+        live: Mapping[str, frozenset[str]] | None,
+    ) -> None:
         """Set each listed document's `revisions`: its ingestions, newest first, at most
-        `REVISIONS_LISTED`, each with when it was retired. A failed read leaves them
-        null, and a document that has more is counted in `skipped`."""
+        `REVISIONS_LISTED`, each with when it was retired. `stored` names the namespace
+        that stores each document and `live` the names holding a live document at each
+        address (`store.live_names`), which say whose ingestions are its own
+        (`serving.in_history_of`). A failed read leaves them null, and a document that
+        has more is counted in `skipped`."""
         i = self.inp
+        if live is None:
+            return
         uris = [d.source_uri for d in listed]
 
         async def read() -> tuple[
@@ -1264,8 +1281,14 @@ class _Inspect:
             return
         rows, retired, notes = found
         cut = 0
-        for doc in listed:
-            own = [r for r in rows if str(r["source_uri"]) == doc.source_uri]
+        for doc, ns in zip(listed, stored, strict=True):
+            there = live.get(doc.source_uri, frozenset())
+            own = [
+                r
+                for r in rows
+                if str(r["source_uri"]) == doc.source_uri
+                and serving.in_history_of(ns, str(r["namespace"]), there)
+            ]
             cut += len(own) > past_store.REVISIONS_LISTED
             doc.revisions = [
                 DocumentRevision(
@@ -1334,8 +1357,11 @@ class _Inspect:
             extraction=_extraction(r),
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
+        live = await self.guarded(
+            "listed.live_names", lambda: store.live_names(i.org, i.namespace, [i.source_uri]), None
+        )
         await asyncio.gather(
-            self.revisions([doc]),
+            self.revisions([doc], [str(r["namespace"])], live),
             self.guarded("stale_history", lambda: self.history(doc), None),
             self.document_living([doc]),
             self.links([doc]),
@@ -1492,6 +1518,25 @@ class _Inspect:
                 )
             )
         return out
+
+
+def _retired_of(
+    retired: Mapping[tuple[str, str], int] | None,
+    live: Mapping[str, frozenset[str]] | None,
+    ns: str,
+    uri: str,
+) -> int | None:
+    """The retired versions of the document stored under `ns` at `uri`: those of each
+    name whose ingestions are in its history (`serving.in_history_of`); None when either
+    read failed."""
+    if retired is None or live is None:
+        return None
+    there = live.get(uri, frozenset())
+    return sum(
+        n
+        for (name, at), n in retired.items()
+        if at == uri and serving.in_history_of(ns, name, there)
+    )
 
 
 def _document_chunks(c: dict[str, Any] | None) -> DocumentChunks:

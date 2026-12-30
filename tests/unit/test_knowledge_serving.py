@@ -552,6 +552,88 @@ async def test_under_clickhouse_an_outline_and_a_documents_chunks_show_the_newes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_kept_document_beside_the_shared_one_is_read_apart(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A person's kept document in the derived shadow beside the shared one in the target,
+    at one address: the address's chunks are those of both. The outline of the shared
+    document holds its own chunks, and the chunks a synthesis reads are the kept one's,
+    the newest, as a read of the address serves it. Fails when either interleaves the two
+    documents' chunks by position."""
+    from server.core import naming
+    from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.chunks import ChunkRow
+
+    shadow = naming.shadow_of("n")
+
+    def row(namespace: str, idx: int, text: str, revision: int, version: int) -> ChunkRow:
+        return ChunkRow(
+            org="o",
+            namespace=namespace,
+            source_uri="a.md",
+            chunk_idx=idx,
+            content=text,
+            chunk_metadata=f'{{"section_path": ["S"], "revision": {revision}}}',
+            ingested_at=datetime(2026, 1, 1),
+            embedding_model="m",
+            created_at=datetime(2026, 1, 1),
+            doc_version=version,
+        )
+
+    # In position order, as the read lists them.
+    rows = [
+        row("n", 0, "shared", 3, 30),
+        row(shadow, 0, "kept", 2, 40),
+        row("n", 1, "shared tail", 3, 30),
+        row(shadow, 1, "kept tail", 2, 40),
+    ]
+
+    async def listed(*a: Any, **kw: Any) -> list[ChunkRow]:
+        return rows
+
+    async def doc(*a: Any, **kw: Any) -> Any:
+        return documents_repo.DocumentRow(
+            org="o",
+            namespace="n",
+            source_uri="a.md",
+            doc_id="d",
+            content="shared",
+            version=30,
+            revision=3,
+            ingested_at=datetime(2026, 1, 1),
+        )
+
+    async def heads(org: str, sources: Any) -> dict[Any, Serving]:
+        return {
+            ("n", "a.md"): Serving(False, 3, 3, 30),
+            (shadow, "a.md"): Serving(False, 2, 2, 40),
+        }
+
+    async def not_hidden(*a: Any, **kw: Any) -> bool:
+        return False
+
+    class _Embedder:
+        model_name = "m"
+
+    monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
+    monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
+    monkeypatch.setattr(documents_repo, "get_one", doc)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_documents, "serving", heads)
+    out = await document_reads.handle_knowledge_outline(
+        KnowledgeOutlineInput(org="o", namespace="n", source_uri="a.md", section_path=["S"])
+    )
+    assert out.chunk_count == 2 and "kept" not in out.section_content
+    chunks = await document_reads.document_chunks("o", "n", "a.md")
+    assert [c.text for c in chunks] == ["kept", "kept tail"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [True, False])
 async def test_a_memory_stack_serves_only_the_heads_version(
     monkeypatch: pytest.MonkeyPatch, postgres: bool

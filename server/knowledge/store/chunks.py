@@ -351,11 +351,13 @@ async def list_for_doc(
     embedding_model: str,
     ch: _CHClient | None = None,
 ) -> list[ChunkRow]:
-    """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
+    """All active (non-superseded) chunks at one address, ordered by chunk_idx, hidden
     ones included: each reader filters by `hidden`. With their label columns, which name a
     labelled document a reader serves to the audit rows that name it. The retirements are
     read in every namespace the label condition reads, the readable shadow included
-    (`label_scope.read_names`)."""
+    (`label_scope.read_names`). A person's kept document in the derived shadow beside
+    the shared one in the target is another document at the address: a caller keeps the
+    chunks of the one it serves, by their `namespace`."""
     ch = ch or _default_client()
     scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
