@@ -357,10 +357,17 @@ async def find_duplicate_clusters(
     Each cluster is one canonical row plus the duplicates pointing at it.
     Ordered by duplicate count desc; bounded by `limit` clusters and 50
     duplicates per cluster in the groupArray.
+
+    The label condition names `loom.memory`, so the caller's own duplicates of a set read
+    on its own rows are listed, as the worklist's duplicate kind lists them; as a listing
+    that reports on the namespace's rows, it reads no version an open publication request
+    lets in.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT
