@@ -2418,11 +2418,19 @@ and `memory.outcome_run` share:
   row it quotes), is served while the request's scope reads that row, live or deleted, and
   every other row of that id at the key there (`reads.rows_read`), whatever it reads of the
   other rows at the key;
-- a computed hit's key (`derived_aggregate`, `temporal_diff`), which names no row, is
-  served unless the rows a key of that name holds are hidden;
-- any other hit is served only while the scope reads every row its key could mean, live or
-  deleted, under the namespace the trace names for it, else under the namespace and its
-  shadow:
+- any other hit names no row: a chunk, a session digest, an entity summary, a computed hit
+  (`derived_aggregate`, `temporal_diff`), a hit whose row the search's head read did not
+  find, each hit of a trace row logged before `returned_rows` existed or whose rows do not
+  match its keys one for one ([rolling upgrades](rolling-upgrades.md)), and each recalled
+  key a run's row stores. Such a hit is served only to a request whose scope hides no row
+  of the namespace and its shadow (`LabelScope.hides_none_of`): no removal it does not
+  hold, or could not read or verify, applies; the shadow's label sets were read whole; and
+  it reads each of them on every writer's rows under any mode, none carrying items and none
+  read on its own rows alone. A scope with no caller (a worker, auth off) hides none. Any
+  other request is served no such hit, whichever rows are stored at its key, and none of
+  their reads run. To a request whose scope hides none, such a hit is served while the
+  scope reads every row its key could mean, live or deleted, under the namespace the trace
+  names for it, else under the namespace and its shadow:
   - a memory key, or the key `observation:<key>` quotes: a row is stored at the key, and
     the scope reads each (`reads.hidden_keys`, its `whole`);
   - `summary:<session>`: the scope reads every row stored at the key, and is served the
@@ -2434,13 +2442,24 @@ and `memory.outcome_run` share:
     and each follows the row it was cut from, as an evidence export judges a chunk
     (`key_holders.ChunkParents`): that row's key is not hidden, and no row of the chunk's
     writer at that key is left out (`withheld_writer_keys`). A chunk cut from no memory
-    row, a transcript's, is judged by its own label columns.
+    row, a transcript's, is judged by its own label columns;
+  - a computed hit's key: no row a key of that name holds is hidden.
+
+  With nothing hidden, these reads tell only whether the hit is still stored. A row of a
+  label set stored since the scope's copy of the sets was cached is read as hidden, and
+  its hits are not served.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
 labelled version of it in the shadow, so the name alone cannot tell which of them a hit came
-from. A hit with no row named, such as each of a trace row logged before `returned_rows`
-existed ([rolling upgrades](rolling-upgrades.md)) or one whose rows do not match its keys
-one for one, is therefore served only while the reader reads every row it could mean.
+from. Judged by the rows at its name, a hit that names no row would tell a reader of the
+rows hidden from it: served while the reader reads any row there, a key would be listed
+with the score a hidden row took; served only while it reads every row, a key whose own row
+the reader reads would be left out because a hidden row is stored there. So whether such a
+hit is served follows the reader's own scope alone. The trace names the row of a memory or
+current-state hit by the id the search's head read found. It names no row for the other
+kinds, only the namespace the leg read each in: a chunk's row is told apart by its content
+hash and import user, and an entity summary's by its writer and user, which
+`returned_rows` does not hold, and a digest is served by the rows it repeats.
 
 It fails closed: a hit no row holds now, such as one whose row retention or an erasure
 removed, is not served, since nothing tells whether that row was labelled, and a read that
@@ -2468,13 +2487,12 @@ count and the row's metadata; a row whose stored keys are all hidden answers wit
 `recalled_keys` in its metadata, as one that stored none does. `run.list` leaves
 `recalled_keys` out of each row's metadata and judges none: a `memory_key IN` list cannot
 use `loom.memory`'s primary key, so judging a page's stored keys would read up to every row
-the namespace holds, on each page. `run.complete` leaves
-them out of its `recalled` count, which it counts under a narrowed request too, as it names
-no key. A client's close counts before it writes anything, so a count that fails writes
-nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
-session's end) counts none. The per-item decision check these reads add for a decision's
-key (`keys_held`, the rule's `live_only`) runs in the same private work and behind the same
-wait for Postgres.
+the namespace holds, on each page. `run.complete` leaves them out of its `recalled` count,
+which it counts under a narrowed request too, as it names no key. A client's close counts
+before it writes anything, so a count that fails writes nothing and its retry starts clean;
+a close the server makes (an idle run's sweep, a session's end) counts none. The per-item
+decision check these reads add for a decision's key (`keys_held`, the rule's `live_only`)
+runs in the same private work and behind the same wait for Postgres.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace hits, each a
 key with the row the trace names for it, in key order, 10,000 a page
 (`key_holders.run_keys_served`), judge each page and read the next until the hits run out
@@ -2484,11 +2502,11 @@ are judged too. The label scope is read first, on the request, and each page is 
 when it lists none, so the wait for Postgres runs for every run. Each page and its judgment
 are private work: a page past the first is read only because hidden hits left the cut short
 or the last key's hits ran past the page, and the first reads the bytes of hidden hits. The
-log is sorted by namespace and time, with no index
-on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
-skips the rows logged earlier, so a search labelled with the run's id more than a minute
-before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
-scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
+log is sorted by namespace and time, with no index on the run: `run.get` and `run.complete`
+read it from a minute before the run's start, which skips the rows logged earlier, so a
+search labelled with the run's id more than a minute before its `run.begin` is not counted;
+`memory.outcome_run` holds no run row, so each page it reads scans every row the
+namespace's log keeps. `memory.outcome_run` neither credits nor counts in
 `keys_matched` a key none of whose hits is served, and credits, and counts in `applied`,
 only the rows the served hits came from, as their trace rows name them, while they are the
 namespace's own live rows the scope reads: it records the outcome under the namespace it

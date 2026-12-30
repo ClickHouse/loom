@@ -94,8 +94,8 @@ def _build_trace_row(
         "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
-        # The row each key came from, so a later read judges the key by that row and not
-        # by every row its name could mean (`key_holders.trace_hits_read`).
+        # The row each key came from, so a later read judges the key by that row, where a
+        # labelled reader is served no hit that names none (`key_holders.trace_hits_read`).
         "returned_rows": [trace_row(h, input.namespace) for h in hits],
         "top_k": int(input.top_k),
         "result_count": len(hits),

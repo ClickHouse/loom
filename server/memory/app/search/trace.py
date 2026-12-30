@@ -239,15 +239,16 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     A row records the keys its search served under the namespace searched, a labelled
     row's too, whoever asked, and the row each came from: each row lists only the keys
     whose hits the reader's label scope serves now, a hit by the row it came from where
-    the row names it, else by every row its name could mean (`key_holders.trace_hits_read`),
-    so neither an admin reading another principal's searches nor a reader whose label
-    lapsed is served a key, or a score, its labels hide, and a key no row holds now is not
-    listed. The page is ordered and cut before the keys are judged, by the columns other
-    than the keys, their scores, their rows and their count, then by a hash of the keys,
-    scores and rows, which orders only rows equal in every other column. The label scope
-    is read on the request; the page read and the keys' judgment run as private work
-    (`private_work`, with `ch.op_named` and the log records kept), since the bytes the
-    read takes include those of keys hidden from the reader."""
+    the row names it, else only to a reader whose labels hide no row of the namespace
+    (`key_holders.trace_hits_read`), so neither an admin reading another principal's
+    searches nor a reader whose label lapsed is served a key, or a score, its labels hide,
+    nor told of a hidden row by a key left out, and a key no row holds now is not listed.
+    The page is ordered and cut before the keys are judged, by the columns other than the
+    keys, their scores, their rows and their count, then by a hash of the keys, scores and
+    rows, which orders only rows equal in every other column. The label scope is read on
+    the request; the page read and the keys' judgment run as private work (`private_work`,
+    with `ch.op_named` and the log records kept), since the bytes the read takes include
+    those of keys hidden from the reader."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",

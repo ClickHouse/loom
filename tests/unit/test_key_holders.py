@@ -264,6 +264,76 @@ def _judged_by_name(
     monkeypatch.setattr(link_ends, "withheld_digests", no_digests)
 
 
+_SH = shadow_of(NS)
+
+
+@pytest.mark.parametrize(
+    ("scope", "open_"),
+    [
+        # No caller: no reader to hide a row from, and no set loaded.
+        (LabelScope(targets=(NS,)), True),
+        (LabelScope(targets=(NS,), loaded={_SH: frozenset()}), True),
+        (LabelScope(targets=(NS,), shadows={_SH: (7, 9)}, loaded={_SH: frozenset({7, 9})}), True),
+        # A set of the shadow it does not read.
+        (LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7, 9})}), False),
+        # A removal it does not hold, or removals it could not read or verify.
+        (LabelScope(targets=(NS,), unheld={NS: ("ns:x",)}), False),
+        (LabelScope(targets=(NS,), summary_unread=True), False),
+        (LabelScope(targets=(NS,), removals_unverified=True), False),
+        # The shadow's sets unread, or read short.
+        (LabelScope(targets=(NS,), shadows_unread=True), False),
+        (LabelScope(targets=(NS,), capped=frozenset({_SH})), False),
+        # A set read on its own rows alone, or one that carries items.
+        (
+            LabelScope(
+                targets=(NS,),
+                shadows={_SH: (7,)},
+                loaded={_SH: frozenset({7, 9})},
+                own_only={_SH: frozenset({9})},
+            ),
+            False,
+        ),
+        (
+            LabelScope(
+                targets=(NS,),
+                shadows={_SH: (7, 9)},
+                loaded={_SH: frozenset({7, 9})},
+                per_item={_SH: frozenset({9})},
+            ),
+            False,
+        ),
+    ],
+)
+def test_a_hit_that_names_no_row_is_served_only_to_a_scope_that_hides_none(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, open_: bool
+) -> None:
+    """Fails when a hit that names no row is judged by the rows at its key for a scope that
+    may hide one: a reader who reads `k`'s own row would learn of a hidden row there from
+    `k` left out. Such a scope is served none of them, and none of their reads run; a hit
+    that names its row is judged by that row whatever the scope."""
+    reads: list[str] = []
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        if keys:  # the store sends no statement for no key
+            reads.append("hidden_keys")
+        return memory_repo.HiddenKeys(set(), set(keys), {}, {(NS, k): True for k in keys})
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        return set(rows)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    assert scope.hides_none_of(NS) is open_
+    named = TraceHit("k", NS, "id-1")
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
+    assert served == ({TraceHit("k"), named} if open_ else {named})
+    assert reads == (["hidden_keys"] if open_ else [])
+
+
 def test_a_hit_whose_trace_names_its_namespace_is_judged_under_that_name_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

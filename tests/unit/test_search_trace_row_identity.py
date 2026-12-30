@@ -5,8 +5,9 @@ whose hit came from a row the reader cannot read is neither listed with that row
 nor counted, though the reader reads another row at the key; a key listed twice is listed
 and counted once for each row the reader reads; a run's outcome credits the rows its hits
 came from and no other row at their keys; a hit from another namespace's row is not
-served; and a key of a row logged before the log named rows is served only while the
-reader reads every row at its name."""
+served; and a hit that names no row, such as each of a row logged before the log named
+rows, is served only to a reader whose labels hide no row of the namespace, whatever rows
+are stored at its key."""
 
 from __future__ import annotations
 
@@ -21,9 +22,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 _SHADOW = "n~derived"
-# The namespace's row at `k1`, a labelled row at `k1` in the shadow under a set the reader
+# The namespace's own row at `k1`, a labelled row at `k1` in the shadow under a set the reader
 # does not read, another writer's row at `k1`, and the one row at `k2`.
-SHARED = "00000000-0000-0000-0000-000000000001"
+OWN = "00000000-0000-0000-0000-000000000001"
 HIDDEN = "00000000-0000-0000-0000-000000000002"
 OTHER = "00000000-0000-0000-0000-000000000003"
 K2 = "00000000-0000-0000-0000-000000000004"
@@ -39,14 +40,16 @@ def _memory_row(namespace: str, user: str, key: str, memory_id: str, label_set_i
 
 _MEMORY = (
     ddl("memory"),
-    _memory_row("n", "-", "k1", SHARED),
+    _memory_row("n", "-", "k1", OWN),
     _memory_row(_SHADOW, "u9", "k1", HIDDEN, label_set_id=9),
     _memory_row("n", "u2", "k1", OTHER),
     _memory_row("n", "-", "k2", K2),
 )
 
 
-def _trace_row(run_id: str, hits: list[tuple[str, float, str, str]] | list[tuple[str, float]]) -> str:
+def _trace_row(
+    run_id: str, hits: list[tuple[str, float, str, str]] | list[tuple[str, float]]
+) -> str:
     """One trace row of run `run_id` listing `hits`, each a key and its score, with the
     row it came from when given (namespace, memory id), else as an older build logs it."""
     keys = ", ".join(f"'{h[0]}'" for h in hits)
@@ -61,27 +64,35 @@ def _trace_row(run_id: str, hits: list[tuple[str, float, str, str]] | list[tuple
     )
 
 
-@pytest.fixture
-def local(monkeypatch: pytest.MonkeyPatch) -> LocalCH:
-    """The rows above and the traces below, read by a namespace admin whose labels read
-    label set 7 of the shadow and not 9."""
-    import server.core.ch as ch_mod
+def _reader(monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]) -> None:
+    """A namespace admin whose labels read the sets `readable` of the shadow, which holds
+    sets 7 and 9."""
     from server.auth import authz
-    from server.memory.app.search import trace
 
     async def load(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=tuple(targets), shadows={_SHADOW: (7,)})
+        return label_scope.LabelScope(
+            targets=tuple(targets), shadows={_SHADOW: readable}, loaded={_SHADOW: frozenset({7, 9})}
+        )
 
     async def admin(*_a: Any, **_kw: Any) -> bool:
         return True
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(authz, "row_in_scope", admin)
+
+
+def _store(monkeypatch: pytest.MonkeyPatch, *rows: str) -> LocalCH:
+    """`rows` and the traces below, read through the server's client."""
+    import server.core.ch as ch_mod
+    from server.memory.app.search import trace
+
     ch = LocalCH(
-        *_MEMORY,
+        *rows,
         ddl("search_trace_log"),
         # Its hits came from the hidden row, then from the namespace's row, at `k1`.
-        _trace_row("r1", [("k1", 0.9, _SHADOW, HIDDEN), ("k1", 0.8, "n", SHARED), ("k2", 0.7, "n", K2)]),
+        _trace_row(
+            "r1", [("k1", 0.9, _SHADOW, HIDDEN), ("k1", 0.8, "n", OWN), ("k2", 0.7, "n", K2)]
+        ),
         # Its one hit came from the hidden row.
         _trace_row("r2", [("k1", 0.6, _SHADOW, HIDDEN), ("k2", 0.5, "n", K2)]),
         # Logged before the log named rows.
@@ -89,11 +100,19 @@ def local(monkeypatch: pytest.MonkeyPatch) -> LocalCH:
         # Its hit at `k2` came from a row of another namespace.
         _trace_row("r4", [("k2", 0.2, "elsewhere", "")]),
         # Its hit at `k1` came from the namespace's row alone.
-        _trace_row("r5", [("k1", 0.1, "n", SHARED)]),
+        _trace_row("r5", [("k1", 0.1, "n", OWN)]),
     )
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     monkeypatch.setattr(trace, "get_client", lambda: ch)
     return ch
+
+
+@pytest.fixture
+def local(monkeypatch: pytest.MonkeyPatch) -> LocalCH:
+    """The rows above and the traces below, read by a reader whose labels read label set
+    7 of the shadow and not 9."""
+    _reader(monkeypatch, (7,))
+    return _store(monkeypatch, *_MEMORY)
 
 
 def _listed(run_id: str) -> tuple[list[str], list[float], int]:
@@ -126,13 +145,41 @@ def test_a_hit_from_another_namespaces_row_is_not_listed(local) -> None:
     assert _listed("r4") == ([], [], 0)
 
 
-def test_a_key_of_a_row_logged_before_rows_were_named_needs_every_row_at_its_name(
+def test_a_hit_that_names_no_row_is_not_listed_to_a_reader_whose_labels_may_hide_one(
     local,
 ) -> None:
-    """Fails when a key of a trace row that names no row is listed while a row at its name
-    is hidden from the reader: the hit may have come from that row, so the key is served
-    only while the reader reads every row its name could mean."""
-    assert _listed("r3") == (["k2"], [0.3], 1)
+    """Fails when a key of a trace row that names no row is listed to a reader whose labels
+    leave out a label set of the shadow: the hit may have come from a row of that set, so
+    it is listed to such a reader at no key, even one whose every row the reader reads."""
+    assert _listed("r3") == ([], [], 0)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no-hidden-row", "hidden-row"])
+def test_a_labelled_reader_is_answered_the_same_with_and_without_a_hidden_row_at_the_key(
+    monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when what a labelled reader is served of a hit that names no row follows
+    whether a row hidden from it is stored at the key: a reader who reads `k1`'s own row
+    would learn of the hidden row from `k1` left out. Such hits are served to no reader
+    whose labels may hide a row, and a hit that names its row still is."""
+    _reader(monkeypatch, (7,))
+    rows = _MEMORY if hidden else tuple(r for r in _MEMORY if HIDDEN not in r)
+    local = _store(monkeypatch, *rows)
+    assert _listed("r3") == ([], [], 0)
+    assert _run_keys(local, "r3") == []
+    assert _listed("r5") == (["k1"], [0.1], 1)
+
+
+def test_a_reader_whose_labels_hide_no_row_is_listed_a_hit_that_names_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hit that names no row is left out for a reader whose labels read every
+    label set of the shadow: nothing is hidden from it, and a hit is listed while a row is
+    stored at its key."""
+    _reader(monkeypatch, (7, 9))
+    local = _store(monkeypatch, *_MEMORY)
+    assert _listed("r3") == (["k1", "k2"], [0.4, 0.3], 2)
+    assert _run_keys(local, "r3") == ["k1", "k2"]
 
 
 def _run_keys(local: LocalCH, run_id: str) -> list[str]:
@@ -145,11 +192,11 @@ def _run_keys(local: LocalCH, run_id: str) -> list[str]:
 def test_a_runs_recalled_keys_are_judged_by_the_rows_their_hits_came_from(local) -> None:
     """Fails when the keys run.get, run.complete and memory.outcome_run take from a run's
     trace serve a key whose only hit came from a row the reader cannot read, or one from
-    another namespace's row, or a key a row logged before rows were named lists while a
-    row at its name is hidden."""
+    another namespace's row, or a key a row logged before rows were named lists, to a
+    reader whose labels may hide a row."""
     assert _run_keys(local, "r2") == ["k2"]
     assert _run_keys(local, "r4") == []
-    assert _run_keys(local, "r3") == ["k2"]
+    assert _run_keys(local, "r3") == []
     assert _run_keys(local, "r1") == ["k1", "k2"]
 
 
@@ -172,5 +219,5 @@ def test_a_runs_outcome_credits_only_the_rows_its_hits_came_from(local, monkeypa
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="negative", run_id="r5")
         )
     )
-    assert [(e["memory_id"], e["event_type"]) for e in events] == [(SHARED, "harm")]
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [(OWN, "harm")]
     assert (out.applied, out.keys_matched) == (1, 1)

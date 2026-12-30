@@ -28079,15 +28079,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows hold `[]`. `memory.search_trace_log`, `run.get`, `run.complete` and
       `memory.outcome_run` on N judge a hit by the row its trace row names
       (`key_holders.trace_hits_read`), serve no hit of a row stored in another namespace,
-      and judge a hit with no row named, such as each hit of a row N-1 or a build before
-      533 logged and each recalled key a run's row stores, by every row its key could
-      mean: such a hit is served only while the reader reads every row, chunk or summary
-      stored at the key in the namespace and its shadow, live or deleted, which fails
-      closed where the name alone cannot tell which row the hit came from. A row whose
-      `returned_rows` does not match its keys one for one is read as naming none. N-1
-      reads no `returned_rows` and judges each key by its name, serving it while the
-      reader reads any row at it, so while both builds serve, a reader can be listed a
-      key, or a key twice, on N-1 that N leaves out, until N-1 stops serving. On N,
+      and serve a hit with no row named, such as each hit of a row N-1 or a build before
+      533 logged and each recalled key a run's row stores, only to a reader whose labels
+      hide no row of the namespace and its shadow (`LabelScope.hides_none_of`), and then
+      while a row, chunk or summary is still stored at its key: a labelled reader is
+      served none, whichever rows are stored there. A row whose `returned_rows` does not
+      match its keys one for one is read as naming none. N-1 reads no `returned_rows` and
+      judges each key by its name, serving it while the reader reads any row at it, so
+      while both builds serve, a reader can be listed a key, or a key twice, on N-1 that N
+      leaves out, until N-1 stops serving. On N,
       `memory.outcome_run` credits only the namespace's own rows the served hits came
       from, as their trace rows name them, so a run whose hits N-1 logged credits none;
       N-1 credits every row of the namespace at each served key. The column holds opaque

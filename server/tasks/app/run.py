@@ -549,8 +549,8 @@ async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> s
 
 async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> set[TraceHit]:
     """Of recalled `hits`, those the caller is served: a hit whose row the caller's label
-    scope reads now, or, for one the trace names no row for, every row, chunk, digest or
-    summary its key could mean (`key_holders.trace_hits_read`), and a per-item decision's
+    scope reads now, or, for one the trace names no row for, only to a caller whose labels
+    hide no row of the namespace (`key_holders.trace_hits_read`), and a per-item decision's
     key (`decision_schema.is_item_key`) only while the namespace holds a live row at it the
     caller reads as well (its `live_only`), since such a decision is in the namespace's
     mirror, served only to the people its item's list admits. A trace row lists every key

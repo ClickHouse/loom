@@ -97,7 +97,13 @@ def _row_key(key: str) -> str:
     return key
 
 
-class _Names(NamedTuple):
+def _stored(flags: Mapping[tuple[str, str], bool], at: str, names: Sequence[str]) -> list[bool]:
+    """Of each name among `names` under which a row is stored at `at`, whether the request
+    reads every such row there (`flags`, by (namespace, key or entity))."""
+    return [flags[(n, at)] for n in names if (n, at) in flags]
+
+
+class _NameReads(NamedTuple):
     """What the reads of `trace_hits_read` found of the hits judged by their names: the
     chunks by the (session, index) pair they are stored at, so a hit looks up its own."""
 
@@ -113,7 +119,7 @@ class _Names(NamedTuple):
     def whole(self, key: str, names: Sequence[str]) -> bool:
         """Whether a row is stored at `key` under `names`, live or deleted, and the request
         reads every such row."""
-        held = [self.keys.whole[(n, key)] for n in names if (n, key) in self.keys.whole]
+        held = _stored(self.keys.whole, key, names)
         return bool(held) and all(held)
 
     def chunk(self, session_id: str, index: int | None, names: Sequence[str]) -> bool:
@@ -127,14 +133,14 @@ class _Names(NamedTuple):
     def summary(self, entity: str, names: Sequence[str]) -> bool:
         """Whether a summary of `entity` is stored under `names`, live or deleted, and the
         request reads every such summary."""
-        held = [self.summaries[(n, entity)] for n in names if (n, entity) in self.summaries]
+        held = _stored(self.summaries, entity, names)
         return bool(held) and all(held)
 
     def digest(self, key: str, names: Sequence[str]) -> bool:
         """Whether a session digest's key is served: the request reads every row stored at
         the key under `names`, if any, and is served the session's latest digest or a live
         row holds the key, since a `summary:` key names a digest only when none does."""
-        rows = [self.keys.whole[(n, key)] for n in names if (n, key) in self.keys.whole]
+        rows = _stored(self.keys.whole, key, names)
         return all(rows) and (key not in self.digests or key in self.keys.live)
 
 
@@ -150,18 +156,25 @@ async def trace_hits_read(
       hit's key (`observation:<key>`, the row it quotes), while the scope reads that row,
       live or deleted, and every other row of that id at the key there
       (`reads.rows_read`), whatever it reads of the other rows at the key;
-    - any other hit by every row its name could mean, under the namespace the trace names
-      for it, else under the namespace and its shadow, live or deleted: a memory key, or
-      the key a current-state hit quotes, while a row is stored at it and the scope reads
+    - any other hit, which names no row (a chunk, a digest, an entity summary, a computed
+      hit, a hit whose row the search's head read did not find, one a build before rows
+      were named logged, a key a run's row stores), only while the scope hides no row of
+      the namespace and its shadow (`LabelScope.hides_none_of`), so whether a request is
+      served one follows its own scope, never which rows are stored at the key. To such a
+      request, by every row its name could mean, under the namespace the trace names for
+      it, else under the namespace and its shadow, live or deleted: a memory key, or the
+      key a current-state hit quotes, while a row is stored at it and the scope reads
       every such row (`HiddenKeys.whole`); a chunk's id, `chunk:<session>:<index>`, while
       a chunk is stored there and the scope reads every such chunk (`read_chunks`) and
       each follows the row it was cut from (`ChunkParents.follows`), as an evidence export
       judges a chunk; `entity_summary:<entity>` while a summary of the entity is stored
       and the scope reads every one (`read_entity_summaries`); `summary:<session>` while
       the scope reads every row stored at the key and is served the session's latest
-      digest or a live row holds the key (`link_ends.withheld_digests`);
-    - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
-      that name holds are hidden from it.
+      digest or a live row holds the key (`link_ends.withheld_digests`); a computed hit's
+      key (`COMPUTED_KEYS`) unless the rows a key of that name holds are hidden from it.
+      With nothing hidden these read whether the hit's rows are still stored; a row of a
+      label set stored since the scope's copy of the sets was cached is read as hidden,
+      and its hits are not served.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -181,13 +194,16 @@ async def trace_hits_read(
     notes reach the request, and the wait for Postgres runs next, as private work: both
     run with or without a hit, so neither the scope's notes nor a refusal while ClickHouse
     lags tell a list of hits all hidden from the request from an empty one. No hit, no
-    other statement."""
+    other statement; no hit judged by its name for a scope that may hide a row, no read of
+    them."""
     # The scope is taken here, where its notes reach the request; the reads use it.
-    await label_scope.scope(org, [namespace])
+    label = await label_scope.scope(org, [namespace])
     shadow = naming.shadow_of(namespace)
     ours = {h for h in hits if h.memory_key and h.namespace in ("", namespace, shadow)}
     by_row = {h for h in ours if h.memory_id and h.namespace and _row_key(h.memory_key)}
-    by_name = ours - by_row
+    # A hit that names no row may have come from any row at its name: a scope that may
+    # hide one is served none, whichever rows are stored there.
+    by_name = ours - by_row if label.hides_none_of(namespace) else set()
     keys = {h.memory_key for h in by_name}
     chunk_at = {k: split_chunk_key(k) for k in keys if k.startswith("chunk:")}
     entity_of = {
@@ -227,7 +243,7 @@ async def trace_hits_read(
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
         at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)
-    judged = _Names(at_pair, parents, digests, summaries)
+    judged = _NameReads(at_pair, parents, digests, summaries)
     served = {h for h in by_row if (h.namespace, h.memory_id, _row_key(h.memory_key)) in read_rows}
     for h in by_name:
         names = (h.namespace,) if h.namespace else (namespace, shadow)
