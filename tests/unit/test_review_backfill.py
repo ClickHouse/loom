@@ -167,6 +167,14 @@ def _mid(n: int) -> str:
     return f"{n:08d}-0000-4000-8000-000000000000"
 
 
+def _fresh_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each `LogOnce` of the leg starts empty, so a line an earlier case of the process
+    logged that day silences none of the case's."""
+    for name, held in list(vars(dr).items()):
+        if isinstance(held, LogOnce):
+            monkeypatch.setattr(dr, name, LogOnce())
+
+
 async def test_a_decision_whose_columns_disagree_is_rewritten(leg: _Leg) -> None:
     leg.world.add("confirm", "human:alice", 1)
     leg.heads[("ns", MID)] = _decision()
@@ -339,7 +347,7 @@ async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_d
     person: the decisions stay candidates, the run stores no completion time, and one
     warning a day holds the org and their count. A skip for a running namespace erasure,
     which ends, logs none."""
-    monkeypatch.setattr(dr, "_logged", LogOnce())
+    _fresh_logs(monkeypatch)
     at = T0.replace(tzinfo=None)
     for mid in (MID, OTHER):
         leg.heads[("ns", mid)] = _decision(
@@ -385,7 +393,7 @@ async def test_a_stuck_backfill_warns_once_more_on_each_later_day(
     """Fails when the warning of a backfill stuck past the spellings read is logged once
     for good, at every pass of a later day, or by a date the leg's clock does not read: each
     day the clock reads logs it once, so a backfill stuck for days stays in the log."""
-    monkeypatch.setattr(dr, "_logged", LogOnce())
+    _fresh_logs(monkeypatch)
     _stuck(leg)
     with caplog.at_level(logging.WARNING, logger=dr.__name__):
         await leg.run()
@@ -402,14 +410,32 @@ async def test_a_day_that_fills_the_logged_keys_does_not_silence_the_next_days_w
 ) -> None:
     """Fails when the keys a process logged on earlier days count against a later day: a
     process that had logged a thousand keys then logs no stuck backfill until it restarts.
-    The keys past a day's thousandth are not logged that day, and the next day's are."""
-    monkeypatch.setattr(dr, "_logged", LogOnce())
-    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    The orgs past a day's thousandth are not logged that day, and the next day's are."""
+    _fresh_logs(monkeypatch)
     _stuck(leg)
     with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        for n in range(1000):
+            dr._warn_past_bound(f"org-{n}", 1)
         await leg.run()
-        assert _stuck_warnings(caplog) == []  # the day's room is used
+        assert len(_stuck_warnings(caplog)) == 1000  # the day's room is used
         monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1001
+
+
+async def test_a_day_full_of_decision_warnings_still_logs_the_stuck_backfill_once(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the stuck backfill's warning shares its keys with the warnings logged for
+    each decision: the leg repairs before it backfills, so a day in which a thousand
+    decisions are warned of then logs no stuck backfill. The org's warning keeps keys of
+    its own, and is logged once that same day."""
+    _fresh_logs(monkeypatch)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the decisions' room is used
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
         await leg.run()
         await leg.run()
     assert len(_stuck_warnings(caplog)) == 1

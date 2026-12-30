@@ -235,6 +235,9 @@ _CHANGED: Final = "the decision changed since it was read; read it again and rev
 
 _ready_until = 0.0
 _logged = LogOnce()
+# The orgs warned of a stuck backfill, apart from `_logged`: the leg repairs before it
+# backfills, and a day whose repairs fill `_logged` leaves the org's warning its room.
+_past_bound_logged = LogOnce()
 
 
 class VerifyPlan(NamedTuple):
@@ -2171,8 +2174,8 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _once_a_day(what: str, key: str) -> bool:
-    """Whether to log `what` of `key`, a decision's id or an org: once a day a process,
-    while the day's keys leave room (`LogOnce`)."""
+    """Whether to log `what` of the decision `key`: once a day a process, while the day's
+    keys leave room (`LogOnce`)."""
     return _logged.first((what, key), _now().date())
 
 
@@ -2408,8 +2411,9 @@ async def _backfill(org: str, state: dict[str, Any], stop_at: float) -> int:
 def _warn_past_bound(org: str, skipped: int) -> None:
     """One warning a day for an org whose backfill left `skipped` upgrade records
     unstored for a confirmer past the spellings read: the org and the count, never a
-    decision or a person."""
-    if skipped and _once_a_day("past_bound", org):
+    decision or a person. Its keys are the orgs of the day (`_past_bound_logged`), so the
+    decisions warned of that day take none of its room."""
+    if skipped and _past_bound_logged.first(org, _now().date()):
         log.warning(
             "decision review leg: %d upgrade records of org %s are not stored: more than "
             "%d pairs of handle and address name each one's confirmer while the ledger "
