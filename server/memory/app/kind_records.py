@@ -20,12 +20,17 @@ recompute that failed. Each author's row of an edge is its author's, as an exper
 record is its writer's: another author's row stays, and the caller's outcome is held by a
 row of its own. The author is the token subject (`caller_in`), not the writer identity, so
 the writers under one subject (an agent's sessions, the users one service token writes
-for, every writer with auth off) share one row of an edge. Each edge names the record's
-assessment id (`record_kinds.ASSESSMENT`), which the record keeps while its result and
-evidence do, so a done experiment writes a live edge again, as a new assessment, only when
-either changed, read on the caller's own row; the caller's row of an assessment that
-stands on other authors' rows keeps the edge's declaration. A planned experiment supports
-or refutes nothing.
+for, every writer with auth off) share one row of an edge.
+
+Each edge names the record's assessment id (`record_kinds.ASSESSMENT`), which the record
+keeps while its result and evidence do. A done experiment writes a live outcome edge
+again, as a new assessment declared now, when it changes the result or evidence of its
+writer's done record, or when the assessment the edge names stands for another result or
+evidence (`_restated`). The edge's assessment is read from the caller's own row of it,
+or, when the caller holds none, from its newest live row, and one that no record the
+caller can read holds counts as another result. An outcome that stands on other authors'
+rows alone gets a row of the caller's that keeps the edge's declaration, so it assesses
+nothing anew. A planned experiment supports or refutes nothing.
 
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
@@ -1037,10 +1042,10 @@ async def _held_evidence(
 ) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[tuple[str, str], dict[str, Any]]]:
     """The experiment `key`'s live evidence edges by hypothesis and relation, each as its
     newest live author row (`operator_edges.collapse`), and the live row `author` holds of
-    each edge it holds, by hypothesis and relation. Read sequentially, as every read that
-    decides a write: a lagging replica could miss the edge a resend replaces."""
+    each edge it holds, by hypothesis and relation: the read answers each author's row of
+    an edge once, as its last write. Read sequentially, as every read that decides a
+    write: a lagging replica could miss the edge a resend replaces."""
     held: dict[str, dict[str, dict[str, Any]]] = {}
-    own: dict[tuple[str, str], dict[str, Any]] = {}
     with own_write_reads():
         stored = await operator_edges.author_rows_out(
             org, namespace, [key], relations=EVIDENCE_RELATIONS
@@ -1048,8 +1053,9 @@ async def _held_evidence(
     standing = [r for r in stored if r["tombstoned_at"] is None]
     for r in operator_edges.collapse(standing):
         held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = r
-    for r in operator_edges.collapse([r for r in standing if str(r["author"]) == author]):
-        own[(str(r["to_key"]), str(r["relation"]))] = r
+    own = {
+        (str(r["to_key"]), str(r["relation"])): r for r in standing if str(r["author"]) == author
+    }
     return held, own
 
 
