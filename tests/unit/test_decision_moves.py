@@ -38,6 +38,8 @@ EARLIER_ID = "55555555-5555-4555-8555-555555555555"
 DOCS = decision_moves._docs(MIRROR, SOURCE, SOURCE_ID)
 ID = "11111111-1111-4111-8111-111111111111"
 OTHER_ID = "44444444-4444-4444-8444-444444444444"
+# The decision's key held another memory id before: its versions copy with the decision's.
+EARLIER_INCARNATION = "66666666-6666-4666-8666-666666666666"
 KEY = "decision:0123456789abcdef~0123456789abcdef"
 OTHER_KEY = "decision:fedcba9876543210~0123456789abcdef"
 LINK = ScopeLink("restates", "decision:docs/decision:fedcba9876543210")
@@ -131,6 +133,8 @@ class _World:
     records_there: bool = False
     # What each write of the target names as its key.
     written: list[tuple[str, str]] = field(default_factory=list)
+    # Memory ids the source's key held before its head's.
+    earlier: set[str] = field(default_factory=set)
 
 
 @pytest.fixture
@@ -300,7 +304,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def ids_of(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         if namespace == COLLECTION:
             return {k: {ID} for k in keys if w.target_versions or w.target_edges}
-        return {k: {ID} for k in keys}
+        return {k: {ID} | w.earlier for k in keys}
 
     async def edges_of(org: str, keys: list[Any], **_: Any) -> dict[Any, list[LineageEdge]]:
         assert {k[0] for k in keys} == {COLLECTION}
@@ -579,6 +583,21 @@ def test_another_decision_at_the_target_key_is_refused_before_any_write(world: _
     assert _names(world) == ["lease", "released"]
 
 
+def test_a_move_goes_on_over_its_own_copy_stopped_at_an_earlier_incarnation(
+    world: _World,
+) -> None:
+    """A repeat of a move whose copy stopped partway, its newest row in the target under
+    an earlier incarnation of the source's key, since the versions copy oldest first.
+    Fails when that head is taken for another decision's and the move refused, which
+    leaves the decision in both stores for good, its copy never finished nor removed. A
+    head under a memory id the source's key never held is still refused (above)."""
+    world.earlier = {EARLIER_INCARNATION}
+    world.there = _row(namespace=COLLECTION, memory_id=EARLIER_INCARNATION, version=40)
+    world.target_versions = [40]
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert {"records", "purge"} <= set(_names(world))
+
+
 def test_a_decision_the_target_blacklist_refuses_is_not_moved(world: _World) -> None:
     """Fails when a decision whose active record the target's blacklist refuses is written
     there, or its source purged."""
@@ -664,6 +683,7 @@ class _LeftCopy:
 
     there: Any = None
     versions: list[int] = field(default_factory=lambda: [40, 41, 42])
+    incarnations: set[str] = field(default_factory=lambda: {ID})
     confirmed: bool = True
     busy: bool = False
     links: dict[tuple[str, str], list[ScopeLink]] = field(default_factory=dict)
@@ -691,7 +711,9 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
         return {}
 
     async def ids_of(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
-        return {k: {ID} for k in keys if k == (KEY if namespace == COLLECTION else NEW_KEY)}
+        if namespace == COLLECTION:
+            return {k: set(w.incarnations) for k in keys if k == KEY}
+        return {k: {str(w.there.memory_id) if w.there else ID} for k in keys if k == NEW_KEY}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         at = KEY if namespace == COLLECTION else NEW_KEY
@@ -736,22 +758,33 @@ def _remove_moved() -> str:
     )
 
 
-@pytest.mark.parametrize("served", [True, False], ids=["its row too", "its records"])
+@pytest.mark.parametrize(
+    "served",
+    ["row", "", "earlier"],
+    ids=["its row too", "its records", "an earlier incarnation's row"],
+)
 def test_what_a_stopped_move_left_under_another_key_is_removed_there(
-    left_copy: _LeftCopy, served: bool
+    left_copy: _LeftCopy, served: str
 ) -> None:
     """A narrowing about to copy a part asks for the removal of what its move of the
-    decision whole left in the mirror under the part's key (`remove_moved`). Fails when
-    the copy is looked for, or removed, at the decision's own key, which leaves it under
-    the decision's memory id; when it is removed without the decision's review lease, or
-    over another row than the one read; or when a link another decision holds to the copy
-    keeps naming it rather than the decision in the collection."""
+    decision whole left in the mirror under the part's key (`remove_moved`): its records,
+    its newest row too, or a newest row under an earlier incarnation of the collection's
+    key, which a copy stopped partway leaves, since the versions copy oldest first. Fails
+    when the copy is looked for, or removed, at the decision's own key, which leaves it
+    under the decision's memory id; when a partial copy is kept as a write made there
+    since, which leaves it there for good; when it is removed without the decision's
+    review lease, or over another row than the one read; or when a link another decision
+    holds to the copy keeps naming it rather than the decision in the collection."""
     held = (COLLECTION, OTHER_KEY)
     left_copy.links = {held: [ScopeLink("restates", decision_address(MIRROR, NEW_KEY))]}
-    if served:
+    version = {"row": 42, "earlier": 40}.get(served)
+    if served == "earlier":
+        left_copy.incarnations = {ID, EARLIER_INCARNATION}
+        left_copy.there = _row(NEW_KEY, version=40, memory_id=EARLIER_INCARNATION)
+    elif served == "row":
         left_copy.there = _row(NEW_KEY, version=42)
     assert _remove_moved() == ""
-    at = {NEW_KEY: 42} if served else {}
+    at = {NEW_KEY: version} if version else {}
     assert left_copy.log == [("lease", ID), ("purge", [MIRROR], [NEW_KEY], at)]
     assert left_copy.links[held] == [ScopeLink("restates", decision_address(COLLECTION, KEY))]
 
@@ -1297,6 +1330,8 @@ class _Widening:
     there: dict[str, set[str]] = field(default_factory=dict)
     busy: set[str] = field(default_factory=set)  # memory ids whose lease another holds
     unconfirmed: bool = False  # a copy's removal is not confirmed
+    # The versions the mirror holds of a key; its head's alone for a key not named.
+    versions: dict[str, list[int]] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -1350,7 +1385,7 @@ def widening(lineage: _Lineage, monkeypatch: pytest.MonkeyPatch) -> _Widening:
 
     async def memory_versions(org: str, namespace: str, key: str, **_: Any) -> list[int]:
         assert namespace == MIRROR
-        return list(range(1, lineage.rows[key].version + 1))
+        return list(w.versions.get(key, [lineage.rows[key].version]))
 
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         w.log.append(("undo", sorted({k[0] for k in keys}), [k[4] for k in keys]))
@@ -1526,6 +1561,7 @@ def test_a_copy_left_behind_is_removed_only_under_its_lease_and_never_over_a_new
     shared = _decision(lineage, "shared", author=SYNC_WORKER_ACTOR, version=5)
     lineage.edges["shared"].append(_edge(shared, "other.md", source_name="other"))
     widening.there = {k: {f"id-{k}"} for k in ("deleted", "mined", "shared")}
+    widening.versions = {"deleted": [4, 5]}
     lineage.there = {
         "deleted": _row("deleted", memory_id="id-deleted", namespace=COLLECTION, version=4),
         "shared": _row("shared", memory_id="id-shared", namespace=COLLECTION, version=6),
@@ -1535,6 +1571,26 @@ def test_a_copy_left_behind_is_removed_only_under_its_lease_and_never_over_a_new
     assert _widen() == decision_moves.Widened(left={"mined": "purging"})
     strays = [e for e in widening.log if e[0] in ("undo", "at")]
     assert strays == [("undo", [COLLECTION], ["deleted"]), ("at", {"deleted": 4})]
+
+
+def test_a_copy_left_behind_whose_head_is_no_version_of_the_mirrors_is_kept(
+    lineage: _Lineage, widening: _Widening
+) -> None:
+    """A widening finds in the collection, at the key a failed move copied, a head under
+    the decision's memory id at a version the mirror never held, stamped below the
+    mirror's head: a write made in the collection since the copy, whose stamp the
+    collection drew on its own. Fails when the copy is purged for being older than the
+    mirror's head, which deletes a write no one asked to delete: the two stores' stamps
+    say nothing of which write came last."""
+    _decision(lineage, "deleted", author="user:alice", tombstoned_at="2030-01-01", version=5)
+    widening.there = {"deleted": {"id-deleted"}}
+    widening.versions = {"deleted": [3, 5]}
+    lineage.there = {
+        "deleted": _row("deleted", memory_id="id-deleted", namespace=COLLECTION, version=4)
+    }
+    _widen()
+    assert ("lease", "id-deleted") in widening.log
+    assert [e for e in widening.log if e[0] in ("undo", "at")] == []
 
 
 def test_a_widening_past_its_budget_leaves_the_rest_for_the_next_assignment(

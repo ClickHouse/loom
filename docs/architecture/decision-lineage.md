@@ -1668,7 +1668,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   at the decision's own key. Before then a narrowing, as an earlier build's, moves a
   decision whole under its own key and copies a part at a key with a second suffix, so a
   mirror may hold decisions at keys of the whole namespace and such copies
-  (rolling-upgrade rule 1094). A new decision of the whole namespace, from the extractor
+  (rolling-upgrade rule 1094), but for a move begun once every live server wrote those
+  forms, which goes on under or beside the part's key if that stops holding. A new
+  decision of the whole namespace, from the extractor
   or from `decision.record`, takes the key it derives with no read of a mirror's
   decisions: the key a writer is answered says nothing of what a mirror holds, which the
   mirror's item lists may refuse that writer, and so it may share its key with such a
@@ -2105,24 +2107,26 @@ what an earlier one left.
   assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
-  namespace's rows of the key that carry a memory id or record id the mirror's rows of
-  the key hold, which no other decision's rows do, or a live or kept edge under the
-  mirror head's memory id, which a removal whose rows went leaves until its edges are
-  written `deleted`. A head in the namespace that is no version the mirror holds of the
-  key under the decision's memory id, a write made there since the copy, keeps its rows:
-  a copy keeps each version's stamp and every other write draws one afresh, and the two
-  stores' stamps say nothing of which write came last. A link another decision holds to
-  the copy names
-  the decision at its mirror address again, where it stays. The removal is purged again
-  while it is not confirmed, as the mirror's purge is. A widening also looks for such a
-  copy of a decision that stays in the mirror (one about to retire, one a person deleted,
-  one another source also supports, one whose items all left) and removes it under the
-  decision's review lease, so no copy a move is still writing is taken for one. A
-  decision whose copy is not removed by the end of the widening (its removal unconfirmed,
-  or its lease busy) does not retire yet, since the retire drops the edges by which the
-  next widening finds the copy, and is named `purging`. A key with no row in the mirror
-  whose namespace edges have no head beside them is such a removal, finished there, never
-  a landed move.
+  namespace's rows of the key that carry a memory id or record id the mirror's rows of the
+  key hold, which no other decision's rows do, or a live or kept edge under the mirror
+  head's memory id, which a removal whose rows went leaves until its edges are written
+  `deleted`. A head in the namespace is the copy's only under a memory id the mirror's key
+  held, the decision's or an earlier incarnation's, at a version the mirror holds of the
+  key: a copy keeps both and every other write draws them afresh, and the two stores'
+  stamps say nothing of which write came last. Any other head is a write made there since
+  the copy, which keeps its rows. A copy stopped partway, whose newest row is an earlier
+  incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
+  of the move goes on over it. A link another decision holds to the copy names the
+  decision at its mirror address again, where it stays. The removal is purged again while
+  it is not confirmed, as the mirror's purge is. A widening also looks for such a copy of
+  a decision that stays in the mirror (one about to retire, one a person deleted, one
+  another source also supports, one whose items all left) and removes it under the
+  decision's review lease, so no copy a move is still writing is taken for one. A decision
+  whose copy is not removed by the end of the widening (its removal unconfirmed, or its
+  lease busy) does not retire yet, since the retire drops the edges by which the next
+  widening finds the copy, and is named `purging`. A key with no row in the mirror whose
+  namespace edges have no head beside them is such a removal, finished there, never a
+  landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2234,14 +2238,17 @@ reader still reads, so it is split by version rather than moved whole.
   removal was not confirmed, at each key such a move writes that no move of this run goes
   on at: the decision's own key, where every move begun before the mark writes, and the
   key under each part's list origin with that key disambiguated
-  (`decision_narrowing._moves_left`). What the mirror holds at a key is the decision's own
-  when a memory id or a record id there is one the collection's key holds. Each is removed
-  under the decision's review lease, as a move's copy left behind is
-  ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`), and
-  no part is copied onto it, so no row of the mirror keeps the decision's memory id while
-  the collection holds it: the decision is left `busy` while any of it is left, and
-  `refused` while a write made at its key since keeps it. A key the mirror holds otherwise
-  leaves the decision as it is, named `refused`.
+  (`decision_narrowing._moves_left`), whatever the run does next, a decision left
+  `edited` included. What the mirror holds at a key is the decision's own when a memory id
+  or a record id there is one the collection's key holds, or a live or kept edge there is
+  under such a memory id, as a removal whose rows went leaves until its edges are written
+  `deleted`. Each is removed under the decision's review lease, as a move's copy left
+  behind is ([path changes](#path-changes), Copies left behind;
+  `decision_moves.remove_moved`), and no part is copied onto it. The decision is left
+  `busy` while any of it is left, and `refused` while a write made at its key since keeps
+  it, those rows staying; otherwise no row of the mirror keeps the decision's memory id
+  while the collection holds it. A key the mirror holds otherwise leaves the decision as
+  it is, named `refused`.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the decision's base key
@@ -2254,47 +2261,47 @@ reader still reads, so it is split by version rather than moved whole.
   moves a decision there (`decision_gates.narrowing_keys_ready`), the decision moves under
   its own key, as an older build moves it. A move an earlier run began goes on where it
   wrote, whatever the mark: at the decision's own key, beside the key, or under it while
-  no other decision holds it (`decision_narrowing._keeper_key`, which reads a row there as
-  the decision's own when its memory id or record id is one the collection's key holds,
-  in any version or state). What such a move wrote at a key this one does not go on at
-  (under the key, which the collection or another decision took since, or beside the key
-  it goes on at) is removed first, as before a part is copied (above). Every
-  memory version, a writer's own edit among them, every record, review record and edge,
-  and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`: a
-  change request, a code link, an event or instruction reference, a belief source, its
-  reinforcement and lexical statistics) goes with it, renamed to that key, and each
-  `restates` or `revises` link another decision holds to it names it there. The move's
-  first step runs under the review lease its copy holds, so nothing mining writes before
-  the copy goes with it: the decision is read again there, unchanged and with still no
-  version to stay, every proposal a document outside the part stated is deleted, and then
-  every edge of such a document is dropped in any state (the other parts', the other
-  sources', and one of the source's documents that supports no version), last, so a delete
-  that fails leaves every edge for the next run. A move an earlier run stopped partway
-  goes on from the rows it left, whose records keep their ids, as a copied part's never
-  do, so they are not read as that part's copy (`decision_narrowing._copied_before`); its
-  copy, when the move stops before the collection's purge, is removed at the key it was
-  written at, and a link another decision holds to it names the decision in the collection
-  again. The key is read before the lease: a move refused there because another decision
-  took the key since leaves the decision `busy`, and the next run reads the key again.
-  With no such part, or when an earlier run copied that part already (one whose settle
-  then found no version left to stay), every part is copied, that copy reused rather than
-  made twice, and the decision is purged from the collection, under its review lease and
-  read again there unchanged, as below. No part keeps the id then: moving the decision
-  under it would take memory versions that hold another part's text, whose redaction in
-  place runs as a mutation the move could copy before it applies. Nor does a copy take a
-  row the decision's memory id or key names, or a link another decision holds to it: each
-  names the whole decision, never a version, so no part can be told it is about, and a
-  copy would show it to the readers of a part it may not speak of. The purge deletes them,
-  as a retired decision's purge does. Either way, the other sources' documents whose live
-  edges went with the decision are asked to be mined again, as for a retired one, once the
-  move is done or the purge is confirmed, before the rows the change queued for the
-  decision end; a move stopped at its copy asks too, so the decision left in the
-  collection gets those edges back. One whose purge was not confirmed asks nothing, since
-  a mining beside that purge could write over the row it deletes, and a later run may hold
-  those edges no more (the move dropped them, or the purge landed since): the run counts
-  each such document (`Narrowed.unasked`, reported as for a retire), and the decision may
-  come back only at its next change. The switch's own run leaves the decision `purging`,
-  named in its `decisions_left`.
+  no other decision holds it (`decision_narrowing._keeper_key`, which reads what the
+  mirror holds there as before a part is copied); one under a key another decision took
+  since goes beside it, or, before the mark, to the decision's own key. What such a move
+  wrote at a key this one does not go on at is removed first, as before a part is copied
+  (above). Every memory version, a writer's own edit among them, every record, review
+  record and edge, and every row the decision's memory id or key names
+  (`decision_moves.MOVE_TABLES`: a change request, a code link, an event or instruction
+  reference, a belief source, its reinforcement and lexical statistics) goes with it,
+  renamed to that key, and each `restates` or `revises` link another decision holds to it
+  names it there. The move's first step runs under the review lease its copy holds, so
+  nothing mining writes before the copy goes with it: the decision is read again there,
+  unchanged and with still no version to stay, every proposal a document outside the part
+  stated is deleted, and then every edge of such a document is dropped in any state (the
+  other parts', the other sources', and one of the source's documents that supports no
+  version), last, so a delete that fails leaves every edge for the next run. A move an
+  earlier run stopped partway goes on from the rows it left, whose records keep their ids,
+  as a copied part's never do, so they are not read as that part's copy
+  (`decision_narrowing._copied_before`); its copy, when the move stops before the
+  collection's purge, is removed at the key it was written at, and a link another decision
+  holds to it names the decision in the collection again. The key is read before the
+  lease: a move refused there because another decision took the key since leaves the
+  decision `busy`, and the next run reads the key again. With no such part, or when an
+  earlier run copied that part already (one whose settle then found no version left to
+  stay), every part is copied, that copy reused rather than made twice, and the decision
+  is purged from the collection, under its review lease and read again there unchanged, as
+  below. No part keeps the id then: moving the decision under it would take memory
+  versions that hold another part's text, whose redaction in place runs as a mutation the
+  move could copy before it applies. Nor does a copy take a row the decision's memory id
+  or key names, or a link another decision holds to it: each names the whole decision,
+  never a version, so no part can be told it is about, and a copy would show it to the
+  readers of a part it may not speak of. The purge deletes them, as a retired decision's
+  purge does. Either way, the other sources' documents whose live edges went with the
+  decision are asked to be mined again, as for a retired one, once the move is done or the
+  purge is confirmed, before the rows the change queued for the decision end; a move
+  stopped at its copy asks too, so the decision left in the collection gets those edges
+  back. One whose purge was not confirmed asks nothing, since a mining beside that purge
+  could write over the row it deletes, and a later run may hold those edges no more (the
+  move dropped them, or the purge landed since): the run counts each such document
+  (`Narrowed.unasked`, reported as for a retire), and the decision may come back only at
+  its next change. The switch's own run leaves the decision `purging`, named in its
+  `decisions_left`.
 - **What stays.** Under the decision's review lease, with the decision read again and
   unchanged since its copies were made (its head version, its review records and its
   split), the collection's side is settled (`decision_removal.narrowing_plan`): each

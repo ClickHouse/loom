@@ -383,9 +383,10 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     `refused`, `changed`, `purging`, `edited`, or a move's reason). The part that would
     keep the decision's id when nothing stays is copied like the others when an earlier
     run left a copy of it already (`_copied_before`), which is then reused, never made
-    twice. A split that would lose a writer's own edit (`_edit_lost`) copies nothing; one
-    that would copy a part first removes what an earlier run's move of the decision left
-    in the mirror (`_moves_left`)."""
+    twice. What an earlier run's move of the decision left in the mirror at a key no move
+    of this run goes on at is removed first (`_moves_left`), whatever the run does next,
+    so a decision left `edited` keeps none of it there. A split that would lose a writer's
+    own edit (`_edit_lost`) copies nothing."""
     plan = read.plan
     seen = await decision_review.reviewed_state(
         change.org, change.collection, str(read.head.memory_id)
@@ -405,14 +406,14 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
         if target is not None:
             earlier[keeper] = target
             keeper = None
+    if left := await _moves_left(change, read, keeper):
+        return "none", left
     try:
         lost = keeper is None and await _edit_lost(change, read, leaving, q, whole=not stays)
     except OverloadedError:
         return "none", "busy"
     if lost:
         return "none", "edited"
-    if left := await _moves_left(change, read, keeper):
-        return "none", left
     forks: dict[str, str] = {}
     for part in plan.parts:
         if part.origin == keeper:
@@ -959,8 +960,10 @@ async def _rows_at(
     """Of `keys`, those at which the mirror holds rows of the decision's own, and those at
     which it holds rows of another decision: a memory id or a record id there that the
     collection's key holds, in any version or state, or one it does not
-    (`purge_store.incarnations`, `purge_store.record_ids`), as `decision_moves` finds a
-    move's strays."""
+    (`purge_store.incarnations`, `purge_store.record_ids`). A live or kept edge there under
+    a memory id the collection's key holds is the decision's own too: a removal whose rows
+    went and whose edges are not yet written `deleted` leaves it. As `decision_moves` finds
+    a move's strays (`_strays`)."""
     org, mirror, collection = change.org, change.mirror, change.collection
     own = read.memory_key
     at = sorted(set(keys))
@@ -970,9 +973,18 @@ async def _rows_at(
         purge_store.incarnations(org, collection, [own]),
         purge_store.record_ids(org, collection, [own]),
     )
+    with decision_reads(), own_write_reads():
+        edges = await decision_sources.edges_of_decisions(
+            org, [extractor_key(mirror, k) for k in at]
+        )
     mine = own_ids.get(own, set()) | {str(read.head.memory_id)}
     ours = own_recs.get(own, set())
-    held = {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
+    edged = {
+        key[4]
+        for key, of_key in edges.items()
+        if any(e.state in SUPPORTING_STATES and str(e.memory_id) in mine for e in of_key)
+    }
+    held = edged | {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
     other = {k for k in at if ids.get(k, set()) - mine or recs.get(k, set()) - ours}
     return held, other
 

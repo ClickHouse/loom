@@ -837,12 +837,17 @@ async def _copied_head(
     org: str, head: MemoryRow, from_store: str, memory_key: str, memory_id: str
 ) -> bool:
     """Whether `head`, the target's newest row at the key a move of the source's decision
-    `memory_key` wrote, is a row the move copied: under the decision's memory id `memory_id`
-    at a version the source holds of the key, which a copy keeps and every other write
-    draws afresh. Versions are each store's own stamps, so no order between the two stores'
+    `memory_key` (whose head is under `memory_id`) wrote, is a row the move copied: under a
+    memory id the source's key held, its head's or an earlier incarnation's, which a copy
+    stopped partway leaves newest (`_copy_versions` copies the versions oldest first), at
+    a version the source holds of the key. A copy keeps both and every other write draws
+    them afresh. Versions are each store's own stamps, so no order between the two stores'
     says which write came last."""
     if str(head.memory_id) != memory_id:
-        return False
+        with decision_reads(), own_write_reads():
+            held = await purge_store.incarnations(org, from_store, [memory_key])
+        if str(head.memory_id) not in held.get(memory_key, set()):
+            return False
     with decision_reads(), own_write_reads():
         versions = await store.memory_versions(org, from_store, memory_key)
     return int(head.version) in versions
@@ -1071,11 +1076,14 @@ async def _write_target(
     at `to_key` is another decision, or, where the target holds no head yet, when its
     blacklist refuses this one; `busy` where the target holds no head yet but a history
     of the key, a history left by a removed copy whose delete still runs, which the
-    version copy would take for versions it holds."""
+    version copy would take for versions it holds. A head there under an earlier
+    incarnation of the source's key is the start of this decision's own copy, which a move
+    stopped partway left (`_copied_head`): the move goes on over it."""
     memory_key = head.memory_key
-    if there is not None and str(there.memory_id) != str(head.memory_id):
-        return _Copied("refused")
     try:
+        if there is not None and str(there.memory_id) != str(head.memory_id):
+            if not await _copied_head(org, there, from_store, memory_key, str(head.memory_id)):
+                return _Copied("refused")
         if there is None:
             with decision_reads(), own_write_reads():
                 if await store.memory_versions(org, to_store, to_key):
