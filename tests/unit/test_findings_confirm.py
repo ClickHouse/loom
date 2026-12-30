@@ -42,6 +42,7 @@ from tests.unit.findings_world import (
     PERSON,
     RETIRED,
     SCHEMA,
+    SCHEMA_NAMES,
     World,
     record,
 )
@@ -57,7 +58,8 @@ def stored(
 ) -> str:
     """A finding the agent wrote, its record carrying `removals`; its address."""
     world.actor = "process:bot"
-    asyncio.run(records.write_record(record(item, key=key), removals=removals))
+    written = record(item, key=key, schema=world.schema)
+    asyncio.run(records.write_record(written, removals=removals))
     world.actor = PERSON
     world.reads.clear()
     return world.owner(key)
@@ -305,9 +307,14 @@ def test_a_finding_that_now_names_another_item_answers_changed(world: World) -> 
     assert len(world.links.calls) == calls
 
 
+@pytest.mark.parametrize(("schema", "written"), SCHEMA_NAMES)
 def test_a_relation_that_now_requires_an_attribute_confirms_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, schema: str, written: str
 ) -> None:
+    """Fails too when the refusal writes the schema's name outside `quoted_name`: the
+    message holds it whole between single quotes with a quote mark written as its escape,
+    or says the name is not shown."""
+    world.schema = schema
     owner = stored(world)
     graded = relations.index(
         [
@@ -331,8 +338,8 @@ def test_a_relation_that_now_requires_an_attribute_confirms_nothing(
 
     assert refused.value.extra == {"reason": "attribute_missing", "field": "link.relation"}
     assert refused.value.message == (
-        "Nothing was confirmed: schema finding links by relation suspected_cause: it requires "
-        "an attribute, which a finding does not carry."
+        f"Nothing was confirmed: schema {written} links by relation suspected_cause: it "
+        "requires an attribute, which a finding does not carry."
     )
     assert len(world.links.calls) == calls
 

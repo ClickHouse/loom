@@ -8322,27 +8322,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      does; `ignored_args` and `did_you_mean` hold the name as sent on both builds, as
      does the `field` of a nesting refusal that shows the name. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
-     namespaces when they cannot be listed together, where N-1 lists them. N's code or
-     tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
-     `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
-     that could not be checked and the transports' own errors that quote a name the
-     caller sent read the same on both builds for a name that can be listed, holds no
-     quote mark and no character that renders as nothing, and whose quoted form is
-     within the bound; N writes a name that holds one by the same rule, and
-     `(name not shown)` for one that cannot be listed or whose quoted form is past
-     the bound. Codes, statuses and fields are the same on both builds, except for a
-     name that cannot be listed: N's index refusal has no `namespace` field and N's
-     `UNKNOWN_BRANCH` has an empty `branch`; and except for an argument name that can
-     be listed and whose quoted form is past the bound: N's nesting refusal has no
-     `field`. A client reads the code and the fields,
-     never the words. The ledger row's error text is built from the text each build
-     answers, within the same 200 characters, so the same refused call can read
-     differently on the two builds. No fleet gate, and a rollback leaves nothing
-     behind. `tests/unit/test_refusal_scope_names.py` and
+     namespaces when they cannot be listed together, where N-1 lists them; N's
+     `UNKNOWN_FIELD` gives the count of the fields a record's schema does not declare
+     the same way, where N-1 writes the list as `repr` does. N's code or tracker index
+     refusal over MCP writes the token's subject quoted, N-1 bare; N's
+     `memory.record.write` and `knowledge.links.confirm` refusals of the relation a
+     record schema's `link` names write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE`
+     writes its namespace quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`,
+     `UNKNOWN_BRANCH`, the refusal of branches that could not be checked, the record
+     refusals that name a schema or a field a caller chose (`SCHEMA_NOT_FOUND`,
+     `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`,
+     `BAD_FIELD_NAME`) and the transports' own errors that quote a name the caller sent
+     read the same on both builds for a name that can be listed, holds no quote mark and
+     no character that renders as nothing, and whose quoted form is within the bound; N
+     writes a name that holds one by the same rule, and `(name not shown)` for one that
+     cannot be listed or whose quoted form is past the bound. N quotes the value
+     `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` refuse in at most
+     500 characters, a longer one cut and ending in `…`, where N-1 quotes it whole.
+     Codes, statuses and fields are the same on both builds, except for a name that
+     cannot be listed: N's index refusal has no `namespace` field, N's `UNKNOWN_BRANCH`
+     has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when the undeclared
+     names cannot be listed together; and except for an argument name that can be listed
+     and whose quoted form is past the bound: N's nesting refusal has no `field`. A
+     client reads the code and the fields, never the words. The ledger row's error text
+     is built from the text each build answers, within the same 200 characters, so the
+     same refused call can read differently on the two builds. No fleet gate, and a
+     rollback leaves nothing behind. `tests/unit/test_refusal_scope_names.py` and
      `tests/unit/test_handler_refusal_names.py` check N's answers;
      `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
      `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
-     argument. The mixed-version gate does not check this rule.
+     argument; `tests/unit/test_memory_record_write_validation.py`,
+     `tests/unit/test_record_identity.py`, `tests/unit/test_record_schemas_pg.py`,
+     `tests/unit/test_memory_schema_propose.py`,
+     `tests/unit/test_record_constraints.py`, `tests/unit/test_memory_record_query.py`,
+     `tests/unit/test_findings_write.py` and `tests/unit/test_findings_confirm.py` check
+     the record refusals. The mixed-version gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
