@@ -2102,8 +2102,12 @@ the call's arguments, so it compiles them again for the parked refs of the names
 own documents it reads, and compiles nothing when it holds none: `linked_to` as the
 search compiles it, and `not_linked` over the documents of those refs alone, in their
 namespaces whatever the source filter selects now, with no candidate read and no bound,
-since the page's first answer kept those documents under the bounds. A source gone since
-the first answer refuses no page. A later page of a `search.query` listing by date also
+since the page's first answer kept those documents under the bounds. A labelled
+document's ref names the derived shadow that stores it, and its links are judged under the
+reader's label scope of its target, as the search judged them: once the reader lost its
+set, it holds no link and its links count for nothing, and the page leaves out and reads
+what a page whose document is gone does. A source gone since the first answer refuses no
+page. A later page of a `search.query` listing by date also
 plans its knowledge section from the call's arguments (`_listed_on`), for the documents
 past its cursor, its facet counts and `set_changed`: that compiles both filters over the
 scope under their bounds, as the first page does, so a filter past a bound by then
