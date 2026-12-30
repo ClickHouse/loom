@@ -83,7 +83,14 @@ from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
+from server.memory.domain.past_time import (
+    CHANGE_KINDS,
+    Decision,
+    Verdict,
+    decide,
+    lines_unread,
+    standing_lines,
+)
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
 from server.memory.store import past_time as store
@@ -193,6 +200,9 @@ class KeyAnswer:
     high: bool = False
     # The text matches a deletion and is not served.
     refused: bool = False
+    # A delete under the name the served version lies under is at or above it: the
+    # version is retained history of its line, probed as such (`KeyBounds.retains`).
+    retained: bool = False
     # The head check or the fence hid the key: it answers as one that never existed.
     dropped: bool = False
     gaps: frozenset[str] = frozenset()
@@ -300,10 +310,12 @@ def head_verdict(
 
 
 def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
-    """`deleted` when a delete of the key lies above the version; `current` when none
-    does and the key's newest version has its content and status (a touch, a
-    verification or an entity re-emit is not a change); `changed` otherwise."""
-    if bounds.last_delete is not None and bounds.last_delete > row.version:
+    """`deleted` when a delete that ended the key lies above the version
+    (`KeyBounds.key_delete`: not one stamped while the key's version under the other name
+    was served, which ended its own line alone); `current` when none does and the version
+    a read with no time field serves has its content and status (a touch, a verification
+    or an entity re-emit is not a change); `changed` otherwise."""
+    if bounds.key_delete is not None and bounds.key_delete > row.version:
         return "deleted"
     same = bounds.newest_sha256 == str(row.content_sha256) and bounds.newest_status == row.status
     return "current" if same else "changed"
@@ -370,8 +382,21 @@ def judge(
     judges the version that
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
-    newest = max(rows, key=lambda r: r.version, default=None)
+    so a hidden version never gives its place to the version below it. Of the key's two
+    names, one whose newest version at the bound the request may not read, or which is
+    not served, decides nothing beside one whose newest version it may read, or which is
+    served and readable (`standing_lines`), as a read with no time field leaves out a head
+    the request may not read and serves a served one first; a read of one exact version
+    reads every name's. The statements
+    read at most `VERSIONS_PER_KEY` versions of each name: a full page cuts the answer
+    where its name stands, or where it holds no version at the bound beside a name that
+    does (`lines_unread`)."""
+    standing = (
+        rows
+        if instants.version is not None
+        else standing_lines(rows, instants.record_ns, lambda r: label_scope.admits(r, label))
+    )
+    newest = max(standing, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
@@ -389,16 +414,26 @@ def judge(
         return absent("retention_window", verdict="not_retained")
     if state == "pending" or bounds is None or head is None:
         return absent("pending", verdict="pending")
-    # A full page may leave versions below it unread: the answer can be cut.
-    truncated = len(rows) >= store.VERSIONS_PER_KEY
-    # A version of an earlier life of the key that the window has removed. Within a
-    # life `created_at` does not rise as the version falls, so when the window has
-    # removed the lowest version read it has removed every unread one below it, and
-    # the page is not cut. A restored snapshot can carry an older `created_at` at a
-    # newer version; the answer there is still `not_retained`, which serves nothing.
-    if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
-        truncated = False
-    rows = [r for r in rows if not aged_out(r.created_at, window, now)]
+    # A name's full page may leave versions below it unread: the answer can be cut. A
+    # version of an earlier life of the key that the window has removed: within a life
+    # `created_at` does not rise as the version falls, so when the window has removed the
+    # lowest version of a page it has removed every unread one below it, and the page is
+    # not cut. A restored snapshot can carry an older `created_at` at a newer version;
+    # the answer there is still `not_retained`, which serves nothing.
+    pages: dict[str, list[MemoryRow]] = {}
+    for r in rows:
+        pages.setdefault(r.namespace, []).append(r)
+    full = {
+        name
+        for name, page in pages.items()
+        if len(page) >= store.VERSIONS_PER_KEY
+        and not aged_out(min(page, key=lambda r: r.version).created_at, window, now)
+    }
+    if instants.version is None and lines_unread(rows, instants.record_ns, full):
+        cut: Decision[MemoryRow] = Decision("no_recorded_assertion", cut=True)
+        return KeyAnswer(cut, high=bounds.high, gaps=frozenset({"cut"}), newest=newest)
+    truncated = any(r.namespace in full for r in standing)
+    rows = [r for r in standing if not aged_out(r.created_at, window, now)]
     decision = decide(
         rows,
         instants.record_ns,
@@ -426,6 +461,7 @@ def judge(
         superseded_at=_superseded_at(row, rows, bounds),
         since=_since(row, bounds),
         high=bounds.high,
+        retained=bounds.retains(row.namespace, row.version),
         gaps=frozenset(gaps),
     )
 
@@ -500,15 +536,17 @@ _ProbeGroup = tuple[str, bool]
 
 def _probe_groups[K](answers: dict[K, KeyAnswer]) -> dict[_ProbeGroup, list[K]]:
     """The keys whose text would be served, by the refusal scope each is probed in. A
-    version at or below its key's newest delete is probed with the erasure-only scope,
-    as retained history of a deleted key is: a point deletion refuses its own value from
-    being written again, which must not hide the history that deletion kept."""
+    version at or below a delete under its own name is probed with the erasure-only scope,
+    as retained history of a deleted key is (`KeyAnswer.retained`): a point deletion
+    refuses its own value from being written again, which must not hide the history that
+    deletion kept, a person's delete of their kept version with the key served under the
+    other name too."""
     groups: dict[_ProbeGroup, list[K]] = {}
     for key, answer in answers.items():
         row = answer.row
         if answer.verdict != "value" or row is None:
             continue
-        groups.setdefault((row.user_id or "-", answer.since == "deleted"), []).append(key)
+        groups.setdefault((row.user_id or "-", answer.retained), []).append(key)
     return groups
 
 
@@ -1241,10 +1279,11 @@ async def read_versions(
             if asked
             else {}
         )
-        # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
-        # `highest`. A version asked below the newest of a full list may have versions
-        # below it that the list left out, so the key is read again at that version:
-        # the fence then judges it over the versions a read by key at it holds.
+        # A key's list holds its newest `VERSIONS_PER_KEY` versions under each name at or
+        # below `highest`, so a list that holds as many may hold a full name's. A version
+        # asked below the newest of such a list may have versions below it that the list
+        # left out, so the key is read again at that version: the fence then judges it
+        # over the versions a read by key at it holds.
         short: dict[int, set[KeyId]] = {}
         for key, version in asked:
             held = versions.get(key, [])
@@ -1293,7 +1332,8 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key)
+# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key
+# under each name it lies under)
 _READ_KEYS_MAX = 4096
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
@@ -1959,16 +1999,15 @@ async def history_guard(
     }
     began = {key: as_aware_utc(head.created_at) for key, head in read.heads.items()}
     guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began)
-    # A version at or below its key's newest delete is retained history of a deleted
-    # key: only an erasure's refusal withholds it.
+    # A version at or below a delete under its own name is retained history of its line:
+    # only an erasure's refusal withholds it (`KeyBounds.retains`).
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
     for key, versions in by_key.items():
         held = read.bounds.get(key)
-        last_delete = None if held is None else held.last_delete
         for r in versions:
             if guard.hides(r) or not r.value or r.redacted_at is not None or guard.withholds(r):
                 continue
-            retained = last_delete is not None and r.version <= last_delete
+            retained = held is not None and held.retains(r.namespace, r.version)
             groups.setdefault((r.user_id, retained), []).append(r)
     refused: set[tuple[str, int]] = set()
     for (user_id, erasure_only), members in groups.items():

@@ -36,6 +36,8 @@ def _head(version: int, *, created: datetime = NOW - timedelta(days=1), **kw: An
 
 
 def _bounds(newest: int, **kw: Any) -> KeyBounds:
+    """A key's bounds under one name: its newest delete is the delete that ended it."""
+    kw.setdefault("key_delete", kw.get("last_delete"))
     fields: dict[str, Any] = {
         "newest": newest,
         "last_delete": None,
@@ -3482,7 +3484,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
     assert "version <= {k:UInt64}" in sql
-    assert "LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key" in sql
+    assert "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key" in sql
     assert call.params["ids"] == [KEY, other]
     assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
     assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)

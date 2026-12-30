@@ -32,7 +32,7 @@ _VERSION = 1_900_000_000_000_000_000
 
 
 # A key's bounds and head when its newest version is its live head.
-_PLAIN = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
+_PLAIN = KeyBounds(_VERSION, None, None, None, None, False, SINCE, "", "active")
 _NEWEST = Head(_VERSION, None, None, SINCE)
 
 
@@ -524,8 +524,8 @@ async def test_a_key_a_read_by_key_would_not_serve_has_no_entry_and_no_count(
         "k4": Head(_VERSION, None, SINCE, SINCE),
     }
     store.bounds = {
-        "k2": KeyBounds(_VERSION, _VERSION, None, None, False, SINCE, "", "active"),
-        "k4": KeyBounds(_VERSION, None, None, None, True, SINCE, "", "active"),
+        "k2": KeyBounds(_VERSION, _VERSION, _VERSION, None, None, False, SINCE, "", "active"),
+        "k4": KeyBounds(_VERSION, None, None, None, None, True, SINCE, "", "active"),
     }
     exposed: list[list[str]] = []
     monkeypatch.setattr(query, "_record_read_exposure", lambda _op, _in, keys: exposed.append(keys))
@@ -851,6 +851,7 @@ def _page_rows(names: list[str], kind: str = "added") -> list[dict[str, Any]]:
             "rows_before": 0,
             "after": (_VERSION, "active", False),
             "versions_in_window": 1,
+            "line_ended": 0,
             "kind": kind,
         }
         for name in names
@@ -1238,6 +1239,7 @@ async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> N
         deletes = [v for v, d, _ in history if d]
         bounds = KeyBounds(
             max(v for v, _, _ in history),
+            max(deletes) if deletes else None,
             max(deletes) if deletes else None,
             None,
             None,

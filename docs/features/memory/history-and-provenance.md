@@ -420,9 +420,15 @@ world time ([typed records and definitions](past-time-reads.md#typed-records-and
 
 ## What changed between two times: `memory.changes`
 
-`memory.changes` lists the keys of a namespace whose newest version at `until` differs
-from the one at `since`. Both are record times: `since` is exclusive, `until` is
-inclusive and is the time of the read when it is not sent. `agent`, `user_id` and
+`memory.changes` lists the keys of a namespace whose version at `until` differs from its
+version at `since`. A key's version at a time is the one that stands then: its newest
+version, or, where the key has versions under both the namespace and its derived shadow
+(a person's kept version beside the shared one, or a key a labelled write moved to the
+other name), the newest of one name: the name whose newest version you may read and,
+between two such, the one whose newest version is served, as a read by key with no time
+field serves it ([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
+Both are record times: `since` is exclusive, `until` is inclusive and is the time of
+the read when it is not sent. `agent`, `user_id` and
 `session_id` keep the list to one agent, user or session; without them, or with `*`,
 it holds every key the token may read. A generated client sends its own agent unless
 the call names one, so it passes `agent: "*"` for the whole namespace. A key whose only event in the window is its expiry has no
@@ -431,7 +437,11 @@ version there and is not listed.
 Each entry names the key and its identity, the `kind` of the change, the versions
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
-`versions_in_window`. The `actor` is who wrote the value the after version holds: for a
+`versions_in_window`. `changed_at` is when the change took effect: the time a judged
+retirement names; for an after version older than the one before, under the other name,
+the time of the newest version you may read of the before version's name at `until`,
+which ended its stand (a delete, or a version stored as a duplicate), and never before
+`since`; else the time the after version was recorded. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
 [the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
 text its writer sent, so the op is a content read: it takes `audience` and answers only
@@ -443,12 +453,18 @@ holds, where in force means the status is `active` or `conflicted`:
 
 | Kind       | When                                                                           |
 | ---------- | ------------------------------------------------------------------------------ |
-| `deleted`  | The newest version at `until` is a delete.                                     |
+| `deleted`  | The version at `until` is a delete.                                            |
 | `added`    | The key had no version at `since`.                                             |
 | `restored` | In force at `until`, and deleted at `since` or at some time inside the window. |
 | `added`    | In force at `until` and not at `since`.                                        |
 | `retired`  | In force at `since` and not at `until`.                                        |
 | `revised`  | Any other change.                                                              |
+
+For a key with versions under both names, a labelled write's move included, a delete
+under one name stamped while the other name's version stood, served and one you may
+read, deletes nothing of the key: the other stands, and a later version is not
+`restored`. A version you may not read never stands, so for a reader who does not read
+the moved version the tombstone a move leaves is the key's delete.
 
 A key stored again with the text and status it had has a newer version, so it is listed
 as `revised` with `text_changed: false`. `memory.touch`, `memory.lock`, `memory.unlock`,
@@ -759,7 +775,10 @@ recorded, was deleted or is out of reach.
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
   `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
-- A session digest lists the keys it compressed (`derived_from` on a `summary` hit).
+- A session digest lists the keys it compressed, a current-state observation the key of the
+  memory row it repeats and a derived aggregate the keys of the memories whose derived
+  facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an
+  `observation` and a `derived` hit).
 - `memory.lineage` (`scope="shared"`) walks a shared memory's promotion: the event, who
   promoted it, the supporting rows, the learnings candidate it came from when one matches
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
@@ -1250,11 +1269,19 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
   ranked rows the window leaves out: a memory's key is listed also when those rows hold
   only a chunk of its long value, its current-state observation, a session digest that
-  compressed it, or a session passage whose extraction served that memory first. A
-  precedent lists the key when its window held the memory's row. For a profile key it
-  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
-  every cached answer and precedent in the org whose window held that key, in every
-  namespace.
+  compressed it, a derived aggregate that lists a fact derived from it, or a session
+  passage whose extraction served that memory first. No answer is cached from an entity
+  summary, which restates memories and carries none of their keys. A precedent lists the
+  key when a hit of its window had the memory's key, and none is stored for a window that
+  holds an entity summary, or a hit that quotes a memory under another key (a chunk with a
+  parent memory, a digest of memories it names, an observation, a derived aggregate) while
+  no hit of the window has that memory's key. For a profile key it reaches, the deletion is
+  org-wide: every user's profile has the same key, so it clears every cached answer and
+  precedent in the org whose window held that key, in every namespace. `cache_rows_deleted`
+  and `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone
+  (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
+  from its memory): a row of another namespace that listed the key is deleted and not
+  counted.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.

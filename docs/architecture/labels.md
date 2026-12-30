@@ -1146,8 +1146,29 @@ The other labelled tables follow the same placement:
   reader loses the readable version's value at a time before the delete, and the delete
   after it, which it reads where the kept version was never written. A kept version beside
   the shared one under another row key leaves the shared one's head as it is. The kept
-  version's holder reads the newer of it and the shared version. Every other hidden
-  version stays among the key's versions, hides the key where it decides and labels it
+  version's holder reads the newer of it and the shared version. A key's versions under
+  the namespace and under a shadow the request reads are two lines, one row of the key
+  under each name, and a delete ends its own line alone. At a bound, of each name's newest
+  version, the one the request may read stands first, then the one it may read that is
+  served (not a delete or a version stored unserved, such as a `duplicate`), then the
+  newer (`domain.past_time.standing_lines`), as a read with no time field leaves out a
+  head the request may not read and serves a served head first
+  (`reads.WILDCARD_KEY_ORDER`). So a holder who deleted their kept version reads the
+  shared one, a holder whose shared version was deleted or stored as a duplicate reads
+  their kept one, and the tombstone a labelled write stamps on the version it moved away
+  from, above the version it wrote (`labels.supersede_other_name`), is no delete of the
+  key for a reader of the moved version. A delete ended the key only where the other
+  name's version at its stamp was not one the request may read and is served
+  (`past_time._ended`): only such a delete makes an earlier version read as `deleted`
+  since, a later one `restored`, and a key leave a search's set at an earlier time; a
+  version below a delete under its own name is probed for refusals as retained history. A
+  reader who does not read the moved version's set, a reader of another set of the shadow
+  or of none, reads that tombstone as the key's delete, as a read with no time field finds
+  no version it may read: a version the request may not read decides which line stands
+  only where the other name's newest version is one it may not read either, and then hides
+  the key. Each name's versions are read up to the page bound of a key apart, so a page of
+  one name leaves the other's read. Every other hidden version stays among the key's
+  versions, hides the key where it decides and labels it
   `high` when it is. A request that reads a set of the shadow sends the term whatever the
   shadow holds, with an empty list when it holds no kept set the request does not read, so
   whether the shadow holds another person's kept set changes no statement or the columns
@@ -1165,7 +1186,12 @@ The other labelled tables follow the same placement:
   does, under either store, a kept set of a shadow read whole that was stored since the
   request's copy of the shadow's sets was loaded, until the org's label-set watermark
   moves. The change feed judges the two versions a change compares and counts only the
-  versions the condition admits. The upstream ladder ends a key's list above its first
+  versions the condition admits. It compares the versions that stand at each bound, so a
+  delete under one name stamped while the other name's version stood changes nothing and
+  restores nothing after it, and dates a change back to an older version under the other
+  name by the newest version of the newer one's name at `until` the request may read,
+  which ended its stand, and never before `since`. The upstream ladder ends a key's list
+  above its first
   hidden version, which then reads as cut, and selects and judges the label columns only
   while the condition reads them. An identity's list there holds its versions under the
   target and the derived shadow together; `memory.chain`, which shows one row, reads each
@@ -4071,7 +4097,9 @@ function under `server/` that calls `pair_of` without either.
   left out of its versions, its bounds, the keys a list or a search names and the changes
   `memory.changes` lists. A kept version that is the newest version of its row key is
   still that row key's hidden head, which drops the key for such a reader
-  ([reading labelled rows](#reading-labelled-rows)).
+  ([reading labelled rows](#reading-labelled-rows)). Its holder is served there as at
+  present: a delete of either version, or a version of either stored unserved, leaves the
+  other.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.

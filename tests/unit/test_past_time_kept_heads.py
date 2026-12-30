@@ -112,14 +112,14 @@ async def test_a_read_by_key_takes_the_head_from_the_history(bound: int, served_
     if bound == V1:
         assert answer.serves_value and answer.row is not None and answer.row.version == V1
     else:
-        assert answer.verdict == "withdrawn" and not answer.serves_value
+        assert answer.verdict == "no_recorded_assertion" and not answer.serves_value
     assert read == absent
     assert sent == sent_absent
     held = (await _read(_kept(), HOLDER, bound, served_by))[0].answers[KEY]
     if bound == V1:
         assert held.serves_value and held.row is not None and held.row.version == V1
     elif bound == V2:
-        assert held.verdict == "withdrawn"
+        assert held.verdict == "no_recorded_assertion" and not held.dropped
     else:
         assert held.serves_value and held.row is not None and held.row.value == "B"
 

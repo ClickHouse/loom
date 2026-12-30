@@ -25,7 +25,7 @@ vector, when the text has one, by one more read of each kind, of the served hits
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,10 +47,14 @@ from server.memory.store.past_time import (
     _UNFENCED,
     KeyId,
     ScopeQuery,
+    _ended,
     _key_filters,
     _key_id,
+    _of_line,
     _reduction_params,
+    _shadow_stands,
     _state,
+    _two_names,
 )
 
 # A whole-second column's time had not come by the record bound: the rule's test of an
@@ -133,9 +137,15 @@ def as_of_set(
     with `FINAL`. The namespace is read by the names of `label` alone, less the kept sets
     it does not read (`label_scope.unkept_and`), so another person's kept version is no
     head, delete or `high` version of a key: each leg reads the head version it ranks
-    under the whole condition."""
+    under the whole condition. Where those names are the namespace and its shadow, the
+    head is that of the name whose line stands at the bound (`past_time._shadow_stands`),
+    and the delete tested is one that ended the key (`past_time._ended`), which a read by
+    key reads as `since: deleted`: a delete under one name stamped while the other stood
+    ends its own line alone. A key whose standing line turns on which of a version's rows
+    the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
+    two = _two_names(label, search.query.namespace, params)
     where = _key_filters(search.query, scope, params)
     if search.session_ids:
         where += " AND session_id IN {session_ids:Array(String)}"
@@ -172,17 +182,35 @@ def as_of_set(
         params["run"] = search.run_id
     state = _state(tested)
     head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
+    shadow = _shadow_stands(_COUNTED, head) if two else ""
+
+    def of_head(aggregate: Callable[[str], str], test: str = _COUNTED) -> str:
+        """`aggregate` of the versions that pass `test`, under the name that decides."""
+        if not shadow:
+            return aggregate(test)
+        return _of_line(lambda line: aggregate(f"{test} AND {line}"), shadow)
+
+    passed = " AND ".join(passes)
+    highest = of_head(lambda t: f"maxIf({head}, {t})")
+    differs = f"bitXor({highest}, {of_head(lambda t: f'maxIf({lowest}, {t})')}) != {_ONE_STATE}"
+    if two:
+        # Which line stands can turn on the row a version's duplicates resolve to too.
+        differs = f"{differs} OR ({shadow}) != ({_shadow_stands(_COUNTED, lowest)})"
+    # A key deleted since is left out, as a read by key says `since: deleted`: any delete
+    # under one name, and under two the newest that ended the key (`past_time._ended`).
+    newest_delete = _ended() if two else "maxIf(version, tombstoned_at IS NOT NULL)"
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               maxIf(version, {_COUNTED}) AS head_version,
-               argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED}) AS head_sha,
-               argMaxIf({" AND ".join(passes)}, {head}, {_COUNTED}) AS head_passes,
-               bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
+               {of_head(lambda t: f"maxIf(version, {t})")} AS head_version,
+               {of_head(lambda t: f"argMaxIf(toStringCutToZero(content_sha256), {head}, {t})")}
+                   AS head_sha,
+               {of_head(lambda t: f"argMaxIf({passed}, {head}, {t})")} AS head_passes,
+               {differs}
                    AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
-               maxIf(version, tombstoned_at IS NOT NULL) AS newest_delete,
+               {newest_delete} AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
                max(has(tags, 'consolidated')) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))

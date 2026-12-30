@@ -16,15 +16,19 @@ The statements apply the head check a read by key and `memory.history` apply
 (`past_time.head_verdict`) to each key's head in ClickHouse (`store._changes`): a key whose
 head is gone or one the request may not read, was stamped deleted by an erasure, has passed
 the retention window, is `high` and past its own expiry, or is ahead of the history, is on
-no page and in no count, as a key that never existed. A writer's own delete passes it, so
-a `deleted` change is listed. The page's keys are then judged by `head_verdict` itself,
-against the heads and bounds a read by key reads, the Postgres authority's under it
-(`_served`). The two agree unless a head changed between the two reads, or the authority's
-head is ahead of ClickHouse's: a key the second leaves out then has no entry, and is still
-counted. So a page holds fewer entries than `limit` only then, and can hold none while
-`truncated` is true; its cursor continues after the last key the statement named. The page
-is not read on to fill it: a short page needs the two reads of one key's head to disagree,
-and the cursor already reads on from where the page ends.
+no page and in no count, as a key that never existed. A writer's own delete passes it, so a
+`deleted` change is listed. A key's versions under the namespace and under a shadow the
+request reads are two lines, and a delete ends its own alone: a holder's delete of their
+kept version is a change back to the shared version, dated by that delete, and a labelled
+write's tombstone of the version it moved away from changes nothing for a reader of the
+version it wrote. The page's keys are then judged by `head_verdict` itself, against the
+heads and bounds a read by key reads, the Postgres authority's under it (`_served`). The
+two agree unless a head changed between the two reads, or the authority's head is ahead of
+ClickHouse's: a key the second leaves out then has no entry, and is still counted. So a
+page holds fewer entries than `limit` only then, and can hold none while `truncated` is
+true; its cursor continues after the last key the statement named. The page is not read on
+to fill it: a short page needs the two reads of one key's head to disagree, and the cursor
+already reads on from where the page ends.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
@@ -336,8 +340,12 @@ def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
     # A later write of a retired key carries the key's `invalid_at` forward, older than
-    # the write's own stamp: the change is then dated by the write.
+    # the write's own stamp: the change is then dated by the write. An after version older
+    # than the before one, under the other name, took effect when the before version's
+    # line stopped standing (`ChangedKey.ended`).
     retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
+    ended = None if row.ended is None else bound_time(row.ended)
+    took_effect = [t for t in (retired_at, ended) if t is not None]
     return MemoryChange(
         agent=agent,
         user_id=user_id,
@@ -348,7 +356,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_before=None if row.version_before is None else bound_time(row.version_before),
         version_after=row.version_after,
         recorded_after=recorded_after,
-        changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
+        changed_at=max([recorded_after, *took_effect]),
         actor=row.actor,
         source_class=fenced_class(row.source_class),
         source_trace=trace_body(row.source_trace),
