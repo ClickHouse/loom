@@ -290,14 +290,65 @@ async def test_a_target_head_hidden_while_the_removals_are_unread_leaves_no_vers
     assert versions[KEY] == [] and cut == set()
 
 
-async def test_a_hidden_version_below_a_readable_one_cuts_the_identity_under_both_names(
+async def test_a_hidden_version_with_nothing_readable_below_it_cuts_no_list(
     reader: None,
 ) -> None:
-    """The reader reads the newer of two versions in the shadow and not the one below it.
-    Fails when the target's versions below the hidden one stand for its time: the identity
-    reads as cut there under both names, as one name's list does."""
+    """The reader reads the newer of two versions in the shadow and not the one below it,
+    the oldest there. Fails when the hidden version cuts the identity under both names, so
+    the target's older version is left out and the rule answers unknown: from the hidden
+    version up to the readable one the shadow held no head the reader may read, so the
+    target's version stood for that time, as a read at a past time serves it. The answer
+    is the one the history without the hidden version gives."""
     rows = (
         _row(NS, V0, "A"),
+        _row(SHADOW, V2, "C", label_set=READ_SET),
+        _row(NS, V3, "D"),
+    )
+    found = []
+    for history in (rows, (*rows, _row(SHADOW, V1, "B"))):
+        versions, cut = await upstream_reads.ladder_versions(
+            ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*history))
+        )
+        found.append(([(v.namespace, v.version) for v in versions[KEY]], cut))
+    assert found[0] == found[1] == ([(NS, V3), (SHADOW, V2), (NS, V0)], set())
+
+
+async def test_a_list_read_to_its_limit_with_hidden_rows_below_its_end_is_cut(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow holds a readable version and hidden ones below it, the oldest there. A
+    name's list is limited with the rows the reader may not read counted, as a cap is:
+    read to its limit, the run of the shadow below its end is not known, so the identity
+    reads as cut there under both names, and the target's version below it is left out.
+    One hidden version fewer leaves the list short of its limit, and the identity whole.
+    Fails when a list read to its limit at a hidden row reads as whole."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 2)
+    rows = (
+        _row(NS, V0, "A"),
+        _row(SHADOW, V2, "B"),
+        _row(SHADOW, V3, "C", label_set=READ_SET),
+        _row(NS, V4, "D"),
+    )
+    found = []
+    for history in (rows, (*rows, _row(SHADOW, V1, "E"))):
+        versions, cut = await upstream_reads.ladder_versions(
+            ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=LocalCH(*_setup(*history))
+        )
+        found.append(([(v.namespace, v.version) for v in versions[KEY]], cut))
+    assert found[0] == ([(NS, V4), (SHADOW, V3), (NS, V0)], set())
+    assert found[1] == ([(NS, V4), (SHADOW, V3)], {SHARED})
+
+
+async def test_a_hidden_version_above_a_readable_one_cuts_the_identity_under_both_names(
+    reader: None,
+) -> None:
+    """The shadow holds a readable version, a hidden one above it, and a readable one
+    above that. Fails when the target's versions at or below the hidden one stand for its
+    time: the run of the shadow there is not known, so the identity reads as cut there
+    under both names."""
+    rows = (
+        _row(NS, V0, "A"),
+        _row(SHADOW, V0 + 1, "E", label_set=READ_SET),
         _row(SHADOW, V1, "B"),
         _row(SHADOW, V2, "C", label_set=READ_SET),
         _row(NS, V3, "D"),
@@ -375,7 +426,7 @@ async def test_under_postgres_a_hidden_kept_head_leaves_the_shared_row_as_it_rea
     _read_as(monkeypatch, read)
     _postgres(monkeypatch, _kept_heads("newer"))
     heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
-    assert heads == {SHARED: (SHARED_ID, V2)} and hidden == {(SHADOW, SHARED)}
+    assert heads == {(NS, SHARED): (SHARED_ID, V2)} and hidden == {(SHADOW, SHARED)}
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True))
     _on(monkeypatch, ch, _INTO_KEY)
     found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
