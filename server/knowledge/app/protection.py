@@ -6,7 +6,7 @@ turned on only where it holds: on a server that requires sign-in, or that answer
 single user, and once every live replica enforces it. It is removed by the person who
 set it, under any spelling the directory ties to them, or by an admin of the namespace.
 A labelled document stored in its namespace's derived shadow is administered in that
-namespace, the one a grant names, and its removal is asked only by a caller its label
+namespace, the one a grant names, and its removal is accepted only from a caller its label
 scope serves the document to. A repository's document is read-only in Loom already:
 protecting it is refused, and the repository is where it is protected.
 """
@@ -93,8 +93,8 @@ async def protection_fields(
 
 
 async def _require_remover(doc: DocumentRow, actor: str, missing: Exception) -> None:
-    """`missing` unless the caller's label scope of `doc`'s target serves it a labelled
-    `doc` (`label_scope.hides`), so no answer tells a document it may not read from none;
+    """`missing` when `doc` is labelled and the caller's label scope of its target leaves
+    it out (`label_scope.hides`), so no answer tells a document it may not read from none;
     then 403 `protection_owner` unless `actor` set the protection on `doc` or administers
     its target, the namespace a grant names and a reply shows (the gate refuses every
     caller a derived shadow); 503 when a check cannot be read and none allows it."""

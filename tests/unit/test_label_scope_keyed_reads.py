@@ -704,12 +704,13 @@ def _shadow_chunk(uri: str) -> str:
 
 
 async def _labelled_page(
-    monkeypatch: pytest.MonkeyPatch, *, holds: bool, addressed: str, uri: str
+    monkeypatch: pytest.MonkeyPatch, *, read: str, addressed: str, uri: str
 ) -> tuple[Any, list[tuple[str, list[str]]], list[str]]:
     """A page addressed to `addressed`, read by a viewer of it and of NS, of two parked
     refs: `uri` in NS's derived shadow, then `_SHOWN` in NS. The chunk tables hold the
     labelled chunk of `_LABELLED` and `_SHOWN`'s. The reader's label scope of NS reads the
-    set `_LABEL` when it `holds` it. The gate refuses every caller a derived shadow, as
+    set `_LABEL` (`holds`), lost it (`lost`), or could not be read (`unread`: the label
+    sets and the removals unread). The gate refuses every caller a derived shadow, as
     `authz.check_preamble` does. The page's answer, each statement it sent with the names
     of its parameters, and each namespace the gate was asked, then each whose capture
     consent narrowed the page (`consent:<namespace>`)."""
@@ -729,7 +730,11 @@ async def _labelled_page(
             raise PermissionError(f"no {role} on {namespace}")
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={_SHADOW: (_LABEL,)} if holds else {})
+        if read == "holds":
+            return LabelScope(targets=targets, shadows={_SHADOW: (_LABEL,)})
+        if read == "lost":
+            return LabelScope(targets=targets)
+        return LabelScope(targets=targets, summary_unread=True, shadows_unread=True)
 
     async def dressed(input: Any, hits: list[Any], **_k: Any) -> list[Any]:
         return hits
@@ -784,22 +789,23 @@ async def _labelled_page(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("addressed", [NS, "home"], ids=["own", "other"])
-@pytest.mark.parametrize("holds", [True, False], ids=["holds", "lost"])
+@pytest.mark.parametrize("read", ["holds", "lost", "unread"])
 async def test_a_parked_chunk_of_a_labelled_document_is_read_under_its_targets_label_scope(
-    monkeypatch: pytest.MonkeyPatch, holds: bool, addressed: str
+    monkeypatch: pytest.MonkeyPatch, read: str, addressed: str
 ) -> None:
     """A labelled document's parked chunk names the derived shadow that stores it, which
-    the gate refuses every caller and which holds no capture consent: the page asks the
-    reach and the consent of its target and reads the chunk again under the target's label
-    scope, here on the real chunk tables. A reader
-    who holds the label set is served it in parked order; one who lost the set since the
-    page was parked is answered as for a chunk gone since: counted `changed_since_page`,
-    with the same statements sent, so neither the counts, the cursor nor the reads tell
-    the two apart."""
+    the gate refuses every caller and which has no consent of its own (it resolves to the
+    operator default): the page asks the reach and the consent of its target and reads the
+    chunk again under the target's label scope, here on the real chunk tables. A reader
+    who holds the label set is served it in parked order. One who lost the set since the
+    page was parked, or whose label state could not be read, is answered as for a chunk
+    gone since: counted `changed_since_page`, with the same statements sent, so neither
+    the counts, the cursor nor the reads tell the two apart."""
     from server.memory.app.loom_search import parked
 
+    holds = read == "holds"
     answer, sent, asked = await _labelled_page(
-        monkeypatch, holds=holds, addressed=addressed, uri=_LABELLED
+        monkeypatch, read=read, addressed=addressed, uri=_LABELLED
     )
     served = [hit.source_uri for hit in answer.hits("knowledge")]
     assert served == ([_LABELLED, _SHOWN] if holds else [_SHOWN])
@@ -811,7 +817,7 @@ async def test_a_parked_chunk_of_a_labelled_document_is_read_under_its_targets_l
     if holds:
         return
     gone, gone_sent, _ = await _labelled_page(
-        monkeypatch, holds=False, addressed=addressed, uri="notes/gone.md"
+        monkeypatch, read=read, addressed=addressed, uri="notes/gone.md"
     )
     cut = parked.page_coverage(gone, view="full")
 

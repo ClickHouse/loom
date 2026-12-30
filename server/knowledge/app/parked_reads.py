@@ -2,31 +2,31 @@
 its key, at the document version it was served at, under the scope the fresh search would
 read with now.
 
-A ref's namespace must still be one the caller reads. A labelled document's chunk names
-the derived shadow that stores it, which the gate refuses every caller: its reach is its
-target's, and the target's label scope judges the chunk when it is read again, so a
-reader who lost the label set since the page was parked fails the ref as for a chunk gone
-since, with the same reads. A chunk of the namespace's own documents is read through the
-fresh search's statement scope (`search._where`) over the targets, their readable shadows
+A ref's namespace must still be one the caller reads. A labelled document's chunk names the
+derived shadow that stores it, which the gate refuses every caller: its reach is its
+target's, and the target's label scope judges the chunk when it is read again, so a reader
+who lost the label set since the page was parked fails the ref as for a chunk gone since,
+with the same reads. A chunk of the namespace's own documents is read through the fresh
+search's statement scope (`search._where`) over the targets, their readable shadows
 included, its filters and the copy freshness check too, so a predicate that scope gains
-holds on a page too:
-the link filters and the facet conditions are compiled again, `not_linked` over the
-documents of those chunks alone, so an item whose facet values no longer pass fails.
-A chunk of the repository a code scope added is read under that leg's filters, and a
-passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
-copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
-original namespace it was served in, and read at its key once admitted (`hydrate`). These
-reads run at once. Under `lifecycle: exclude_archived` a hit archived since the cut is left
-out, as a search leaves one out; when the archives cannot be read the hits are served as
-`include` would serve them, and the page names it in `applied`, as a search does. The
-survivors get their document's fields as a search serves them (`dressed_hits`), each in its
-parked place, and what the first answer set on each beside its chunk (`_as_served`), then
-masked for the caller's field classes as a search's page is (`field_masking`). A ref
-that any step leaves out fails: a document changed, removed or archived since, an excluded
-one, a copy whose access list no longer admits the reader, a read that failed. A page of a
-search with `include_hidden` is refused, before any read, to whom the search would refuse
-it (`document_rules.require_person`): the page call does not name the field, its list does.
-The refusal raises, and the page lists the documents leg `refused`.
+holds on a page too: the link filters and the facet conditions are compiled again,
+`not_linked` over the documents of those chunks alone, so an item whose facet values no
+longer pass fails. A chunk of the repository a code scope added is read under that leg's
+filters, and a passage the glossary added, with the copies it lists, under its pass's
+`match`. A mirrored copy is admitted to the reader as a search admits one
+(`ReadPlan.check`), under the original namespace it was served in, and read at its key once
+admitted (`hydrate`). These reads run at once. Under `lifecycle: exclude_archived` a hit
+archived since the cut is left out, as a search leaves one out; when the archives cannot be
+read the hits are served as `include` would serve them, and the page names it in `applied`,
+as a search does. The survivors get their document's fields as a search serves them
+(`dressed_hits`), each in its parked place, and what the first answer set on each beside
+its chunk (`_as_served`), then masked for the caller's field classes as a search's page is
+(`field_masking`). A ref that any step leaves out fails: a document changed, removed or
+archived since, an excluded one, a copy whose access list no longer admits the reader, a
+read that failed. A page of a search with `include_hidden` is refused, before any read, to
+whom the search would refuse it (`document_rules.require_person`): the page call does not
+name the field, its list does. The refusal raises, and the page lists the documents leg
+`refused`.
 
 A page of a search ordered by date also asks whether its listing changed since the first
 page: the digest of the scope it reads (`scope_digest`) and whether a document it lists
