@@ -19,8 +19,10 @@ rules did not use, so the node cap holds and the answer does not depend on which
 returns first. The derived links join the read's graph whole (`LinkWalk.derived`): a
 graph the reply budget cuts leaves out stored links, and its answer retains the proof of
 each mirrored copy a derived path rests on and notes each row it draws on for the run's
-record of its reads (`LinkWalk.note`). A paged links read walks the rules on its
-first page alone: a page read with `links.cursor` carries no derived link.
+record of its reads (`LinkWalk.note`). A rule that warns of a bound or a hub tells that
+links exist past those it serves, so it notes every row its reads gathered too. A paged
+links read walks the rules on its first page alone: a page read with `links.cursor`
+carries no derived link.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from server.knowledge.app.item_links_read import (
     SeedRef,
     ServedRow,
     authority_terms,
+    counted_rows,
     disjoint,
     holds_more,
     link_proofs,
@@ -206,8 +209,9 @@ class _Path:
 @dataclass(slots=True)
 class _Walk:
     """Where one rule's walk stands: the items the last step reached, each with its path,
-    the items where a path ended, every item it charged to the budget, and why it
-    answered fewer links."""
+    the items where a path ended, every item it charged to the budget, why it answered
+    fewer links, and the rows of every link its reads gathered (`counted_rows`), which a
+    warning tells exist."""
 
     seed: SeedRef
     nodes_left: int
@@ -218,6 +222,7 @@ class _Walk:
     reasons: dict[WarningReason, None] = field(default_factory=dict)
     # the budget ran out inside a step
     spent: bool = False
+    counted: list[ServedRow] = field(default_factory=list)
 
     def bound(self) -> WarningReason | None:
         """The bound that stops the walk before its next step: a frontier past
@@ -279,6 +284,8 @@ async def _walk(
                 walk.ends.setdefault(stored, found)
     out = await _answer(seeded.scope.org, seed, rule, walk.ends)
     out.warnings = [DerivedWarning(rule=rule.name, reason=r) for r in walk.reasons]
+    if walk.reasons:  # a bound or a hub tells of links the answer does not serve
+        out.rows += tuple(walk.counted)
     # A hub leaves out the paths through one item; the node and seed bounds stop the walk.
     out.cut = bool(walk.reasons.keys() - {"hub"})
     metrics.record_link_read(
@@ -316,6 +323,7 @@ async def _step(
             at=seeded.at,
             valid_at=seeded.valid_at,
         )
+    walk.counted += (r for ref in refs for r in counted_rows(ref, got[ref], got[ref].links))
     reached: dict[Address, tuple[Resolved, _Path]] = {}
     for ref in refs:
         nl = got[ref]
@@ -344,7 +352,7 @@ async def _step(
     # item holds: the budget stops the walk where one more lies past them.
     if i == 0 and "nodes" not in walk.reasons:
         seed = walk.seed
-        if await holds_more(
+        past = await holds_more(
             seeded.scope,
             seed,
             got[seed],
@@ -354,8 +362,10 @@ async def _step(
             skip=(),
             at=seeded.at,
             valid_at=seeded.valid_at,
-        ):
+        )
+        if past is not None:
             walk.reasons["nodes"] = None
+            walk.counted += counted_rows(seed, past, past.links)
     return reached
 
 

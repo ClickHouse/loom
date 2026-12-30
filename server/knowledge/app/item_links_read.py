@@ -1492,16 +1492,17 @@ async def holds_more(
     direction: Literal["out", "in", "both"] = "both",
     at: datetime | None = None,
     valid_at: datetime | None = None,
-) -> bool:
-    """Whether the node of `seed`, whose `node_links` read of resolved ends with the same
-    arguments is `read`, holds a link the reader may read past those the read kept that
-    is no address form of one of them (`merge_forms`): a bounded read keeps `want + 1`
-    links whether or not more follow, so a caller that tells the reader more exist asks
-    this first. One read past the last link kept, of one link more than it kept, since
-    the forms past it of each kept link join into one; False for a read that is not
-    bounded."""
+) -> NodeLinks | None:
+    """The read past the links `read` kept, when the node of `seed`, whose `node_links`
+    read of resolved ends with the same arguments is `read`, holds a link the reader may
+    read there that is no address form of a kept one (`merge_forms`); None when it holds
+    none, or `read` is not bounded. A bounded read keeps `want + 1` links whether or not
+    more follow, so a caller that tells the reader more exist asks this first, and notes
+    the rows of the links it returns, whose existence its answer then tells. One read
+    past the last link kept, of one link more than it kept, since the forms past it of
+    each kept link join into one."""
     if read.last_key is None:
-        return False
+        return None
     kept = {_joined_by(read, link) for link in read.links}
     past = (
         await node_links(
@@ -1518,7 +1519,8 @@ async def holds_more(
             valid_at=valid_at,
         )
     )[seed]
-    return past.degree_bounded or any(_joined_by(past, link) not in kept for link in past.links)
+    more = past.degree_bounded or any(_joined_by(past, x) not in kept for x in past.links)
+    return past if more else None
 
 
 def _joined_by(nl: NodeLinks, link: LogicalLink) -> tuple[str, str, str]:

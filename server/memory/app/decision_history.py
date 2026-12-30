@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple
 
+from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, plain_reads, query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.instances import fleet_at_cached
@@ -561,10 +562,12 @@ async def _walk(
     first end it reaches; with none it is left out. A version is reached only from the one
     that replaces it, so that end is one no other node reached first. The side is cut
     where an end finds no room or a node holds a decision link past those its read kept
-    (`item_links_read.holds_more`), never for a read that held every one. Each link kept
-    notes the row of each item asserting it that is no decision (`_asserting_items`) on
-    the run's record of the reader's reads, so a write drawn from the chain carries a
-    labelled row's label set."""
+    (`item_links_read.holds_more`, its probes read side by side), never for a read that
+    held every one. Each link kept notes the row of each item asserting it that is no
+    decision (`_asserting_items`) on the run's record of the reader's reads, so a write
+    drawn from the chain carries a labelled row's label set. A cut side tells that links
+    exist past those it serves: it notes those rows of every link it read and of each
+    link a probe found."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -577,6 +580,7 @@ async def _walk(
     waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
     found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
     drawn: dict[tuple[NodeId, NodeId, str], tuple[item_links_read.ServedRow, ...]] = {}
+    read_rows: list[item_links_read.ServedRow] = []  # those of every link read
     bounded: list[tuple[SeedRef, NodeLinks]] = []
     cut = False
     # Hop by hop up to `depth`, while a node is left to read: a hop with none reads nothing.
@@ -612,6 +616,8 @@ async def _walk(
             if links.degree_bounded:  # its node may hold links past the ones it kept
                 bounded.append((ref, links))
             for link in links.links:
+                rows = _asserting_items(links, link)
+                read_rows += rows
                 end = links.resolved.get(link.link)
                 other = None if end is None else _node_of(end)
                 if end is None or other is None:
@@ -620,7 +626,7 @@ async def _walk(
                 at = as_aware_utc(link.asserted_at)
                 if (*pair, link.relation) not in found:
                     found[(*pair, link.relation)] = ChainLink(*pair, link.relation, at)
-                    drawn[(*pair, link.relation)] = _asserting_items(links, link)
+                    drawn[(*pair, link.relation)] = rows
                 reached_from[other].add(node)
                 if other not in reached:
                     reached[other] = ChainEnd(*other, hop + 1, side, end.title, end.source_class)
@@ -638,15 +644,28 @@ async def _walk(
             frontiers[hop + 1].append(node)
     # A bounded read keeps one link more than it wants, which may be every one its node
     # holds: the chain is cut where one more lies past them.
-    for ref, links in bounded:
-        if cut:
-            break
-        cut = await item_links_read.holds_more(
-            scope, ref, links, pairs, terms, hub_degree=hub_degree, skip=(), direction=direction
+    if not cut and bounded:
+        past = await gather_or_cancel(
+            *(
+                item_links_read.holds_more(
+                    scope,
+                    ref,
+                    nl,
+                    pairs,
+                    terms,
+                    hub_degree=hub_degree,
+                    skip=(),
+                    direction=direction,
+                )
+                for ref, nl in bounded
+            )
         )
+        more = [nl for nl in past if nl is not None]
+        cut = bool(more)
+        read_rows += (r for nl in more for link in nl.links for r in _asserting_items(nl, link))
     shown = {*starts, *placed}
     kept = {k: x for k, x in found.items() if x.from_node in shown and x.to_node in shown}
-    item_links_read.note_served(r for k in kept for r in drawn[k])
+    item_links_read.note_served(read_rows if cut else (r for k in kept for r in drawn[k]))
     return DecisionChain(sorted(placed.values(), key=_placed_order), list(kept.values()), cut)
 
 

@@ -417,6 +417,43 @@ async def test_a_bounded_read_keeps_its_links_as_they_stand_up_to_its_last(
     assert held(behind) == held(alone)
 
 
+async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`holds_more` over real reads: the seed links F by two address forms, the first
+    sorting first and the second last, with three links between; a read of three keeps
+    F, B, C and D. Fails when the read past D finds more in F's later form alone, or in a
+    row of a set the reader lacks; a link X asserts there is more."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    first, item, later = "kb/f0", "docs/f0.md", "docs/f2.md"
+    between = sorted((f"docs/f{i}.md" for i in (3, 8, 35)), key=lambda u: key(ORG, u))
+    assert key(ORG, first) < key(ORG, between[0])
+    assert key(ORG, between[-1]) < min(key(ORG, item), key(ORG, later))
+    world.alias(first, item, reason="lookup_form")
+    world.link(SEED, SEED, first)
+    for uri in (item, *between):
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    terms = item_links_read.authority_terms(scope, "strong")
+
+    async def more() -> item_links_read.NodeLinks | None:
+        got = await item_links_read.node_links(scope, [seed], [], terms, 3, hub_degree=2, skip=())
+        assert got[seed].last_key == ("references", 1, key(ORG, between[-1]))
+        return await item_links_read.holds_more(
+            scope, seed, got[seed], [], terms, hub_degree=2, skip=()
+        )
+
+    assert await more() is None
+    world.doc(later)
+    world.link(H, SEED, later, ns=SHADOW)
+    assert await more() is None
+    world.link(X, SEED, later, ns=SHADOW)
+    found = await more()
+    assert found is not None and later in [x.other_address for x in found.links]
+
+
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

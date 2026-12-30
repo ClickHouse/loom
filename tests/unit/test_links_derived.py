@@ -25,6 +25,7 @@ from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import Graph
 from server.knowledge.app import fresh_reads, item_links_read, links_derived
+from server.knowledge.domain.addresses import key
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.store import document_facets
 from server.observability import metrics
@@ -270,6 +271,32 @@ async def test_a_hub_past_the_first_step_is_not_walked_through(
     assert graph["truncated"] is False and outcomes == ["ok"]
 
 
+async def test_the_links_that_make_an_item_a_hub_are_noted(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `hub` warning, which tells that an item on the way holds more links
+    than a step reads, notes no row of those links on the run's record of the reader's
+    reads: a labelled document asserts one, no path continues through the hub, and a
+    write drawn from the answer would carry no label of that document."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    shadow = naming.shadow_of("pub")
+    world.shadows[shadow] = (7,)
+    world.doc("docs/labelled.md", ns=shadow, label_set_id=7)
+    for i in range(3):
+        world.doc(f"teams/t{i}.md")
+    world.link(ISSUE_1, ISSUE_1, "teams/t0.md", relation="member_of")
+    world.link(ISSUE_1, ISSUE_1, "teams/t1.md", relation="member_of")
+    world.link("docs/labelled.md", ISSUE_1, "teams/t2.md", ns=shadow, relation="member_of")
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+
+    with request_work.collect_served() as served:
+        graph = await derived.get(relations=["owned_by"])
+
+    assert edges(graph) == {}
+    assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "hub", "relation": ""}]
+    assert served.label_sets == {(shadow, 7)}
+
+
 async def test_the_item_read_is_never_a_hub_and_a_bounded_middle_is(
     world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,6 +364,7 @@ async def test_the_budget_stops_the_item_read_only_where_a_link_lies_past_it(
 
     # The issue sorts past the two the read keeps.
     issue_3 = "docs/issue-3.md"
+    assert key(ORG, issue_3) > max(key(ORG, ISSUE_1), key(ORG, ISSUE_2))
     world.doc(issue_3)
     world.link(SEED, SEED, issue_3, relation="fixes")
     monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 5)
@@ -348,6 +376,65 @@ async def test_the_budget_stops_the_item_read_only_where_a_link_lies_past_it(
     assert set(edges(graph)) == {("touches", ISSUE_1)}
     assert graph["derived_warnings"] == [{"rule": "touches", "reason": "nodes", "relation": ""}]
     assert graph["truncated"] is True
+
+
+async def test_the_link_past_the_item_read_that_spends_the_budget_is_noted(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `nodes` warning, which tells that the item holds a link past those
+    its read kept, notes no row of that link on the run's record of the reader's reads: a
+    labelled document asserts it, the links read leaves the rule's relation out, and a
+    write drawn from the answer would carry no label of that document."""
+    shadow = naming.shadow_of("pub")
+    labelled, issue_3 = "docs/labelled.md", "docs/issue-3.md"
+    assert key(ORG, issue_3) > max(key(ORG, ISSUE_1), key(ORG, ISSUE_2))
+    world.shadows[shadow] = (7,)
+    world.doc(labelled, ns=shadow, label_set_id=7)
+    world.doc(ISSUE_2, deleted=True)
+    world.doc(issue_3)
+    world.link(labelled, SEED, issue_3, ns=shadow, relation="fixes")
+    derived.defs = [rule("touches", FIXES)]
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 2)
+
+    with request_work.collect_served() as served:
+        graph = await derived.get(relations=["touches"])
+
+    assert derived.calls[0][2] == 1
+    assert set(edges(graph)) == {("touches", ISSUE_1)}
+    assert graph["derived_warnings"] == [{"rule": "touches", "reason": "nodes", "relation": ""}]
+    assert served.label_sets == {(shadow, 7)}
+
+
+async def test_a_form_or_a_hidden_row_past_the_item_read_spends_no_budget(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The item read keeps one link more than the budget left: one to the item's first
+    address form, and one to a deleted document no path continues through. Fails when a link past them that is a
+    later address form of a kept one, or a row of a set the reader lacks, says the budget
+    stopped the walk: neither is a link the answer leaves out."""
+    shadow = naming.shadow_of("pub")
+    first, item, gone, hidden_end = "kb/f0", "docs/f0.md", "docs/f8.md", "docs/f35.md"
+    assert key(ORG, first) < key(ORG, gone) < key(ORG, hidden_end) < key(ORG, item)
+    world.alias(first, item, reason="lookup_form")
+    world.doc(item)
+    world.doc(gone, deleted=True)
+    for uri in (first, gone, item):
+        world.link(SEED, SEED, uri)
+    derived.defs = [rule("touches", Step("references", "out"))]
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 2)
+
+    graph = await derived.get(relations=["touches"])
+
+    assert derived.calls[0][2] == 1
+    assert set(edges(graph)) == {("touches", item)}
+    assert graph["derived_warnings"] == [] and graph["truncated"] is False
+
+    world.shadows[shadow] = (7,)
+    world.doc("docs/hidden.md", ns=shadow, label_set_id=8)
+    world.doc(hidden_end)
+    world.link("docs/hidden.md", SEED, hidden_end, ns=shadow)
+
+    assert await derived.get(relations=["touches"]) == graph
 
 
 async def test_a_step_past_the_frontier_bound_stops_the_walk(

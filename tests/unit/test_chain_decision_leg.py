@@ -314,8 +314,9 @@ async def test_a_link_a_labelled_document_asserts_is_noted_on_the_run_s_record(
     """Fails when a chain link a labelled document asserts beside the decision that owns it
     notes no row on the run's record of the reader's reads: the chain serves the link on
     that document's word, and a write drawn from it carries no label. The owning decision,
-    a node of the chain its leg notes, adds nothing here, nor does an asserting document
-    of a link the chain leaves out."""
+    a node of the chain its leg notes, adds nothing here. Fails too when the link the
+    chain leaves out for want of room notes nothing: the cut tells that it exists, so the
+    document of another set asserting it is noted as well."""
     shadow = naming.shadow_of("pub")
     adr, other = (shadow, "docs/adr.md"), (shadow, "docs/other.md")
     owner = (TEAM, _at(TEAM))
@@ -352,8 +353,46 @@ async def test_a_link_a_labelled_document_asserts_is_noted_on_the_run_s_record(
 
     assert found.links == [ChainLink((TEAM, KEY, ""), (COMPANY, KEY, ""), "revises", _AT)]
     assert found.cut
-    assert served.label_sets == {(shadow, 7)}
+    assert served.label_sets == {(shadow, 7), (shadow, 8)}
     assert served.namespaces == {"pub"}
+
+
+async def test_the_link_past_a_bounded_read_that_cuts_the_side_is_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the link a read past a node's kept links finds, which cuts the side,
+    notes no row on the run's record of the reader's reads: a labelled document asserts
+    it, the chain serves nothing of it but the cut, and a write drawn from the chain would
+    carry no label of that document."""
+    shadow = naming.shadow_of("pub")
+    adr, other = (shadow, "docs/adr.md"), "elsewhere"
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    titles = {**_TEAM_READ, _at(COMPANY): "Use the stream", _at(other): "Use the queue"}
+    store = _Store([*twice, (_at(TEAM), _at(other), "revises")], titles)
+    store.install(monkeypatch)
+    plain = store.node_links
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        return {
+            s: replace(
+                nl,
+                links=[
+                    replace(x, owners=(adr,)) if x.other_address == _at(other) else x
+                    for x in nl.links
+                ],
+                owner_rows={adr: ServedRow(shadow, 7, ())},
+            )
+            for s, nl in got.items()
+        }
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert _nodes(found) == [(COMPANY, "", 1, "why")] and found.cut
+    assert served.label_sets == {(shadow, 7)}
 
 
 async def test_an_end_the_reader_cannot_resolve_is_no_end_and_no_link(

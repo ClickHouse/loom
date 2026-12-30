@@ -1539,8 +1539,10 @@ each joined of the address forms up to the last of them alone, as is what each o
 names: how far past that link its last page reached follows the rows the checks dropped.
 Since each link is checked with all its rows and its other end is resolved from them
 alone, which links a read serves does not move with the size of its pages. A bounded read
-keeps `want + 1` links whether or not more follow, so a caller that says more exist reads
-once past the last one it kept (`holds_more`), for a link that is no form of one kept.
+keeps `want + 1` links whether or not more follow: before the decision chain sets `cut`
+or a derived rule warns of its node budget for it, each reads once past the last link it
+kept for one that is no form of a kept link (`holds_more`), and notes the rows of the
+links that read found.
 
 ### Resolution and visibility
 
@@ -1947,7 +1949,9 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   from, `knowledge_links_traverse_max_seeds`, stops the walk. Each item a rule reaches
   costs one node of the budget, however many paths reach it. The budget stops the walk
   (`nodes`) when an item finds no place left, or when the item read, which keeps one link
-  more than the budget left, holds a link past those it kept. Rules run four at a time;
+  more than the budget left, holds a link past those it kept. A rule that warns of a
+  bound or a hub notes the rows of every link its reads gathered, as those tell links the
+  answer does not serve exist. Rules run four at a time;
   each wave splits what is left evenly and takes back what its rules did not use.
 - **The answer.** Each item where a path ends is an edge from the item read under the
   rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
