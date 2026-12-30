@@ -471,6 +471,22 @@ def test_a_key_holding_another_type_is_refused(world: _World) -> None:
     assert world.events == []
 
 
+def test_the_refusal_of_a_key_holding_another_type_quotes_the_key_and_the_type(
+    world: _World,
+) -> None:
+    """Fails when the refusal of a record at a key that holds a row of another type writes
+    the caller's key, or the row's type, outside `quoted_name`: the message holds each
+    whole between single quotes, with a quote mark written as its escape."""
+    world.head = _row(["perf"], memory_type='a "b"')
+    with pytest.raises(ValidationError) as e:
+        _hypothesis(memory_key="hyp:it's")
+    assert e.value.message == (
+        r"'hyp:it\x27s' is a 'a \x22b\x22' row; record the hypothesis under another key"
+    )
+    assert e.value.extra == {"reason": "field_invalid", "field": "memory_key"}
+    assert world.events == []
+
+
 @pytest.mark.parametrize("head", [None, ["kind-status:supported", "kind-status-by:exp:a"]])
 def test_reserved_caller_tags_are_dropped(world: _World, head: list[str] | None) -> None:
     # Over no live row the write owns the status family; a caller's status tag still goes.

@@ -1912,8 +1912,11 @@ def _absorb_units(
     return {k: sorted(v) for k, v in out.items()}
 
 
-@pytest.mark.parametrize("table_name", ["memory_projection_failures", "memory_extraction_queue"])
-def test_a_rename_copies_retry_progress_even_when_only_the_payload_changed(
+@pytest.mark.parametrize(
+    "table_name",
+    ["memory_projection_failures", "memory_extraction_queue", *cc.consolidate_people.COLUMNS],
+)
+def test_a_rename_copies_progress_even_when_only_a_rewritten_field_changed(
     monkeypatch: pytest.MonkeyPatch, table_name: str
 ) -> None:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
