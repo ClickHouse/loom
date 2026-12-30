@@ -1482,7 +1482,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert record.step == org_deletions.WAIT
     record.step = org_deletions.PG_BATCHES
     await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
-    assert (record.step, record.cursor) == (org_deletions.ERASE, None)
+    assert (record.step, record.cursor) == (org_deletions.CONTENT_SHARDS, None)
     assert record.quiet_at is not None
     assert await org_scope.pg_counts("acme") == {"pg:loom.audit_outbox": 1}
     # A parked row no longer holds the erase step; the count still names it.
@@ -1494,7 +1494,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert other["pg:loom.memory_usage_counters"] == 3 and "pg:loom.audit_outbox" not in other
     assert other["pg:loom.org_usage_counts"] == 16
     saved = await pg.fetchrow("SELECT step, cursor FROM loom.org_deletions WHERE org = 'acme'")
-    assert (saved["step"], saved["cursor"]) == (org_deletions.ERASE, None)
+    assert (saved["step"], saved["cursor"]) == (org_deletions.CONTENT_SHARDS, None)
 
     # The close: the router moves acme to deleted, frees its slot and keeps its name.
     emitted: list[str] = []

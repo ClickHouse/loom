@@ -2132,15 +2132,17 @@ and Loom Lite have no content shard:
    the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
-content id the deletion recorded. Both steps repeat from the start when run again, so a
-deletion stopped anywhere, `loom org erase` after it stuck included, resumes. A failure
-runs the deletion's next round; a wait (a key step out of its share of the pass, the masking
-pass, a backup, a cache, a Cloud configuration not read) counts none, leaves the org for the
-next pass, is logged, and counts in the `loom.org_delete.waiting_orgs` gauge. Once
-`backups_expire_at` has passed, the `deleted_org_warehouses` line of `loom doctor` warns
-about each dropped dedicated warehouse whose services still answer: they hold no database,
-and are the operator's to delete. A pooled shard's backups keep the org's plaintext rows
-until they expire; its sealed rows there cannot be opened from step 1 on.
+content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
+resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
+runs a deletion again, clears that and starts the step from the first namespace. The shard
+step repeats from the start. A failure runs the deletion's next round; a wait (a key step
+out of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not
+read) counts none, leaves the org for the next pass, is logged, and counts in the
+`loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
+`deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
+whose services still answer: they hold no database, and are the operator's to delete. A
+pooled shard's backups keep the org's plaintext rows until they expire; its sealed rows
+there cannot be opened from step 1 on.
 
 ## Backups
 

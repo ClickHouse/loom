@@ -195,16 +195,24 @@ async def _content_keys(work: _Pass) -> int:
     moves it to its Postgres batches. Each org has an even share of the pass's time left
     (`_share`): one for each org from it on, and one for the orgs at the later steps,
     counting an org that finished its key step earlier in this pass. An org its share runs
-    out on goes on at the next pass from where it stopped, logged, with no round counted; a
-    failure counts a round. Returns the number of orgs left for the next pass."""
+    out on goes on at the next pass from where it stopped, and the orgs the pass ends before
+    wait for the next, both logged with no round counted; a failure counts a round. Returns
+    the number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
 
     due = work.due(CONTENT_KEYS)
+    steps = (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE, COUNT)
     waiting = 0
     for i, record in enumerate(due):
         if work.left_s() <= 0:
+            log.info(
+                "org_delete: the content key step of %d orgs waits for the next pass: "
+                "the pass's time ran out",
+                len(due) - i,
+            )
+            waiting += len(due) - i
             break
-        later = 1 if any(work.due(s) for s in (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE)) else 0
+        later = 1 if any(work.due(s) for s in steps) else 0
         try:
             if not await org_delete_content.key_step(record, _share(work, len(due) - i + later)):
                 log.info(
@@ -549,9 +557,10 @@ _LOGS_FIRST = (
 def _share(work: _Pass, parts: int) -> Callable[[], float]:
     """The time left of one of `parts` even shares of the pass's time left, and of no less
     than a Postgres statement's bound (`pg_statement_timeout_ms`) while the pass has that
-    much: a share shorter than one batch of the removal would cancel the same batch on every
-    pass, and the org would never leave the copy. An org after one that took the floor gets
-    what is left, or waits for the next pass."""
+    much. The floor is for the pre-copy removal: a share shorter than one batch of it would
+    cancel the same batch on every pass, and the org would never leave the copy. The key
+    step, which checks its time before each namespace, takes the same share. An org after
+    one that took the floor gets what is left, or waits for the next pass."""
     left = work.left_s()
     floor = settings.pg_statement_timeout_ms / 1000
     ends = time.monotonic() + min(left, max(left / parts, floor))

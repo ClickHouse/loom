@@ -19,8 +19,11 @@ ClickHouse-only and Loom Lite never import this module.
    read back empty on every replica. Then the directory rows go
    (`content_directory.forget_org`).
 
-Both repeat from the start when run again, so a deletion stopped anywhere resumes: a key
-step run again after the shard step dropped a dedicated database leaves that shard out.
+Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
+namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
+the cursor and starts it from the first namespace. A key step run again after the shard
+step dropped a dedicated database leaves that shard out. The shard step repeats from the
+start.
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     registry = await content_directory.registry()
     dedicated = {s.shard for s in _dedicated(registry.shards.values(), org)}
     stopped = (record.cursor or {}).get("stopped")
+    # Sorted again: the cursor compares names in Python's order, not Postgres's collation.
     entries = sorted(await content_directory.org_entries(org), key=lambda e: e.namespace)
     for entry in entries:
         if stopped is not None and entry.namespace <= stopped:

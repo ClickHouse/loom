@@ -11,6 +11,7 @@ import copy
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -1273,6 +1274,30 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     assert gauges[-1] == {"waiting": 1, "stuck": 0}
 
 
+async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_orgs_left_out(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an org at the content key step takes the whole pass while another org is
+    at its count, which then waits with no round and no gauge until the key step ends, or
+    when the orgs the pass ends before are left out of the waiting count and the log."""
+    monkeypatch.setattr(org_delete.org_admins, "local", lambda: False)
+    steps = {"a": "content_keys", "b": "content_keys", "c": "content_keys", "d": "count"}
+    records = [Deletion(org=o, stop_from=NOW, d_s=0.0, step=s) for o, s in steps.items()]
+    work = org_delete._Pass(records, 600, NOW)
+    shares: dict[str, float] = {}
+
+    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+        shares[record.org] = left_s()
+        work.ends = time.monotonic()  # it overran its share and took the rest of the pass
+        return False
+
+    monkeypatch.setattr(org_delete_content, "key_step", _keys)
+    with caplog.at_level("INFO", logger=org_delete.log.name):
+        assert await org_delete._content_keys(work) == 3
+    assert shares == pytest.approx({"a": 150}, abs=5)  # 600 s over a, b, c and d's count
+    assert "the content key step of 2 orgs waits for the next pass" in caplog.text
+
+
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
     """A cell's passes: the admins not local, the Postgres batches holding nothing of any
     org and their publish done, no audit row pending, and `pg_left` the Postgres counts of
@@ -2112,7 +2137,7 @@ def test_the_job_runs_hourly_and_never_more_often_than_every_ten_minutes() -> No
         ErasureSettings.model_validate({"org_delete_interval_seconds": 599})
 
 
-async def test_loom_org_erase_refuses_an_org_that_is_not_deleted(
+async def test_loom_org_erase_refuses_an_org_not_deleted_and_answers_for_each_deletion_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     states = {"acme": "suspended", "gone": "deleted", "new": "deleting", "waiting": "deleting"}
