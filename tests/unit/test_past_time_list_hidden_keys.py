@@ -25,7 +25,7 @@ from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
 from server.core.diagnostics import codes_only
 from server.core.label_scope import LabelScope
-from server.core.past_time import record_bound_ns
+from server.core.past_time import record_bound_ns, resolve_instants
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.app import past_time, past_time_list
@@ -58,7 +58,7 @@ _AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
-    " valid_at, valid_to, expires_at, tombstoned_at, source_trace"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status"
 )
 
 
@@ -78,18 +78,21 @@ def _values(
     expires_at: datetime | None = None,
     deleted: bool = False,
     trace: str = "",
+    status: str = "active",
+    version: int | None = None,
 ) -> str:
-    """A version of `key` in `namespace` recorded at `at`, of a life first written at
-    `_WRITTEN`, under an id of its key's own, stated to hold from `valid_at` until
-    `valid_to` and to expire at `expires_at`, a delete when `deleted`, written from
-    `trace`."""
+    """A version of `key` in `namespace` recorded at `at`, stamped `version` when given,
+    of a life first written at `_WRITTEN`, under an id of its key's own, stated to hold
+    from `valid_at` until `valid_to` and to expire at `expires_at`, a delete when
+    `deleted`, written from `trace`, in `status`."""
     set_id, entries = label
+    stamp = record_bound_ns(at) if version is None else version
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', 'semantic', 'v',"
-        f" {record_bound_ns(at)}, {set_id}, {list(entries)}, {list(removed)},"
+        f" {stamp}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(_WRITTEN)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
         f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
-        f" '{trace}')"
+        f" '{trace}', '{status}')"
     )
 
 
@@ -111,6 +114,16 @@ def _hidden(way: str, *, key: str = "m", **fields: Any) -> str:
     if way == "kept-for-another":
         return _values(SHADOW, key, _THEIRS, **fields)
     return _values(NS, key, _SHARED, (REMOVAL,), **fields)
+
+
+def _readable(way: str, *, key: str = "m", **fields: Any) -> str:
+    """A version of `key` the reader reads, in the name a version hidden in `way` is not
+    in: the namespace beside another person's kept version in the shadow, and the
+    reader's own kept version in the shadow beside one written under the removal. Each
+    name holds a head of its own, so the hidden version and this one are both heads."""
+    if way == "kept-for-another":
+        return _values(NS, key, _SHARED, **fields)
+    return _values(SHADOW, key, _MINE, **fields)
 
 
 def _hidden_then(way: str) -> tuple[str, ...]:
@@ -489,20 +502,21 @@ async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
     assert counted == counted_without
 
 
+@pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("shape", ["pending", "pending_at_the_bound", "not_retained"])
 @pytest.mark.parametrize("way", _HIDDEN)
-async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_no_gap(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str
+async def test_a_key_whose_head_then_is_hidden_counts_the_gap_of_its_head_today(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, world_time: bool
 ) -> None:
-    """Pins a difference the page still has. A key with a version the reader reads, a
-    hidden one above it that is the head at the time asked, and a head today the reader
-    reads that the history lacks (`pending`, written after that time or at or before it)
-    or that is in the history and past the retention window (`not_retained`) counts in
-    no gap of the page's: the statement that names the keys leaves it out, and the
-    statement that reads the heads the history lacks finds a readable history row of it.
-    The namespace without the hidden version names the key for the readable one and
-    counts the gap, as a read by key answers it. Changes when the heads statement judges
-    the head's own version."""
+    """A key with a version the reader reads, a hidden one above it that is the head at
+    the time asked, and a head today the reader reads that the history lacks (`pending`,
+    written after that time or at or before it) or that is in the history and past the
+    retention window (`not_retained`) is counted in that gap, once, as in the namespace
+    without the hidden version, which names the key for the readable one, and as a read
+    by key answers it: the head check answers before the label check. Every page answers
+    as in that namespace. Fails when the statement that reads the heads the history lacks
+    passes over every key with a history row the reader reads: the statement that names
+    the keys leaves this one out, and no gap counts it."""
     readable = _values(NS, "m", _SHARED)
     hidden = _hidden(way, at=_BETWEEN)
     if shape == "pending":
@@ -517,13 +531,118 @@ async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_n
     (pages, _), (pages_without, _) = await _runs(
         clickhouse,
         (readable, hidden, *history),
-        world_time=False,
+        world_time=world_time,
         limit=10,
         heads=heads,
         kept=(readable, *history),
     )
     reason = "retention_window" if shape == "not_retained" else "pending"
-    assert (_behind(pages), _behind(pages_without)) == ([], [(reason, 1)])
+    assert _behind(pages_without) == [(reason, 1)]
+    assert pages == pages_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("readable_status", ["active", "superseded"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_row_of_the_head_version_changes_no_page(
+    clickhouse: Any, way: str, readable_status: str, world_time: bool
+) -> None:
+    """A key whose head version at the time asked has a row the reader reads and a hidden
+    row in the other name, in another status, answers and counts, with the statements the
+    request counts and their parameters, as in the namespace without the hidden row: it
+    is listed with the readable row while that row's status is served, left out with no
+    gap while it is not, and never counted as `below_precision`. Fails when the statement
+    that names the keys judges the head version by every row of it: the two rows differ,
+    so it names the key whatever the readable row passes and the page adds
+    `below_precision`, and when the walk may take the hidden row, which hides the key."""
+    other = "superseded" if readable_status == "active" else "active"
+    readable = _readable(way, status=readable_status)
+    runs = [
+        await _list(clickhouse, _setup(*_READABLE, *held), world_time=world_time, limit=10)
+        for held in ((readable, _hidden(way, status=other)), (readable,))
+    ]
+    listed = ["a", "m", "z"] if readable_status == "active" else ["a", "z"]
+    assert _listed(runs[1][0]) == listed
+    assert runs[0] == runs[1]
+
+
+async def _read_key(
+    clickhouse: Any, versions: tuple[str, ...], heads: tuple[str, ...], at: datetime
+) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+    """What a read of the key `m` at the record time `at` answers over a namespace whose
+    history holds `versions` and whose heads are `heads`, with its coverage, and the
+    statements the request counted."""
+    ch = clickhouse(_setup(*versions, heads=heads))
+    instants = resolve_instants(known_as_of=at, now=_NOW)
+    assert instants is not None
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, ("a", "-", "-"), ["m"], instants)
+    answer = read.answers["m"]
+    row = answer.row
+    return (
+        answer.verdict,
+        None if row is None else row.version,
+        answer.since,
+        answer.superseded_at,
+        answer.decision.status_dated,
+        sorted(answer.gaps),
+        answer.dropped,
+        read.coverage.model_dump(),
+    ), ch.counted()
+
+
+@pytest.mark.parametrize("at", [_ASKED, _LATER + timedelta(hours=2)])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_read_by_key_whose_head_the_history_lacks_is_pending_beside_a_hidden_version(
+    clickhouse: Any, way: str, at: datetime
+) -> None:
+    """A key whose head today the reader reads and the history lacks answers `pending` at
+    a time before that head, and at one after it, as in the namespace without a hidden
+    version written later under the key's other name: the history is behind the head
+    whatever the reader may not read. Fails when the head check compares the head with
+    the newest version of the history the reader may not read too: that hidden version
+    is above the head, so the key is served from the version below the time asked, or
+    answers as hidden after the hidden version."""
+    readable, today = _readable(way), _readable(way, at=_LATER)
+    hidden = _hidden(way, at=_LATER + timedelta(hours=1))
+    with_hidden = await _read_key(clickhouse, (readable, hidden), (today, hidden), at)
+    without = await _read_key(clickhouse, (readable,), (today,), at)
+    assert without[0][0] == "pending"
+    assert with_hidden == without
+
+
+@pytest.mark.parametrize("shape", ["marked", "next", "newest", "deleted"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_changes_no_field_of_a_served_version(
+    clickhouse: Any, way: str, shape: str
+) -> None:
+    """A read by key that serves a version the reader reads answers every field as in the
+    namespace without a hidden version under the key's other name: `status_dated` beside
+    a hidden version one stamp below the one served (`marked`), `superseded_at` beside one
+    between the time asked and the next version the reader reads (`next`), and `since`
+    beside one above every version the reader reads, in another status (`newest`) or a
+    delete (`deleted`). Fails when the rule dates a status by the version below whatever
+    its label, or when the bounds take the next version, the newest one and the last
+    delete from every version of the key."""
+    first = _readable(way)
+    if shape == "marked":
+        below = record_bound_ns(_BETWEEN)
+        served = _readable(way, at=_BETWEEN, version=below + 1)
+        hidden = _hidden(way, at=_BETWEEN, version=below)
+        versions, heads = (first, served), (served,)
+    else:
+        today = _readable(way, at=_LATER)
+        if shape == "next":
+            hidden = _hidden(way, at=_ASKED + timedelta(hours=1))
+        else:
+            hidden = _hidden(
+                way, at=_LATER + timedelta(hours=1), status="superseded", deleted=shape == "deleted"
+            )
+        versions, heads = (first, today), (today,)
+    with_hidden = await _read_key(clickhouse, (*versions, hidden), (*heads, hidden), _ASKED)
+    without = await _read_key(clickhouse, versions, heads, _ASKED)
+    assert without[0][0] == "value"
+    assert with_hidden == without
 
 
 def _query(world_time: bool) -> Any:
