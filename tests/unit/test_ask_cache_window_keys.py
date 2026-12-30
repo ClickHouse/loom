@@ -12,8 +12,8 @@ whose prompt stands for the ranked rows it leaves out with one line, the deep pa
 selector, whose prompt prints every candidate, the premise check and the consistency
 judge. A call that prints memory rows while the ask has published no key runs outside the
 cache. A precedent lists each hit under its own key alone, so no answer is stored as one
-when a hit of its window quotes a memory under another key or keeps its call outside the
-cache."""
+when a hit of its window quotes a memory whose key no hit of the window has, or keeps its
+call outside the cache."""
 
 from __future__ import annotations
 
@@ -739,6 +739,22 @@ async def test_no_precedent_is_stored_when_a_window_hit_names_a_memory_under_ano
     assert prec_env.inserts == []
     again = await _ask()
     assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
+async def test_no_precedent_is_stored_when_the_window_holds_one_of_two_rows_a_hit_quotes(
+    prec_env: Any,
+) -> None:
+    """A digest compressed two memories and the window holds the row of one of them: a
+    delete by the other's key would not find the precedent, so none is stored. Fails when
+    one quoted row in the window is taken for all of them."""
+    held = _hit("user_city", excerpt="lives in Oslo")
+    prec_env.hits = [*(await _beside_the_cited_row("digest")), held]
+    prec_env.hashes["user_city"] = "c" * 64
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert prec_env.inserts == []
 
 
 @pytest.mark.asyncio

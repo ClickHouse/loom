@@ -288,7 +288,7 @@ async def delete_by_key(
     mutation is issued), or the number of them that meet `reported` when it is given
     (`Scrub.reported`)."""
     counts = await run_scrubs(
-        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params, reported)],
+        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params, reported=reported)],
         apply=True,
         ch=ch,
     )
@@ -317,17 +317,17 @@ async def delete_code_answers_by_key(
     """`memory.redact`: every cached code.ask answer of the org whose memory excerpts held
     the redacted key, its tombstone versions included. Answers the number of them written
     from the memory of `namespace`, the redacted memory's (`memory_namespace`): the others
-    quote a key of the same name in another namespace. The
-    count that decides whether to delete reads sequentially, so it sees an answer another
-    replica just stored. A lightweight delete, gone from every replica's reads when this
-    returns: the table carries a vector column a mutation would rewrite."""
+    quote a key of the same name in another namespace. The count that decides whether to
+    delete reads sequentially, so it sees an answer another replica just stored. A
+    lightweight delete, gone from every replica's reads when this returns: the table
+    carries a vector column a mutation would rewrite."""
     where = "org = {org:String} AND has(memory_keys, {key:String})"
     scrub = Scrub(
         "loom.code_answers",
         "DELETE FROM loom.code_answers",
         where,
         {"org": org, "key": memory_key, "ns": namespace},
-        "memory_namespace = {ns:String}",
+        reported="memory_namespace = {ns:String}",
     )
     with sequential_reads():
         counts = await run_scrubs([scrub], apply=True, ch=ch)

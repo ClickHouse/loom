@@ -625,9 +625,9 @@ async def _audit_answer(
     # definitions of one name: a second claim written, or an exception recorded or
     # removed, changes the right answer and no row of the window. Nor one over a row a
     # memory it rests on changed under: settling that note changes no row either. Nor one
-    # over a hit that quotes a memory under another key or prints text no memory key
-    # names: a precedent lists each hit under its own key alone, and a delete by the key
-    # of a memory the hit quotes or restates would not find the row.
+    # over a hit that prints text no memory key names, or that quotes a memory whose key
+    # no hit of the window has: a precedent lists each hit under its own key alone, and a
+    # delete by the key of a memory the hit quotes or restates would not find the row.
     _precedent_eligible = bool(
         precedent_key
         and marked_cited

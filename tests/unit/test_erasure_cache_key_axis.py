@@ -341,7 +341,7 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
     n = asyncio.run(
         memory_repo.delete_ask_precedents_by_key("o", "user_employer", namespace="n", ch=ch)
     )
-    assert n == 0, "the one precedent that lists the key is of another namespace"
+    assert n == 0, "the stand-in's count names no row of the namespace"
     ((count_sql, count_params),) = ch.queries
     assert count_sql.startswith("SELECT count() AS n, countIf(namespace = {ns:String}) AS reported")
     assert count_params["ns"] == "n"

@@ -949,8 +949,8 @@ A precedent (`loom.memory_ask_precedents`) lists each hit of its window under th
 key alone, since the read that serves a precedent compares that list with the fresh window.
 So an answer is stored as no precedent when its window holds an entity summary, or a hit
 that quotes a memory under another key (a chunk with a parent memory, a digest of memories
-it names, an observation, a derived aggregate) while the window does not hold that memory's
-own row.
+it names, an observation, a derived aggregate) while the window does not hold the row of
+each memory it quotes.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

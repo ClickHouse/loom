@@ -1110,8 +1110,8 @@ with no parent memory) is listed under its own key. A stored answer lists each h
 window under the hit's own key alone, since the read that serves it compares that list
 with the fresh window. So an answer is not stored when its window holds an entity summary,
 or a hit that quotes a memory under another key (a chunk with a parent memory, a digest of
-memories it names, an observation, a derived aggregate) while the window does not hold
-that memory's own row.
+memories it names, an observation, a derived aggregate) while the window does not hold the
+row of each memory it quotes.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text
