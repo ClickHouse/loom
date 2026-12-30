@@ -24,10 +24,15 @@ import pytest
 from server.core import pg
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
-from server.knowledge.app import assigned_sources
+from server.knowledge.app import assigned_sources, source_narrowing
 from server.knowledge.domain.addresses import decision_address
+from server.memory.app import (
+    decision_moves,
+    decision_rederive,
+    decision_review,
+    decision_scope_keys,
+)
 from server.memory.app import decision_narrowing as dn
-from server.memory.app import decision_rederive, decision_scope_keys
 from server.memory.app.decision_moves import Found
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_scope import (
@@ -2594,39 +2599,18 @@ async def test_a_key_the_key_lookup_disambiguated_is_the_parts_whatever_it_holds
     assert list(mirror.records) == ["x1"] and mirror.edges == [mined_edge]
 
 
-def _mined_beside(mirror: _Mirror) -> None:
-    """The decision the mirror mined from the item's copy of `drive/a`, at the key the key
-    lookup chooses for that part's copy (`recorded_key`, the disambiguated key): a row only
-    the item's list reads, so an admin of the collection may not be admitted to it."""
+def _key_beside() -> str:
+    """The key the key lookup chooses for the copy of the part of `drive/a` once the
+    mirror records a decision there (`recorded_key`): the key under the part's list origin,
+    disambiguated by the item's scope."""
     item = f"drive/a#{SOURCE_ID}"
-    beside = disambiguated(under_origin(KEY, item), item_scope(COLLECTION, MIRROR, item, item))
-    mirror.records["x1"] = _record("x1", beside, 3, "We retry twice.")
-    mirror.heads[beside] = SimpleNamespace(
-        memory_id="m-mined", value="served:x1", source_resource_id=_MINED
-    )
-    mirror.edges.append(
-        dataclasses.replace(
-            _edge(item, "x1"),
-            key=extractor_key(MIRROR, beside),
-            doc_namespace=MIRROR,
-            memory_id="m-mined",
-        )
-    )
+    return disambiguated(under_origin(KEY, item), item_scope(COLLECTION, MIRROR, item, item))
 
 
 def _empty(mirror: _Mirror) -> None:
     mirror.records.clear()
     mirror.heads.clear()
     mirror.edges.clear()
-
-
-def _answering(out: dn.Narrowed) -> Callable[..., Awaitable[dn.Narrowed]]:
-    """A split that answers `out`."""
-
-    async def split(*_a: Any) -> dn.Narrowed:
-        return out
-
-    return split
 
 
 async def _switch_answers(
@@ -2636,9 +2620,9 @@ async def _switch_answers(
 ) -> tuple[list[str], list[str]]:
     """The notes the switch's own run answers (`assigned_sources._narrow_decisions`), its
     split being `split`, and the log lines written while it runs."""
-    monkeypatch.setattr(assigned_sources.source_narrowing, "split_decisions", split)
+    monkeypatch.setattr(source_narrowing, "split_decisions", split)
     caplog.clear()
-    with caplog.at_level(logging.INFO), degradations.scoped() as noted:
+    with caplog.at_level(logging.DEBUG), degradations.scoped() as noted:
         await assigned_sources._narrow_decisions(SimpleNamespace(), T0.isoformat())  # type: ignore[arg-type]
     return [str(n) for n in noted], [r.getMessage() for r in caplog.records]
 
@@ -2647,19 +2631,23 @@ async def test_a_copy_a_mirror_row_refuses_is_named_in_no_switch_answer(
     mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The key the lookup chose for the part holds the decision the mirror mined from the
-    item's copy (`_mined_beside`): the copy is refused there and the decision stays as it
-    is. Fails when the switch's note names the refused decision, or differs, beside
+    item's copy (`_mined_at`), a row only the item's list reads, so an admin of the
+    collection may not be admitted to it: the copy is refused there and the decision stays
+    as it is. Fails when the switch's note names the refused decision, or differs, beside
     another decision left `edited`, from the note of a run with no such row, which copies
     the part and splits the decision; or when the refused decision left alone is noted
     otherwise than one left `busy`."""
     read, part = _forked("r1", "r2")
-    _mined_beside(mirror)
+    _mined_at(mirror, _key_beside(), edge=True)
     why, _ = await _fork_part(read, part)
     assert why == "refused" and list(mirror.records) == ["x1"]
     edited = "decision:edited"
 
     async def notes(out: dn.Narrowed) -> list[str]:
-        return (await _switch_answers(monkeypatch, caplog, _answering(out)))[0]
+        async def split(*_a: Any) -> dn.Narrowed:
+            return out
+
+        return (await _switch_answers(monkeypatch, caplog, split))[0]
 
     hidden = await notes(dn.Narrowed(left={KEY: why, edited: "edited"}))
     alone = await notes(dn.Narrowed(left={KEY: why}))
@@ -2668,23 +2656,25 @@ async def test_a_copy_a_mirror_row_refuses_is_named_in_no_switch_answer(
     assert (await _fork_part(read, part))[0] == ""
     without = await notes(dn.Narrowed(split=[KEY], left={edited: "edited"}))
     busy = await notes(dn.Narrowed(left={KEY: "busy"}))
-    assert (
-        hidden == without == [f"knowledge.source.worker_assign: decisions_left (edited: {edited})"]
-    )
+    noted = [f"knowledge.source.worker_assign: decisions_left (edited: {edited})"]
+    assert hidden == without == noted
     assert alone == busy == ["knowledge.source.worker_assign: decisions_left"]
 
 
 async def test_a_run_a_mirror_row_refuses_answers_and_logs_as_one_with_no_such_row(
-    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    mirror: _Mirror,
+    runs: _Runs,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The narrowing's own run (`_narrow`, each kept decision through `_narrow_one`) over
     three kept decisions and an unreviewed one: one with a version that stays whose part's
-    copy key holds the decision the mirror mined from the item's copy (`_mined_beside`),
-    one whose split would lose a writer's own edit, one whose review read fails, which the
-    run logs, and an unreviewed one another source supports, retired, whose document the
-    run could not ask to be mined again. Fails when the switch's notes
-    (`decisions_left`, `documents_unasked`) or the log lines differ from those of the same
-    run over a mirror with no such row, where the first decision is copied and split."""
+    copy key holds the decision the mirror mined from the item's copy (`_mined_at`), one
+    whose split would lose a writer's own edit, one whose review read fails, which the run
+    logs, and an unreviewed one another source supports, retired, whose document the run
+    could not ask to be mined again. Fails when the switch's notes (`decisions_left`,
+    `documents_unasked`) or the log lines differ from those of the same run over a mirror
+    with no such row, where the first decision is copied and split."""
     edited, failing, shared = "decision:edited", "decision:failing", "decision:shared"
     heads = {
         KEY: HEAD,
@@ -2722,59 +2712,46 @@ async def test_a_run_a_mirror_row_refuses_answers_and_logs_as_one_with_no_such_r
     async def edits(_change: Any, read: dn._Read) -> tuple[bool, bool]:
         return read.memory_key == edited, read.memory_key == edited
 
-    async def none(*_a: Any, **_k: Any) -> None:
+    async def no_schema(*_a: Any) -> None:
         return None
-
-    async def not_behind() -> bool:
-        return False
-
-    async def settle(*_a: Any) -> tuple[str, frozenset[str]]:
-        return "", frozenset({"r1"})
 
     async def mirror_of() -> str:
         return MIRROR
 
-    monkeypatch.setattr(dn.decision_moves, "narrowing_of", narrowing_of)
-    monkeypatch.setattr(dn.decision_moves, "retire_unreviewed", retire_unreviewed)
-    monkeypatch.setattr(dn.decision_moves, "retire_shared", retire_shared)
+    monkeypatch.setattr(decision_moves, "narrowing_of", narrowing_of)
+    monkeypatch.setattr(decision_moves, "retire_unreviewed", retire_unreviewed)
+    monkeypatch.setattr(decision_moves, "retire_shared", retire_shared)
     monkeypatch.setattr(dn, "_read", read_kept)
-    monkeypatch.setattr(dn, "ensure_kind_schema", none)
-    monkeypatch.setattr(dn.decision_review, "reviewed_state", reviewed_state)
-    monkeypatch.setattr(dn.decision_rederive, "for_change", none)
-    monkeypatch.setattr(dn.decision_purge, "mutations_behind", not_behind)
+    monkeypatch.setattr(dn, "ensure_kind_schema", no_schema)
+    monkeypatch.setattr(decision_review, "reviewed_state", reviewed_state)
     monkeypatch.setattr(dn, "_edits", edits)
-    monkeypatch.setattr(dn, "_settle", settle)
-    monkeypatch.setattr(dn, "_join", none)
-    runs: list[dn.Narrowed] = []
+    narrowed: list[dn.Narrowed] = []
 
     async def split(*_a: Any) -> dn.Narrowed:
-        runs.append(
+        narrowed.append(
             await dn._narrow(
                 "acme", COLLECTION, mirror_of, "drive", SOURCE_ID, "narrowed:s:2", lambda: False
             )
         )
-        return runs[-1]
+        return narrowed[-1]
 
-    _mined_beside(mirror)
+    _mined_at(mirror, _key_beside(), edge=True)
     hidden = await _switch_answers(monkeypatch, caplog, split)
-    assert list(mirror.records) == ["x1"]
+    assert list(mirror.records) == ["x1"] and runs.steps == []
     _empty(mirror)
     without = await _switch_answers(monkeypatch, caplog, split)
-    assert [(r.retired, r.split, r.left, r.unasked) for r in runs] == [
+    assert runs.steps == ["settle", f"join {under_origin(KEY, f'drive/a#{SOURCE_ID}')}"]
+    assert [(r.retired, r.split, r.left, r.unasked) for r in narrowed] == [
         ([shared], [], {edited: "edited", failing: "failed", KEY: "refused"}, 1),
         ([shared], [KEY], {edited: "edited", failing: "failed"}, 1),
     ]
-    assert (
-        hidden
-        == without
-        == (
-            [
-                f"knowledge.source.worker_assign: decisions_left (edited: {edited})",
-                "knowledge.source.worker_assign: documents_unasked (1 document)",
-            ],
-            [f"decision {COLLECTION}/{failing} not split: the review read failed"],
-        )
-    )
+    assert hidden[1] == without[1], "a log line differs between the two runs"
+    notes = [
+        f"knowledge.source.worker_assign: decisions_left (edited: {edited})",
+        "knowledge.source.worker_assign: documents_unasked (1 document)",
+    ]
+    logged = [f"decision {COLLECTION}/{failing} not split: the review read failed"]
+    assert hidden == without == (notes, logged)
 
 
 async def test_a_copy_another_writer_moved_since_its_read_is_refused(
