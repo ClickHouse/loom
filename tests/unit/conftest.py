@@ -3696,11 +3696,13 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
+    from server.erasure.app import import_guard
     from server.memory.app import working_memory
     from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
     keeper = FakeLockTable()
+    monkeypatch.setattr(import_guard, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)

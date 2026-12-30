@@ -80,6 +80,14 @@ class TransferRefused(ValueError):
     The CLI exits with it, the transfer worker records it on the transfer."""
 
 
+class ImportBusy(TransferRefused):
+    """A queued import waits without spending an attempt."""
+
+
+class DestinationErasure(TransferRefused):
+    """An unfinished request will scan the destination after the importer stops."""
+
+
 class BundleError(TransferRefused):
     """The bundle cannot be read as a complete export: missing, altered or of another
     format. The message names the file."""

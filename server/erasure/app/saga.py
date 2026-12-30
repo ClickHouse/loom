@@ -48,7 +48,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import label_reach, owner_notices, speaker_saga
+from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -663,6 +663,8 @@ async def run_saga(
     stop = asyncio.timeout(None if left is None else left - handoff)
     try:
         async with stop:
+            if not await import_guard.drained(input.org):
+                return _in_progress(run)
             error = await _run_steps(run, residue)
     except TimeoutError:
         if not stop.expired():
