@@ -72,7 +72,7 @@ class _Mirror:
         self.pinned, self.recent = pinned, recent
 
     async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []
         outer = sql.split(") AS picked", 1)[-1]  # past the recent layer's pick
         selected = outer.split("SELECT", 1)[1].split("FROM", 1)[0]

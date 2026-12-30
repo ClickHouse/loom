@@ -973,7 +973,32 @@ that holds one and that the whole condition admits within the request's read sco
 by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
 leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
-`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
+`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
+(`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
+under the name the credit was recorded under, and for no other (`payload._credit_owners`).
+Every writer of a usage credit (`memory.outcome`, `memory.outcome_run`, `run.complete`, a
+batch's merge and restatement, a capture's dropped restatement, the recall touch and the
+usage fold) records it under the name the credited row is stored in, a labelled row's
+under its shadow, so a kept version's credit is told apart from the shared row's of its
+id; a batch and a capture name each row by that name and its id together. `memory.set`'s
+merge records its evidence under the write's namespace: only a write stored there bumps
+the row it merged into, and it is judged beside the namespace's own rows alone
+(`label_scope.beside_write`). The reads of a row's usage totals (`memory.get`,
+`memory.list`, the stack, the outcome's answer, `memory.proposals`, team promotion, the
+namespace worklist, `memory.health` and the owner report) and the quarantine's count take
+the same rule, by the row's stored name and id. The quarantine rejects under the name the
+row is stored in, and in a shadow only the row the reporter was served, by its id and
+label set: the shadow's other copies of its key can carry labels the reporter does not
+read, and a relabel between the read and the reject moves the row to a set the reporter
+was not served. When the head it finds has moved, or the id is held under another key, the
+reject leaves it and answers that nothing was quarantined. A credit recorded under the
+target's name for a row of its shadow counts for no row of the shadow. The check that a
+report sent again labels nothing twice reads a row's labels under its name, and a kept
+version's under its target's name too, where a build that recorded every label under the
+namespace's name put them. The curator's harm and use reads count a memory id's credits
+under both names, so a kept version's credit counts there for the id it shares with the
+shared row. A retraction reads the namespace's labels under both names and cancels each
+under the name it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -2616,10 +2641,18 @@ a read presented it under. A receipt that names its rows sets the entries itself
 (`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
-an export. `erasure.export` reads no shadow (every export read leaves the reserved names
-out), but it reads the label columns of the memory rows it exports, so its row carries the
-entry of each `high` row there that carries a removal. A subject whose rows carry no label
-stores no `row_labels`.
+an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+labelled copy whose state it counts, beside those the request noted of the proposals it
+wrote. The row of a preview, the owner's run or a requested run counts what its caller was
+answered. A scheduled run's row, which has no caller, counts what each copy at a
+candidate's key decided, a copy no request reads included. Its count of stopped copies
+covers those under the destination's own name. Either row's `pending` counts only the
+undecided proposals every reader of the destination reads, which carry no label
+([copy rules](copy-rules.md#answer)).
+`erasure.export` reads no shadow (every export read leaves the reserved names out), but it
+reads the label columns of the memory rows it exports, so its row carries the entry of each
+`high` row there that carries a removal. A subject whose rows carry no label stores no
+`row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
@@ -2678,21 +2711,24 @@ the label too, whether or not the assign changes the item. `knowledge.dedup_reso
 too: it judges and notes that head only when the scope admits it, and judges one the scope
 hides (`label_scope.hides`) as none, as at an empty address. A note of a row the caller is
 not served would drop the caller's audit row of the call from its own list, which would
-tell it the row exists. A row is noted under its org, its target and each of its key, id,
-URI, document id and content hash, and an audit row of that org and target takes the entry
-of each noted row one of whose identifiers is a value in its subject; the transport's row
-keeps the naming fields of an op's input as sent (`audit.input_subject`). An entry so rides
-only an audit row that names its row, or a value the row shares, which lists the audit row
-to fewer readers, never to more, and a request that touches many labelled rows hides no
-other row's audit row. The versions a keyed write or delete leaves behind without serving
-them to its caller, under the other name or hidden from it (`tombstone_unannounced`, a
-document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the
-caller's own audit row of the key or address is listed as it would be with no such version.
-A read judges inside `audit_label.unnoted` the rows it serves none of too: a search at a
-past time judges the heads of the ingestions it found under another embedding model only to
-tell whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal
-rules decide under `run.grade` are noted for none either (`run._policy_apart`): the grade
-notes only the decided rows its answer names, those its caller's label scope admits.
+tell it the row exists. A copy rule's preview, owner's run or requested run is held to the
+same rule: its row counts what a copy decided only for a copy the caller reads. A scheduled
+run has no caller, so its row counts what a labelled copy decided and carries the copy's
+entry. A row is noted under its org, its target and each of its key, id, URI, document id
+and content hash, and an audit row of that org and target takes the entry of each noted row
+one of whose identifiers is a value in its subject; the transport's row keeps the naming
+fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit
+row that names its row, or a value the row shares, which lists the audit row to fewer
+readers, never to more, and a request that touches many labelled rows hides no other row's
+audit row. The versions a keyed write or delete leaves behind without serving them to its
+caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
+`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
+own audit row of the key or address is listed as it would be with no such version. A read
+judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past time
+judges the heads of the ingestions it found under another embedding model only to tell
+whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal rules
+decide under `run.grade` are noted for none either (`run._policy_apart`): the grade notes
+only the decided rows its answer names, those its caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
@@ -4962,6 +4998,13 @@ per-item label does not carry.
 
 ### Publication requests
 
+Looking up the namespace of a memory by id checks labels without serving any
+source item (`id_namespace.checking_id`). The row and item limits of the caller
+still apply. The read that serves the row accounts for its items. Checking
+whether a caller has a row to publish also serves no documents. A request on
+a kept row and a disclosure of its source items mark their answers
+`mirrored`. A lookup that finds no subject for the call adds no such mark.
+
 The person of a kept row who cannot publish it asks the people who could
 (`server/memory/app/publish_requests.py`). The fourth fact, `can_request_publication`, is
 set on the person's own kept row when `can_disclose` is not, and the drawer offers
@@ -4979,9 +5022,11 @@ complete the disclosure: the declassify role on every item's collection, writer 
 target, a place on every item's list and on every other namespace entry of the row's label,
 with every item's source allowing disclosure (`publish_requests.holders_for`). They are
 read from the grants (`readers.people_holding`, `readers.holding`), so an org admin who
-holds no grant on a collection is not named. With no holder the call is refused 409
-`no_publisher`. A `dry_run` stores nothing and answers the holders and the row's open or
-last request to the target; only a dry run may leave `target` out, which answers the last
+holds no grant on a collection is not named. A destination with no eligible publisher
+refuses a new request and its preview with 409 `no_publisher`. The author can still
+preview a previous request to that destination. Its current `holders` list is empty.
+A `dry_run` stores nothing and answers the holders and the open or last request to the
+target. Only a dry run may leave `target` out, which answers the last
 request to any target and, while it is open, who could publish the row to its target now,
 as the drawer reads it for a row kept in a personal collection, which has no target of its
 own. A row any other caller sends is answered `found: false`, as
@@ -5020,7 +5065,9 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
+(`label_scope.without_requested`), nor does a search: the scope its legs read under
+(`retrieval.label.labelled`), the usage counters of its hits and a parked page's label test
+(`guidance._label_denied`) hold none. The worklist's stale verifications and duplicates, and
 `memory.dedup_list`, report on the namespace's rows too, and list no requested version,
 and `memory.dedup_resolve` settles none. `memory.inspect`, `memory.lineage`, the curator's
 and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
@@ -5033,14 +5080,14 @@ while the request stays open. A caller named in no request issues no statement f
 the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
 process and moves the watermark of for every other, with no grant map dropped and no policy
-moved. `memory.get_by_id` and the disclosure
-read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing. Like every
-op by id, the lookup through the request leaves out a soft-deleted namespace, whose
-shadow's requests `namespace.delete` leaves open. A read of the requests or a check of a
-holder that fails admits no one, and marks the reply the server's.
+moved. `memory.get_by_id` and the disclosure read of `memory.update_by_id` find the row by
+its id through the request (`namespace_for_id(..., via_request=True)`), then serve it only
+when a grant of the caller reaches its namespace or it is the requested version
+(`id_namespace.requested_only`); every other op addressed by id, an as-of read among them,
+answers the row as missing. Like every op by id, the lookup through the request leaves out
+a soft-deleted namespace, whose shadow's requests `namespace.delete` leaves open. A read of
+the requests or a check of a holder that fails admits no one, and marks the reply the
+server's.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target
@@ -5229,9 +5276,9 @@ so every namespace step and census count reaches the shadow's rows. While it is 
 memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
 into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
 lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
-by its target. Knowledge document writes, conversation turns and working-memory blocks
-take no intake hold (a Postgres block write refuses only while an erasure page locks its
-names or its user, `refusals.lock_postgres`). The erasure's first step,
+by its target. Knowledge document writes, conversation turns, working-memory blocks and
+context offloads into the shadow wait for it the same way, judged by the target through
+their own ledger read (`server/erasure/domain/stored_hold.py`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

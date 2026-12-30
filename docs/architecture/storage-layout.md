@@ -1098,10 +1098,15 @@ tombstone heads; save and unsave write saved heads and version rows of the
   in microseconds and rises with every write of the head, so the projection's
   `ReplacingMergeTree(version)` orders the versions as Postgres committed them. A key
   Postgres cannot store (`pg.unstorable`) has no head.
-- **The saver.** `claim_saved` claims a head nobody else owns and no tombstone holds,
-  then, in the same transaction, checks that no unfinished erasure recorded the key in
+- **The saver.** `claim_saved` takes the namespace's heads lock shared, claims a head
+  nobody else owns and no tombstone holds, then, in the same transaction, reads the
+  erasure ledger and answers the retryable 503 `ErasureUnfinished` while an unfinished
+  erasure of the namespace's target, of a list that names it or of the thread may reach
+  it (`stored_hold`), checks that no unfinished erasure recorded the key in
   `erased_messages` and reads ClickHouse for a tombstone, a landed one whose head is gone
-  included; either check rolls the claim back. On a self-managed replicated cluster that
+  included; any of them rolls the claim back. An erasure page of the namespace's or a
+  session's heads takes the heads lock alone, so it waits for a first save it cannot see
+  yet. On a self-managed replicated cluster that
   read asks every replica (`clusterAllReplicas`) and fails closed when one does not
   answer; on SharedMergeTree it is one sequential read. A compaction's tombstone skips a
   saved head, so a message is never both.
