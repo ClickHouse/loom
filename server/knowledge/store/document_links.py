@@ -185,6 +185,7 @@ async def naming(
     kind: Kind,
     limit: int | None,
     per_target: int | None = None,
+    after: tuple[str, str] | None = None,
     include_ended: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
@@ -195,13 +196,18 @@ async def naming(
     bound the read): keys from those point ranges, decided on this table's newest
     versions, the exact address matched (a key collision names nothing). With
     `per_target`, at most that many of each target's, the first by declaring address, so
-    one target cannot take another's share of `limit`."""
+    one target cannot take another's share of `limit`. With `after`, only the edges whose
+    declaring address sorts after it, the next ones of a read that took those up to it."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
-    each, bound = "", {}
+    each, past = "", ""
+    bound: dict[str, Any] = {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
         bound = {"each": per_target}
+    if after is not None:
+        past = " AND (namespace, source_uri) > {after:Tuple(String, String)}"
+        bound |= {"after": after}
     cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
@@ -214,8 +220,9 @@ async def naming(
                   SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
                   WHERE org = {{org:String}}
                     AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}}{live})
-              AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
+                    AND kind = {{kind:String}}{live}{past})
+              AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}
+              {live}{past}
               {each}
             {cap}
             """,
@@ -314,28 +321,40 @@ def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]
 
 
 async def resting_pages(
-    org: str, namespace: str, keys: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    limit: int,
+    after: tuple[str, str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """(namespace, source_uri) of the documents with a live rests_on edge to any of the
-    decisions `keys` of `namespace`, in that order, at most `limit`: a prefix read of the
-    reverse table, decided on its newest versions, as `resting_term` reads one key."""
+    decisions `keys` of `namespace`, in that order, at most `limit`, with `after` only
+    those that sort after it: a prefix read of the reverse table, decided on its newest
+    versions, as `resting_term` reads one key."""
     if not keys:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
+        "lim": limit,
+    }
+    past = ""
+    if after is not None:
+        past = " AND (namespace, source_uri) > {after:Tuple(String, String)}"
+        params["after"] = after
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT namespace, source_uri FROM {TARGETS_TABLE} FINAL
         WHERE org = {{org:String}} AND target_namespace = {{ns:String}}
           AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
-          AND tombstoned_at IS NULL
+          AND tombstoned_at IS NULL{past}
         ORDER BY namespace, source_uri
         LIMIT {{lim:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
-            "lim": limit,
-        },
+        params,
     )
     return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 

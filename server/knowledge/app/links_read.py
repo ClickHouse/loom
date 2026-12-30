@@ -15,9 +15,10 @@ without marks, `derived_into` lists the readable live pages built from a documen
 from __future__ import annotations
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import batched
 from typing import Literal, NamedTuple, cast
 
 from server.core import ch_params
@@ -495,14 +496,15 @@ async def derived_into(
 ) -> dict[Key, Into]:
     """Each of `docs`: the live pages built from it that the reader reads, by address,
     at most `limit` (true: more exist); the pages they cannot read are not counted, nor
-    are deleted ones, whose edges stay live. One reverse read for all of `docs`, the
-    first `limit + 1` edges of each; the documents it leaves short of `limit + 1` pages,
-    with edges left, read twice as many again, while such a read takes at most
-    NAMING_MAX edges (past that, what is listed and `more` are of the edges read). Every
-    statement counts in no part of the request (`item_links_read.uncounted`): the reverse
-    read reads the edges of pages the reader may not read, which take places in its
-    first `limit + 1` and so decide whether a wider read runs and which pages' checks
-    and titles are read."""
+    are deleted ones, whose edges stay live. A reverse read takes the first `limit + 1`
+    edges of each document, as many documents a read as fit in NAMING_MAX edges; a
+    document it leaves short of `limit + 1` pages, with edges left, reads on from the
+    last page it read, twice as many edges each time up to NAMING_MAX, until it holds
+    `limit + 1` or its edges end. No bound cuts what is listed or `more`: a page the
+    reader may not read takes a place in a read. Every statement counts in no part of
+    the request (`item_links_read.uncounted`): the reverse reads read the edges of pages
+    the reader may not read, which decide whether a document reads on and which pages'
+    checks and titles are read."""
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
@@ -511,21 +513,28 @@ async def derived_into(
 
 async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, Into]:
     into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
-    seen: set[str] = set()  # the edges whose page was decided
-    wanted, each = list(docs), limit + 1
+    wanted, each = list(into), min(limit + 1, document_links.NAMING_MAX)
+    after: dict[Key, Key] = {}  # the last page read of each document that reads on
     while wanted:
-        edges = await document_links.naming(
-            org, wanted, kind="derived_from", limit=each * len(wanted), per_target=each
-        )
-        fresh = [e for e in edges if e["edge_id"] not in seen]
-        seen.update(e["edge_id"] for e in fresh)
-        for target, page in await _dependants(org, fresh):
+        reads: list[tuple[Sequence[Key], Key | None]]
+        if after:
+            reads = [((k,), after[k]) for k in wanted]
+        else:
+            fit = max(1, document_links.NAMING_MAX // each)
+            reads = [(part, None) for part in batched(wanted, fit)]
+        edges: list[LinkRow] = []
+        for part, past in reads:
+            edges += await document_links.naming(
+                org, part, kind="derived_from", limit=each * len(part), per_target=each, after=past
+            )
+        for target, page in await _dependants(org, edges):
             into[target].append(page)
-        read = Counter((e["target_namespace"], e["target_uri"]) for e in edges)
-        wanted = [k for k in wanted if read[k] == each and len(into[k]) <= limit]
-        each *= 2
-        if each * len(wanted) > document_links.NAMING_MAX:
-            break
+        read: dict[Key, list[Key]] = defaultdict(list)
+        for e in edges:
+            read[(e["target_namespace"], e["target_uri"])].append((e["namespace"], e["source_uri"]))
+        wanted = [k for k in wanted if len(read[k]) == each and len(into[k]) <= limit]
+        after = {k: max(read[k]) for k in wanted}
+        each = min(each * 2, document_links.NAMING_MAX)
     return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
 
 

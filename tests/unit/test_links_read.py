@@ -244,13 +244,23 @@ class _Naming:
         self.calls: list[tuple[int, int | None]] = []
 
     async def read(
-        self, org: str, targets: Any, *, kind: str, limit: int, per_target: int | None = None
+        self,
+        org: str,
+        targets: Any,
+        *,
+        kind: str,
+        limit: int,
+        per_target: int | None = None,
+        after: tuple[str, str] | None = None,
     ) -> list[LinkRow]:
+        assert limit <= document_links.NAMING_MAX, "a read takes at most NAMING_MAX edges"
         self.calls.append((limit, per_target))
         taken = dict.fromkeys(targets, 0)
         out = []
         for e in sorted(self.edges, key=lambda e: (e["namespace"], e["source_uri"])):
             t = (e["target_namespace"], e["target_uri"])
+            if after is not None and (e["namespace"], e["source_uri"]) <= after:
+                continue
             if t in taken and (per_target is None or taken[t] < per_target):
                 taken[t] += 1
                 out.append(e)
@@ -318,6 +328,68 @@ _OPERATOR = AuthInfo(
     roles=(Role.PLATFORM_ADMIN,),
     is_service_account=True,
 )
+
+
+@pytest.mark.parametrize(
+    ("documents", "hidden"), [(50, 1), (1, 300)], ids=["fifty-documents", "one-document"]
+)
+async def test_more_dependants_than_a_read_takes_list_the_same_with_hidden_ones(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch, documents: int, hidden: int
+) -> None:
+    """Fails when a bound of the reverse reads lets pages the reader may not read cut the
+    answer: each document has 101 readable dependants, and pages of a namespace the
+    caller does not reach, first by address, take places in its first read. Fifty
+    documents with one such page each are all short of 101 after the first read, and a
+    second read twice as wide for all of them would pass NAMING_MAX; one document with
+    300 under a NAMING_MAX of 250 reaches its readable pages only past that bound. Each
+    lists 100 and says more exist, with the hidden pages or without."""
+    if documents == 1:
+        monkeypatch.setattr(document_links, "NAMING_MAX", 250)
+    docs = [(NS, f"kb/source-{i:02}.md") for i in range(documents)]
+    readable = [e for d in docs for e in _dependants(d, 101)]
+    naming.edges = readable
+    without = await links_read.derived_into(ORG, docs)
+    naming.edges = readable + [
+        _edge(f"{d[1]}-hidden-{j}", d, ("audit", f"kb/{d[1]}-h{j:03}.md"))
+        for d in docs
+        for j in range(hidden)
+    ]
+    got = await links_read.derived_into(ORG, docs)
+
+    assert {(len(listed), more) for listed, more in without.values()} == {(100, True)}
+    assert got == without
+
+
+async def test_derived_from_counts_in_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the sources of a document a read lists stop counting in the request:
+    the edges the caller's own document declares, the check of the sources they name and
+    the titles of the readable ones are the caller's work, as `Server-Timing` and the
+    ledger row show it."""
+
+    async def of_documents(org: str, docs: Any, **_: Any) -> list[LinkRow]:
+        _read(1)
+        return [_edge("e1", OPEN_SRC), _edge("e2", HIDDEN_SRC)]
+
+    async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Mark]]:
+        _read(1)
+        return {}
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        _read(len(addresses))
+        return [_title_row(a, f"Title of {a[1]}") for a in addresses]
+
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        sources = await links_read.derived_from(ORG, [PAGE])
+        header = server_timing_header(9, 8, narrowed=False)
+
+    assert [s.readable for s in sources[PAGE]] == [True, False]
+    assert request_work_columns(bag)["out_ch_statements"] == "3"
+    assert 'desc="3 statements' in header
 
 
 def _statement() -> None:

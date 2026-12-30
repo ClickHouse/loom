@@ -1295,20 +1295,22 @@ authority bounds what retires.
 
 When a call changes a decision (a key it superseded, its own key when the claims digest
 moved, or the outcome digest on `decision.outcome`), the answer names the documents that
-rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
-`loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
-source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
-of. That read, whose rows include those of documents the caller may not read, and those
-checks and withheld-copies reads count in no part of the request
-(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with a
-document kept, so a document the caller may not read changes no figure, audit row or
-recorded check. Then their heads (`link_targets.document_heads`, no title or text,
-following the Postgres document authority), which decide the live ones and the count, and
-the titles of the ones listed, at most 20, and, where a field class is hidden from the
-request, the item values those titles are masked by, count as the caller's own work. A listed document the titles read no
-longer finds is named by its source_uri, so the list and the count agree. A readable
-document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
-the same list for a decision key, up to its `limit`.
+rest on it (`server/knowledge/app/resting_documents.py`). Reads of
+`loom.document_link_targets` for the keys take the documents in (namespace, source_uri)
+order, 1,000 rows a read, each from the last document the one before took, until they hold
+1,000 documents that `link_targets.readable_rows` lets the caller know of, or the rows end.
+A document the caller may not read takes no place among those 1,000. Their rows include
+documents the caller may not read, so these reads, and the checks and withheld-copies
+reads of what they found, count in no part of the request (`item_links_read.uncounted`).
+A check keeps what it notes only for a namespace with a document kept. The heads of the
+documents kept (`link_targets.document_heads`, no title or text, following the Postgres
+document authority) decide the live ones and the count. Then the titles of the ones
+listed are read, at most 20, and, where a field class is hidden from the request, the item
+values those titles are masked by. The heads, titles and masking count as the caller's own
+work, so a document the caller may not read changes no figure of the request. A listed
+document the titles read no longer finds is named by its source_uri, so the list and the
+count agree. A readable document past the first 1,000 is neither listed nor counted.
+`memory.backlinks` answers the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call
 sent again after a later step failed finds them stored and names none of the documents

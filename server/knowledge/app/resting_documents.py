@@ -24,7 +24,8 @@ from server.memory.app.read_receipts import note_document
 from server.memory.domain.provenance import copied_of
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
-# Not a setting: the resting documents an answer reads, readable or not.
+# Not a setting: the resting documents the caller may know of that an answer counts, and
+# the rows one read of them takes.
 RESTING_COUNTED: Final = 1000
 
 
@@ -62,14 +63,14 @@ async def resting_documents(
     org: str, namespace: str, keys: Sequence[str], *, cap: int = RESTING_LISTED
 ) -> RestingDocuments:
     """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
-    any of the decisions `keys` of `namespace`, the live ones the caller may know of
-    (`link_targets.readable_rows`): at most `cap` listed, each by its title as a list of
-    the documents serves it (`_masked`), and their count. A document is its namespace's
-    under any read scope, as `knowledge.*` reads it. The read of the resting pages and
-    their checks count in no part of the request (`item_links_read.uncounted`): a page
-    the caller may not read adds to them. The heads and titles of the pages it may know
-    of count as its own. Field classes that cannot be read raise
-    `FieldClassesUnavailable`, with no document listed and no receipt noted."""
+    any of the decisions `keys` of `namespace` and that the caller may know of
+    (`link_targets.readable_rows`, `_known_resting`), the live ones: at most `cap` listed,
+    each by its title as a list of the documents serves it (`_masked`), and their count.
+    A document is its namespace's under any read scope, as `knowledge.*` reads it. The
+    reads of the resting pages and their checks count in no part of the request
+    (`item_links_read.uncounted`): a page the caller may not read adds to them. The heads
+    and titles of the pages it may know of count as its own. Field classes that cannot be
+    read raise `FieldClassesUnavailable`, with no document listed and no receipt noted."""
     known = await item_links_read.uncounted(_known_resting(org, namespace, keys))
     if not known:
         return NONE_RESTING
@@ -92,11 +93,22 @@ async def resting_documents(
 async def _known_resting(
     org: str, namespace: str, keys: Sequence[str]
 ) -> list[link_targets.Address]:
-    """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
-    any of `keys`, those the caller may know of, in that order."""
-    pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
-    known = await link_targets.readable_rows(org, pages) if pages else set()
-    return [p for p in pages if p in known]
+    """The first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
+    any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, each
+    from the last document the one before read, until they hold that many or the rows
+    end, so a document the caller may not read takes no place among them."""
+    known: list[link_targets.Address] = []
+    after: link_targets.Address | None = None
+    while len(known) < RESTING_COUNTED:
+        pages = await document_links.resting_pages(
+            org, namespace, keys, limit=RESTING_COUNTED, after=after
+        )
+        readable = await link_targets.readable_rows(org, pages) if pages else set()
+        known += [p for p in pages if p in readable]
+        if len(pages) < RESTING_COUNTED:
+            break
+        after = pages[-1]
+    return known[:RESTING_COUNTED]
 
 
 async def _masked(

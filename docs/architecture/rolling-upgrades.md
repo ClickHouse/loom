@@ -29167,8 +29167,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       audience's cut of that namespace, which marks the reply's coverage; a dropped row
       also reads the namespace's withheld copies on N-1 alone. N checks the pages
       `knowledge.inspect` lists as built from a document and the documents resting on a
-      decision the same way, and counts those checks and withheld-copies reads in no part
-      of the request; N-1 counts them. A read that checks addresses a caller or a stored
+      decision the same way. N counts in no part of the request every statement of the
+      pages built from a document (the reverse reads of `loom.document_links`, those
+      checks and withheld-copies reads, and the pages' titles) and the reads of
+      `loom.document_link_targets` that find the documents resting on a decision, with
+      their checks and withheld-copies reads; N-1 counts them all. So while both serve,
+      the figures and compute CPU of `knowledge.inspect`, `decision.record`,
+      `decision.outcome` and `memory.backlinks` follow the build that served the
+      request. A read that checks addresses a caller or a stored
       link names, such as `knowledge.inspect`'s text check or a confirm, notes every check
       that admits on both. The keys of an issue a closure or a bisect reads the links at
       take, on N, the aliases of the item stored at its address only when the caller may
@@ -29204,6 +29210,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       has no caller and reads the same head on both builds. A rollback needs no step, and
       the upgrade needs no operator step. `tests/unit/test_derived_erasure_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1127. **The pages built from a document and the documents resting on a decision are read on
+      until their bound holds rows the reader may read** (no migration, no setting, no
+      wire field; no stored row changes shape; `links_read.derived_into`,
+      `resting_documents._known_resting`, the `after` of `document_links.naming` and
+      `document_links.resting_pages`). N's `derived_into` reads a document's edges on from
+      the last page it read until it holds 101 readable live pages or its edges end, at
+      most 10,000 edges a read, and its first read takes as many documents as fit in
+      10,000 edges. N-1 reads every document left from the start, twice as many edges
+      each time, and stops once such a read would pass 10,000 edges, answering from the
+      edges it read. N's `resting_documents` reads the documents resting on a decision
+      1,000 rows at a time until it holds 1,000 the caller may know of or the rows end;
+      N-1 reads the first 1,000 rows, documents the caller may not read among them. So
+      where such documents take places in those reads, N-1 can list fewer pages built
+      from a document, answer `derived_into_more: false`, or name and count fewer resting
+      documents (`resting_documents_total`, the `next` sentence, `memory.backlinks`) than
+      N. While both serve, those answers follow the build that served the request. A
+      rollback needs no step. `tests/unit/test_links_read.py` and
+      `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
