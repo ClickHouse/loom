@@ -92,7 +92,8 @@ def test_a_bot_signs_in_with_its_key_and_is_cut_off_when_disabled(
 
     async def write_and_read() -> str:
         async with Agent(org=org, namespace=ns, agent="itest", base_url=base) as agent:
-            await agent.memory.set("bot/fact/1", "written by a bot")
+            # `labels=[]`: the text is from outside Loom.
+            await agent.memory.set("bot/fact/1", "written by a bot", labels=[])
             got = await agent.memory.get("bot/fact/1")
             return str(got.value if hasattr(got, "value") else got)
 

@@ -38,7 +38,7 @@ from server.tasks.app.run import handle_run_list
 _ACTOR = "process:curator"
 _SHARED = {"agent": "*", "user_id": "-", "session_id": "-"}
 
-_LIMIT = 200
+_LIMIT = 200  # not a setting: the rows one page of the pass's own reads asks for
 
 
 def _identity(org: str, namespace: str, entry: Any) -> dict[str, str]:

@@ -826,8 +826,9 @@ async def test_refused_value_withheld(client, me, ch_client) -> None:
     # text it serves was deleted since: on memory.get and on a memory.bulk_get entry.
     # Both name the class the version stores: `asserted`, as `memory.set` wrote it.
     cut = await _get(client, me, "copy", version=copy_version, fields=["value"])
+    # `applied` says the read left out no per-item row, which the caller did not ask for.
     always = {"found", "unchanged", "source_class", "verdict", "coverage", "withheld", "since"}
-    assert set(cut) == always | {"value"}
+    assert set(cut) == always | {"applied", "value"}
     assert (cut["verdict"], cut["value"], cut["withheld"]) == ("value", None, "refused"), cut
     assert cut["source_class"] == "asserted", cut
     own = await _get(client, me, "original", version=original_version, fields=["value"])

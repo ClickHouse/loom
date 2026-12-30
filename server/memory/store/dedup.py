@@ -212,25 +212,33 @@ class SupersededSuccessor:
 
 @dataclass(frozen=True, slots=True)
 class DuplicatePair:
-    """A live duplicate row, the identity it was written under, and the
-    canonical id it names."""
+    """A live duplicate row, the name it is stored under (a labelled row's is the derived
+    shadow's), the identity it was written under, its label columns
+    (`label_scope.DEPENDENT_COLUMNS`, which its search documents copy), and the canonical
+    id it names."""
 
     memory_id: str
+    namespace: str
     memory_key: str
     agent: str
     user_id: str
     session_id: str
     duplicate_of: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicatePair:
         return cls(
             memory_id=_s(r, "memory_id"),
+            namespace=_s(r, "namespace"),
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
             user_id=_s(r, "user_id"),
             session_id=_s(r, "session_id"),
             duplicate_of=_s(r, "duplicate_of"),
+            label_set_id=int(r.get("label_set_id") or 0),
+            reach_removed=tuple(str(e) for e in r.get("reach_removed") or ()),
         )
 
 
@@ -742,9 +750,13 @@ async def find_duplicate_pairs(
     ch: _CHClient | None = None,
 ) -> list[DuplicatePair]:
     """Live `status='duplicate'` rows of a namespace that name a canonical
-    (`duplicate_of != ''`), with the identity the row was written under —
-    the worklist of `memory.dedup_collapse`. Ordered by key
-    so a bounded pass is deterministic; `key_prefix` narrows it."""
+    (`duplicate_of != ''`), with the name each is stored under, the identity it was
+    written under and its label columns — the worklist of `memory.dedup_collapse`. The rows
+    of the derived shadow the request reads are among them. Each stored row is a pair of
+    its own, so a kept version there and the row of the target whose memory_id it shares
+    are two, as are two keys of one name that hold one id. Ordered by key, name and
+    identity, which `FINAL` makes unique, so a bounded pass is deterministic; `key_prefix`
+    narrows it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
@@ -761,12 +773,11 @@ async def find_duplicate_pairs(
         params["prefix"] = key_prefix
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS memory_id, memory_key, agent, user_id, session_id,
-               duplicate_of
+        SELECT toString(memory_id) AS memory_id, namespace, memory_key, agent, user_id,
+               session_id, duplicate_of, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY memory_key ASC, version DESC
-        LIMIT 1 BY memory_id
+        ORDER BY memory_key, namespace, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,
