@@ -552,13 +552,18 @@ _INSERT_ROW = (
 
 
 async def place(
-    conn: Any, org: str, namespaces: Sequence[str], *, shard: int | None = None
+    conn: Any,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    shard: int | None = None,
+    models: Sequence[str] = (),
 ) -> list[Entry]:
     """Make the directory row of each of `namespaces` of `org` that has none, in the
     transaction `conn` that creates them: a fresh `ns_id` (and `org_id` for an org with
-    none), on `shard` or the shard `_pick` chooses, one writer bucket, the content model
-    (`settings.content_model()`), and each bucket's lease row, released. The rows made;
-    their `placement` rows go in once the transaction commits
+    none), on `shard` or the shard `_pick` chooses, one writer bucket, `models` or else the
+    content model (`settings.content_model()`), and each bucket's lease row, released.
+    The rows made; their `placement` rows go in once the transaction commits
     (`content_placement.insert_placement`).
 
     It refuses ids the chosen shard's `placement` already holds, which a rewound sequence
@@ -577,7 +582,7 @@ async def place(
     new = [n for n in names if n not in have]
     if not new:
         return []
-    models = (settings.content_model(),)
+    models = tuple(models) or (settings.content_model(),)
     org_id, drawn = await _org_id(conn, org)
     target = await _pick(conn, org, shard)
     ns_ids = await _draw(conn, _NS_IDS, len(new))
