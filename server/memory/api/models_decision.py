@@ -418,10 +418,10 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # The content_sha256 you read (64 hex); required for confirm, correct, reject and
     # accept, ignored for withdraw and decline.
     if_match_sha256: str = ""
-    # Send version_text from memory.get_by_id to refuse a review of a different memory
-    # row. Send review_record_version from the same edit read to check the owner and
-    # other record fields even if a record write left the row untouched.
+    # Send version_text from memory.get_by_id to refuse a review of a different memory row.
     if_version: ReviewedVersion | None = None
+    # Send review_record_version from the same edit read to check the owner and other
+    # record fields, including "absent" when the decision has no record.
     if_record_version: str | None = Field(
         default=None, max_length=24, pattern=r"^(absent|[0-9]{1,20})$"
     )

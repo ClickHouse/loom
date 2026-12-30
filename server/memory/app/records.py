@@ -1591,10 +1591,10 @@ async def restamp_records(
     caller reads again. A call any of whose changes sets a status leaves every record when
     it leaves one: its insert lands only while every record still stands at the version
     read, judged in the one statement, so a swap of the active record never lands half
-    over a write that landed before that statement. ClickHouse holds no lock of the key,
-    so a writer that takes none, such as `decision.record`, can still land inside the
-    statement, as it can between two writes of its own; a caller that sets a status
-    serialises its writes of the key. `conflict_keys` matches the decision schema's ref
+    over a write that landed before that statement. The restamp itself takes no key lock.
+    A caller that changes a status serialises its writes of the key. Another writer
+    that takes no lock can still write during the statement.
+    `conflict_keys` matches the decision schema's ref
     fields, so a call of another schema with it is refused (ValueError)."""
     if conflict_keys is not None and schema != decision_schema.SCHEMA_NAME:
         raise ValueError(f"conflict_keys rewrites decision records, not {schema!r} ones")
