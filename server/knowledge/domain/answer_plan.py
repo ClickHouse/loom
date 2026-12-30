@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -66,6 +67,13 @@ PLAN_SYSTEM = (
     "period or how datasets relate is unclear, answer ambiguous instead of guessing. "
     f"{PLAN_DATA_NOTE} {BLOCK_END_NOTE}"
 )
+
+
+def names_calculation(source_uri: str) -> bool:
+    """Whether a document's address reads as the calculation's source: it is that source
+    in its compatibility form (NFKC), so a client that normalizes the text of a citation
+    reads a citation of the document as the calculation's."""
+    return unicodedata.normalize("NFKC", source_uri) == CALCULATION_SOURCE
 
 
 _DECODER = json.JSONDecoder()
