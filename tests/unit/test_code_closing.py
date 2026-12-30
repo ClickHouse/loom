@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import inspect
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from types import SimpleNamespace
@@ -42,6 +43,7 @@ from server.workers import pass_context
 from tests.fixtures.links.link_world import LinkWorld
 from tests.unit.code_closing_fakes import CFG, NS, ORG, REPO, World, issue, ledger_row, totals
 from tests.unit.code_closing_fakes import world as world  # the fixture
+from tests.unit.test_code_history_intent import _Embedder, _SearchRepo
 from tests.unit.test_item_links_write import REMOVAL, Store, deleted, doc, labelled, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
 
@@ -927,3 +929,129 @@ async def test_a_closure_notes_the_rows_of_the_source_links_that_add_to_it(
         set_current_auth(None)
     assert got == {12: [7, 9]}
     assert served.label_sets == {(shadow, adds)}
+
+
+class _CountedRepo(_SearchRepo):
+    """The PR plane's and the index's reads of a code search, each one statement of the
+    request's own: its summary folds into the request (`request_work.note_ch_summary`)."""
+
+    sent = 0
+
+    def __getattribute__(self, name: str) -> Any:
+        attr = super().__getattribute__(name)
+        if name.startswith("_") or not inspect.iscoroutinefunction(attr):
+            return attr
+
+        async def read(*args: Any, **kw: Any) -> Any:
+            _CountedRepo.sent += 1
+            request_work.note_ch_summary(dict(_STATEMENT))
+            return await attr(*args, **kw)
+
+        return read
+
+
+# One statement's summary, as a read of the search's own sends it.
+_STATEMENT = {"read_rows": 3, "read_bytes": 1000, "elapsed_ns": 10**6}
+
+
+def _noted(read: Any) -> Any:
+    """`read`, each call one statement whose rows and bytes grow with the rows it answers."""
+
+    async def call(*args: Any, **kw: Any) -> Any:
+        got = await read(*args, **kw)
+        request_work.note_ch_summary(
+            {"read_rows": len(got), "read_bytes": 5000 * len(got), "elapsed_ns": 10**6}
+        )
+        return got
+
+    return call
+
+
+@pytest.mark.usefixtures("scalar_code_repo")
+async def test_a_history_search_counts_its_own_reads_and_none_of_its_closing_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the closing read behind `code.search`'s history route counts in the
+    request, or when the request's own reads stop counting: links of documents the caller
+    may not read, beside the readable one that closes issue 117585, send the closing
+    read more pages, and the request's `Server-Timing` and ledger figures are still those
+    of the search's own reads, the code plane's closing ends among them."""
+    from server.code.app import search as cs
+    from server.observability.event_args import request_work_columns
+    from server.settings import settings
+    from server.transport.http import server_timing_header
+
+    source = LinkWorld()
+    source.doc("docs/x.md")
+    source.link("docs/x.md", pr_links.change_address(REPO, 117600), issue(117585), relation="fixes")
+    source.install(monkeypatch)
+    monkeypatch.setattr(item_links_read.store, "end_rows", _noted(source.end_rows))
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _noted(source.head_columns))
+    monkeypatch.setattr(
+        item_links_read.store, "owned_alias_addresses", _noted(source.owned_alias_addresses)
+    )
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        _CountedRepo.sent += 1
+        request_work.note_ch_summary(dict(_STATEMENT))
+        return {}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+    monkeypatch.setattr(closing, "_LINKS_READ", 1)
+    for name, value in {
+        "knowledge_links_hub_degree": 1,
+        "code_fusion_signals": False,
+        "code_search_pr_leg": "off",
+        "code_search_history_route": "number",
+        "code_search_history_max_prs": 3,
+        "code_search_history_anchor_max_files": 5,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+    async def searched() -> tuple[list[int], str, dict[str, str], int, int]:
+        pages, _CountedRepo.sent = len(source.pages), 0
+        set_current_auth(_reader())
+        try:
+            with request_work.http_owner({}):
+                bag = request_work.begin()
+                res = await cs.search(
+                    _CountedRepo(),
+                    ORG,
+                    NS,
+                    query="what fixed issue 117585",
+                    top_k=3,
+                    token_budget=3000,
+                    embedder=_Embedder(),
+                )
+                header = server_timing_header(9, 8, narrowed=False)
+        finally:
+            set_current_auth(None)
+        prs = [p["pr_number"] for p in res.history["prs"]]
+        return prs, header, request_work_columns(bag), _CountedRepo.sent, len(source.pages) - pages
+
+    await searched()  # fills the search's own caches, which the later searches then read
+    readable = await searched()
+    for i in range(4):
+        hidden = f"docs/h{i}.md"
+        source.doc(hidden)
+        source.withheld.add(("pub", hidden))
+        source.link(
+            hidden, pr_links.change_address(REPO, 117700 + i), issue(117585), relation="fixes"
+        )
+    refused = await searched()
+    assert readable[0] == [117600]
+    sent = readable[3]
+    assert readable[1] == (
+        f'app;dur=9, handler;dur=8, ch;dur={float(sent):.1f};desc="{sent} statements, {sent} kB"'
+    )
+    assert readable[2]["out_ch_statements"] == str(sent)
+    assert refused[4] > readable[4]
+    assert refused[:4] == readable[:4]

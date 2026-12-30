@@ -1,0 +1,11 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- moves a narrowed decision into the mirror under the key its part's list origin derives
+-- and copies a part under the decision's base key with that digest
+-- (DECISION_NARROWING_KEYS_MIGRATION in server/memory/domain/decision_scope.py). An older
+-- build copies a part under the decision's whole key with the digest after it, which is
+-- the key the newer build moves a plain-key decision to, and moves a decision under its
+-- own key, so a narrowing writes the newer key forms only once every live process runs
+-- this version (machines.fleet_at): before then an older build would read a move the
+-- newer one stopped as a part's copy, or copy a part the newer one copied again. A move
+-- or a split the newer build began once every live process ran this version goes on at
+-- the newer key forms if an older process comes back.
