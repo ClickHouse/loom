@@ -139,10 +139,11 @@ endpoint.
   (`embedding_route_rebuild_waiting`). Serve the new model and test again, or clear the
   org's endpoint.
 - Each Loom process sends the endpoint at most the calls at once the org admin sets, up to
-  `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`, so the endpoint can get that many from every
-  process together; past what it serves it answers 429, or 503 with `Retry-After`, which
-  Loom treats as back-pressure. A process gives the calls of every org's endpoint at most
-  `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of reply buffers, about 3.2 MB a call.
+  `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`, so the endpoint can get up to that many from each
+  Loom process at once, that many times the number of processes in all; past what it serves
+  it answers 429, or 503 with `Retry-After`, which Loom treats as back-pressure. A process
+  gives the calls of every org's endpoint at most `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of
+  reply buffers, about 3.2 MB a call.
 
 ## Budgets and metering
 

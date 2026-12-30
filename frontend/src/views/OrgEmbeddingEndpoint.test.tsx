@@ -264,22 +264,24 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(toast).toHaveBeenCalledWith("The content embedding endpoint of acme passed the test and is saved", "ok");
   });
 
-  it("shows a failed content read with its Retry instead of hiding the content endpoint", async () => {
-    const content: Route = { ...UNSET, role: "content", model: "bge-m3", dims: 1024 };
+  it.each([
+    { role: "served" as const, heading: "Embedding endpoint", model: "text-embedding-3-large" },
+    { role: "content" as const, heading: "Content embedding endpoint", model: "bge-m3" },
+  ])("shows a failed $role read with its Retry and the retry running", async ({ role, heading, model }) => {
     let answer: (r: Route) => void = () => {};
     vi.mocked(api.getOrgEmbeddingEndpoint)
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "try again" }))
       .mockReturnValueOnce(new Promise<Route>((resolve) => (answer = resolve)));
-    render(<OrgEmbeddingEndpoint routeRole="content" />);
-    expect(await screen.findByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    await userEvent.click(retry);
+    render(<OrgEmbeddingEndpoint routeRole={role} />);
+    // A failed content read shows the section rather than hiding it.
+    expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledTimes(2));
-    // The section and its Retry stay while the retry is outstanding.
-    expect(screen.getByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
-    expect(retry).toBeInTheDocument();
-    answer(content);
-    expect(await screen.findByText("bge-m3 (1024 dimensions)")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: `Loading the ${heading.toLowerCase()}` })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    answer({ ...UNSET, role, model });
+    expect(await screen.findByText(`${model} (1024 dimensions)`)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });

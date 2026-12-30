@@ -134,15 +134,11 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
   // Why the last Test failed or did not run; the next action clears it.
   const [refusal, setRefusal] = useState("");
 
-  // A failed read keeps its Retry until the next read answers.
   useAbortableEffect(
     (signal, live) => {
+      setError(null);
       getOrgEmbeddingEndpoint(org, role, { signal })
-        .then((r) => {
-          if (!live()) return;
-          setRoute(r);
-          setError(null);
-        })
+        .then((r) => live() && setRoute(r))
         .catch((e) => live() && setError(e));
     },
     [reload],
@@ -198,9 +194,9 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
 
   const set = !!route?.base_url;
   const shown = route && STATES[route.state];
-  // Most deployments take no content endpoint: its panel waits for a read that names one,
-  // and shows a failed read with its Retry.
-  if (role === "content" && !error && !(route?.model || set)) return null;
+  // Most deployments take no content endpoint: its panel stays hidden while the first read
+  // runs and after an answer that names none, and shows a failed read and its retry.
+  if (role === "content" && (route ? !(route.model || set) : !error && reload === 0)) return null;
   return (
     <Panel>
       <SectionHeading
