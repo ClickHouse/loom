@@ -133,7 +133,8 @@ class World:
             return migration not in self.fleet_behind
 
         async def assert_not_held(org: str, ns: str, uris: list[str], **kwargs: Any) -> None:
-            self.log.append(("holds", (org, ns, list(uris), kwargs["verb"])))
+            asked = (org, ns, list(uris), kwargs["verb"], kwargs.get("caller_is_admin"))
+            self.log.append(("holds", asked))
             if 0 < self.holds_unread_from <= len(self.events("holds")):
                 raise HoldsUnreadableError("unread")
             if self.on_hold:
