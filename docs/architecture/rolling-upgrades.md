@@ -28437,6 +28437,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instructions_plan.py` and `tests/unit/test_curator_status.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1107. **A request's figures reach only a caller who reads every proposal it names** (no
+      migration, no setting; `curator.status` adds `opinions.request.unavailable`, and its
+      `asked`, `answered` and `calls` can be null). N's worker keeps a request's id list in
+      the row it closes, and N's `curator.status` serves `asked`, `answered`, `calls`,
+      `usd`, `model` and `model_title` only when the row names every proposal it asked
+      about and the caller's label condition admits a row of each id, in one statement run
+      as private work; otherwise it serves them null, with `model` empty and `unavailable`
+      `unreadable` ([opinions](curator.md#opinions)). N-1's worker closes a row with no id
+      list, so N withholds the figures of a request N-1 closed from every caller, a reader
+      of every row included, until the namespace's next request; N-1 serves every request's
+      figures to every caller. While both serve, two calls of one caller can differ by
+      whether the newest request's figures are served. N-1's bundle reads `asked` and
+      `answered` as numbers: a tab on it whose Proposals tab draws a running or done
+      request that N served withheld, in the hour after the request was filed, fails
+      while the line is drawn and shows the dashboard's error page, and **Reload** on N's
+      bundle draws the line. N-1's `loom curator status` prints such a request as
+      `0 of 0 answered`, and an SDK of N-1 whose types hold the figures as integers reads
+      them as zeros, or, in Rust, fails to decode the answer. A rollback needs no step,
+      and the upgrade needs no operator step.
+      `tests/unit/test_curator_request_figures_local_ch.py`,
+      `tests/unit/test_curator_status.py` and `tests/unit/test_curator_worker.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

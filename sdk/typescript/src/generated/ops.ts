@@ -6888,12 +6888,13 @@ export interface CuratorRequest {
   request_id: string;
   state: string;
   filed_at: string;
-  asked?: number;
-  answered?: number;
-  calls?: number;
+  asked?: number | null;
+  answered?: number | null;
+  calls?: number | null;
   usd?: number | null;
   model?: string;
   model_title?: string;
+  unavailable?: string;
 }
 
 export interface CuratorBudget {

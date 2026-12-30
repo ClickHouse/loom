@@ -326,19 +326,26 @@ class CuratorRequest(BaseModel):
     state: str
     # When the request was filed, as the run ledger serves a time.
     filed_at: str
-    # The proposals the request names.
-    asked: int = 0
+    # The proposals the request names. Null, as are `answered`, `calls` and `usd`, when
+    # `unavailable` says the figures are withheld.
+    asked: int | None = 0
     # The opinions its row stores.
-    answered: int = 0
+    answered: int | None = 0
     # The model calls it made.
-    calls: int = 0
+    calls: int | None = 0
     # What those calls cost, in USD; null when a call's model has no price.
     usd: float | None = 0.0
     # Why the model work stopped before the last proposal: `no_provider`, `off`,
-    # `over_cap` or `unavailable`, as `last_pass.model` states them. "" otherwise.
+    # `over_cap` or `unavailable`, as `last_pass.model` states them. "" otherwise, and
+    # with the figures withheld.
     model: str = ""
     # The words for `model`, the same on every surface. "" with "".
     model_title: str = ""
+    # `unreadable` when the figures are withheld: the caller's labels leave out a
+    # proposal the request names, no row holds one, or the row does not name every
+    # proposal it asked about. The figures count those proposals, so they reach only a
+    # caller who reads each. "" when they are served.
+    unavailable: str = ""
 
 
 class CuratorOpinions(BaseModel):

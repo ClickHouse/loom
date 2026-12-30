@@ -677,10 +677,11 @@ async def test_the_wait_is_the_workers_tick(world: _World) -> None:
 
 async def test_the_status_reads_the_request_the_filing_reads(world: _World) -> None:
     """Fails when the filing derives a request's state by another rule than
-    `curator.status` serves."""
+    `curator.status` serves. The id and the state are served whatever the figures are,
+    which the filing does not read."""
     world.requests = [_request_row(10)]
-    served = await curator_status.newest_request(ORG, NS)
-    assert served is not None
+    served = await curator_status.newest_request(ORG, NS, figures=False)
+    assert served is not None and served.unavailable == "unreadable"
     refused = await _refused([_id(1)])
     assert refused.extra == {"request_id": served.request_id, "state": served.state, **NO_HASH}
 

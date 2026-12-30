@@ -1582,6 +1582,7 @@ async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, s
     assert taken == {**opened, "taken_s": NOW}
     assert closed == {
         "asked": 3,
+        "ids": ids,
         "taken_s": NOW,
         "outcome": "done",
         "priced": True,
@@ -1807,7 +1808,9 @@ async def test_a_request_reads_expired_only_after_the_queued_age(
     (row,) = world.ledger.requests("team")
     assert (row["status"], row["metadata"]["outcome"]) == ("failed", "expired")
     assert (row["metadata"]["asked"], row["metadata"]["llm_calls"]) == (2, 0)
-    assert "ids" not in row["metadata"] and _state(world, row) == "expired"
+    # The closed row keeps the id list `curator.status` judges its figures by.
+    assert row["metadata"]["ids"] == [{"memory_id": i, "hash_prefix": p} for i, p in _chosen(1, 2)]
+    assert _state(world, row) == "expired"
 
 
 @pytest.mark.asyncio
@@ -1937,10 +1940,10 @@ def test_the_largest_request_row_fits_the_metadata_cap() -> None:
         for memory_id, prefix in longest
     ]
     closed = worker._closed(facts, codes.REQUEST_MODE_CHANGED, work)
-    assert "ids" not in closed and closed["priced"] is False
+    assert closed["ids"] == opened["ids"] and closed["priced"] is False
     sizes = [len(run._dumps(m)) for m in (opened, taken, closed)]
     assert max(sizes) < codes.PASS_METADATA_MAX, sizes
-    # The row with the most entries is the closed one, as a pass row's.
+    # The row with the most entries is the closed one: the id list and 20 opinions.
     assert sizes[2] == max(sizes)
 
 

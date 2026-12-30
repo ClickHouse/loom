@@ -49089,17 +49089,19 @@ pub struct CuratorRequest {
     pub state: String,
     pub filed_at: String,
     #[serde(default = "default_curator_request_asked")]
-    pub asked: Integer,
+    pub asked: Option<Integer>,
     #[serde(default = "default_curator_request_answered")]
-    pub answered: Integer,
+    pub answered: Option<Integer>,
     #[serde(default = "default_curator_request_calls")]
-    pub calls: Integer,
+    pub calls: Option<Integer>,
     #[serde(default = "default_curator_request_usd")]
     pub usd: Option<f64>,
     #[serde(default = "default_curator_request_model")]
     pub model: String,
     #[serde(default = "default_curator_request_model_title")]
     pub model_title: String,
+    #[serde(default = "default_curator_request_unavailable")]
+    pub unavailable: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

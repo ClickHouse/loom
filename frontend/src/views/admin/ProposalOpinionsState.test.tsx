@@ -110,6 +110,24 @@ describe("The state of a request for opinions", () => {
     expect(line().textContent).toBe(`${left} It made 1 model call, cost unknown.`);
   });
 
+  it("a request whose counts the server withheld says so, with no count or cost", () => {
+    // Fails when withheld figures read as numbers: "null of null", or zeros that read as a
+    // request that asked about nothing. The server withholds them from a viewer whose
+    // labels leave out a proposal the request names.
+    const held = { asked: null, answered: null, calls: null, usd: null, unavailable: "unreadable" };
+    const withheld = "Its counts are not shown to you: they may count proposals you can't read.";
+    const { line, redraw } = show(request({ ...held, state: "running" }));
+    expect(line().textContent).toBe("The model is reading the proposals the request names.");
+    redraw(request({ ...held, state: "done" }));
+    expect(line().textContent).toBe(`The request is done. ${withheld}`);
+    redraw(request({ ...held, state: "mode_changed" }));
+    expect(line().textContent).toBe(
+      `The namespace left assist mode before the request finished. Opinions are asked for in assist mode. ${withheld}`,
+    );
+    redraw(request({ ...held, state: "queued" }));
+    expect(line()).toHaveTextContent("The curator starts at its next check, within 5 minutes.");
+  });
+
   it("expired says the request was dropped and what to do", () => {
     expect(show(request({ state: "expired", filed_at: ago(25 * MINUTE) })).line().textContent).toBe(
       `The request was not started within 20 minutes and was dropped. ${ASK_AGAIN}`,

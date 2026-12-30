@@ -27,8 +27,10 @@ from itertools import groupby
 from typing import Any
 
 from server.core import audit_label, label_scope, org_registry, pg, pg_registry
+from server.core.ch import op_named
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
+from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
 from server.core.naming import key_names, target_of
 from server.core.principals import HUMAN_PREFIX
@@ -1016,6 +1018,46 @@ async def chosen_rows(
         }
         for r in rows
     ]
+
+
+# How many of the ids a request for opinions names hold a row the request's label
+# condition admits: an id's newest version under a name the condition reads, a decided or
+# deleted one included. An id no such row holds counts none, so a proposal the caller's
+# labels hide counts as one no row holds. By memory id through its skip index, as
+# `_CHOSEN_ROWS_SQL` reads them, for at most 20 ids.
+_READABLE_IDS_SQL = (
+    """
+    SELECT uniqExact(memory_id) AS readable
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND /*label*/
+      AND memory_id IN {ids:Array(UUID)}
+"""
+    + _BY_ID_FINAL
+)
+
+
+async def readable_ids(
+    org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """How many of `ids`, each a UUID, name a row of the namespace the request's label
+    condition admits (`_READABLE_IDS_SQL`). The statement runs as private work under the
+    op's name (`private_work`, `op_named`): what it reads follows rows the caller may not
+    read, so no part of `Server-Timing` or of the request's ledger row counts it. The
+    condition is rendered before, as the request's own read of its scope."""
+    if not ids:
+        return 0
+    params: dict[str, Any] = {"org": org, "ids": sorted(set(ids))}
+    sql = await label_scope.filled(
+        _READABLE_IDS_SQL,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
+    )
+    with private_work(), op_named():
+        row = await (ch or _default_client()).query_one(sql, params=params)
+    return int(row["readable"]) if row else 0
 
 
 async def publication_keys(

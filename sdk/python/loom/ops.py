@@ -20369,12 +20369,13 @@ class CuratorRequest(TypedDict, total=False):
     request_id: Required[str]
     state: Required[str]
     filed_at: Required[str]
-    asked: NotRequired[int]
-    answered: NotRequired[int]
-    calls: NotRequired[int]
+    asked: NotRequired[Optional[int]]
+    answered: NotRequired[Optional[int]]
+    calls: NotRequired[Optional[int]]
     usd: NotRequired[Optional[float]]
     model: NotRequired[str]
     model_title: NotRequired[str]
+    unavailable: NotRequired[str]
 
 
 class CuratorBudget(TypedDict, total=False):

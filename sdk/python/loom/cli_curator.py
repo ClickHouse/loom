@@ -922,14 +922,17 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     """The line of the namespace's newest request for opinions: its id and state, how
     many of the proposals it names were answered, and what its calls cost, which a
     `queued` request has none of. The model's words follow for a request that stopped
-    before its last proposal. No line for a namespace with no request, and none from a
-    server that sends none."""
+    before its last proposal. A request whose figures the server withheld says so, with
+    no count or cost: they count proposals the caller does not read. No line for a
+    namespace with no request, and none from a server that sends none."""
     request = section.get("request")
     if not isinstance(request, Mapping):
         return []
     state = request.get("state")
-    asked, answered = _count(request.get("asked")), _count(request.get("answered"))
     said = f"request {_line(request.get('request_id'))}: {_line(state)}, "
+    if request.get("unavailable"):
+        return [said + "counts not shown: they may count proposals you can't read"]
+    asked, answered = _count(request.get("asked")), _count(request.get("answered"))
     said += f"{answered} of {asked} answered"
     if state != "queued":
         usd = request.get("usd")

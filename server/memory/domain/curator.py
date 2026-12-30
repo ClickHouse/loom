@@ -762,15 +762,16 @@ def request_state(*, status: str, outcome: str, filed_s: int, taken_s: int, now_
     return REQUEST_RUNNING if now_s - taken_s <= PASS_ABANDONED_SECONDS else REQUEST_ABANDONED
 
 
+def request_ids(chosen: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+    """The id list every version of a request's row holds: the proposals it names, each as
+    its id and the keyed prefix of its content hash, and no key or value."""
+    return [{"memory_id": memory_id, "hash_prefix": prefix} for memory_id, prefix in chosen]
+
+
 def request_open_metadata(chosen: Sequence[tuple[str, str]]) -> dict[str, object]:
-    """What the row of a request holds while it is open: the proposals it names, each
-    as its id and the keyed prefix of its content hash, and no key or value."""
-    return {
-        "asked": len(chosen),
-        "ids": [{"memory_id": memory_id, "hash_prefix": prefix} for memory_id, prefix in chosen],
-        "taken_s": 0,
-        "outcome": "",
-    }
+    """What the row of a request holds while it is open: its count and id list
+    (`request_ids`)."""
+    return {"asked": len(chosen), "ids": request_ids(chosen), "taken_s": 0, "outcome": ""}
 
 
 @dataclass(frozen=True, slots=True)
@@ -785,7 +786,7 @@ class RequestFacts:
     outcome: str = ""
     # Whether every model call it made has a price.
     priced: bool = True
-    # The proposals an open row names, each as (id, hash prefix); a closed row names none.
+    # The proposals the row names, each as (id, hash prefix), open or closed.
     ids: tuple[tuple[str, str], ...] = ()
 
 

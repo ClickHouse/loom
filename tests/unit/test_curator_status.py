@@ -482,6 +482,7 @@ def _store(
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
     kept: list[Any] | Exception | None = None,
+    hidden: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
     reports that are missing knowledge, incorrect and outdated, and `open_removals` as its
@@ -509,7 +510,8 @@ def _store(
     guide, which is `guide`. `citing` holds the facts that cite a document or are a
     definition taken from one, newest write first (`_cites`, `_defined_from`), and
     `heads` the head of each shared document by address, or the error the head read
-    raises."""
+    raises. `hidden` holds the ids of the proposals a request names that the caller's
+    labels leave out."""
     live = rows or []
     pins = pinned or []
 
@@ -782,7 +784,12 @@ def _store(
         asked = {s["memory_id"] for s in samples}
         return {r["id"]: _revision(r) for r in live if r["id"] in asked}
 
+    async def readable_ids(org: str, ns: str, ids: list[str], **_: Any) -> int:
+        assert (org, ns) == (ORG, NS) and ids == sorted(set(ids))
+        return len(set(ids) - hidden)
+
     for name, fn in (
+        ("readable_ids", readable_ids),
         ("proposal_queue", proposal_queue),
         ("proposals_filed", proposals_filed),
         ("proposal_decisions", proposal_decisions),
@@ -4994,10 +5001,12 @@ def _request(
 
 
 def _closed(outcome: str, answered: int = 0, **stored: Any) -> dict[str, Any]:
-    """What a closed request row's metadata holds: no id list, and `answered` opinions."""
+    """What a closed request row's metadata holds: the id list of the three proposals
+    `_request` files, and `answered` opinions."""
     opinion = {"hash_prefix": "0" * 16, "verdict": "fits", "reason": "in_scope"}
     return {
         "asked": 3,
+        "ids": codes.request_ids([(_id(n), f"{n:016x}") for n in (1, 2, 3)]),
         "taken_s": NOW - 100,
         "outcome": outcome,
         "priced": True,
@@ -5069,6 +5078,7 @@ async def test_the_status_reports_the_newest_request_and_its_state(
         "usd": 0.004,
         "model": "over_cap",
         "model_title": "The curator's share of the namespace's daily cost cap is spent",
+        "unavailable": "",
     }
     # An open row answers its count and nothing of the model.
     said = await _served_request(monkeypatch, _request(10), mode="assist")
@@ -5089,16 +5099,48 @@ async def test_the_status_reports_the_newest_request_and_its_state(
         row = _request(900, "completed", json.dumps(_closed("done", model=code)))
         said = await _served_request(monkeypatch, row, mode="assist")
         assert (said.model, said.model_title) == ("", "")
-    # A row whose metadata cannot be read still answers, with zeros.
+    # A row whose metadata cannot be read still answers, with its figures unreadable:
+    # zeros would read as a request that asked about nothing.
     for unread in ("not json", "[1, 2]", '{"asked": "3", "taken_s": true, "priced": 1}'):
         said = await _served_request(monkeypatch, _request(900, "completed", unread))
         assert (said.state, said.asked, said.answered, said.calls, said.usd) == (
             "done",
-            0,
-            0,
-            0,
-            0.0,
+            None,
+            None,
+            None,
+            None,
         )
+        assert (said.model, said.unavailable) == ("", "unreadable")
+
+
+async def test_a_request_on_a_proposal_the_caller_does_not_read_serves_no_figure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the figures of a request reach a caller whose labels leave out one of
+    the proposals it names: `asked`, `answered`, the calls and their cost count that
+    proposal. The id, the state and the time are served whatever the caller reads."""
+    row = _request(900, "completed", json.dumps(_closed("done", 3, model="unavailable")))
+    said = await _served_request(monkeypatch, row, mode="assist", hidden=frozenset({_id(2)}))
+    assert said.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": "2027-01-15T07:45:00.000Z",
+        "asked": None,
+        "answered": None,
+        "calls": None,
+        "usd": None,
+        "model": "",
+        "model_title": "",
+        "unavailable": "unreadable",
+    }
+    # An open row is judged as a closed one.
+    said = await _served_request(
+        monkeypatch, _request(10), mode="assist", hidden=frozenset({_id(3)})
+    )
+    assert (said.state, said.asked, said.unavailable) == ("queued", None, "unreadable")
+    # Read alike, the figures are served to a caller who reads the three.
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert (said.asked, said.answered, said.calls, said.unavailable) == (3, 3, 3, "")
 
 
 async def test_the_last_pass_of_the_status_skips_a_request(

@@ -2031,6 +2031,10 @@ until it ends ([a request for opinions](../../architecture/curator.md#a-request-
 
 A request that expires or is abandoned twice points at the curator's worker, which an
 administrator of the deployment checks. A namespace holds one open request at a time.
+How many proposals a request names, how many got an opinion and what its calls cost
+count the proposals its filer chose, so they are shown only to an administrator who
+reads each of them; another sees the request's state with no count
+([opinions](../../architecture/curator.md#opinions)).
 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope

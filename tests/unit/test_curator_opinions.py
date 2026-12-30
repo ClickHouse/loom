@@ -945,7 +945,8 @@ async def test_a_request_asks_only_its_ids(assist: _Assist) -> None:
     assert (row["status"], row["metadata"]["outcome"]) == ("completed", "done")
     assert (row["metadata"]["asked"], _model_of(row)) == (3, ("ok", 2))
     assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(4), _id(2)]
-    assert row["metadata"]["priced"] is True and "ids" not in row["metadata"]
+    assert row["metadata"]["priced"] is True
+    assert row["metadata"]["ids"] == codes.request_ids(named)
     # Each call was made under the gates of a pass, and for the namespace.
     calls = [i for i, e in enumerate(assist.events) if e == "call"]
     for i in calls:

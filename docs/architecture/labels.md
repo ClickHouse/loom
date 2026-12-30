@@ -2761,6 +2761,20 @@ reader is still owed. The reminder's pending drafts sit in `loom.learnings_queue
 holds no label column and which the namespace's admins alone list
 ([reminders](stewardship.md#reminders)).
 
+A request for opinions names the proposals its filer chose, a labelled one in the derived
+shadow among them, and its figures (`asked`, `answered`, the calls and their cost) count
+them. The row of the request keeps their ids in every version, and the `request` of
+`curator.status` serves the figures only to a caller the request's label condition admits
+a row of each id for, at the id's newest version under a name the condition reads, a
+decided or deleted row included (`curator.readable_ids`). An id no such row holds counts
+as one the caller does not read, so a proposal the caller's labels hide answers as one no
+row holds. A narrowed admin who filed the request on proposals they read is served its
+figures; a caller whose labels leave out one of them reads the figures null, with no model
+work, and `unavailable` `unreadable`, as does every caller of a row that does not name
+every proposal it asked about ([opinions](curator.md#opinions)). The check is one
+statement for every caller of a row that names its proposals, run as private work, so the
+statements counted and the `Server-Timing` of the answer do not depend on a hidden row.
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the

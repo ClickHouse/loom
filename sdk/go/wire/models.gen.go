@@ -8276,15 +8276,16 @@ type CuratorReports struct {
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest struct {
-	RequestID  string            `json:"request_id"`
-	State      string            `json:"state"`
-	FiledAt    string            `json:"filed_at"`
-	Asked      *int64            `json:"asked,omitempty"`
-	Answered   *int64            `json:"answered,omitempty"`
-	Calls      *int64            `json:"calls,omitempty"`
-	Usd        Optional[float64] `json:"usd,omitempty"`
-	Model      *string           `json:"model,omitempty"`
-	ModelTitle *string           `json:"model_title,omitempty"`
+	RequestID   string            `json:"request_id"`
+	State       string            `json:"state"`
+	FiledAt     string            `json:"filed_at"`
+	Asked       Optional[int64]   `json:"asked,omitempty"`
+	Answered    Optional[int64]   `json:"answered,omitempty"`
+	Calls       Optional[int64]   `json:"calls,omitempty"`
+	Usd         Optional[float64] `json:"usd,omitempty"`
+	Model       *string           `json:"model,omitempty"`
+	ModelTitle  *string           `json:"model_title,omitempty"`
+	Unavailable *string           `json:"unavailable,omitempty"`
 }
 
 // CuratorSetup is a model used by Loom operations.

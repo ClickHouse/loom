@@ -24,7 +24,8 @@ lists what the model answered about each pending proposal, read back from the pa
 and each proposal whose stored opinion is on other text or another revision of the
 guide, with which of the two changed and no verdict (`curator_opinions`); in every mode
 it reports the namespace's newest request for opinions on chosen proposals, from that
-request's row. The `proposals` section also counts the decisions of the last 7 and 30
+request's row, with its figures only for a caller who reads every proposal it names. The
+`proposals` section also counts the decisions of the last 7 and 30
 days from the audit log and, in every mode, those a person made against a stored
 opinion. The `budget`
 section gives the namespace's daily cost cap and the curator's share of it. The
@@ -349,21 +350,23 @@ def _asked_opinions(
     )
 
 
-async def newest_request(org: str, ns: str) -> CuratorRequest | None:
+async def newest_request(org: str, ns: str, *, figures: bool = True) -> CuratorRequest | None:
     """The namespace's newest request for opinions, from its row of the run ledger,
     read through the statement every read of a request uses; None for a namespace with
     none. Its state is derived now, from the row's status and two times, so a row no
-    worker closed reads as one a worker closed. A metadata that is no JSON object
-    reads as empty: the request still answers, with zeros."""
+    worker closed reads as one a worker closed. Its figures count the proposals its filer
+    chose, so they are served only to a caller who reads each proposal the row names
+    (`_figures_readable`), and otherwise withheld: null, with no model work, and
+    `unavailable`. A metadata that is no JSON object names none. With `figures` false,
+    for a caller that reads the id and the state alone, they are withheld unread."""
     rows = await run.request_rows(org, [ns], 0, 1)
     if not rows:
         return None
     row = rows[0]
     metadata = run.pass_metadata(row)
     facts = codes.request_facts(metadata)
-    model, calls, spend_usd = codes.model_facts(metadata)
     filed_s = request_filed_s(str(row["run_id"]))
-    return CuratorRequest(
+    request = CuratorRequest(
         request_id=str(row["run_id"]),
         state=codes.request_state(
             status=str(row["status"]),
@@ -373,13 +376,38 @@ async def newest_request(org: str, ns: str) -> CuratorRequest | None:
             now_s=int(time.time()),
         ),
         filed_at=_at(datetime.fromtimestamp(filed_s, UTC)),
-        asked=facts.asked,
-        answered=curator_opinions.answered(metadata),
-        calls=calls,
-        usd=spend_usd if facts.priced else None,
-        model=model if model in codes.REQUEST_MODEL_TITLES else "",
-        model_title=codes.REQUEST_MODEL_TITLES.get(model, ""),
+        asked=None,
+        answered=None,
+        calls=None,
+        usd=None,
+        unavailable=codes.UNREADABLE,
     )
+    if not (figures and await _figures_readable(org, ns, facts)):
+        return request
+    model, calls, spend_usd = codes.model_facts(metadata)
+    return request.model_copy(
+        update={
+            "asked": facts.asked,
+            "answered": curator_opinions.answered(metadata),
+            "calls": calls,
+            "usd": spend_usd if facts.priced else None,
+            "model": model if model in codes.REQUEST_MODEL_TITLES else "",
+            "model_title": codes.REQUEST_MODEL_TITLES.get(model, ""),
+            "unavailable": "",
+        }
+    )
+
+
+async def _figures_readable(org: str, ns: str, facts: codes.RequestFacts) -> bool:
+    """Whether the caller reads every proposal a request's row names, and the row names
+    every proposal it asked about, so its figures count no row the caller cannot read. One
+    statement for a row that names its proposals, whatever the caller reads, and none for
+    one that does not: a proposal the caller's labels hide reads as one no row holds
+    (`store.readable_ids`)."""
+    ids = {memory_id for memory_id, _ in facts.ids}
+    if not ids or len(ids) != facts.asked or not all(map(codes.is_memory_id, ids)):
+        return False
+    return await store.readable_ids(org, ns, sorted(ids)) == len(ids)
 
 
 @dataclass(frozen=True, slots=True)

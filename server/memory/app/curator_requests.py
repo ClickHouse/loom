@@ -177,7 +177,7 @@ async def _newest_filed_s(org: str, namespace: str) -> int:
     with none. Refuses while that request is `queued` or `running`: a namespace holds
     one open request. A closed, expired or abandoned one blocks nothing, and only the
     worker closes a row."""
-    newest = await curator_status.newest_request(org, namespace)
+    newest = await curator_status.newest_request(org, namespace, figures=False)
     if newest is None:
         return 0
     if newest.state in (codes.REQUEST_QUEUED, codes.REQUEST_RUNNING):

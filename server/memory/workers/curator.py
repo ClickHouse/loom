@@ -279,11 +279,13 @@ def _closed(
     facts: codes.RequestFacts, outcome: str, work: curator_opinions.ModelWork | None
 ) -> dict[str, Any]:
     """What a closed request row says of its request: counts, codes and the opinions,
-    as a pass row holds its model step, and no id list. `work` is None for a request
-    closed without a model step."""
+    as a pass row holds its model step, and the id list it was filed with, which decides
+    who `curator.status` serves its figures to. `work` is None for a request closed
+    without a model step."""
     work = work or curator_opinions.ModelWork()
     return {
         "asked": facts.asked,
+        "ids": codes.request_ids(facts.ids),
         "taken_s": facts.taken_s,
         "outcome": outcome,
         "priced": not work.unpriced,

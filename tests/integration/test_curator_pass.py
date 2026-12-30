@@ -922,9 +922,9 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
     org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a tick leaves a queued request unserved, when its row lacks an
-    opinion, a call or its cost, when the closed row keeps the id list, when the cost is
-    recorded under another operation, or when the scheduled pass of the same tick asks
-    again."""
+    opinion, a call or its cost, when the closed row drops the id list its figures are
+    judged by, when the cost is recorded under another operation, or when the scheduled
+    pass of the same tick asks again."""
     per_call = 0.04
     model = _Model(FITS, cost_usd=per_call, charged_as=PRICED)
     _asks(monkeypatch, model)
@@ -942,6 +942,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "unavailable": "",
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])
@@ -956,6 +957,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
     assert (served_id, status) == (request_id, "completed")
     assert set(meta) == {
         "asked",
+        "ids",
         "taken_s",
         "outcome",
         "priced",
@@ -967,6 +969,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "unanswered",
     }
     assert (meta["asked"], meta["outcome"], meta["priced"]) == (3, "done", True)
+    assert [i["memory_id"] for i in meta["ids"]] == ids
     assert (meta["model"], meta["llm_calls"], meta["unanswered"]) == ("ok", 3, [])
     assert meta["spend_usd"] == pytest.approx(3 * per_call)
     assert filed_s <= meta["taken_s"] <= int(time.time())

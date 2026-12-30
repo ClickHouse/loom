@@ -16,32 +16,40 @@ export const QUEUED_AGE_MS = 20 * 60_000;
 export const ENDED_SHOWN_MS = 60 * 60_000;
 
 const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deployment checks the curator worker.";
+/** A request whose figures the server withheld from the viewer. */
+const WITHHELD = "Its counts are not shown to you: they may count proposals you can't read.";
 
 /** "1 proposal", "37 proposals". */
 export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
 
 /** What the tab says of a request in each state; null for a state it has no words for. A
  *  request that made model calls says what they cost once it is done, and once the
- *  namespace left assist mode under it. */
+ *  namespace left assist mode under it. A request whose figures the server withheld says
+ *  so, with no count or cost: they count proposals the viewer does not read. */
 function lineOf(request: CuratorRequest): string | null {
+  const { asked, answered } = request;
+  const withheld = Boolean(request.unavailable) || asked == null || answered == null;
   switch (request.state) {
     case "queued": {
       const at = timeOfDay(request.filed_at);
       return `Opinions requested${at ? ` at ${at}` : ""}. The curator starts at its next check, within 5 minutes.`;
     }
     case "running":
-      return `The model is reading ${counted(request.asked)}.`;
+      return withheld
+        ? "The model is reading the proposals the request names."
+        : `The model is reading ${counted(asked)}.`;
     case "done": {
-      const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion${requestCost(request)}.`;
+      if (withheld) return `The request is done. ${WITHHELD}`;
+      const said = `${answered.toLocaleString()} of ${counted(asked)} got an opinion${requestCost(request)}.`;
       // Why the model work stopped early, in the server's words.
-      return request.answered < request.asked && request.model_title ? `${said} ${request.model_title}.` : said;
+      return answered < asked && request.model_title ? `${said} ${request.model_title}.` : said;
     }
     case "expired":
       return `The request was not started within ${QUEUED_AGE_MS / 60_000} minutes and was dropped. ${ASK_AGAIN}`;
     case "abandoned":
       return `The request stopped before it finished. ${ASK_AGAIN}`;
     case "mode_changed":
-      return `The namespace left assist mode before the request finished. Opinions are asked for in assist mode.${requestMade(request)}`;
+      return `The namespace left assist mode before the request finished. Opinions are asked for in assist mode.${withheld ? ` ${WITHHELD}` : requestMade(request)}`;
     default:
       return null;
   }

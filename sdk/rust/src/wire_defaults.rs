@@ -8159,13 +8159,13 @@ fn default_curator_opinions_withheld() -> Vec<CuratorWithheldOpinion> {
 fn default_curator_opinions_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_curator_request_asked() -> Integer {
+fn default_curator_request_asked() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_curator_request_answered() -> Integer {
+fn default_curator_request_answered() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_curator_request_calls() -> Integer {
+fn default_curator_request_calls() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_request_usd() -> Option<f64> {
@@ -8175,6 +8175,9 @@ fn default_curator_request_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_request_model_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_request_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_opinions_request() -> Option<CuratorRequest> {
