@@ -3373,31 +3373,32 @@ write that stores the fact under a label admitting more readers retires its link
 turns stored beside it ([declassify](#declassify), [outcomes](#outcomes)). The retirement
 lands before the write stores the fact, so each of them reads the links with sequential
 consistency and the decision settings, whatever `LOOM_CH_READ_YOUR_WRITES` says, and
-judges them in that same statement by the fact's newest version under the caller's label
-condition: `memory.evidence` by the identity and key of the row it serves, whose head it
-reads in a statement of its own, and the deep pass and source passages by the rows their
-hits name (`named_memories.links_of`). A replica that trails the retirement would
-otherwise serve a retired link beside a version that admits more readers, and a head read
-that trails a revision under a label admitting fewer readers, such as a capture's that
-read another namespace (`labels.stored_label`), would serve that revision's links. A
-reader admitted to a version only by an open publication request is served none of its
-turns (`named_memories.fill_terms` leaves requested versions out). Every other read that
-serves a session's turns reads the target alone, the session read that tells whether a
-session holds evidence turns among them (`session_lexical.session_source`), so such a
-turn never shows. Who may delete a session counts such a turn only for its writer and an
-admin of the namespace (`session_writers`, `session_reach.delete_verdict`): another
-reader's turn neither refuses a delete nor confirms the session, a session of the caller's
-turns there alone stays theirs to delete, and the session's erasure deletes them. The
-raw-turn chunks are stored in the shadow beside the evidence rows, under the same user,
-carrying the label (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under
-the label scope, and name the first fact stored apart as their parent, so the redaction of
-that fact purges them (`redaction.key_derivative_scrubs`). A chunk is keyed by its
-session, its place in the call and its text's hash, so captures that chunk the same text
-in one session store rows of one key, and a merge keeps the last written: a reader whom
-the earlier capture's label admits and the later one's does not then finds no chunk of
-that text, while the earlier capture's evidence rows stay. Their links to the turns they
-copy (`loom.memory_chunk_sources`), through which a person erasure finds them, are
-committed before them, and a failed link write stores no chunk
+judges them in that same statement by the fact's newest version (ClickHouse's copy under
+the Postgres authority) under the caller's label condition: `memory.evidence` by the
+identity and key of the row it serves, whose head it reads in a statement of its own, and
+the deep pass and source passages by the rows their hits name (`named_memories.links_of`).
+A replica that trails the retirement would otherwise serve a retired link beside a version
+that admits more readers, and a head read that trails a revision under a label admitting
+fewer readers, such as a capture's that read another namespace (`labels.stored_label`),
+would serve that revision's links. A reader admitted to a version only by an open
+publication request is served none of its turns (`named_memories.fill_terms` leaves
+requested versions out). Every other read that serves a session's turns reads the target
+alone, the session read that tells whether a session holds evidence turns among them
+(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+counts such a turn only for its writer and an admin of the namespace (`session_writers`,
+`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
+confirms the session, a session of the caller's turns there alone stays theirs to delete,
+and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
+beside the evidence rows, under the same user, carrying the label
+(`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
+name the first fact stored apart as their parent, so the redaction of that fact purges
+them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
+the call and its text's hash, so captures that chunk the same text in one session store
+rows of one key, and a merge keeps the last written: a reader whom the earlier capture's
+label admits and the later one's does not then finds no chunk of that text, while the
+earlier capture's evidence rows stay. Their links to the turns they copy
+(`loom.memory_chunk_sources`), through which a person erasure finds them, are committed
+before them, and a failed link write stores no chunk
 (`chunk_projection.write_memory_chunks`). A failed write of either is recorded as
 `memory_chunks_apart` under the shadow and that user, its payload holding the label
 columns and the call's evidence ids: the shadow holds every attributed capture's turns of

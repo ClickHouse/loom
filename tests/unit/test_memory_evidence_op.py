@@ -308,9 +308,10 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
 
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    user = "u" if found_by == "key" else "*"
+    # A key read under any agent, or an open user: the served row names the axis left open.
+    agent, user = ("*", "u") if found_by == "key" else ("a", "*")
     out = await handle_memory_evidence(
-        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+        MemoryEvidenceInput(org="o", namespace="ns", agent=agent, user_id=user, memory_key="k")
     )
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
