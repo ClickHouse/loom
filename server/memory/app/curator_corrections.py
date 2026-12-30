@@ -242,7 +242,8 @@ async def _fact(
     row = await live_row_by_id(at.org, at.namespace, memory_id)
     if row is None or pending_review(row):
         return codes.CORRECTION_REPORT_CLOSED
-    # A restored id can now name a private copy. Only the reported fact may reach evidence.
+    # A restored id can name a row of one user or one session. Only the reported fact may
+    # reach evidence.
     if (row.agent, row.user_id, row.session_id, row.memory_key) != (
         target.agent,
         target.user_id,
