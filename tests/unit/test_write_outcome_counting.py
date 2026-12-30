@@ -652,6 +652,26 @@ async def test_a_batch_that_fails_before_its_count_counts_no_entry(
     assert counted == []
 
 
+@pytest.mark.asyncio
+async def test_a_batch_with_no_row_to_insert_counts_when_a_later_step_fails(
+    monkeypatch: pytest.MonkeyPatch, counted: list[str]
+) -> None:
+    """Fails when a batch that refused every entry counts none, since it stored no row,
+    once a step after its insert raises."""
+
+    def all_blacklisted(monkeypatch: pytest.MonkeyPatch, batch: MemoryBulkSetInput) -> None:
+        _blacklisted(monkeypatch, batch)
+        del batch.entries[0]
+
+    async def failing(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the graph write failed")
+
+    monkeypatch.setattr(bulk_set, "_drop_undeclared_of_rows_made_high", failing)
+    with pytest.raises(RuntimeError, match="the graph write failed"):
+        await _batch_of_two(monkeypatch, all_blacklisted)
+    assert counted == ["blacklisted"]
+
+
 def _answered(
     *results: tuple[str, int, str], held: tuple[str, ...] = (), folded: tuple[str, ...] = ()
 ) -> bulk_rows._BulkWriteState:

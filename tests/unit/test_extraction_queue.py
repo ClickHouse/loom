@@ -1848,8 +1848,7 @@ class _RunWorld:
             user_id="u1",
             memory_id=_memory_id(n),
             memory_key=f"k{n}",
-            run_id=RUN,
-            **{"confidence": 0.8, **cols},
+            **{"run_id": RUN, "confidence": 0.8, **cols},
         )
         return _memory_id(n)
 
@@ -2122,6 +2121,60 @@ async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
     assert world.confidence() == {"k2": 0.4}
     assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
     assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
+
+
+async def test_a_deferred_call_not_yet_published_is_done_and_its_rows_demoted(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a replay whose rows are committed but not yet in ClickHouse is a failed
+    attempt, which extracts the turns again, or when those rows keep full confidence under a
+    run closed with `demote`: Postgres holds them. Their vectors are not there to demote
+    yet, so the copy is recorded for the projection repair."""
+    import server.memory.app.extract.handler as mx
+    from server.core import pg
+    from server.core.pg_lease import PublicationPending
+    from server.memory import store as memory_repo
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app import expiry
+
+    world = run_world(_run("completed", retain="demote"))
+    recorded: list[Any] = []
+
+    async def heads(_org: str, _ns: str, ids: list[str]) -> dict[str, Any]:
+        return {mid: world.heads[mid] for mid in ids}
+
+    async def no_vector(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def record(items: list[Any], *_: Any, **__: Any) -> None:
+        recorded.extend(items)
+
+    async def none_shared(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", no_vector)
+    monkeypatch.setattr("server.memory.app.run_retention.promoted_keys_of", none_shared)
+    monkeypatch.setattr(expiry, "record_mirror_failures", record)
+    asked = []
+
+    async def pending(_input: Any, **_: Any) -> Any:
+        asked.append(1)
+        refusal = PublicationPending()
+        refusal.answer = MemorySetFromMessagesOutput(
+            written=[_wrote(world, 2), _wrote(world, 3, run_id="another"), _restated(1)]
+        )
+        raise refusal
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", pending)
+    payload, _, _ = q.payload_for(_input(run_id=RUN), scope=OWN_USER)
+    row = {"org": "o", "namespace": "n", "user_id": "u1", "payload": payload}
+    assert await queue.replay_row(row) == 3
+    assert (asked, world.confidence()) == ([1], {"k2": 0.4, "k3": 0.8})
+    assert world.retention_reads == []  # ClickHouse is not asked for a row it may not hold
+    [(key, version, action)] = recorded
+    assert (key[-1], version, action) == ("k2", world.versions["k2"], "demote")
 
 
 async def test_a_late_retention_that_fails_keeps_the_replays_count(
