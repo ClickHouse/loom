@@ -318,6 +318,9 @@ def _placeholder_group(
                 numbers.append(i)
                 seen.update(here)
                 if seen == names:
+                    # The first and last rows can already cover the middle row's names.
+                    if len(numbers) == 3 and here | uses[owner, end] == names:
+                        numbers.pop(1)
                     return owner, tuple(reversed(numbers))
     return None, ()
 

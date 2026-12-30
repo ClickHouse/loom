@@ -362,7 +362,15 @@ def _size(path: str, extra: set[int], sizes: list[int]) -> int:
     return sum(sizes[i] for i in extra) + 4 * sum(1 for _ in _ranges(path, extra))
 
 
-def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count: int) -> set[int]:
+def _fit(
+    window: _Window,
+    sizes: list[int],
+    chosen: set[int],
+    space: int,
+    count: int,
+    *,
+    intact: bool,
+) -> set[int]:
     # Charge a separator for every span. Two overlapping reads share their lines.
     extra = set(window.lines) - chosen
     if count <= 0 or space <= 0 or not extra:
@@ -374,6 +382,8 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     while extra:
         if len(extra) <= count and _size(window.path, extra, sizes) <= space:
             return extra
+        if intact:
+            return set()
         removable = extra.difference(window.required) if window.required else extra
         if not removable:
             return set()
@@ -416,7 +426,8 @@ def _reservations(
         return {}
     choices: dict[str, dict[bool, _Reservation]] = defaultdict(dict)
     for w in windows:
-        rows = w.required or (w.anchor,)
+        # Only a separate, verified identifier can stand in for a companion window.
+        rows = w.required or (w.lines if len(sizes) > 1 else (w.anchor,))
         cost = _Reservation(_size(w.path, set(rows), sizes[w.path]), len(rows), w.required)
         options = choices[w.path]
         group = bool(w.required)
@@ -454,6 +465,21 @@ def _identifier_rows(root: Node | None, matches: list[set[str]], markers: set[st
         elif _words(_text(node)) & matches[i]:
             rows.add(i)
     return sorted(rows - marked)
+
+
+def _isolated_windows(
+    path: str, windows: list[_Window], candidates: Iterator[int], sizes: list[int]
+) -> list[_Window]:
+    rows = set(candidates)
+    if not rows:
+        return []
+    cheapest = min(rows, key=lambda i: (sizes[i], i))
+    # Preserve a verified anchor when it fits. A shorter match can cost less.
+    anchor = next(
+        (w.anchor for w in windows if w.path == path and not w.required and w.anchor in rows),
+        cheapest,
+    )
+    return [_Window(path, (i,), {}, i) for i in dict.fromkeys((anchor, cheapest))]
 
 
 def _plan(
@@ -494,8 +520,7 @@ def _plan(
                 if i not in groups.get(p, ())
                 and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
             )
-            if (row := min(independent, key=sizes[p].__getitem__, default=None)) is not None:
-                windows.append(_Window(p, (row,), {}, row))
+            windows.extend(_isolated_windows(p, windows, independent, sizes[p]))
     seen: dict[str, set[str]] = defaultdict(set)
     floors = _reservations(windows, sizes, budget)
     order = list(lines)
@@ -524,10 +549,11 @@ def _plan(
             )
         ]
         for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
+            intact = bool(groups) and len(lines) > 1 and not w.required
             # The strongest ordinary match can be far from the substitutions.
             if reserved and not w.required:
                 w = w._replace(lines=w.lines + reserved, required=reserved)
-            extra = _fit(w, sizes[w.path], chosen[w.path], share, quota)
+            extra = _fit(w, sizes[w.path], chosen[w.path], share, quota, intact=intact)
             if extra:
                 chosen[w.path].update(extra)
                 for i in extra:

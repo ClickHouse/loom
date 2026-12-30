@@ -541,3 +541,56 @@ def test_an_isolated_identifier_cannot_bring_back_an_anchored_placeholder(
             assert {2, 3} <= rows["notice.py"] and rows["calculate.ts"] == {3}
         else:
             assert not rows
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["", "// parcel amount", r"const x = text.replace(/^\$2$/, parcel.amount);"],
+)
+@pytest.mark.parametrize("independent", ["", "const safe = amount;\n"])
+def test_a_companion_window_can_only_shrink_to_a_verified_identifier(
+    first: str, independent: str
+) -> None:
+    question = "Where is the parcel amount checked? How are $2 and $5 used?"
+    notice = (
+        'def render(text):\n    text = text.replace("$2", "' + "a" * 2000 + '")\n'
+        '    return text.replace("$5", "' + "a" * 2000 + '")\n'
+    )
+    files = {"a.py": notice, "b.ts": first + "\n" + independent + "// " + "z" * 1600 + "\n"}
+    for paths in permutations(files):
+        found = _selected({p: files[p] for p in paths}, question)
+        if independent:
+            assert tuple(found) == paths
+            assert {2, 3} <= found["a.py"] and found["b.ts"] == {2}
+        else:
+            assert not found
+
+
+def test_a_repeated_argument_need_not_consume_the_read_budget() -> None:
+    text = (
+        'def render():\n    call("$2", "$3")\n'
+        '    log("$2", "' + "界" * 1800 + '")\n'
+        '    call("$5")\n'
+    )
+    found = _selected({"notice.py": text}, "Where are $2, $3 and $5 used?")
+    assert found == {"notice.py": {1, 2, 4}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("middle", "expected"),
+    [('log("$2", "' + "界" * 60 + '")', (2, 4)), ('log("$2", "$3")', (3, 4))],
+)
+async def test_a_preview_uses_the_fewest_then_most_recent_substitution_lines(
+    middle: str, expected: tuple[int, ...]
+) -> None:
+    question = (
+        "A parcel amount turned negative. Where is the value checked? How are $2, $3 and $5 used?"
+    )
+    text = f'def render():\n    call("$2", "$3")\n    {middle}\n    call("$5")\n'
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(question, results=[_opening(text), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        question, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints and hints[0].lines == expected
