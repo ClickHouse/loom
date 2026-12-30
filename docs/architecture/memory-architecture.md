@@ -3699,8 +3699,8 @@ built from them are deleted there too, after their vectors and code links. Each 
 a user erasure that deletes verbatim chunks, session digests, entity summaries, typed
 records or namespace-wide copies first stamps its rows as deleted (`tombstoned_at`), so
 the retrieval of a `memory.ask` sent after that reads none of them, then reads their
-keys, deletes the cached answers that list one, deletes the rows, and deletes those
-answers once more.
+keys, deletes the cached answers and precedents that list one, deletes the rows, and
+deletes those answers and precedents once more.
 
 The steps that reach the user's chunks, entity vectors, graph rows and version history
 treat those summaries as the user's rows, and the census counts them the same way:
