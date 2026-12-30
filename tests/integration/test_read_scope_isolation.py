@@ -1335,6 +1335,52 @@ def test_another_users_memory_ids_have_no_status(
     assert r.status_code == 200 and len(r.json()["rows"]) == len(seed.memory_ids_v), r.text
 
 
+def test_a_pinned_token_is_listed_no_link_to_a_key_only_another_user_holds(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when memory.provenance lists U's pinned token a link from U's key to a key only
+    V holds: the label judge reads every writer's rows, so the link would name V's key with
+    its explanation. The link to the key both users hold stays listed. The links are
+    removed after, so the other cases read the seed as written."""
+    own, theirs, shared = f"canary/{U}/0", f"canary/{V}/0", "canary/shared"
+    ns = {"org": seed.org, "namespace": seed.ns}
+
+    # A narrowed caller's link ends are judged on ClickHouse's copy (`keys_held_in_scope`),
+    # which under the Postgres authority takes U's row of the shared key after its commit.
+    def u_holds_shared() -> bool:
+        held = ch_client.query(
+            """
+            SELECT count() FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+              AND user_id = {user:String} AND tombstoned_at IS NULL
+            """,
+            parameters={"org": seed.org, "ns": seed.ns, "key": shared, "user": U},
+        ).result_rows
+        return int(held[0][0]) > 0
+
+    wait_until(u_holds_shared, max_wait=30.0, description="U's shared row to reach ClickHouse")
+
+    def link(other: str, **more: Any) -> None:
+        body = {**ns, "from_key": own, "to_key": other, "relation": "related_to", **more}
+        _write(control_plane_url, tokens["namespace"], "memory.link", body)
+
+    def listed(token: str) -> list[str]:
+        # `_seed_user` writes U's first canary in the first session.
+        body = {**ns, "agent": "a", "user_id": U, "session_id": _SESSIONS[0], "memory_key": own}
+        out = _write(control_plane_url, token, "memory.provenance", body)
+        assert out["found"], out
+        return sorted(link["memory_key"] for link in out["links"])
+
+    for other in (theirs, shared):
+        link(other, explanation=f"{own} rests on {other}")
+    try:
+        assert listed(tokens["namespace"]) == [shared, theirs]
+        assert listed(tokens["pinned_u"]) == [shared]
+    finally:
+        for other in (theirs, shared):
+            link(other, tombstone=True)
+
+
 def test_an_answer_cached_for_v_is_never_served_to_u(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:

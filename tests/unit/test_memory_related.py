@@ -13,11 +13,32 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 
-def _row(*, key: str, overlap: int, shared: list[str], mtype: str = "semantic") -> dict[str, Any]:
+
+def _source(namespace: str, source_class: str = "asserted") -> dict[str, Any]:
+    """The source row as the store reads it: its class, namespace and label columns."""
+    return {
+        "source_class": source_class,
+        "namespace": namespace,
+        "label_set_id": 0,
+        "reach_removed": [],
+    }
+
+
+def _row(
+    *,
+    key: str,
+    overlap: int,
+    shared: list[str],
+    mtype: str = "semantic",
+    namespace: str = "finance",
+) -> dict[str, Any]:
+    """A match as the store reads it, with the namespace it is stored in."""
     return {
         "memory_key": key,
         "memory_type": mtype,
+        "namespace": namespace,
         "content_excerpt": f"excerpt for {key}",
         "shared_entities": shared,
         "overlap_count": overlap,
@@ -45,7 +66,7 @@ async def test_returns_hits_ranked_by_overlap(
         assert memory_key == "src"
         assert top_k == 10
         assert min_overlap == 1
-        return (source_entities, rows, "asserted")
+        return (source_entities, rows, _source("finance"))
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
 
@@ -77,8 +98,8 @@ async def test_source_not_found_returns_reason(
     from server.memory.app.dedup import handle_memory_related
 
     async def fake_find(*a, **kw):
-        # Source missing → repo returns ([], [], "")
-        return ([], [], "")
+        # Source missing → repo returns ([], [], {})
+        return ([], [], {})
 
     async def fake_get_by_key(identity, memory_key, *, ch=None, **_kw):
         return None  # confirms row doesn't exist
@@ -111,30 +132,31 @@ async def test_source_has_no_entities_returns_distinct_reason(
     from server.memory.app.dedup import handle_memory_related
 
     async def fake_find(*a, **kw):
-        return ([], [], "asserted")
+        return ([], [], _source("finance"))
 
     async def fake_get_by_key(identity, memory_key, *, ch=None, **_kw):
-        # Minimal stand-in: anything not None will do; the handler only
-        # checks `is None` to set the reason code.
-        class _Row:
-            pass
-
-        return _Row()
+        # The probed row with the columns the run's record reads of it: its namespace and
+        # its label columns (`note_served_rows`), which a found row is noted with.
+        return {"namespace": "finance", "label_set_id": 0, "reach_removed": []}
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
 
-    out = await handle_memory_related(
-        MemoryRelatedInput(
-            org="clickhouse",
-            namespace="finance",
-            agent="reviewer",
-            memory_key="src",
+    with request_work.collect_served() as served:
+        out = await handle_memory_related(
+            MemoryRelatedInput(
+                org="clickhouse",
+                namespace="finance",
+                agent="reviewer",
+                memory_key="src",
+            )
         )
-    )
     assert out.results == []
     assert out.source_entities == []
     assert out.reason == "source_has_no_entities"
+    # The reason says the row exists, so the run's record takes it, with its labels.
+    assert served.namespaces == {"finance"}
+    assert (served.fallback_shadows, served.fallback_targets) == (set(), set())
 
 
 @pytest.mark.asyncio
@@ -155,7 +177,7 @@ async def test_min_overlap_passed_through(
     ):
         seen["top_k"] = top_k
         seen["min_overlap"] = min_overlap
-        return (["kafka"], [_row(key="bar", overlap=2, shared=["kafka", "x"])], "asserted")
+        return (["kafka"], [_row(key="bar", overlap=2, shared=["kafka", "x"])], _source("finance"))
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
 
@@ -186,7 +208,7 @@ async def test_empty_namespace_returns_empty_hits(
     from server.memory.app.dedup import handle_memory_related
 
     async def fake_find(*a, **kw):
-        return (["kafka"], [], "asserted")
+        return (["kafka"], [], _source("finance"))
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
 
@@ -259,8 +281,8 @@ async def test_a_cluster_counts_once_and_a_hidden_entity_shares_nothing(
         seen["groups"] = await groups(["tom", "thomas", "misc"])
         return (
             ["tom", "thomas", "misc"],
-            [_row(key="bar", overlap=1, shared=["tommy"])],
-            "asserted",
+            [_row(key="bar", overlap=1, shared=["tommy"], namespace="n")],
+            _source("n"),
         )
 
     monkeypatch.setattr(identity_app, "resolve", fake_resolve)
@@ -289,12 +311,12 @@ async def test_related_names_the_class_of_the_source_and_of_each_hit(
     from server.memory.app.dedup import handle_memory_related
 
     rows = [
-        {**_row(key=f"k{i}", overlap=1, shared=["kafka"]), "source_class": cls}
+        {**_row(key=f"k{i}", overlap=1, shared=["kafka"], namespace="n"), "source_class": cls}
         for i, cls in enumerate(["asserted", "imported", "external", ""])
     ]
 
     async def fake_find(*a, **kw):
-        return (["kafka"], rows, source)
+        return (["kafka"], rows, _source("n", source))
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
     out = await handle_memory_related(
