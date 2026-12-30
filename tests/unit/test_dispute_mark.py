@@ -1537,7 +1537,7 @@ class _StackCH:
         self.pinned, self.recent = pinned, recent
 
     async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []
         return [dict(r) for r in (self.pinned if "pinned = 1" in sql else self.recent)]
 

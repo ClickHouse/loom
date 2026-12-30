@@ -68,6 +68,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     code_only_listing,
+    graph_listing,
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
@@ -622,8 +623,7 @@ def _bound_coding_connection(toolset: str | None) -> bool:
 
 
 _LINKED_LESSON_REUSE = (
-    "For a repeat source lookup, set `include_lessons: false` when you already have "
-    "the linked lessons for that scope. "
+    "For a repeat source lookup, set `include_lessons: false` if you have this scope's lessons. "
 )
 
 
@@ -1106,6 +1106,17 @@ def _coding_instructions(
     descriptions carry their routing."""
     from server.settings import settings
 
+    if graph_listing(toolset, schema_profile):
+        return (
+            "Use loom_op for questions about the indexed repository. "
+            "A broad tour is one code.context_pack operation with empty arguments. "
+            "Use the revision, evidence and next fields in structuredContent. "
+            "When next.action is answer, finish the tour from this response. "
+            "Cite the paths, spans and tests already returned without confirming them "
+            "again through other tools. Distinguish inferred behavior from source facts. "
+            "The paths are a selection. Inspect missing details for a more specific question. "
+            "Use local tools for working tree changes, tests, edits and Git."
+        )
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
         resolve_schema_profile(schema_profile, settings.mcp_schema_profile) == "compact"
     )
@@ -1135,11 +1146,13 @@ def _coding_instructions(
     route_hint = "Use " + "; ".join(routes) + ". " if routes else ""
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
+        if tool["code.context_pack"]:
+            lead += f"For tours call {tool['code.context_pack']}({{}}) once and answer from it. "
         follow = (
-            "Batch lookups, check revision and `code_state`, and reuse source and notes. "
-            "Find deferred tools with ToolSearch. Use local tools for edits, tests, Git, "
-            "working-copy changes, unindexed paths, explicit requests, "
-            "and evidence Loom cannot supply."
+            "Reuse `structuredContent`. Batch only missing lines "
+            "and omit `token_budget` for ranges. "
+            "Check `code_state`. Use ToolSearch. "
+            "Work locally for edits, tests, Git, unindexed paths or on request."
         )
     else:
         lead = "\n\nUse Loom first to search and read unchanged indexed source, including tests. "

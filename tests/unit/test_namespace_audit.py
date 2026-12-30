@@ -1,13 +1,16 @@
 """namespace.audit — how a namespace is being used.
 
 Each finding fires on a fake ClickHouse that answers by the substring that
-identifies its SQL; a failing check lands in `skipped`; `healthy` is "no
-critical"; shares are bounded; samples never carry a value.
+identifies its SQL; a failing check lands in `skipped`; `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`);
+shares are bounded; samples never carry a value.
 """
 
 from __future__ import annotations
 
+import ast
 import inspect
+import textwrap
 import uuid
 from datetime import datetime
 from typing import Any
@@ -16,6 +19,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.hashing import sha256_value_json
+from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
@@ -279,6 +283,8 @@ async def test_hand_rolled_index_rows_finding_and_scan_cap(monkeypatch: pytest.M
     assert "hand_rolled_index_rows" not in [f.code for f in out2.findings]
     assert out2.skipped == ["hand_rolled_index_rows: 20001 live rows exceed the 20000-row scan cap"]
     assert not any(M_INDEX in s for s in ch2.sqls)
+    # The scan cannot grade critical: the report is incomplete and its findings decide.
+    assert out2.coverage.complete is False and out2.healthy is True
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +514,7 @@ async def test_a_failing_check_is_skipped_not_raised_and_the_rest_return(
     codes = [f.code for f in out.findings]
     assert "unembedded_rows" not in codes and "version_churn" not in codes
     assert len(codes) == len(na.FINDING_CODES) - 2
+    # Neither skipped check can grade critical, so the findings decide.
     assert out.healthy is True
 
 
@@ -525,10 +532,14 @@ async def test_a_failing_summary_read_is_skipped_and_checks_still_run(
     ]
     assert out.summary.gets == 0 and out.summary.live_rows == 10
     assert len(out.findings) == len(na.FINDING_CODES) - 1
+    # `exact_key_store` grades by the ledger summary's counts.
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio
-async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_warnings_alone_are_healthy_and_one_critical_finding_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # warnings alone: healthy
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_OVER: _value_rows(3, 1, ["a"])})
     assert out.warnings >= 1 and out.criticals == 0 and out.healthy is True
@@ -536,6 +547,75 @@ async def test_healthy_is_false_only_on_criticals(monkeypatch: pytest.MonkeyPatc
     out2, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: _value_rows(9, 1, ["a"])})
     assert out2.criticals == 1 and out2.healthy is False
     assert out2.criticals + out2.warnings + out2.infos == len(out2.findings)
+
+
+# The read each rule of `VERDICT_RULES` fails by; the projection fails by its wait.
+_VERDICT_READS = {
+    "summary_live": M_LIVE,
+    "summary_ledger": M_LEDGER,
+    "exact_key_store": M_HOT,
+    "double_encoded_values": M_DOUBLE,
+}
+
+
+@pytest.mark.parametrize("rule", na.VERDICT_RULES)
+@pytest.mark.asyncio
+async def test_a_skipped_rule_the_verdict_rests_on_answers_not_healthy(
+    monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    """The two checks that can grade critical, the summary reads their counts and shares
+    come from and the wait for the projection: with one of them skipped the report holds
+    no critical finding and does not answer healthy."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    by_marker: dict[str, Any] = {M_LIVE: _live(10, 1)}
+    if rule == pg_validation.PROJECTION:
+
+        async def behind(*_: object, **__: object) -> bool:
+            raise ProjectionBehindError("behind")
+
+        monkeypatch.setattr(pg_validation, "admit", behind)
+    else:
+        by_marker[_VERDICT_READS[rule]] = RuntimeError("read failed")
+    out, _ = await _run(monkeypatch, by_marker)
+    assert rule in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+@pytest.mark.asyncio
+async def test_double_encoded_rows_are_not_healthy_while_the_live_summary_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nine of ten live rows double-encoded grade critical against the live summary's row
+    count. With that read failed the share has no population and the finding grades
+    warning: the report holds no critical finding and does not answer healthy."""
+    double = _value_rows(9, 1, ["a"])
+    out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "critical"
+    assert out.criticals == 1 and out.healthy is False
+    out, _ = await _run(monkeypatch, {M_LIVE: RuntimeError("read failed"), M_DOUBLE: double})
+    assert _finding(out, "double_encoded_values").severity == "warning"
+    assert "summary_live" in out.coverage.rules_skipped
+    assert out.criticals == 0 and out.healthy is False
+
+
+def test_verdict_rules_name_every_check_that_can_grade_critical() -> None:
+    """A check grades critical by the constant or by the `critical_share` it passes on.
+    Those checks are the finding codes of `VERDICT_RULES`: a check that learns to grade
+    critical joins the tuple, or a report that skipped it would answer healthy."""
+
+    def grades_critical(code: str) -> bool:
+        source = textwrap.dedent(inspect.getsource(getattr(na._Audit, code)))
+        return any(
+            (isinstance(node, ast.Constant) and node.value == "critical")
+            or (isinstance(node, ast.keyword) and node.arg == "critical_share")
+            for node in ast.walk(ast.parse(source))
+        )
+
+    grading = {code for code in na.FINDING_CODES if grades_critical(code)}
+    assert grading == set(na.VERDICT_RULES) & set(na.FINDING_CODES)
+    assert grading == {"exact_key_store", "double_encoded_values"}
 
 
 @pytest.mark.asyncio
@@ -775,6 +855,29 @@ def test_cli_table_renders_from_a_sample_output() -> None:
     assert lines[-1] == "  skipped: version_churn: TimeoutError"
 
 
+def _not_judged_output() -> NamespaceAuditOutput:
+    """A report with no critical finding whose `exact_key_store` did not run."""
+    return _sample_output().model_copy(
+        update={
+            "findings": [],
+            "skipped": ["exact_key_store: telemetry_unavailable"],
+            "coverage": ReportCoverage(
+                rules_run=[], rules_skipped=["exact_key_store"], complete=False
+            ),
+            "healthy": False,
+            "criticals": 0,
+        }
+    )
+
+
+def test_cli_table_reads_not_judged_with_no_critical_finding() -> None:
+    lines = na.render_table(_not_judged_output()).splitlines()
+    assert lines[0].endswith("window 3d, NOT JUDGED (0 critical, 0 warning, 0 info)")
+    assert lines[-1] == "  skipped: exact_key_store: telemetry_unavailable"
+    healthy = _not_judged_output().model_copy(update={"healthy": True, "skipped": []})
+    assert "window 3d, healthy (0 critical" in na.render_table(healthy).splitlines()[0]
+
+
 def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
     import argparse
 
@@ -792,7 +895,7 @@ def test_cli_registers_audit_namespace_with_a_window_in_days() -> None:
         parser.parse_args(["audit-namespace", "--org", "o"])
 
 
-def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
+def test_cli_command_prints_the_table_or_json_and_exits_1_when_not_healthy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import argparse
@@ -801,12 +904,12 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     from server.cli import reports as cli
     from server.identity.app import namespace_audit as handler_mod
 
-    sample = _sample_output()
+    reports = [_sample_output()]
     calls: list[NamespaceAuditInput] = []
 
     async def fake_handle(inp: NamespaceAuditInput) -> NamespaceAuditOutput:
         calls.append(inp)
-        return sample
+        return reports[-1]
 
     class _Client:
         connected = False
@@ -827,6 +930,11 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["healthy"] is False and parsed["summary"]["gets"] == 6606
     assert [f["code"] for f in parsed["findings"]] == ["exact_key_store", "double_encoded_values"]
+    # A report with no critical finding whose deciding rule did not run exits 1 too.
+    reports.append(_not_judged_output())
+    args.json = False
+    assert cli._cmd_audit_namespace(args) == 1
+    assert "NOT JUDGED (0 critical" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -1387,14 +1495,18 @@ async def test_writes_with_no_ledger_skip_the_ledger_checks_instead_of_passing_t
     assert out.coverage.complete is False
     # coordination_as_memory still runs its key-segment arm, which reads no ledger.
     assert "coordination_as_memory" in codes
+    # `exact_key_store` could grade critical and did not run.
+    assert out.criticals == 0 and out.healthy is False
 
     # A ledger that has the window's calls: every check runs and the gap reads clean.
     out, _ = await _run(monkeypatch, {M_LIVE: live, M_LEDGER: {"ledger_calls": 9}})
     assert _finding(out, "telemetry_unavailable").count == 0
     assert "exact_key_store" in {f.code for f in out.findings}
+    assert out.healthy is True
     # A quiet namespace has nothing to count: no gap either.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(10, 1), M_LEDGER: {"ledger_calls": 0}})
     assert _finding(out, "telemetry_unavailable").severity == "info"
+    assert out.healthy is True
 
 
 @pytest.mark.asyncio
@@ -1738,6 +1850,8 @@ async def test_a_window_within_the_ledger_lag_skips_the_telemetry_check(
     )
     assert "telemetry_unavailable: window within the ledger lag" in out.skipped
     assert "telemetry_unavailable" not in {f.code for f in out.findings}
+    # The ledger checks run, so the findings decide.
+    assert out.healthy is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1914,8 +2028,8 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, a wait for ClickHouse to publish the namespace's commits that runs
-    out does not fail the report: it reads what ClickHouse holds, sequentially, and names
-    the projection in `skipped` and `coverage`."""
+    out does not fail the report: it reads what ClickHouse holds, sequentially, names
+    the projection in `skipped` and `coverage`, and does not answer healthy."""
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -1936,6 +2050,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert seen == [True]
     assert "projection" in out.coverage.rules_skipped and not out.coverage.complete
     assert any(s.startswith("projection: PROJECTION_BEHIND: ") for s in out.skipped)
+    assert out.healthy is False
 
 
 @pytest.mark.asyncio

@@ -49,18 +49,17 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     ch = RecordingCH()
 
     def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        scope = (params["org"], params["ns"], params["agent"])
         start = params["usage_from"] if usage.USAGE_WINDOW in sql else datetime.min
         hit = {
-            e["memory_id"]
+            (e["namespace"], e["memory_id"])
             for e in ch.inserted("memory_usage_events")
-            if e["memory_id"] in params["ids"]
-            and (e["org"], e["namespace"], e["agent"]) == scope
+            if (e["namespace"], e["memory_id"]) in params["pairs"]
+            and (e["org"], e["agent"]) == (params["org"], params["agent"])
             and e["event_type"] == "evidence"
             and not e["actor"]
             and e["ts"] >= start
         }
-        return [{"mid": mid} for mid in sorted(hit)][: params["lim"]]
+        return [{"namespace": ns, "mid": mid} for ns, mid in sorted(hit)][: params["lim"]]
 
     return ch.on(EVENTS, stored).install(monkeypatch)
 
@@ -97,7 +96,7 @@ async def test_the_first_merge_of_an_import_records_one_event(ledger: RecordingC
     await _merge(ledger, OKF)
     assert _evidence(ledger) == [(PEER, IMPORT_AGENT)]
     (read,) = ledger.statements()
-    assert (read.params["ids"], read.params["agent"]) == ([PEER], IMPORT_AGENT)
+    assert (read.params["pairs"], read.params["agent"]) == ([(NS, PEER)], IMPORT_AGENT)
 
 
 async def test_a_repeat_records_none_while_the_first_is_buffered(ledger: RecordingCH) -> None:
@@ -210,8 +209,9 @@ async def _settle(
     restated: tuple[str, ...] = (),
 ) -> None:
     state, plan = _BulkWriteState(), BulkVerdictPlan()
-    plan.reinforce_ids = list(merged)
-    state.identity_dup_ids, state.restated_ids = list(duplicated), list(restated)
+    plan.reinforced = [(NS, mid) for mid in merged]
+    state.identity_dup_ids = list(duplicated)
+    state.restated = [(NS, mid) for mid in restated]
     await bulk_set._bulk_settle_verdicts(ch, batch, state, plan)
 
 
@@ -237,7 +237,8 @@ async def test_an_imports_batch_records_one_event_a_row_across_its_three_kinds(
             await _flush(ledger)
     assert _evidence(ledger) == [(PEER, IMPORT_AGENT), (OTHER, IMPORT_AGENT)]
     # One statement for a batch's rows; the buffer answered the second batch.
-    assert [s.params["ids"] for s in ledger.statements()] == [[PEER, OTHER], [PEER, OTHER]]
+    both = sorted([(NS, PEER), (NS, OTHER)])
+    assert [s.params["pairs"] for s in ledger.statements()] == [both, both]
 
 
 @pytest.mark.parametrize("traces", [(OKF, ""), ("conversation:c1", OKF), ("", "")])
@@ -288,23 +289,25 @@ def _buffered(**fields: Any) -> dict[str, Any]:
     return {**event, **fields}
 
 
-async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_window() -> None:
-    ch = RecordingCH().on(EVENTS, [{"mid": OTHER}])
-    found = await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER, PEER, ""], IMPORT_AGENT, ch=ch)
-    assert found == {OTHER}
+async def test_the_read_is_a_key_range_of_its_pairs_filtered_to_the_agent_and_the_window() -> None:
+    ch = RecordingCH().on(EVENTS, [{"namespace": NS, "mid": OTHER}])
+    rows = [(NS, PEER), (NS, OTHER), (NS, PEER), (NS, "")]
+    found = await usage.evidence_recorded_by(ORG, rows, IMPORT_AGENT, ch=ch)
+    assert found == {(NS, OTHER)}
     (read,) = ch.statements()
     sql = " ".join(read.sql.split())
-    # The table's sort key is (org, namespace, memory_id, ts).
+    # The table's sort key is (org, namespace, memory_id, ts). Each (name, id) is bound as
+    # one pair, so the read names no other pairing and its LIMIT, one row a pair, cuts no
+    # answer.
     assert (
-        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
-        in sql
+        "WHERE org = {org:String}"
+        " AND (namespace, memory_id) IN {pairs:Array(Tuple(String, UUID))}" in sql
     )
     assert "event_type = 'evidence' AND agent = {agent:String} AND actor = ''" in sql
     assert usage.USAGE_WINDOW in sql and sql.endswith("LIMIT {lim:UInt32}")
     assert read.params == {
         "org": ORG,
-        "ns": NS,
-        "ids": [PEER, OTHER],
+        "pairs": sorted([(NS, PEER), (NS, OTHER)]),
         "agent": IMPORT_AGENT,
         "lim": 2,
         "usage_from": read.params["usage_from"],
@@ -314,18 +317,19 @@ async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_
 
 async def test_no_id_sends_no_statement() -> None:
     ch = RecordingCH()
-    assert await usage.evidence_recorded_by(ORG, NS, [], IMPORT_AGENT, ch=ch) == set()
+    assert await usage.evidence_recorded_by(ORG, [], IMPORT_AGENT, ch=ch) == set()
     assert ch.calls == []
 
 
 async def test_an_id_the_buffer_answers_is_not_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(usage, "_USAGE_BUFFER", [_buffered()])
     ch = RecordingCH().on(EVENTS, [])
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER], IMPORT_AGENT, ch=ch) == {PEER}
+    rows = [(NS, PEER), (NS, OTHER)]
+    assert await usage.evidence_recorded_by(ORG, rows, IMPORT_AGENT, ch=ch) == {(NS, PEER)}
     (read,) = ch.statements()
-    assert (read.params["ids"], read.params["lim"]) == ([OTHER], 1)
+    assert (read.params["pairs"], read.params["lim"]) == ([(NS, OTHER)], 1)
     # The buffer alone answers: no statement.
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER], IMPORT_AGENT, ch=ch) == {PEER}
+    assert await usage.evidence_recorded_by(ORG, [(NS, PEER)], IMPORT_AGENT, ch=ch) == {(NS, PEER)}
     assert len(ch.statements()) == 1
 
 
@@ -346,8 +350,8 @@ async def test_a_buffered_event_of_another_kind_or_scope_answers_nothing(
 ) -> None:
     monkeypatch.setattr(usage, "_USAGE_BUFFER", [_buffered(**other)])
     ch = RecordingCH().on(EVENTS, [])
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER], IMPORT_AGENT, ch=ch) == set()
-    assert [s.params["ids"] for s in ch.statements()] == [[PEER]]
+    assert await usage.evidence_recorded_by(ORG, [(NS, PEER)], IMPORT_AGENT, ch=ch) == set()
+    assert [s.params["pairs"] for s in ch.statements()] == [[(NS, PEER)]]
 
 
 # ---- what an import's trace is ----

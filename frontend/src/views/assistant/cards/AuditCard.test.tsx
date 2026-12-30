@@ -402,6 +402,26 @@ describe("Assistant: the audit card", () => {
     expect(screen.queryByTestId("audit-skipped")).toBeNull();
   });
 
+  it("no critical finding and not healthy → Not judged in the warning colour, above the skipped rule", async () => {
+    vi.mocked(auditNamespace).mockResolvedValueOnce({
+      ...AUDIT,
+      findings: [],
+      skipped: ["exact_key_store: telemetry_unavailable"],
+      healthy: false,
+      criticals: 0,
+      warnings: 0,
+      infos: 0,
+    });
+    await openAudit();
+    const summary = await screen.findByTestId("audit-summary");
+    expect(summary).toHaveTextContent("Not judged");
+    expect(summary).not.toHaveTextContent("Needs attention");
+    const label = within(summary).getByText("Not judged");
+    expect(label).toHaveClass("text-warn");
+    expect(label).not.toHaveClass("text-danger");
+    expect(screen.getByTestId("audit-skipped")).toHaveTextContent("Skipped: exact_key_store: telemetry_unavailable");
+  });
+
   it("a failed audit says so in the card, which offers another read", async () => {
     vi.mocked(auditNamespace).mockRejectedValueOnce(new Error("upstream timed out"));
     render(<InsightsHarness />);

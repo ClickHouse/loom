@@ -68,7 +68,7 @@ class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput, Aud
         ge=MIN_BUDGET,
         le=HTTP_MAX,
         description=(
-            f"Bundle default {DEFAULT_BUDGET}; over MCP at most "
+            f"Only with prefix, default {DEFAULT_BUDGET}, over MCP at most "
             f"{MCP_MAX} and the reply budget, filled to {MCP_FILL:.0%}."
         ),
     )
