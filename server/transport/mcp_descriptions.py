@@ -2100,7 +2100,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.read": (
         "Read a line range of an indexed file. Pass path:start-end or path + [[start,end]]. "
         "Pin ranges with `expected_commit`. "
-        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
+        "Only `prefix` accepts `token_budget` for one bundle of files or outlines. "
         "`count_only` sizes it."
     ),
     "code.files": (
@@ -2267,11 +2267,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
-        "where it lives, the files such a change also touches, merged PRs "
-        "that made one, related tests. `pr_number`: a merged PR's precomputed "
-        "pack (files, callers, tests). Neither: a repo orientation map."
+        "Repository tour in one call with {}. Cite the indexed source, calls and "
+        "tests as file reads. Reuse those facts without a second search. Follow up "
+        "on specific gaps. For change planning pass task or a merged pr_number."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "

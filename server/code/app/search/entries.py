@@ -44,7 +44,7 @@ _HOPS = 12
 _PAGE_RESERVE_MS = 50
 
 
-def _repo_name(org: str, ns: str) -> str:
+def repository_name(org: str, ns: str) -> str:
     cfg = repo_for_namespace(org, ns)
     return cfg.repo.rsplit("/", 1)[-1] if cfg else ""
 
@@ -89,7 +89,7 @@ async def entry_prior(
         return EntryPrior()
     try:
         async with asyncio.timeout(seconds):
-            entries, paths = await _indexed_entries(repo, org, ns, st.model)
+            entries, paths = await indexed_entries(repo, org, ns, st.model)
             if not entries or not tour:
                 return EntryPrior(paths)
             present = {unit.path for unit in ranked}
@@ -103,7 +103,7 @@ async def entry_prior(
         return EntryPrior()
 
 
-async def _indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+async def indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     head = await stable_head.indexed_head(repo, org, ns)
     if not head:
         return (), frozenset()
@@ -123,7 +123,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     listed = await repo.live_paths_named(org, ns, "package.json", limit=_MANIFESTS)
     if not listed:
         return (), frozenset()
-    preferred = _repo_name(org, ns)
+    preferred = repository_name(org, ns)
     paths = lead_manifest_paths(listed, preferred)
     rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
     parts: dict[str, list[str]] = defaultdict(list)

@@ -1,0 +1,459 @@
+"""Select a small, connected reading list from indexed imports and call sites."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from typing import Any
+
+from server.code.domain.draft_doc import code
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
+from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.test_conventions import in_type_test_dir
+from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.symbol_body import retained_source_lines
+
+# Compiled packages sometimes name only their build output. Also look for
+# conventional entry modules, keeping those separate from declared entries.
+ENTRY_FILES = (
+    r"^(?:(?:packages|apps|libs)/[^/]+/)?(?:src/)?(?:bin/|executable/)?"
+    r"(?:index|main|server|bootstrap|app)\.[cm]?[jt]sx?$"
+)
+TEST_FILES = r"(?:[.-](?:spec|test)\.[cm]?[jt]sx?|(?:^|/)test_[^/]+\.[jt]s)$"
+_SUPPORT = re.compile(
+    r"(?:^|/)(?:fixtures?|samples?|examples?|bench(?:marks)?|node_modules|dist|build)/"
+)
+Row = dict[str, Any]
+
+
+def source(path: str) -> bool:
+    return (
+        path.endswith(IMPORT_EXTS)
+        and not path.endswith((".d.ts", ".d.mts", ".d.cts"))
+        and not is_test_path(path)
+        and not is_ci_or_docs_path(path)
+        and not _SUPPORT.search(path)
+        and path.isprintable()
+    )
+
+
+def roots(
+    declared: tuple[str, ...], files: list[Row], readers: list[Row], *, repository: str
+) -> list[str]:
+    """A published source entry beats a conventional name. For workspace
+    packages, prefer typed sources with importers over built wrappers."""
+    counts = Counter(r["to_qualified_name"] for r in readers)
+
+    def priority(path: str) -> tuple[bool, bool, bool, bool, int, int, str]:
+        local = path.startswith("src/") or "/" not in path
+        parts = path.split("/")
+        same = len(parts) >= 3 and (parts[1] == repository or repository.endswith("-" + parts[1]))
+        return (
+            not local,
+            not path.endswith((".ts", ".tsx")),
+            not same,
+            path.startswith("apps/"),
+            -counts[path],
+            path.count("/"),
+            path,
+        )
+
+    named = [p for p in declared if source(p)]
+    conventional = sorted((f["path"] for f in files if source(f["path"])), key=priority)
+    local = [p for p in conventional if p.startswith("src/")]
+    packages = [p for p in conventional if p.startswith(("packages/", "libs/"))]
+    return list(dict.fromkeys(named + local))[:4] or (packages or conventional)[:3]
+
+
+def neighbors(rows: list[Row], seen: set[str], present: set[str], *, limit: int) -> list[str]:
+    """Shared dependencies first, then direct imports ahead of barrel expansions."""
+    parents: dict[str, set[str]] = defaultdict(set)
+    direct = set()
+    for row in rows:
+        target = row["to_qualified_name"]
+        if target in seen or target not in present:
+            continue
+        parents[target].add(row["path"])
+        if row["confidence"] >= 1:
+            direct.add(target)
+
+    def rank(p: str) -> tuple[bool, int, bool, int, str]:
+        return p not in direct, -len(parents[p]), not p.endswith(("tsx", "jsx")), p.count("/"), p
+
+    # A large facade can otherwise consume every slot ahead of the
+    # first dependency of a second entry.
+    groups: dict[str, list[str]] = defaultdict(list)
+    for target in sorted(parents, key=rank):
+        groups[min(parents[target])].append(target)
+    position = {p: i for items in groups.values() for i, p in enumerate(items)}
+    ordered = sorted(parents, key=lambda p: (position[p], rank(p)))
+    return ordered[:limit]
+
+
+def _name(row: Row) -> str:
+    qualified = str(row["qualified_name"]).split("::")
+    return "::".join(qualified[-2:] if len(qualified) > 2 else qualified[-1:])
+
+
+def _span(row: Row) -> int:
+    return int(row["end_line"]) - int(row["start_line"])
+
+
+def definitions(
+    outlines: dict[str, list[Row]],
+    paths: list[str],
+    counts: dict[str, dict[str, int]],
+    usage: Counter[str],
+) -> list[Row]:
+    def priority(row: Row) -> tuple[int, int, int, str]:
+        called = counts.get(row["symbol_id"], {}).get("call_sites", 0)
+        return -usage[row["name"].lstrip("_")], -called, row["start_line"], row["name"]
+
+    selected = []
+    for path in paths:
+        rows = sorted(outlines.get(path, []), key=priority)
+        seen: set[tuple[str, int]] = set()
+        for row in rows:
+            key = (row["name"], row["start_line"])
+            if key in seen or _span(row) <= 0:
+                continue
+            seen.add(key)
+            selected.append(row)
+            if len(seen) == 10:
+                break
+    return selected
+
+
+def _label(value: str) -> str:
+    return code(" ".join(value.split())[:220])
+
+
+def _calls(rows: list[Row], targets: dict[str, Row]) -> dict[str, list[str]]:
+    calls: dict[str, list[str]] = defaultdict(list)
+    for row in sorted(rows, key=lambda r: (r["line"], r["to_symbol_id"])):
+        target = targets.get(row["to_symbol_id"])
+        if not target:
+            continue
+        calls[row["from_symbol_id"]].append(
+            f"{row['line']}→{_name(target)} ({target['path']}:{target['start_line']})"
+        )
+    return calls
+
+
+def _stem(path: str) -> str:
+    return path.rsplit("/", 1)[-1].split(".")[0].removesuffix("-spec").casefold()
+
+
+def examples(
+    tests: list[Row], files: list[Row], paths: list[str], outlines: dict[str, list[Row]]
+) -> list[Row]:
+    """Pair imports with name matches. A package may import only its barrel in tests."""
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for path in paths:
+        if _stem(path) != "index":
+            by_name[_stem(path)].append(path)
+        for row in outlines.get(path, []):
+            by_name[row["name"].lstrip("_").casefold()].append(path)
+
+    def distance(test: str, target: str) -> int:
+        source_dir = target.split("/")[:-1]
+        test_dir = test.split("/")[:-1]
+        shared = 0
+        for left, right in zip(source_dir, test_dir, strict=False):
+            if left != right:
+                break
+            shared += 1
+        return len(source_dir) + len(test_dir) - 2 * shared
+
+    linked = {r["path"]: r["to_qualified_name"] for r in tests if r["to_qualified_name"] in paths}
+    candidates = dict(linked)
+    for f in files:
+        test = f["path"]
+        if options := by_name.get(_stem(test)):
+            partner = min(options, key=lambda target: distance(test, target))
+            # Name alone cannot connect unrelated workspace packages.
+            if distance(test, partner) <= 3:
+                candidates.setdefault(test, partner)
+
+    def priority(path: str) -> tuple[bool, bool, bool, int, int, str]:
+        names = by_name.get(_stem(path), [])
+        return (
+            not re.search(TEST_FILES, path),
+            not names,
+            not path.endswith((".ts", ".tsx")),
+            min(
+                (distance(path, target) for target in names),
+                default=distance(path, candidates[path]),
+            ),
+            path not in linked,
+            path,
+        )
+
+    chosen = []
+    seen = set()
+    for path in sorted(candidates, key=priority):
+        if (
+            _SUPPORT.search(path)
+            or is_ci_or_docs_path(path)
+            or in_type_test_dir(path)
+            or re.search(r"(?:test|spec)-d\.|/dts-test/", path)
+            or not path.endswith(IMPORT_EXTS)
+            or not path.isprintable()
+            or _stem(path) in seen
+        ):
+            continue
+        seen.add(_stem(path))
+        chosen.append(
+            {
+                "path": path,
+                "to_qualified_name": candidates[path],
+                "relation": "imports" if path in linked else "name matches",
+            }
+        )
+        if len(chosen) == 28:
+            break
+    return chosen
+
+
+type Excerpts = dict[str, dict[int, str]]
+
+
+def source_lines(chunks: list[Row]) -> Excerpts:
+    """Only quote lines with an unambiguous location in retained source."""
+    found: Excerpts = defaultdict(dict)
+    for chunk in chunks:
+        rows = found[chunk["path"]]
+        for i, raw in enumerate(retained_source_lines(chunk) or [], chunk["start_line"]):
+            line = raw.strip()
+            if rows.setdefault(i, line) != line:
+                rows[i] = ""
+    return found
+
+
+_CALL = re.compile(r"([\w$]+)\s*(?:<[^()<>]*>)?\(")
+_SKIP = re.compile(r"^(?://|/\*|\*|import |type |interface )")
+_TEST = re.compile(r"^(?:it|test|describe)\s*\(")
+
+
+def test_calls(tests: list[Row], excerpts: Excerpts) -> Counter[str]:
+    usage: Counter[str] = Counter()
+    for test in tests:
+        usage.update(
+            {
+                name
+                for line in list(excerpts.get(test["path"], {}).values())[:120]
+                if not _SKIP.match(line.strip())
+                for name in _CALL.findall(line)
+                if name
+                not in {
+                    "if",
+                    "export",
+                    "for",
+                    "test",
+                    "describe",
+                    "expect",
+                    "it",
+                    "return",
+                    "function",
+                    "catch",
+                    "async",
+                    "require",
+                }
+            }
+        )
+    return usage
+
+
+def _modules(
+    paths: list[str],
+    entries: list[str],
+    imports: list[Row],
+    symbols: list[Row],
+    usage: Counter[str],
+    excerpts: Excerpts,
+) -> list[str]:
+    score: Counter[str] = Counter()
+    for row in symbols:
+        score[row["path"]] += 4 * usage[row["name"].lstrip("_")]
+    for path in paths:
+        names = {
+            name
+            for line in excerpts.get(path, {}).values()
+            if not _SKIP.match(line.strip())
+            for name in _CALL.findall(line)
+        }
+        score[path] += min(8, sum(usage[name] for name in names))
+        score[path] += 15 * usage[path.rsplit("/", 1)[-1].split(".")[0]]
+    for row in imports:
+        if row["path"] in entries and row["confidence"] >= 1.0:
+            target = row["to_qualified_name"]
+            score[target] += 6
+            if target.endswith(("tsx", "jsx")) and row["path"].endswith(("tsx", "jsx")):
+                score[target] += 12
+    # Keep the barrels connecting a dependency to its entry.
+    parent: dict[str, str] = {}
+    for edge in sorted(imports, key=lambda edge: (-edge["confidence"], paths.index(edge["path"]))):
+        target = edge["to_qualified_name"]
+        if target in paths and paths.index(edge["path"]) < paths.index(target):
+            parent.setdefault(target, edge["path"])
+    selected = dict.fromkeys(entries)
+    inbound = Counter(r["to_qualified_name"] for r in imports)
+    for p in sorted(paths, key=lambda path: (-score[path], -inbound[path])):
+        branch = []
+        while p not in selected and p not in branch:
+            branch.append(p)
+            if p not in parent:
+                break
+            p = parent[p]
+        selected.update(dict.fromkeys(reversed(branch)))
+        if len(selected) >= 14:
+            break
+    return list(selected)[:14]
+
+
+_BINDING = re.compile(r"([\w.$]+) = (?![=])")
+_TRANSFER = re.compile(r"(?:^| )(?:return|throw|await|new) |\.\w+\(")
+
+
+def _snippets(
+    source: dict[int, str], usage: Counter[str], limit: int, members: list[Row] | None = None
+) -> list[str]:
+    """Prefer calls exercised in tests. Leave room for other steps of the flow
+    when a file installs many methods or repeats the same delegation."""
+    choices = []
+    focus = [row for row in (members or []) if usage[row["name"].lstrip("_")] and _span(row) > 4][
+        :2
+    ]
+    for n, raw in source.items():
+        line = raw.strip()
+        if not line or len(line) > 150 or not line.isprintable() or _SKIP.match(line):
+            continue
+        calls = _CALL.findall(line)
+        binding = _BINDING.match(line)
+        public = line.startswith(("export *", "export default ", "export {", "<"))
+        if not (calls or binding or public or _TRANSFER.search(line)):
+            continue
+        score = max((usage[w.lstrip("_")] for w in calls), default=0)
+        if binding and "." in binding[1]:
+            score += 3 + usage[binding[1].split(".")[-1]]
+            if "=>" in line:
+                score += 2
+        if line.startswith("export ") and ("function " in line or "class " in line):
+            score += 2
+        if public or "await " in line or (line.startswith(") =>") and " = " in line):
+            score += 4
+        if _TRANSFER.search(line):
+            score += 2
+        if any(row["start_line"] <= n <= row["end_line"] for row in focus):
+            score += 5
+        if _TEST.match(line):
+            score += 2
+        choices.append((-score, n, line, calls[0] if calls else ""))
+    chosen: dict[int, str] = {}
+    repeats: Counter[str] = Counter()
+    for _, n, line, call in sorted(choices):
+        if binding := _BINDING.match(line):
+            if repeats[binding[1]] >= 2:
+                continue
+            repeats[binding[1]] += 1
+        if call and repeats[call] >= 3:
+            continue
+        repeats[call] += 1
+        chosen[n] = line
+        if len(chosen) >= limit:
+            break
+        if line.endswith(("=>", "=> {", " =", "(")):
+            following = source.get(n + 1, "").strip()
+            if (
+                following
+                and len(following) <= 150
+                and following.isprintable()
+                and not _SKIP.match(following)
+            ):
+                chosen[n + 1] = following
+        if len(chosen) >= limit:
+            break
+    return [f"{n} {chosen[n]}" for n in sorted(chosen)]
+
+
+def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:
+    """Keep the start of one test and its first assertions together."""
+    statements: list[str] = []
+    for n, raw in sorted(source.items()):
+        line = raw.strip()
+        if not line.isprintable() or not line or len(line) > 150 or _SKIP.match(line):
+            continue
+        if _TEST.match(line) and not line.startswith("describe"):
+            if len(statements) >= 3:
+                break
+            statements = [f"{n} {line}"]
+        elif statements and ("(" in line or " = " in line):
+            statements.append(f"{n} {line}")
+            if len(statements) >= 5:
+                break
+    if len(statements) >= 2:
+        return statements
+    return _snippets(source, usage, 4)
+
+
+def render(
+    entries: list[str],
+    declared: tuple[str, ...],
+    paths: list[str],
+    imports: list[Row],
+    symbols: list[Row],
+    sites: list[Row],
+    targets: dict[str, Row],
+    tests: list[Row],
+    excerpts: Excerpts,
+    usage: Counter[str],
+) -> list[str]:
+    calls = _calls(sites, targets)
+    selected = _modules(paths, entries, imports, symbols, usage, excerpts)
+    lines = [
+        "## Runtime tour",
+        "Numbered excerpts come from indexed source. Imports include re-exports. "
+        "Call sites are static. Test examples illustrate usage without proving coverage.",
+        "Each location below is a source citation. For a tour, trace one supported path "
+        "and cite the relevant files and lines. Reuse this evidence directly. "
+        "Look up additional source for a specific gap, a local change or an edit.",
+    ]
+    for path in selected:
+        links = dict.fromkeys(
+            r["to_qualified_name"]
+            for r in imports
+            if r["path"] == path and r["to_qualified_name"] in selected and r["confidence"] >= 1
+        )
+        label = (
+            "package entry"
+            if path in declared
+            else "entry candidate"
+            if path in entries
+            else "module"
+        )
+        line = f"- {_label(path)} ({label})"
+        if links:
+            line += " imports " + ", ".join(_label(p) for p in list(links)[:5])
+        lines.append(line)
+        members = [r for r in symbols if r["path"] == path]
+        for row in sorted(members[:5], key=lambda r: r["start_line"]):
+            text = f"{_name(row)}:{row['start_line']}-{row['end_line']}"
+            line = f"  * {_label(text)}"
+            if sites_for := calls.get(row["symbol_id"]):
+                line += " calls " + ", ".join(_label(call) for call in sites_for[:2])
+            lines.append(line)
+        source = excerpts.get(path, {})
+        for snippet in _snippets(source, usage, 24, members):
+            lines.append(f"  {_label(snippet)}")
+    if tests:
+        lines.append("## Test examples")
+        for row in tests[:6]:
+            lines.append(
+                f"- {_label(row['path'])} {row['relation']} {_label(row['to_qualified_name'])}"
+            )
+            for snippet in _example(excerpts.get(row["path"], {}), usage):
+                lines.append(f"  {_label(snippet)}")
+    if tests[6:]:
+        lines.append("More related tests by import or name")
+        lines.extend(f"- {_label(row['path'])}" for row in tests[6:])
+    return lines

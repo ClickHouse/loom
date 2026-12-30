@@ -176,7 +176,10 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     # Orientation mode: repo map + top module cards.
     with code_span("context_pack.orientation"):
         artifact = await _render_map(repo, org, ns, "", input.token_budget)
-    map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
+    text = artifact.text
+    if artifact.commit_sha:
+        text = f"Indexed commit {artifact.commit_sha}\n{text}"
+    map_text = await _with_repo_docs(org, ns, text, input.token_budget)
     map_text, _ = fit_pack_budget(map_text, input.token_budget)
     tokens = estimate_tokens(map_text)
     out = CodeContextPackOutput(
@@ -319,6 +322,13 @@ async def _build_map_text(
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]
+    if not module_prefix and model and not rows and not callers:
+        from server.code.app.orientation import reading_list
+
+        try:
+            lines.extend(await reading_list(repo, org, ns, model))
+        except Exception as exc:  # noqa: BLE001 — weekly symbol stats can still answer
+            degradations.partial("code_index", "entry_modules_dropped", exc)
     for entry in blend_map_entries(rows, callers, cards):
         lines.append(entry)
         text = "\n".join(lines)

@@ -1135,11 +1135,14 @@ def _coding_instructions(
     route_hint = "Use " + "; ".join(routes) + ". " if routes else ""
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
+        if tool["code.context_pack"]:
+            lead += (
+                f"For tours use {tool['code.context_pack']}({{}}) once. "
+                "Cite its source. Follow up on gaps. "
+            )
         follow = (
-            "Batch lookups, check revision and `code_state`, and reuse source and notes. "
-            "Find deferred tools with ToolSearch. Use local tools for edits, tests, Git, "
-            "working-copy changes, unindexed paths, explicit requests, "
-            "and evidence Loom cannot supply."
+            "Batch reads. Check `code_state`. Discover via ToolSearch. "
+            "Use local tools for edits, tests, Git, unindexed paths or on request."
         )
     else:
         lead = "\n\nUse Loom first to search and read unchanged indexed source, including tests. "

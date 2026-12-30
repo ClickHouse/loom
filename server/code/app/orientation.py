@@ -1,0 +1,152 @@
+"""Read a bounded TypeScript or JavaScript tour at the map's indexed head."""
+
+from __future__ import annotations
+
+from server.code.app.index import gitrepo
+from server.code.app.index.mirrors import present_dir
+from server.code.app.search.entries import indexed_entries, repository_name
+from server.code.domain import orientation as tour
+from server.code.domain.extract.treesitter import file_symbol_id
+from server.code.domain.index.repos import repo_for_namespace
+from server.code.store.index import CodeRepo
+from server.observability import degradations
+from server.settings import settings
+
+
+async def _roots(repo: CodeRepo, org: str, ns: str, declared: tuple[str, ...]) -> list[str]:
+    files, _ = await repo.list_files(org, ns, glob_re=tour.ENTRY_FILES, limit=60)
+    readers = []
+    if not declared and len(files) > 3:
+        readers = await repo.edges_for_symbols(
+            org,
+            ns,
+            [file_symbol_id(f["path"]) for f in files],
+            direction="callers",
+            edge_kinds=["includes"],
+            per_match=40,
+            limit=2400,
+            min_confidence=1.0,
+        )
+    return tour.roots(declared, files, readers, repository=repository_name(org, ns))
+
+
+async def _walk(
+    repo: CodeRepo, org: str, ns: str, entries: list[str]
+) -> tuple[list[str], list[tour.Row]]:
+    paths = entries.copy()
+    imports: list[tour.Row] = []
+    frontier = entries
+    for width in (16, 14, 10):
+        rows = await repo.edges_for_symbols(
+            org,
+            ns,
+            [file_symbol_id(p) for p in frontier],
+            direction="callees",
+            edge_kinds=["includes"],
+            per_match=80,
+            limit=500,
+            min_confidence=0.8,
+        )
+        imports.extend(rows)
+        wanted = [r["to_qualified_name"] for r in rows if tour.source(r["to_qualified_name"])]
+        live = await repo.live_paths_present(org, ns, wanted)
+        frontier = tour.neighbors(rows, set(paths), live, limit=width)
+        if not frontier:
+            break
+        paths.extend(frontier)
+    return paths, imports
+
+
+async def _examples(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], outlines: dict[str, list[tour.Row]]
+) -> list[tour.Row]:
+    tests = await repo.edges_for_symbols(
+        org,
+        ns,
+        [file_symbol_id(p) for p in paths],
+        direction="callers",
+        edge_kinds=["includes"],
+        tests_only=True,
+        per_match=100,
+        limit=1500,
+        min_confidence=1.0,
+    )
+    present = await repo.live_paths_present(org, ns, list(dict.fromkeys(r["path"] for r in tests)))
+    candidates, _ = await repo.list_files(org, ns, glob_re=tour.TEST_FILES, limit=1000)
+    return tour.examples([r for r in tests if r["path"] in present], candidates, paths, outlines)
+
+
+async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str]) -> tour.Excerpts:
+    """Use indexed blob ids, including declarations that have no retained body."""
+    result: tour.Excerpts = {}
+    directory = await present_dir(repo_for_namespace(org, ns))
+    if directory:
+        files = await repo.file_rows_for_paths(org, ns, paths)
+        ids = {
+            p: row["blob_sha"]
+            for p in paths
+            if (row := files.get(p)) and row["chunk_count"] and not row["index_error"]
+        }
+        try:
+            blobs = await gitrepo.read_blobs(
+                directory,
+                list(ids.values()),
+                max_bytes_each=min(settings.code_ingest_max_file_bytes or 512000, 512000),
+                max_total=2_000_000,
+            )
+        except gitrepo.GitError as exc:
+            degradations.partial("git_mirror", "source_unread", exc)
+        else:
+            for path, oid in ids.items():
+                if (data := blobs.get(oid)) is None:
+                    continue
+                try:
+                    result[path] = dict(enumerate(data.decode("utf-8").split("\n"), 1))
+                except UnicodeDecodeError:
+                    continue
+    needed = [p for p in paths if p not in result]
+    if needed:
+        chunks = await repo.chunks_for_paths(org, ns, model, needed, source_only=True, per_path=32)
+        result.update(tour.source_lines(chunks))
+    return result
+
+
+async def reading_list(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
+    declared, _ = await indexed_entries(repo, org, ns, model)
+    entries = await _roots(repo, org, ns, declared)
+    if not entries:
+        return []
+    paths, imports = await _walk(repo, org, ns, entries)
+    outlines, _ = await repo.outline_rows_for_paths(
+        org,
+        ns,
+        paths,
+        kinds=("function", "class", "method"),
+        max_rows=2500,
+    )
+    tests = await _examples(repo, org, ns, paths, outlines)
+    excerpts = await _source(repo, org, ns, model, paths + [t["path"] for t in tests[:6]])
+    usage = tour.test_calls(tests, excerpts)
+    ids = [s["symbol_id"] for path in paths for s in outlines.get(path, [])]
+    counts = await repo.caller_counts(org, ns, {sid: sid for sid in ids[:800]})
+    symbols = tour.definitions(outlines, paths, counts, usage)
+    sites = await repo.edges_for_symbols(
+        org,
+        ns,
+        [s["symbol_id"] for s in symbols],
+        direction="callees",
+        edge_kinds=["calls"],
+        min_confidence=0.8,
+        per_match=6,
+        limit=500,
+    )
+    targets = {s["symbol_id"]: s for s in symbols}
+    missing = list(
+        dict.fromkeys(s["to_symbol_id"] for s in sites if s["to_symbol_id"] not in targets)
+    )
+    if missing:
+        spans = await repo.symbol_spans_by_ids(org, ns, missing)
+        targets.update((s["symbol_id"], s) for s in spans if tour.source(s["path"]))
+    return tour.render(
+        entries, declared, paths, imports, symbols, sites, targets, tests, excerpts, usage
+    )

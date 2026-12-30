@@ -1,0 +1,214 @@
+"""An index can orient a reader before any summaries or weekly stats exist."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.code.app.context import _build_map_text
+from server.code.domain.extract.treesitter import file_symbol_id
+from tests.unit.test_code_map import _Repo
+
+
+class _Project(_Repo):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.reads = 0
+        self.entry = "packages/core/src/index.ts"
+        self.impl = "packages/core/src/channel.ts"
+        self.other = "packages/core/src/sink.ts"
+        self.test = "packages/core/tests/channel.spec.ts"
+
+    async def list_files(self, org: str, ns: str, **kw: Any) -> tuple[list[dict[str, Any]], int]:
+        self.reads += 1
+        return [{"path": self.entry}], 1
+
+    async def live_paths_named(self, *args: Any, **kw: Any) -> list[str]:
+        return []
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths) & {self.entry, self.impl, self.other, self.test}
+
+    async def chunks_for_paths(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+        assert kw.get("source_only")
+        return [
+            dict(
+                path=self.impl,
+                kind="function",
+                start_line=22,
+                end_line=22,
+                content="/** Copy the item. */\nreturn this.sink.write(item);",
+            )
+        ]
+
+    async def caller_counts(self, *args: Any) -> dict[str, Any]:
+        return {}
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], **kw: Any
+    ) -> list[dict[str, Any]]:
+        assert (org, ns) == ("o", "code-chan")
+        self.reads += 1
+        assert len(ids) <= 500
+        if kw["edge_kinds"] == ["calls"]:
+            return [
+                {
+                    "path": self.impl,
+                    "line": 22,
+                    "from_symbol_id": "send",
+                    "to_symbol_id": "write",
+                    "to_qualified_name": "sink::write",
+                    "confidence": 1.0,
+                }
+            ]
+        if kw["direction"] == "callers":
+            return [{"path": self.test, "to_qualified_name": self.impl}]
+        links = [
+            (self.entry, self.impl),
+            (self.impl, self.other),
+            (self.impl, "removed.ts"),
+            (self.other, self.impl),
+        ]
+        return [
+            {"path": p, "to_qualified_name": target, "confidence": 1.0}
+            for p, target in links
+            if file_symbol_id(p) in ids
+        ]
+
+    async def outline_rows_for_paths(
+        self, org: str, ns: str, paths: list[str], **kw: Any
+    ) -> tuple[dict[str, Any], str]:
+        return {
+            path: [
+                dict(
+                    symbol_id=name,
+                    path=path,
+                    kind="function",
+                    name=name,
+                    qualified_name="x::" + name,
+                    start_line=start,
+                    end_line=start + 12,
+                    tier="treesitter",
+                )
+            ]
+            for path, name, start in [(self.impl, "send", 17), (self.other, "write", 8)]
+            if path in paths
+        }, ""
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_cold_map_connects_entry_to_implementation_and_test() -> None:
+    project = _Project()
+    text = await _build_map_text(project, "o", "code-chan", "", 0)  # type: ignore[arg-type]
+    assert project.entry in text
+    assert project.impl in text and "send" in text and "22" in text
+    assert project.other in text and "write" in text
+    assert "22 return this.sink.write(item);" in text
+    assert project.test in text
+    assert "removed.ts" not in text
+    assert project.reads < 10
+
+
+@pytest.fixture
+def _graph_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.code.app import fan_in
+    from server.embedding import embedder
+
+    async def no_stats(*args: Any, **kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(fan_in, "top_under", no_stats)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="test"))
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_scoped_map_does_not_expand_repository_roots() -> None:
+    project = _Project()
+    text = await _build_map_text(project, "o", "code-chan", "lib/", 0)  # type: ignore[arg-type]
+    assert project.entry not in text and project.reads == 0
+
+
+def test_published_entries_outrank_wrappers_and_ignore_generated_code() -> None:
+    from server.code.domain import orientation as tour
+
+    named = ("lib/send.ts", "lib/send.d.ts", "dist/send.js", "tests/entry.ts")
+    files = [{"path": "src/index.ts"}, {"path": "src/main.ts"}]
+    assert tour.roots(named, files, [], repository="") == [
+        "lib/send.ts",
+        "src/index.ts",
+        "src/main.ts",
+    ]
+
+
+def test_excerpts_skip_skeletons_and_conflicting_lines() -> None:
+    from server.code.domain import orientation as tour
+
+    base = {"path": "send.ts", "start_line": 7, "end_line": 8}
+    chunks = [
+        dict(base, kind="class_skeleton", content="invented\ninvented"),
+        dict(base, kind="function", content="// lead\nold()\nwrite()\n"),
+        dict(base, kind="function", content="new()\nwrite()\n"),
+    ]
+    assert tour.source_lines(chunks)["send.ts"] == {7: "", 8: "write()"}
+
+
+def test_name_match_is_distinct_from_test_import() -> None:
+    from server.code.domain import orientation as tour
+
+    paths = ["src/queue.ts", "src/flush.ts"]
+    linked = [dict(path="tests/channel.spec.ts", to_qualified_name=paths[0])]
+    tests = tour.examples(
+        linked,
+        [
+            {"path": p}
+            for p in (
+                "test-d/flush.spec.ts",
+                "tests/flush.spec.ts",
+                "tests/fixtures/queue.test.ts",
+                "tests/queue.test-d.ts",
+                "tests/unrelated.spec.ts",
+            )
+        ],
+        paths,
+        {},
+    )
+    assert {t["path"]: t["relation"] for t in tests} == {
+        "tests/flush.spec.ts": "name matches",
+        "tests/channel.spec.ts": "imports",
+    }
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_existing_summary_keeps_its_budget_and_skips_tour() -> None:
+    project = _Project()
+    project.summaries = [{"scope_path": "src/queue", "summary": "Queue implementation"}]
+    text = await _build_map_text(project, "o", "code-chan", "", 250)  # type: ignore[arg-type]
+    assert "src/queue" in text and not project.reads
+
+
+@pytest.mark.usefixtures("_graph_only")
+async def test_small_map_budget_bounds_the_new_section() -> None:
+    from server.code.app.index.packs import estimate_tokens
+
+    project = _Project()
+    text = await _build_map_text(project, "o", "code-chan", "", 72)  # type: ignore[arg-type]
+    assert estimate_tokens(text) <= 72
+
+
+def test_names_choose_the_nearest_package_and_explicit_imports_can_cross_roots() -> None:
+    from server.code.domain import orientation as tour
+
+    impl = "packages/lib/src/current/runtime/send.ts"
+    current = "packages/lib/src/current/runtime/tests/send.test.ts"
+    old = "packages/lib/src/old/tests/send.test.ts"
+    remote = "integration/tests/channel.spec.ts"
+    matches = tour.examples(
+        [{"path": remote, "to_qualified_name": impl}],
+        [{"path": old}, {"path": current}],
+        [impl],
+        {},
+    )
+    assert {t["path"] for t in matches} == {current, remote}
