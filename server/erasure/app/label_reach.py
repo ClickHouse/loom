@@ -3,24 +3,24 @@
 with it or carrying a removal entry naming it (`labels.label_reached_rows`), and erases
 those its requester may erase.
 
-Who may erase what is decided at request time, under the request's auth
-(`plan_detail`), since a step runs with no token (a resumed saga runs in the recovery
-worker): the plan is stored in the request row's `detail`, which every checkpoint carries
-and Postgres's ledger row keeps for a replay after a restore (`replay.PG_STEPS`). The step
-erases the rows the plan admits with every version, a thread losing its title alone, the
-Postgres heads first, then the ClickHouse rows, then the documents: one whose latest
-version it admits through the document steps, which take every version, and one whose
-latest version stays, or that its page finds written again, by the versions read alone,
-with their vector copies, the rows of the revisions only they hold and the originals only
-they name. A document a hold covers stays, with a `WAIT_SCOPE`
-wait row naming the versions the step would take, which the release leg takes once no
-hold keeps it (`release_reached`); a derived shadow's documents are held by its target's
-holds. It counts the rest into `detail` as `label_outside`, less what the release takes,
-which the receipt answers as `derived_outside_scope`. A rerun recomputes the same rows, so
-it erases nothing twice. A row an earlier erasure left outside its requester's plan is
-reached again by a later erasure of the name, since every earlier incarnation is. The
-reads that decide what the step erases and counts are decision statements
-(`ch.decision_reads`).
+Who may erase what is decided at request time, under the request's auth (`plan_detail`),
+since a step runs with no token (a resumed saga runs in the recovery worker): the plan is
+stored in the request row's `detail`, which every checkpoint carries and Postgres's ledger
+row keeps for a replay after a restore (`replay.PG_STEPS`). The step erases the rows the
+plan admits with every version, a thread losing its title alone, the Postgres heads first,
+then the ClickHouse rows, then the documents: one whose latest version it admits through
+the document steps, which take every version, and one whose latest version stays, or that
+its page finds written again, by the versions read alone, with their vector copies, the
+rows of the revisions only they hold, the originals only they name and, in a derived
+shadow, the mark episodes stamped with their label alone. A document a hold covers stays,
+with a `WAIT_SCOPE` wait row naming the versions the step would take, which the release
+leg takes once no hold keeps it (`release_reached`); a derived shadow's documents are held
+by its target's holds. It counts the rest into `detail` as `label_outside`, less what the
+release takes, which the receipt answers as `derived_outside_scope`. A rerun recomputes
+the same rows, so it erases nothing twice. A row an earlier erasure left outside its
+requester's plan is reached again by a later erasure of the name, since every earlier
+incarnation is. The reads that decide what the step erases and counts are decision
+statements (`ch.decision_reads`).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, is_shadow
 from server.core.vectors.index import state as index_state
 from server.erasure.app import hold_waits
 from server.erasure.domain.scopes import ERASURE_ACTOR
@@ -279,8 +279,10 @@ async def _erase_versions(
     (`hold_waits.run_originals`), then the versions' chunks and postings, their vector
     copies (`_erase_copies`, which waits with `sleep`), every row of the revisions only
     they hold, whose text goes with them (`speaker_documents.purge_revisions`: the parses,
-    turn maps, held values, anchors, datasets, audit samples and published copies), and
-    last their rows of `loom.documents`, which a rerun reads the versions from again. A
+    turn maps, held values, anchors, datasets, audit samples and published copies), in a
+    derived shadow the mark episodes stamped with their label and no label of a version
+    that stays (`steps_labels.delete_version_episodes`), and last their rows of
+    `loom.documents`, which a rerun reads the versions and their labels from again. A
     version that shares its revision with one that stays holds that one's text, which
     stays. Versions with vector copies note the document index's rebuild first, so a
     delete that stops part way still has it asked. The number of versions taken, once
@@ -302,6 +304,8 @@ async def _erase_versions(
         await speaker_documents.purge_revisions(
             org, n, {uri: revisions[uri] for uri in page}, pass_id=erasure_id, actor=ERASURE_ACTOR
         )
+    if is_shadow(n):  # a target's episodes carry no label
+        await steps_labels.delete_version_episodes(org, n, versions)
     await steps_labels.delete_version_documents(org, n, versions)
     return sum(map(len, versions.values()))
 

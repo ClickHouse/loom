@@ -285,11 +285,12 @@ async def _read_links(
     replaced_by: bool,
     rests_on: bool,
 ) -> PageLinks | None:
-    """The edges of `keys` (`links_read.read_links`), with their ended ones for those of
-    `ended`: a history's document stored in a derived shadow, whose address holds in turn
-    the edges of documents of other label sets and whose edge rows carry no label, reads
-    its live edges, as a page does, so no ended edge of another document at its address is
-    read or counted against the read's limit. Two edge reads only when a history holds
+    """The edges of `keys` (`links_read.read_links`): the live ones of every key, and the
+    ended ones too of each key of `ended`, a history's documents stored in a namespace. A
+    key of a derived shadow is not among them: its address holds in turn the edges of
+    documents of other label sets and its edge rows carry no label, so it reads its live
+    edges, as a page does, and no ended edge of another document at its address is read or
+    counted against the read's limit. Two edge reads only when a history holds keys of
     both."""
     live = [k for k in keys if k not in ended]
     flags = {"replaces": replaces, "replaced_by": replaced_by, "rests_on": rests_on}

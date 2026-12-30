@@ -85,17 +85,16 @@ def _anchor(key: str) -> AnchorOut:
 
 
 class _Sections:
-    """The reads behind the per-document sections, each recorded: the marks (a history's,
-    with any documents it asks to read the open marks of alone, and the open ones'), the row that
-    words the history's notes, the pages built from the document, and the owner rows and
-    anchors the open marks read. Each document holds one open mark, named after the name
+    """The reads behind the per-document sections, each recorded: the marks (a history's
+    and the open ones'), the row that words the history's notes, the pages built from the
+    document, and the owner rows and anchors the open marks read. Each document holds one open mark, named after the name
     that stores it, and the anchors `anchors` names by namespace."""
 
     def __init__(self, stubs: Stubs, monkeypatch: pytest.MonkeyPatch) -> None:
         self.stubs = stubs
         self.one: list[dict[str, Any]] = []
         self.anchors: dict[str, list[AnchorOut]] = {}
-        self.histories: list[tuple[list[Key], list[Key]]] = []
+        self.histories: list[list[Key]] = []
         self.opened: list[list[Key]] = []
         self.rows: list[Key] = []
         self.into: list[list[Key]] = []
@@ -114,10 +113,9 @@ class _Sections:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
-            **kw: Any,
         ) -> PageMarks:
             if history:
-                self.histories.append((sorted(keys), sorted(kw.get("open_only", ()))))
+                self.histories.append(sorted(keys))
             else:
                 self.opened.append(sorted(keys))
             docs = {
@@ -182,7 +180,7 @@ async def test_a_report_of_one_kept_document_reads_each_section_where_it_is_stor
     reads.anchors = {SHADOW: [_anchor("kept")]}
     stubs.answers["stored_names"] = [_stored("ns", URI), _stored(SHADOW, URI, label=7)]
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [([KEPT], [])]
+    assert reads.histories == [[KEPT]]
     assert reads.rows == [KEPT]
     assert reads.links_read() == [[KEPT]] and reads.into == [[KEPT]]
     assert reads.opened == [[KEPT]] and reads.owners == [[KEPT]]
@@ -198,7 +196,7 @@ async def test_a_report_of_one_kept_document_reads_each_section_where_it_is_stor
     reads.one = [_row("ns", 4)]
     stubs.answers["stored_names"] = [_stored("ns", URI)]
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [([SHARED], [])]
+    assert reads.histories == [[SHARED]]
     assert reads.rows == [SHARED]
     assert reads.links_read() == [[SHARED]] and reads.into == [[SHARED]]
     assert reads.opened == [[SHARED]] and reads.owners == [[SHARED]]
@@ -237,7 +235,7 @@ async def test_a_documents_mark_history_follows_it_out_of_the_target(
     reads.one = [_row(stored, 6, label=label)]
     stubs.answers["stored_names"] = names
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [(keys, [])]
+    assert reads.histories == [keys]
     assert sorted(m.mark_id for m in doc.stale_history or []) == sorted(f"m-{ns}" for ns, _ in keys)
 
 

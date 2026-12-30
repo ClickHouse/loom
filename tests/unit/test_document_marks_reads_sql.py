@@ -13,11 +13,15 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, mark_writes
+from server.knowledge.app.mark_writes import WavePlan
+from server.knowledge.domain import marks
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.document_links import target_key
+from server.knowledge.domain.marks import PartChange
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.document_marks import DocIdentity
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.withheld_copies import SOURCE_ID
 
@@ -26,6 +30,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 T0 = datetime(2026, 3, 1, 9, 0, 0)
 MARK = "00000000-0000-4000-8000-0000000000{:02d}"
 EDGE = "00000000-0000-4000-8000-0000000000e{}"
+IDENTITY = DocIdentity("-", "-", "-")
 
 
 @pytest.fixture
@@ -417,3 +422,94 @@ async def test_a_history_reads_each_episode_under_the_label_of_the_head_it_was_w
     assert await history(SHADOW, 10) == [MARK.format(4), MARK.format(1)]
     assert await history(SHADOW, 1) == [MARK.format(4)]
     assert await history("docs", 10) == [MARK.format(8)]
+
+
+def _open_mark(section: str, at: datetime) -> marks.Mark:
+    """An open code mark of `doc://a.md` in the shadow, one part, raised at `at`."""
+    change = PartChange(
+        key="k1",
+        kind="symbol",
+        channel="inline",
+        declared="src/billing.py#charge",
+        state="changed",
+        change_kind="body",
+        commit="c1",
+        author="ada",
+        place=None,
+        was=None,
+        repo_id="r1",
+        code_namespace="acme-billing",
+        row_version=5,
+    )
+    opener = marks.opened_by(change)
+    out = marks.raise_parts(
+        None,
+        [change],
+        namespace=SHADOW,
+        source_uri="doc://a.md",
+        cause="code",
+        section_key=section,
+        section_path=("Guide", section),
+        section_sha256="h1",
+        at=at,
+        mark_id=marks.episode_id("acme", SHADOW, "doc://a.md", section, "code", opener),
+    )
+    assert out is not None
+    return out
+
+
+async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode_unread(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document of set 9 opens a mark at a shadow address; a document of set 7 is then
+    stored there while the first one's open mark stays (its removal refused), and its wave
+    closes that mark and opens one of its own. The closed episode carries no label: neither
+    a reader of set 7 nor one of set 9 reads it, while the reader of set 7 reads the new
+    document's episode. Fails when the closed episode takes the head's label, which would
+    serve the first document's history to the second one's readers for good."""
+    head = {"label_set_id": 9, "reach_removed": []}
+    reader: list[int] = []
+
+    async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        return {u: {"source_uri": u, **head} for u in uris}
+
+    async def no_options(writes: Any) -> dict[str, Any]:
+        return {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: tuple(reader)})
+
+    monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
+    monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads)
+    monkeypatch.setattr(mark_writes, "_wave_body_marks", no_options)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    hidden = _open_mark("s1", T0)
+    first = WavePlan()
+    first.marks.add("acme", IDENTITY, before=None, after=hidden, actor="human:hal")
+    await mark_writes.write_wave(first, at=T0)
+
+    head.update(label_set_id=7)
+    later = T0 + timedelta(hours=1)
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="human", channel="", at=later)
+    closed = marks.close_parts(hidden, {"k1"}, close)
+    assert closed is not None
+    own = _open_mark("s2", later)
+    second = WavePlan()
+    second.marks.add("acme", IDENTITY, before=hidden, after=closed, actor="human:ada")
+    second.marks.add("acme", IDENTITY, before=None, after=own, actor="human:ada")
+    await mark_writes.write_wave(second, at=later)
+
+    async def history(*sets: int) -> list[str]:
+        reader[:] = sets
+        reads = await document_marks.history_reads("acme", SHADOW, "doc://a.md", limit=10)
+        return [r.mark.mark_id for r in reads]
+
+    assert await history(7) == [own.mark_id]
+    assert await history(9) == []
+    stored = await document_marks.episode_labels(
+        "acme", [(SHADOW, "doc://a.md", "code", m.mark_id) for m in (hidden, own)]
+    )
+    assert stored == {
+        (SHADOW, "doc://a.md", "code", hidden.mark_id): (0, ()),
+        (SHADOW, "doc://a.md", "code", own.mark_id): (7, ()),
+    }

@@ -223,6 +223,7 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_marks,
     document_purge,
     document_removals,
     documents,
@@ -4877,6 +4878,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team~derived",
         ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "stored labels of shadow documents' episodes": lambda c: document_marks.episode_labels(
+        "acme",
+        [("team~derived", "a.md", "code", "00000000-0000-4000-8000-000000000001")],
         ch=c,  # type: ignore[arg-type]
     ),
     # A search's facet counts admit a mirror's copies by the list each group carries, and

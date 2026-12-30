@@ -74,6 +74,9 @@ class _Store:
         # (namespace, source_uri, section_key, cause) -> the open key's newest version
         self.open_versions: dict[tuple[str, ...], int] = {}
         self.versions_asked: list[list[tuple[str, ...]]] = []
+        # (namespace, source_uri, cause, mark_id) -> the episode's newest stored label
+        self.episode_labels: dict[tuple[str, ...], tuple[int, tuple[str, ...]]] = {}
+        self.labels_asked: list[list[tuple[str, ...]]] = []
 
     async def _insert(self, table: str, rows: Any) -> None:
         if not rows:
@@ -101,8 +104,13 @@ class _Store:
             self.versions_asked.append(sorted(keys))
             return {k: v for k, v in self.open_versions.items() if k in keys}
 
+        async def episode_labels(org: str, keys: Any, **_: Any) -> Any:
+            self.labels_asked.append(sorted(keys))
+            return {k: v for k, v in self.episode_labels.items() if k in keys}
+
         monkeypatch.setattr(document_marks, "insert", marks_insert)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
+        monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
         monkeypatch.setattr(document_anchors, "insert", anchors_insert)
         monkeypatch.setattr(document_parses, "insert", parses_insert)
         monkeypatch.setattr(mark_writes, "_stamp", stamp)
@@ -335,6 +343,10 @@ async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_und
 
     assert await mark_writes.for_each_claimed_wave(ORG, docs, plan) == []
     assert asked == [(SHADOW, ["doc://a.md", "doc://b.md"], True)]
+    # The shadow's episodes' stored labels are read, the target's are not.
+    assert store.labels_asked == [
+        sorted((SHADOW, uri, "code", _mark(uri).mark_id) for uri in ("doc://a.md", "doc://b.md"))
+    ]
     labels = {
         (r["namespace"], r["source_uri"], r["mark_id"]): (r["label_set_id"], r["reach_removed"])
         for r in store.rows[document_marks.EPISODES]
@@ -347,3 +359,51 @@ async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_und
         (SHADOW, "doc://a.md", "e-kept"): (9, []),
     }
     assert not any("label_set_id" in r for r in store.rows[document_marks.OPEN])
+
+
+async def test_an_episode_written_under_another_documents_head_carries_no_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At one shadow address the head is a document of set 7. An episode whose newest
+    stored version carries set 7 keeps it, as does a new episode and a mark this wave
+    opened before it moves it again; one whose stored version carries set 9 (a document
+    the writer was not served, whose open mark stayed at the address) and an open mark
+    whose episode has no stored version (an erasure took it) carry no label, which no
+    reader reads. Fails when such an episode takes the head's label: the head's readers
+    would read another document's history for good."""
+    claims = FakeLeases.install(monkeypatch, heads=False)
+    store = _Store(claims)
+    store.install(monkeypatch)
+
+    async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        return {u: {"source_uri": u, "label_set_id": 7, "reach_removed": []} for u in uris}
+
+    monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads, raising=False)
+
+    def mark(section: str) -> marks.Mark:
+        m = replace(_mark("doc://a.md"), namespace=SHADOW, section_key=section)
+        return replace(m, mark_id=f"m-{section}")
+
+    own, other, erased, new = (mark(s) for s in ("own", "other", "erased", "new"))
+    store.episode_labels = {
+        (SHADOW, "doc://a.md", "code", own.mark_id): (7, ()),
+        (SHADOW, "doc://a.md", "code", other.mark_id): (9, ()),
+    }
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="human", channel="", at=AT)
+    written = MarkWrites()
+    who = DocIdentity("-", "ada", "-")
+    for m in (own, other, erased):
+        closed = marks.close_parts(m, {"k1"}, close)
+        written.add(ORG, who, before=m, after=closed or m, actor="human:ada")
+    written.add(ORG, who, before=None, after=new, actor="human:ada")
+    closed_new = marks.close_parts(new, {"k1"}, close)
+    written.add(ORG, who, before=new, after=closed_new or new, actor="human:ada")
+    await mark_writes.write_wave(WavePlan(marks=written), at=AT)
+    labels = [(r["mark_id"], r["label_set_id"]) for r in store.rows[document_marks.EPISODES]]
+    assert labels == [
+        ("m-own", 7),
+        ("m-other", 0),
+        ("m-erased", 0),
+        ("m-new", 7),
+        ("m-new", 7),
+    ]

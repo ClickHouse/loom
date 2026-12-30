@@ -240,6 +240,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:vector_held",
             "server.knowledge.store.document_marks:closed_by_delete",
             "server.knowledge.store.document_marks:decision_episodes",
+            "server.knowledge.store.document_marks:episode_labels",
             "server.knowledge.store.document_purge:_closing_records",
             "server.knowledge.store.document_purge:_plan",
             "server.knowledge.store.document_purge:_purge_slice",

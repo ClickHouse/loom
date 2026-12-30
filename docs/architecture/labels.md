@@ -2348,7 +2348,12 @@ episode version of a shadow document carries the label set and removals of the h
 was written under, read under the wave's claims (`mark_writes.write_wave`), and a history
 reads the shadow's episodes under the caller's label condition
 (`document_marks.history_reads`): a reader is served the closed episodes of the document
-versions it reads, and none of a document it is not served. A target's episodes carry
+versions it reads, and none of a document it is not served. An open mark of a document
+its writer was not served can stay at the address (a removal refused or not yet
+published, delete effects deferred), and the next document's wave may close or carry it.
+So an episode whose newest stored version carries another label than the head's, or
+none while its mark is open, takes none (`mark_writes._episode_label`), and no reader
+reads it again. A target's episodes carry
 neither, and its history reads them under the condition without the shadows. An edge row
 holds no label column, so a history reads a shadow's live edges alone, never its ended
 ones. A document's history takes the episodes the other name holds when a labelled write
@@ -4963,8 +4968,11 @@ the clusters lease, and the rows go. Then go the rows of each revision that no v
 left holds, through the purge of named revisions (`speaker_documents.purge_revisions`):
 its parse, turn map, held values, anchors, datasets, extractor audit samples and published
 copies. A version that shares its revision with one that stays holds that one's text,
-which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
-versions from them. A document a hold covers stays, with a `label_reached` wait row of the
+which stays. In a derived shadow, then go the document's mark episodes that carry the
+label columns of a taken version and of no version that stays
+(`steps_labels.delete_version_episodes`): an episode a version that stays carried on
+carries that version's label, or none, so it stays. Each version's rows of
+`loom.documents` go last, since a rerun reads the versions and their labels from them. A document a hold covers stays, with a `label_reached` wait row of the
 erasure that carries the erasure's reference and whose `decision_keys` name the versions
 the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
 no hold of its own: every target of its target's holds keeps its documents, here as in the

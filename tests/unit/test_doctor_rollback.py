@@ -442,8 +442,10 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_capture_turns",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
-    # The link ends are written from the links by their view: each link counted once.
-    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - {"loom.item_link_ends"})
+    # The link ends are written from the links by their view: each link counted once. A
+    # shadow document's mark episodes are served by no build below the derived release.
+    left_out = {"loom.item_link_ends", "loom.document_marks"}
+    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - left_out)
 
 
 def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() -> None:

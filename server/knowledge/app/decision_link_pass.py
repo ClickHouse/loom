@@ -30,7 +30,7 @@ from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.core import leases, namespace_write_marks, org_registry
 from server.core.background import gather_or_cancel
@@ -856,8 +856,7 @@ async def _scrub_rows(
         for episode in found:
             if (*d, str(episode["mark_id"])) in written:
                 continue
-            label = (int(episode["label_set_id"]), tuple(episode["reach_removed"]))
-            if (got := _scrubbed(org, episode, gone[d], at, label)) is not None:
+            if (got := _scrubbed(org, episode, gone[d], at)) is not None:
                 plan.episodes.append(document_marks.mark_row(*got))
     for state in open_rows:
         d = (state["namespace"], state["source_uri"])
@@ -870,26 +869,24 @@ async def _scrub_rows(
 
 
 def _scrubbed(
-    org: str,
-    row: MarkRow | OpenMarkRow,
-    gone: Collection[str],
-    at: datetime,
-    label: tuple[int, tuple[str, ...]] = (0, ()),
+    org: str, row: MarkRow | OpenMarkRow, gone: Collection[str], at: datetime
 ) -> tuple[Mark, DocRow] | None:
     """The mark of a stored row with the addresses of `gone` scrubbed, and the identity,
     version and label its new row takes: an episode keeps the label set and removals its
-    row carries (`label`). None when it names none of them."""
+    row carries; an open row carries none. None when it names none of them."""
     mark = document_marks.mark_of(row)
     scrubbed = marks.scrub_addresses(mark, gone)
     if scrubbed is mark:
         return None
+    stored = cast(Mapping[str, Any], row)  # an open row holds no label column
     w = DocRow(
         org,
         document_marks.identity_of(row),
         marks.WORKER_ACTOR,
         {},
         version_after(int(row["version"]), at),
-        *label,
+        int(stored.get("label_set_id") or 0),
+        tuple(stored.get("reach_removed") or ()),
     )
     return scrubbed, w
 

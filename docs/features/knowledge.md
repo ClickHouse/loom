@@ -12228,7 +12228,7 @@ default 20) bounds the listed documents and every finding's samples.
   change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
   under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
   of that one document a `stale_history`, which for a document stored in the shadow holds
-  the closed episodes of the versions the caller reads and none of a document the caller
+  only the closed episodes of the versions the caller reads, none of a document the caller
   is not served. A document a write moved between the namespace and its shadow keeps the
   retired versions, revisions and mark episodes it left under the other name. A kept
   document neither takes the history of a deleted shared one nor lends its own to the

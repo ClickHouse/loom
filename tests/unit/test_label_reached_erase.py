@@ -6,12 +6,13 @@ A defect this fails on: a reach that misses an earlier incarnation or takes a la
 plan that admits a namespace its requester does not administer or a set it cannot read, or
 leaves out one whose admin check could not be read or a set its label scope could not read
 whole, a step that erases a row outside its plan or forgets its documents, deletes a key's
-reached version and leaves an older one to be served again, keeps a reached older version
-of a document whose latest version stays, runs its ClickHouse deletes before the Postgres
-heads', deletes a thread whole for its title, marks its Postgres half in the ledger row,
-decides what it takes from a read that is not sequentially consistent, drops a held
-document with no wait row, a release that takes a version written during the hold, or a
-request that starts a saga an older build would complete without the step.
+reached version and leaves an older one to be served again, keeps a reached older version of
+a document whose latest version stays or the mark episodes stamped with that version's
+label, runs its ClickHouse deletes before the Postgres heads', deletes a thread whole for
+its title, marks its Postgres half in the ledger row, decides what it takes from a read that
+is not sequentially consistent, drops a held document with no wait row, a release that takes
+a version written during the hold, or a request that starts a saga an older build would
+complete without the step.
 """
 
 from __future__ import annotations
@@ -805,6 +806,86 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
     assert await steps_labels.count_outside(*reach, None, ch=ch) == 0
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_taken_version_takes_the_episodes_of_its_label_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow document whose latest version stays loses its taken versions' mark
+    episodes: those stamped with a taken version's label (set 7) and no label of a version
+    that stays. The latest version's episodes (set 9), one carried into it under no label,
+    another document's episode of set 7 and the episodes of a document written again under
+    set 7, whose newer version stays with that label, stay; the count of what the step
+    leaves outside a plan that admits set 7 counts the reached episodes of set 8. Fails
+    when a taken version's episode stays, which its label would still serve to the readers
+    of that set, or when the delete takes an episode a version that stays carries."""
+    versions = [
+        # (document, version, label set id): set 7 reached and admitted, 9 not reached
+        ("moved_on", 1, 7),
+        ("moved_on", 2, 9),
+        ("again", 1, 7),
+        ("again", 2, 7),
+        ("other", 1, 7),
+    ]
+    episodes = [
+        # (document, mark, version, label set id)
+        ("moved_on", 1, 1, 7),
+        ("moved_on", 1, 2, 7),
+        ("moved_on", 2, 1, 9),
+        ("moved_on", 3, 1, 7),
+        ("moved_on", 3, 2, 0),
+        ("moved_on", 4, 1, 8),
+        ("again", 5, 1, 7),
+        ("other", 6, 1, 7),
+    ]
+    rows = ", ".join(
+        f"('o', 'c~derived', '{uri}', 'x', {v}, toDateTime('2026-0{v}-05 00:00:00'), {set_id})"
+        for uri, v, set_id in versions
+    )
+    marks = ", ".join(
+        f"('o', 'c~derived', '{uri}', 'code', '00000000-0000-4000-8000-00000000000{n}', "
+        f"{v}, {set_id})"
+        for uri, n, v, set_id in episodes
+    )
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
+        f"label_set_id) VALUES {rows}",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version, "
+        f"label_set_id) VALUES {marks}",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        where = f"org = {{org:String}} AND {scope_where}"
+        (row,) = await ch.query_all(
+            f"SELECT count() AS n FROM {table} WHERE {where}", {"org": org, **params}
+        )
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE {where} SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return int(row["n"])
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    taken = {"moved_on": (1,), "again": (1,)}
+    await steps_labels.delete_version_episodes("o", "c~derived", taken, ch=ch)
+    left = await ch.query_all(
+        "SELECT source_uri, toString(mark_id) AS mark, version, label_set_id "
+        "FROM loom.document_marks ORDER BY mark, version"
+    )
+    assert [(r["source_uri"], r["mark"][-1], r["version"], r["label_set_id"]) for r in left] == [
+        ("moved_on", "2", 1, 9),
+        ("moved_on", "3", 2, 0),
+        ("moved_on", "4", 1, 8),
+        ("again", "5", 1, 7),
+        ("other", "6", 1, 7),
+    ]
+    monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.document_marks",))
+    # mark 4, reached by set 8, which the plan leaves.
+    assert await steps_labels.count_outside("o", "c~derived", [7, 8], [], [7], ch=ch) == 1
+
+
 # The tables a revision purge reads or deletes besides those the step deletes itself.
 _PURGED = (
     "chunk_supersessions",
@@ -1374,6 +1455,9 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         order.append("revisions")
         seen["purges"].append((dict(revisions), kw))
 
+    async def delete_version_episodes(org: str, ns: str, versions: Any) -> None:
+        order.append("episodes")
+
     async def delete_version_documents(org: str, ns: str, versions: Any) -> None:
         order.append("documents")
 
@@ -1381,6 +1465,7 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "taken_originals", taken_originals)
     monkeypatch.setattr(steps_labels, "delete_version_chunks", delete_version_chunks)
     monkeypatch.setattr(steps_labels, "taken_revisions", taken_revisions)
+    monkeypatch.setattr(steps_labels, "delete_version_episodes", delete_version_episodes)
     monkeypatch.setattr(steps_labels, "delete_version_documents", delete_version_documents)
     monkeypatch.setattr(hold_waits, "_document_steps", document_steps)
     monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", copy_fill)
@@ -1423,10 +1508,15 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     assert kw == {"whole": ["c"], "namespaces": ["c"], "erasure": "e"}
     assert seen["purges"] == [({"doc": [1]}, {"pass_id": "e", "actor": label_reach.ERASURE_ACTOR})]
     seen["copies"].clear()
+    seen["order"].clear()
     await label_reach._erase_versions("acme", "e", "c~derived", {"doc": (1,)}, sleep=seen["sleep"])
     # A derived shadow's clusters, trained within its label sets, go whole: the erasure
     # drops them (`vector_ivf_maintenance.drop_shadow_clusters`).
     assert seen["copies"][0][1]["whole"] == ["c~derived"]
+    # A shadow document's episodes carry its versions' labels: those of the taken versions
+    # go before the rows of `loom.documents` the labels are read from. A target's episodes
+    # carry none, so it reads nothing for them.
+    assert seen["order"][-2:] == ["episodes", "documents"]
 
 
 async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(

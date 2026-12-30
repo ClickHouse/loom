@@ -52,8 +52,9 @@ MOVED = set(census.CONTENT_MOVED)
 # The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
 MOVED_ADDS = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
 # The cell's label columns that a moved table which carries removals on the cell
-# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves its rows only through their
-# head, which carries the label.
+# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves the rows of each but
+# `document_marks` only through their head, which carries the label, and no mark episode,
+# which carries the label of the head it was written under, until its copy carries them.
 DROPPED = dict.fromkeys(
     ("document_facets", "document_marks", "item_derivations", "item_links", "item_link_ends"),
     {"label_set_id", "reach_removed"},
