@@ -364,6 +364,7 @@ async def keys_redacted(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory_versions",
     )
     with sequential_reads():
         row = await ch.query_one(sql, params=params)

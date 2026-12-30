@@ -511,7 +511,12 @@ def test_a_row_past_its_end_is_no_peer_under_either_authority() -> None:
         insert,
         vectors,
     ]
-    for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
-        filled = label_scope.fill(sql, LabelScope(("n",)), params)
+    scope = LabelScope(("n",))
+    for filled in (
+        label_scope.fill(conflict_candidates._PEER_ROWS_SQL, scope, params),
+        conflict_candidates.fill_pinned_peers(
+            conflict_candidates.pinned_peers_sql(), scope, params
+        ),
+    ):
         out = clickhouse_local.run(setup, filled, params)
         assert {r["memory_key"] for r in out} == current
