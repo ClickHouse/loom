@@ -28675,7 +28675,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1109. **A failed evidence link is linked again to the memories its capture adopted** (no
+1115. **A failed evidence link is linked again to the memories its capture adopted** (no
       migration, no setting, no wire field; the payload of a `memory_belief_sources`
       failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
       records in the payload of a failed `memory_belief_sources` link the key and id of
