@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from loom import file_behaviors, file_test_preview
 from loom import file_passage_terms as terms
 from loom.file_selection import FileSelection
 from loom.file_sources import _digest
@@ -324,6 +326,7 @@ def test_a_module_value_cannot_borrow_an_unrelated_return() -> None:
         "def price(item):\n    return (lambda\n        surcharge, discount: 0)(0, 0)\n",
         "def price(item):\n    return (lambda discount: item.surcharge)(0)\n",
         "def price(item): return (lambda\n    surcharge, discount: 0)(0, 0)\n",
+        "def price(item):\n    return [0 for surcharge, discount in item]\n",
     ],
 )
 def test_a_signature_alone_cannot_justify_an_action(source: str) -> None:
@@ -376,6 +379,12 @@ def test_independent_actions_need_more_than_a_condition_or_report(query: str) ->
         "func rate(discount int) int {\n    return item.Surcharge",
         "func rate(\n    surcharge,\n    discount int,\n) int {\n    return 0",
         "func rate(item struct {\n    Surcharge, Discount int\n}) int {\n    return 0",
+        "func rate(item Item) int {\n    type Fees struct { Surcharge, Discount int }\n    return 0",
+        (
+            "func rate(item Item) int {\n"
+            "    type Fees interface { Rate(surcharge, discount int) int }\n"
+            "    return 0"
+        ),
         (
             "func rate(item int) struct {\n    Surcharge, Discount int\n} {\n"
             "    if item < 0 { panic(0) }\n    panic(1)"
@@ -419,3 +428,115 @@ def test_a_lambda_in_another_function_does_not_hide_the_operation() -> None:
         "def price(item):\n    if item.function and item.surcharge:\n        return item.discount\n"
     )
     assert _python_lines(source)[0] == ("fees.py", (4, 5))
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "    def inner():\n        return item.discount",
+        "    async def inner():\n        return item.discount",
+        "    class Extra:\n        def inner(self):\n            return item.discount",
+        "    if item.available:\n        def inner():\n            return item.discount",
+    ],
+)
+def test_a_nested_python_scope_cannot_supply_an_action(nested: str) -> None:
+    assert not _python_lines(f"def price(item):\n{nested}\n    return item.surcharge\n")
+
+
+def test_a_quoted_lambda_is_not_a_closure() -> None:
+    source = (
+        "def price(item):\n    title = 'lambda'\n"
+        "    if item.surcharge:\n        return item.discount\n"
+    )
+    assert _python_lines(source)[0] == ("fees.py", (3, 4))
+
+
+def _script_lines(
+    body: str, *, suffix: str = "ts", stale: bool = False
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    path = f"fees.{suffix}"
+    files = {
+        path: f"export function price(item) {{\n{body}\n}}\n",
+        f"manifest.{suffix}": "export function text() {\n    return 'apply a surcharge'\n}\n",
+        f"report.{suffix}": "export function title() {\n    return 'discount takes priority'\n}\n",
+    }
+    index = _case(files, query=_QUERY, linked=False, stale=path if stale else "").sources
+    choice = _choice(
+        test=_test(
+            path="fees.test.ts",
+            symbol="fees.test::testSurchargeWithDiscount",
+            start_line=1,
+            end_line=3,
+            body="1\texport function testSurchargeWithDiscount() {\n",
+        )
+    )
+    assert choice.preview
+    for row, p in zip(choice.preview["results"][1:], list(files)[1:], strict=True):
+        row.update(path=p, start_line=1, end_line=3, body=f"1\t{files[p].splitlines()[0]}\n")
+    return choice.candidate_lines(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "    const helper = { rate(\n        surcharge, discount\n    ) { return 0 } };",
+        "    class Helper { rate(surcharge, discount) { return 0 } }",
+        "    const helper = { rate() { return item.surcharge + item.discount } };",
+        "    const helper = (surcharge, discount) => 0;",
+        "    interface Helper { rate(surcharge: number, discount: number): number }",
+    ],
+)
+def test_a_nested_script_scope_cannot_supply_an_action(nested: str) -> None:
+    assert not _script_lines(f"{nested}\n    return item.cost;")
+
+
+@pytest.mark.parametrize(("suffix", "grammar"), [("ts", "typescript"), ("js", "javascript")])
+def test_script_body_needs_matching_declaration_bounds(suffix: str, grammar: str) -> None:
+    pytest.importorskip(f"tree_sitter_{grammar}")
+    body = "    if (item.surcharge) {\n        return item.discount;\n    }"
+    assert _script_lines(body, suffix=suffix)[0] == (f"fees.{suffix}", (2, 3))
+    assert not _script_lines(body, suffix=suffix, stale=True)
+
+
+def test_a_direct_python_method_can_supply_an_action() -> None:
+    source = (
+        "class Fees:\n    def price(self, item):\n        if item.surcharge:\n"
+        "            return item.discount\n"
+    )
+    assert _python_lines(source)[0] == ("fees.py", (3, 4))
+
+
+def test_an_invalid_script_cannot_contribute_lines() -> None:
+    assert not _script_lines("    if (item.surcharge) {\n        return item.discount;\n    )")
+
+
+def test_a_script_requires_its_grammar(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    assert not _script_lines("    if (item.surcharge) {\n        return item.discount;\n    }")
+
+
+def test_script_declarations_share_one_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("tree_sitter_typescript")
+    parser = Mock(wraps=file_behaviors._parser(".ts"))
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: parser)
+    text = "export function a() {\n    return 1;\n}\nexport function b() {\n    return 2;\n}\n"
+    rows = {("a", 1, 3), ("b", 4, 6), ("other", 4, 6)}
+    owners = file_test_preview._braced_owners("fees.ts", text, text.splitlines(), rows)
+    assert owners == {("a", 1, 3), ("b", 4, 6)}
+    parser.parse.assert_called_once_with(text.encode())
+
+
+def test_go_requires_a_complete_unambiguous_body_without_a_grammar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    owners = file_test_preview._braced_owners
+    lines = _FILES[_PATH].splitlines()
+    rows = {("rate", 2, 7), ("wrong", 2, 7)}
+    assert owners(_PATH, _FILES[_PATH], lines, rows) == {("rate", 2, 7)}
+    for declaration in ("func rate(item struct {", "func rate(item int) interface {"):
+        changed = [lines[0], declaration, *lines[2:]]
+        assert not owners(_PATH, "\n".join(changed), changed, rows)
+    for line in ("f := func(x int) int { return 0 }", "type Extra interface { rate(x int) }"):
+        changed = [*lines[:2], line, *lines[3:]]
+        assert not owners(_PATH, "\n".join(changed), changed, rows)

@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
+import ast
 import re
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
+from loom import file_behaviors, file_field_comparison, file_preview_evidence
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
-from loom import file_preview_evidence
 from loom.file_candidate_lines import _lines, _test_matches, _vector_head, _verified
 from loom.file_intent import _REFERENCE
 from loom.file_linked_preview import Assessment
+from loom.file_options import _nodes
 from loom.file_passages import Match
 from loom.file_selection import (
     _GO_FUNCTION,
     _GO_METHOD,
-    _TS_FUNCTION,
     _file_match,
     _function_names,
     _locations,
@@ -88,40 +89,116 @@ def _support(
     return match, frozenset(left | right)
 
 
-def _opening(doc: terms.Document, line: str) -> bool:
-    # A brace can introduce an anonymous parameter or result type.
-    if doc.path.endswith(".py"):
-        return bool(doc.header)
-    signature = line.strip()
-    if doc.path.endswith(".go"):
-        return bool(_GO_FUNCTION.fullmatch(signature) or _GO_METHOD.fullmatch(signature))
-    return bool(_TS_FUNCTION.fullmatch(signature))
+_Owner = tuple[str, int, int]
+_GO_NESTED = re.compile(r"\b(?:func|interface|struct)\b")
 
 
-_NESTED = {".go": re.compile(r"\bfunc\b"), ".py": re.compile(r"\blambda\b")}
-_SCRIPT_NESTED = re.compile(r"\bfunction\b|=>")
+def _python_owners(text: str) -> set[_Owner]:
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return set()
+    # Visit disjoint module functions and direct methods only. A nested
+    # routine cannot qualify independently through another catalog row.
+    items = list(module.body)
+    for stmt in module.body:
+        if isinstance(stmt, ast.ClassDef):
+            items.extend(stmt.body)
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.comprehension)
+    return {
+        (fn.name, fn.lineno, fn.end_lineno)
+        for fn in items
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and fn.end_lineno
+        and not any(isinstance(n, nested) for stmt in fn.body for n in ast.walk(stmt))
+    }
 
 
-def _bodies(request: Assessment, doc: terms.Document, lines: list[str]) -> tuple[range, ...]:
-    # A closure can span several lines. Drop only the enclosing routine
-    # when its parameters could supply the words of an action.
-    nested = _NESTED.get(PurePosixPath(doc.path).suffix, _SCRIPT_NESTED)
-    markers = [n for n, line in enumerate(lines, 1) if nested.search(line)]
-    # A Python lambda can start on the declaration line. The other
-    # languages put the enclosing function keyword on that line.
-    first_marker = bisect_left if doc.path.endswith(".py") else bisect_right
+def _go_owners(rows: set[_Owner], lines: list[str]) -> set[_Owner]:
+    # Every Go closure requires func. Without a grammar, accept only a
+    # complete named signature and no nested function or type signatures.
+    markers = [n for n, line in enumerate(lines, 1) if _GO_NESTED.search(line)]
+    result = set()
+    for name, first, last in rows:
+        if len(lines[first - 1]) > terms._MAX_LINE:
+            continue
+        line = lines[first - 1].strip()
+        signature = _GO_FUNCTION.fullmatch(line) or _GO_METHOD.fullmatch(line)
+        if (
+            signature
+            and signature.groups()[-1] == name
+            and lines[last - 1].strip() == "}"
+            and bisect_right(markers, first) == bisect_right(markers, last)
+        ):
+            result.add((name, first, last))
+    return result
+
+
+def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) -> set[_Owner]:
+    suffix = PurePosixPath(path).suffix
+    if suffix in (".js", ".mjs", ".cjs"):
+        root = file_field_comparison._parse(text, go=False)
+    else:
+        parser = file_behaviors._parser(".go" if suffix == ".go" else ".ts")
+        if not parser:
+            return _go_owners(rows, lines) if suffix == ".go" else set()
+        try:
+            root = parser.parse(text.encode()).root_node
+        except (ValueError, OverflowError):
+            return set()
+    if not root or root.has_error or root.descendant_count > 30_000:
+        return set()
+    result = set()
+    for item in root.named_children:
+        fn = item.child_by_field_name("declaration") or item
+        if fn.type not in ("function_declaration", "method_declaration"):
+            continue
+        name = fn.child_by_field_name("name")
+        body = fn.child_by_field_name("body")
+        if not name or not name.text or not body or body.start_point.row != fn.start_point.row:
+            continue
+        first, last = fn.start_point.row + 1, fn.end_point.row + 1
+        owner = name.text.decode(), first, last
+        if owner not in rows or not lines[first - 1].rstrip().endswith("{"):
+            continue
+        # A method in an object literal has no function keyword. A type
+        # signature can also name parameters without executing anything.
+        nested = _nodes(
+            body,
+            *terms._ROUTINES,
+            "class_body",
+            "formal_parameters",
+            "parameter_list",
+            "struct_type",
+            "interface_type",
+            "interface_declaration",
+            "type_alias_declaration",
+        )
+        if not next(nested, None):
+            result.add(owner)
+    return result
+
+
+def _bodies(
+    request: Assessment, doc: terms.Document, text: str, lines: list[str]
+) -> tuple[range, ...]:
     catalog = request.sources.catalog
-    return tuple(
-        range(row.start + 1, row.end + 1)
+    rows = {
+        (row.name, row.start, row.end)
         for group in catalog._owners.values()
         for row in group
         if row.path == doc.path
         and row.kind in ("function", "method")
         and row not in catalog._contracts
         and 1 <= row.start < row.end <= len(lines)
-        and _opening(doc, lines[row.start - 1])
-        and first_marker(markers, row.start) == bisect_right(markers, row.end)
-    )
+    }
+    if not rows:
+        return ()
+    if doc.path.endswith(".py"):
+        owners = _python_owners(text) if doc.header else set()
+    else:
+        owners = _braced_owners(doc.path, text, lines, rows)
+    return tuple(range(start + 1, end + 1) for _, start, end in rows & owners)
 
 
 def suggest(
@@ -172,7 +249,12 @@ def suggest(
         return ()
     lines = checked[sibling].split("\n")
     numbers = _lines(
-        match, lines, weights, doc, require_all=True, bodies=_bodies(request, doc, lines)
+        match,
+        lines,
+        weights,
+        doc,
+        require_all=True,
+        bodies=_bodies(request, doc, checked[sibling], lines),
     )
     if not numbers:
         return ()

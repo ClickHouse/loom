@@ -437,11 +437,16 @@ among the first two matches in code and ahead of both visible hits.
 The test name and code near a branch or return must share words from both
 questions. If a question asks which of two alternatives takes priority,
 both must match. The words must fit on the displayed lines of indexed
-functions or methods. Python excludes signatures and imports. For Go
-and scripts, the first line must contain the complete signature and open
-the function body. A possible nested function or lambda rules out that
-routine. The comparison keeps both original implementation hits and
-leaves the choice open.
+functions or methods. The comparison keeps both original implementation
+hits and leaves the choice open.
+
+The name and line range must match the declaration in the source. A
+nested routine can supply unrelated words, so the comparison skips the
+enclosing routine. Python checks module functions and direct methods of
+classes. JavaScript and TypeScript need the optional parser grammars in
+the `scip` extra. For Go and scripts, the first line must contain the
+complete signature and open the body. Without a Go grammar, only simple
+named functions and methods with no sign of a nested signature qualify.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
