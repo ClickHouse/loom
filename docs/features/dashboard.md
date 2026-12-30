@@ -2222,7 +2222,8 @@ run would do, and a count of zero has no line:
 - How many memories would be proposed to the namespace's reviewers, or that there is
   nothing new to propose.
 - How many the namespace already holds an unchanged copy of.
-- How many wait because the rule holds 25 undecided proposals at most.
+- How many wait because the rule holds 25 undecided proposals at most, counting any
+  that some readers do not see, and how many undecided ones the viewer sees.
 - How many are held back, with the count for each reason.
 
 Under the counts the dialog says that everyone who can read the namespace can read a
@@ -2309,28 +2310,30 @@ Under the schedule every viewer of the namespace reads what the rule's last run 
 when the next is due:
 
 - "Not run yet; due" and a time, for a scheduled rule that never ran.
-- "Last run", a time and "proposed" with a count, then "Undecided" with the rule's
-  undecided proposals when that run ended. Writes that failed are counted on the same
-  line.
+- "Last run", a time and "proposed" with a count and "that every reader here sees", then
+  "Undecided proposals every reader here sees" with the rule's undecided proposals that
+  every reader of the namespace reads, those that run found and those it wrote. Neither
+  count depends on who ran the rule or who reads it, and a labelled proposal is in
+  neither. Writes that failed are counted on the same line.
 - "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
 - "Last run by hand" in place of "Last run" when that run was the owner's own. A restricted
   namespace stops only a scheduled or requested run.
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                | The last run                                                                      |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
-| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
-| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
-| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
-| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
-| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
-| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
+| Line                                                                                                                                              | The last run                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals, some of them perhaps in rows a reader does not read. |
+| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                  |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                            |
+| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                 |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                           |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                            |
+| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                    |
+| Failed: the owner's access could not be checked. It is tried again within the hour.                                                               | Failed while reading the owner's access.                                                                                 |
+| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                      |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                        |
+| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                            |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules

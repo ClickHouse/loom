@@ -33,8 +33,11 @@ COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
 OBSERVATION_PREFIX: Final = "observation:"
 # An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
-# The hits one read of a run's trace rows takes (`run_keys_served`).
-TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
+# The hits one read of a run's trace rows takes (`run_keys_served`), judged together between
+# awaits: the judgment's longest stall of the event loop was about 45 ms at 5,000 hits on a
+# loaded machine, and 100 ms at 10,000. It sets how many pages a run takes, never which keys
+# are served.
+TRACE_KEYS_PAGE: Final = 5_000  # not a setting: a scale bound
 
 
 def names_memory_row(key: str) -> bool:

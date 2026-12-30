@@ -1074,7 +1074,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     # A chunk page, from the beginning and past one user's copy of a shared position.
-    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64)):
+    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64, 0)):
         await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org=ORG, namespace=NS, cursor=cursor)
         )
@@ -1809,7 +1809,15 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         cap=20,
         ch=ch,
     )
-    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    # The names a hide or a plan reads, a sync's with the ids it names, and a plan's under
+    # a token narrowed to one user or one session.
+    names = [NS, f"{NS}~derived"]
+    await instructions.refs_for_repo(ORG, "0123456789", names, ch=ch)
+    await instructions.refs_for_repo(ORG, "0123456789", names, ids=["01234567-89ab"], ch=ch)
+    if c["narrowed"]:
+        session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        for scope in (own, session):
+            await instructions.refs_for_repo(ORG, "0123456789", names, scope=scope, ch=ch)
     await instructions.refs_for_memories(ORG, [(NS, "00000000-0000-0000-0000-000000000001")], ch=ch)
     await instructions.org_has_refs(ORG, ch=ch)
     # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.

@@ -1214,7 +1214,7 @@ of the op's latency budget (at least 100 ms). A per-item decision's key adds a r
 whether the namespace holds its live row. Under the Postgres memory authority the request
 first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
 filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
-finds Postgres down or every connection to it busy, or the page stores more than 10,000
+finds Postgres down or every connection to it busy, or the page stores more than 5,000
 distinct keys, the lists the fields ask for answer empty and `degraded` names
 `stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
 same Postgres failure after the wait, at the read of the shadow's label sets, fails the
@@ -2894,14 +2894,15 @@ wrote once its close names and counts them, and the run's replay reads its write
 session heading's sums count its closed runs only.
 
 By default, History hides closed runs with no reported memory use or writes, except runs
-marked **Off the record**. A hidden run may have received a memory without reporting that
-it used it. Select **Show runs with no reported memory use or writes** to include these
-runs, then open a run to check what it received. A link that names an agent includes these
-runs too. Picking a status shows them as well, and **Clear filters** shows every run. When
-the server answers a page without reading its runs' memory use (`stored_keys_unread`),
-closed runs may not be shown: the page says so over its runs, in place of an empty
-search's answer and on an empty page, with **Show hidden runs** to list every run. The
-page does not write its agent filter to the address: picking an agent, **Every agent** and
+marked **Off the record**. A hidden run may have received a memory without reporting that it
+used it. Select **Show runs with no reported memory use or writes** to include these runs,
+then open a run to check what it received. A link that names an agent includes these runs
+too. Picking a status shows them as well, and **Clear filters** shows every run. When the
+server answers a page without reading its runs' memory use (`stored_keys_unread`), closed
+runs may not be shown: the page says so over its runs and on an empty page, with
+**Show hidden runs** to list every run, and beside a search that finds nothing, whose row
+then says that nothing is shown for it rather than that no run matches. The page does not
+write its agent filter to the address: picking an agent, **Every agent** and
 **Clear filters** remove `agent`, and so does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the

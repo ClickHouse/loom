@@ -446,18 +446,18 @@ def test_list_prints_the_last_run_and_the_next_due(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"a-ran {_HEAD}{_LIVE}"
-        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "last run 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees; "
         "next due 2030-01-04T03:04:05",
         _SELECTS,
         f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
         _SELECTS,
         f"c-refused {_HEAD}schedule: none; "
-        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
         _SELECTS,
         f"e-by-hand {_HEAD}schedule: none; "
-        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees",
         _SELECTS,
         "",
     ]
@@ -478,7 +478,7 @@ def test_list_prints_no_reason_the_server_withheld(
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
-    counts = ": proposed 0, failed 0, 5 undecided"
+    counts = ": proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees"
     assert out.split("\n") == [
         f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
         _SELECTS,

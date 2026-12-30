@@ -440,7 +440,7 @@ export interface RunListPage {
   // True when the server did not judge the page's stored key lists: its judgment ran past
   // the op's budget, its wait for ClickHouse failed (ClickHouse behind Postgres past the
   // wait, Postgres down or its pool busy, or the wait past its time), the page stored more
-  // than 10,000 distinct keys, or the key read answered more rows than its keys' ceiling.
+  // than 5,000 distinct keys, or the key read answered more rows than its keys' ceiling.
   // `memories_used`, `memories_written` and the other lists then answer empty, unread, not
   // empty (`run.list: stored_keys_unread` in `degraded`); after a failed wait the
   // memory-activity fold also reads every run's lists as empty.

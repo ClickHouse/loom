@@ -1767,6 +1767,51 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", ["searchable", "confirmed"])
+async def test_an_admissions_last_pause_ends_at_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    """Fails when a wait for what ClickHouse is owed, or for its unconfirmed markers, sleeps
+    a whole pause past its deadline: a caller that caps the wait short of its own deadline
+    (`admit`'s `cap_s`) would have to leave that pause free for the wait to end on its own
+    and be recorded. The pauses double from 5 ms to 50 ms, and the last ends at the
+    deadline, on a clock only the waits read."""
+    from server.core import unconfirmed
+    from server.memory.app import pg_delivery
+
+    clock = [0.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    async def owed(*_: object, **__: object) -> list[str]:
+        return ["owed"]
+
+    async def delivered(*_: object, **__: object) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_admission, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(
+        pg_admission, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    )
+    if wait == "searchable":
+        monkeypatch.setattr(pg_memory, "search_backlog", owed)
+        monkeypatch.setattr(pg_delivery, "deliver_namespace", delivered)
+        waiting = pg_admission.wait_searchable("o", "n", 3, deadline=0.1)
+    else:
+        monkeypatch.setattr(unconfirmed, "captured", owed)
+        monkeypatch.setattr(pg_admission._confirms, "run", owed)
+        listing = unconfirmed.Listing("c", False, {})
+        waiting = pg_admission.wait_confirmed("o", ["n"], 5, {}, listing, deadline=0.1)
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await waiting
+    assert slept[:4] == pytest.approx([0.005, 0.01, 0.02, 0.04])
+    assert sum(slept) == pytest.approx(0.1)
+
+
+@pytest.mark.asyncio
 async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -8709,7 +8754,8 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     """With the authority on and Postgres refusing the barrier's read, a report with
     nowhere to say what it did not read answers that 503, before any read of ClickHouse
     (the three stand in none); a diagnostic report reads on and names `projection` in
-    `skipped`, and the audit and the validation then do not report complete coverage."""
+    `skipped`, and the audit and the validation then report neither complete coverage
+    nor a healthy namespace."""
     from server.memory.app.search import pg_validation
 
     if refuses:
@@ -8723,6 +8769,7 @@ async def test_every_report_op_refuses_or_names_the_projection_when_the_authorit
     if op != "namespace.tune":
         assert pg_validation.PROJECTION in out.coverage.rules_skipped
         assert out.coverage.complete is False
+        assert out.healthy is False
 
 
 @pytest.mark.asyncio
