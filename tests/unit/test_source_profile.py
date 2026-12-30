@@ -13,6 +13,7 @@ import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -58,6 +59,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope
 from server.knowledge.app.source_access import Admitted
+from server.knowledge.domain import assigned_source
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.addresses import strip_mirror
 from server.knowledge.domain.source_profile import (
@@ -76,6 +78,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.sources import AssignedStamp
 from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -928,20 +931,23 @@ def _counted(
     unreached: frozenset[str] = frozenset(),
     *,
     mirrored: bool = False,
-) -> None:
+) -> list[tuple[Any, dict[str, Any]]]:
     """Over `_sampling`'s stand-ins, each read a preview sends notes one statement of the
     request, of as many rows as the store's summary would: the sample the `stored` rows of
-    the source it reads past, the link scope and the namespace's withhold state a fixed
-    number, each other read the addresses it is asked about. With `mirrored`, the link
-    scope marks the request as one that read a mirror, as a plan that binds one does. A
-    read of the namespace leaves out the addresses in `withheld` (`copy_freshness.kept`,
-    through `served` too), and the caller's reach those in `unreached`."""
+    the source it reads past, the link scope a fixed number, each other read the addresses
+    it is asked about. The namespace's withhold state notes none: its reads run in a
+    context of their own (`NamespaceReads`), which binds no request. With `mirrored`, the
+    link scope marks the request as one that read a mirror, as a plan that binds one does.
+    A read of the namespace leaves out the addresses in `withheld` (`copy_freshness.kept`,
+    through `served` too), and the caller's reach those in `unreached`. The calls of the
+    withhold state's read, its namespaces and its keywords, in the order made."""
     sample = source_profile.sources_store.sample_source_uris
     scope = item_links_read.scope_for
     heads = item_links_read.documents.head_columns
     reach = item_links_read.link_targets.readable_rows
     texts = source_profile.documents_store.get_many_by_uris
     state: Any = object()  # what a read of the namespace withholds
+    calls: list[tuple[Any, dict[str, Any]]] = []
 
     async def counted_sample(*args: Any, **kw: Any) -> list[str]:
         _statement(stored)
@@ -953,8 +959,8 @@ def _counted(
             request_work.mark_mirrored()
         return await scope(org, namespace, **kw)
 
-    async def held(org: str, namespaces: Any, **_: Any) -> Any:
-        _statement(2)  # the withhold cards and the stamps
+    async def held(org: str, namespaces: Any, **kw: Any) -> Any:
+        calls.append((list(namespaces), kw))
         return state
 
     async def kept(read: Any, org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
@@ -991,29 +997,37 @@ def _counted(
     monkeypatch.setattr(item_links_read.documents, "head_columns", counted_heads)
     monkeypatch.setattr(item_links_read.link_targets, "readable_rows", counted_reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", counted_texts)
+    return calls
 
 
 @dataclass(frozen=True)
 class _Previewed:
     """What one preview leaves: its answer, the request's `Server-Timing` and ledger row
-    figures, and whether the request is marked the server's and as one that read a
-    mirror."""
+    figures, whether the request is marked the server's and as one that read a mirror,
+    and the `degraded` entries it noted."""
 
     answer: ProfilePreview
     timing: str
     ledger: dict[str, str]
     unverified: bool
     mirrored: bool
+    degraded: list[str]
 
 
 async def _previewed() -> _Previewed:
     """A preview of a `parent` rule as an HTTP request of its own."""
     with request_work.http_owner({}):
         bag = request_work.begin()
+        degradations.begin()
         got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
         timing = server_timing_header(9, 8, narrowed=False)
         return _Previewed(
-            got, timing, request_work_columns(bag), bag.answered_unverified, bag.mirror_marked
+            got,
+            timing,
+            request_work_columns(bag),
+            bag.answered_unverified,
+            bag.mirror_marked,
+            degradations.current(),
         )
 
 
@@ -1033,19 +1047,21 @@ async def test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview(
     out (`unreached`), would add the rows the sample reads past it, and its address in the
     withheld-copies, head and reach reads, to the request's `Server-Timing` and ledger row,
     which a world without that item leaves alone. Where it is the only item sampled
-    (`alone`), the link scope, the namespace's withhold state and every check would run
-    beside it and not without it. The answer is the same in both, and the link scope, the
-    withhold state and the text and head reads of the items the preview plans still
+    (`alone`), the link scope and every check would run beside it and not without it, and
+    the namespace's withhold state would be read beside it alone. The answer is the same
+    in both, the withhold state is read once in each, for the home and its copy stamps,
+    and the link scope and the text and head reads of the items the preview plans still
     count."""
     readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2)] if beside else []
     hidden = "https://tracker.example.com/acme/secret"
+    held: dict[bool, list[tuple[Any, dict[str, Any]]]] = {}
 
     async def previewed(present: bool) -> _Previewed:
         uris = [*readable[:1], *[hidden] * present, *readable[1:]]
         rows = [_ticket(u, f"see {u}/fix", parent="40") for u in uris]
         removed = frozenset({hidden}) if how == "removal" else frozenset()
         _sampling(monkeypatch, rows, removed, unread=frozenset({hidden}))
-        _counted(
+        held[present] = _counted(
             monkeypatch,
             len(rows),
             withheld=frozenset({hidden}) if how == "withheld" else frozenset(),
@@ -1062,9 +1078,10 @@ async def test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview(
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
     assert got.mirrored is without.mirrored is False
     assert got.unverified is without.unverified is False
-    # The link scope and the withhold state, and the text read and the head read of the
-    # items the preview plans.
-    assert got.ledger["out_ch_statements"] == ("4" if beside else "2")
+    # One read of the home's withhold state, its stamps included (no `copy_namespaces`).
+    assert held == {False: [(["eng"], {})], True: [(["eng"], {})]}
+    # The link scope, and the text read and the head read of the items the preview plans.
+    assert got.ledger["out_ch_statements"] == ("3" if beside else "1")
 
 
 @pytest.mark.parametrize("how", ["removal", "withheld", "unreached"])
@@ -1098,6 +1115,64 @@ async def test_an_item_the_caller_may_not_read_leaves_the_mirror_mark_of_a_previ
     assert got.mirrored is without.mirrored is True
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
     assert got.timing == "app;dur=9, handler;dur=8"
+
+
+# An assigned source whose copies the preview's source holds in its home, unverified for
+# longer than the copy bound.
+_STALE = "33333333-3333-4333-8333-333333333333"
+_STAMPED = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.copy_stamps
+@pytest.mark.parametrize("stamps", ["past_bound", "unread"])
+async def test_a_preview_reads_the_home_s_withhold_state_whatever_the_sample_holds(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, stamps: str
+) -> None:
+    """Over the withhold state's own reads (`copy_freshness.withheld`), the stamps of the
+    home's assigned sources stood in: a copy address of a source whose stamp is past the
+    bound (`past_bound`), or of any source where the stamps cannot be read (`unread`), is
+    neither listed nor counted and its text is not read, and the request's `degraded`
+    entries are the same with that copy sampled and with no copy at all. Fails when the
+    stamps are read only for a sample that holds a copy address, which notes
+    `copy_stamps_unread` beside the copy alone, or are not read, which serves the copy."""
+    readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2)]
+    hidden = assigned_source.assigned_uri(_STALE, "page")
+    reads: list[list[str]] = []
+
+    async def assigned_in(org: str, namespaces: list[str], **_: Any) -> list[AssignedStamp]:
+        reads.append(list(namespaces))
+        if stamps == "unread":
+            raise ConnectionError("store down")
+        made = _STAMPED - timedelta(days=30)
+        return [AssignedStamp(ns, "worker", _STALE, made) for ns in namespaces if ns == "eng"]
+
+    async def no_states(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_switch(*_: Any, **__: Any) -> set[tuple[str, str]]:
+        return set()
+
+    monkeypatch.setattr(source_profile.copy_freshness.store, "assigned_in", assigned_in)
+    monkeypatch.setattr(source_profile.copy_freshness.store, "read_states_of", no_states)
+    monkeypatch.setattr(source_profile.copy_freshness.retirements, "switched_in", no_switch)
+    monkeypatch.setattr(source_profile.copy_freshness, "utc_now", lambda: _STAMPED)
+
+    async def previewed(present: bool) -> _Previewed:
+        source_profile.copy_freshness.reset()
+        uris = [readable[0], *[hidden] * present, readable[1]]
+        rows = [_ticket(u, f"see {u}/fix", parent="40") for u in uris]
+        _sampling(monkeypatch, rows, unread=frozenset({hidden}))
+        return await _previewed()
+
+    without = await previewed(False)
+    got = await previewed(True)
+
+    assert [i.source_uri for i in got.answer.items] == readable
+    assert got.answer == without.answer
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+    unread = ["knowledge: copy_stamps_unread"] if stamps == "unread" else []
+    assert got.degraded == without.degraded == unread
+    assert reads == [["eng"], ["eng"]]
 
 
 async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_answer(
