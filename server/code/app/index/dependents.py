@@ -589,8 +589,8 @@ async def reextract_paths(
 ) -> DependentsResult:
     """ingest_file(edges_only=True) for each path at `commit_sha`. A path absent at that
     commit (deleted later in the same window) is skipped; one path's failure never stops the
-    batch, and a write the batch's round lost raises once every path has run
-    (`RoundReads.check_landed`)."""
+    batch, and a write a round lost raises once that round's paths have run, before the next
+    round starts (`RoundReads.check_landed`)."""
     out = DependentsResult()
     from server.settings import settings
 
