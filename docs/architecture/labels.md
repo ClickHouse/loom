@@ -1771,6 +1771,11 @@ again is stored for that namespace's readers alone:
   the links there that name no chunk count too: an older build wrote an import's links so,
   and a capture writes one for a chunk that copies no turn. Each carries the hash of its
   last writer alone, and only writes with no label columns store such links in the target.
+  The same text imported with a label and without one is stored twice at one session,
+  index, importer and hash, once in the shadow and once in the target: an export pages
+  chunks by those four and whether the chunk is stored in the shadow
+  (`chunk_links.ChunkAddress`), so a page that ends on one copy leaves the other to the
+  next, and its cursor does not name the shadow.
 - A chunk stored in the shadow is checked against the refusals of the shadow and of the
   target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
   fence: a text its writer deleted in the target is left out and named in

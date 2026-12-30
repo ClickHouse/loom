@@ -13,6 +13,7 @@ the shadow with no user is the same row, and follows the same predicates."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import uuid
 from collections.abc import Collection
@@ -120,9 +121,11 @@ async def _export(
     monkeypatch: pytest.MonkeyPatch,
     high: Collection[str] = (),
     include_high: bool = False,
+    **page: Any,
 ) -> MemoryExportEvidenceOutput:
     """Session s1's chunks exported from `ch` to a reader of the target and of `VAULT` in
-    the shadow who does not hold `GATE`, with the keys of `high` held home."""
+    the shadow who does not hold `GATE`, with the keys of `high` held home, a page of
+    `page` (`limit`, `cursor`)."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == [NS]
@@ -137,7 +140,9 @@ async def _export(
     monkeypatch.setattr(transfer, "get_client", lambda: ch)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     return await transfer.handle_memory_export_evidence(
-        MemoryExportEvidenceInput(org=ORG, namespace=NS, session_id="s1", include_high=include_high)
+        MemoryExportEvidenceInput(
+            org=ORG, namespace=NS, session_id="s1", include_high=include_high, **page
+        )
     )
 
 
@@ -149,6 +154,29 @@ async def test_a_labelled_chunk_is_exported_again_with_its_link_from_the_shadow(
     and its hold judged by its parent key alone."""
     page = await _export(stored, monkeypatch)
     assert [(c.content, c.memory_keys) for c in page.chunks] == [(TEXT, ["vault_door"])]
+
+
+async def test_a_page_that_ends_on_one_of_two_copies_of_a_chunk_leaves_the_other_to_the_next(
+    tmp_path: Path,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same text imported with no label and under `VAULT`: two live chunks of one
+    session, index, importer and hash, one in the target and one in its shadow. A page of
+    one ends on the first, and the page its cursor asks for serves the second. Fails when
+    the cursor names the four alone: the next page reads past both."""
+    target = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    apart = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["attic_key"])
+    ch = await _imported(tmp_path, wired, monkeypatch, (UNLABELLED, [target]), (VAULT, [apart]))
+    first = await _export(ch, monkeypatch, limit=1)
+    assert first.has_more and first.next_cursor
+    second = await _export(ch, monkeypatch, limit=1, cursor=first.next_cursor)
+    served = [(c.content, c.memory_keys) for c in [*first.chunks, *second.chunks]]
+    assert served == [(TEXT, ["vault_door"]), (TEXT, ["attic_key"])]
+    assert (second.has_more, second.next_cursor) == (False, "")
+    # The cursor tells the two apart without naming the shadow.
+    assert SHADOW not in base64.urlsafe_b64decode(first.next_cursor + "==").decode()
 
 
 @pytest.mark.parametrize("label", [UNLABELLED, VAULT], ids=["target", "shadow"])
