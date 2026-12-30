@@ -202,14 +202,31 @@ async def test_input_without_a_feature_is_distinct_from_a_read_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "phrase", ["skipping the ledger in your search", "ignoring the ledger", "apart from the ledger"]
+    "phrase",
+    [
+        "skipping the ledger in your search",
+        "ignoring the ledger",
+        "apart from the ledger",
+        "leaving out the ledger",
+        "leaving the ledger out",
+        "setting the ledger aside",
+    ],
 )
 async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> None:
     assert not await _compare(_QUERY.replace("restored?", f"restored, {phrase}?"))
 
 
-async def test_a_search_exclusion_cannot_trigger_a_deferred_read() -> None:
-    query = _REPORT.replace("applied?", "applied, ignoring the control module?")
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "ignoring the control module",
+        "leaving out the control module",
+        "ruling the control module out",
+        "keeping the control module out",
+    ],
+)
+async def test_a_search_exclusion_cannot_trigger_a_deferred_read(phrase: str) -> None:
+    query = _REPORT.replace("applied?", f"applied {phrase}?")
     index = _catalog(text=_LOCAL, linked=False)
     reads = []
 
@@ -239,3 +256,12 @@ async def test_only_the_condition_matches_the_extra_candidate() -> None:
         "If the balance is negative, how are customers notified?",
     )
     assert not await _compare(query)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_repeating_the_observation_cannot_introduce_another_file(reverse: bool) -> None:
+    other = "Which customer is notified about payment?"
+    observation, questions = _QUERY.split(". ", 1)
+    first = questions.partition("?")[0]
+    pair = f"{other} {first}?" if reverse else f"{first}? {other}"
+    assert not await _compare(f"{observation}. {pair}")

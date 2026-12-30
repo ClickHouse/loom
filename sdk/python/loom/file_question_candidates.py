@@ -16,13 +16,17 @@ from loom.file_sources import _claimed, _digest
 from loom.pointers import _TEST_PATH
 
 
-def _leader(docs: tuple[terms.Document, ...], part: str, other: str) -> Match | None:
-    ranked = terms.ranked(docs, (part,), _digest, code_only=True)
+def _leader(request: Assessment, part: str, other: str, observation: str) -> Match | None:
+    ranked = terms.ranked(request.sources._passage_docs, (part,), _digest, code_only=True)
     if len(ranked) < 2 or ranked[0].score <= ranked[1].score:
         return None
     # A shared noun can put the same file first for unrelated operations.
     distinct = terms.terms(passages.action_text(part), _digest) - terms.terms(other, _digest)
     lead = ranked[0]
+    # Adding a file needs evidence beyond a repeated symptom. A live hit
+    # can stay in the comparison on the subject the question repeats.
+    if lead.path not in request.preview:
+        distinct -= terms.terms(observation, _digest)
     return lead if distinct & lead.code_terms else None
 
 
@@ -42,10 +46,10 @@ def suggest(
         or request.pair
     ):
         return ()
-    _, first, second = parts
+    observation, first, second = parts
     docs = sources._passage_docs
-    a = _leader(docs, first, second)
-    b = _leader(docs, second, first)
+    a = _leader(request, first, second, observation)
+    b = _leader(request, second, first, observation)
     if not a or not b or a.path == b.path:
         return ()
     paths = a.path, b.path

@@ -352,7 +352,8 @@ the comparison.
 For two separate questions about the same observation, the host can
 compare a preview hit with another file in the catalog. Each must lead
 one question on words found in code. Together they must also be the two
-strongest code matches for the report. The host checks the opening lines
+strongest code matches for the report. The extra file needs a match in
+code beyond the terms in the observation. The host checks the opening lines
 of every implementation hit, including those it leaves out. A tie at
 either decision leaves the preview open.
 

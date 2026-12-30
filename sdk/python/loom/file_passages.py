@@ -261,8 +261,15 @@ def action_text(part: str) -> str:
     return part.partition(",")[2].strip() if part.lower().startswith("if ") else part
 
 
+_OMISSION = re.compile(
+    r"\b(?:(?:leaving|keeping|ruling)(?:\s+[\w-]+){0,8}\s+out|"
+    r"set(?:ting)?(?:\s+[\w-]+){0,8}\s+aside)\b",
+    re.I,
+)
+
+
 def _ask(part: str) -> bool:
-    if len(list(_ASK.finditer(part))) != 1 or _ordered_anchors(part):
+    if len(list(_ASK.finditer(part))) != 1 or _OMISSION.search(part):
         return False
     if _ASK.match(part):
         return True
@@ -276,7 +283,7 @@ def _ask(part: str) -> bool:
     )
 
 
-def questions(query: str) -> tuple[str, str, str] | None:
+def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str] | None:
     """Split a report and two questions while preserving the subject of each action."""
     if (
         query.count("?") != 2
@@ -302,6 +309,9 @@ def questions(query: str) -> tuple[str, str, str] | None:
         not context
         or re.search(r"[.;!](?=\s|$)", context)
         or not _observed(report)
+        # A named operand can guide excerpts inside an existing preview.
+        # It cannot choose another file without an exact declaration check.
+        or (not preview_only and _ordered_anchors(query))
         or _OUTPUT_SCOPE.search(query)
         or any(
             not _ask(part)

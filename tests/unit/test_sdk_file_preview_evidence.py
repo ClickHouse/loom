@@ -30,6 +30,18 @@ _QUERY = (
 )
 
 
+@pytest.mark.parametrize("operand", ["parcel.weight", "handling_charge"])
+async def test_named_operands_can_still_describe_existing_preview_hits(operand: str) -> None:
+    query = _QUERY.replace("the value", operand)
+    choice = await _choice(query)
+    inputs = dict(sources=_catalog(), texts=_FILES, expected_commit=_HEAD)
+    assert not choice.shortlist
+    assert not choice.candidate_lines(query, **inputs)
+    hints = choice.preview_evidence(query, **inputs)
+    assert [(h.path, h.names) for h in hints] == [(_ORIGIN, ("submit",)), (_TARGET, ("tariff",))]
+    assert all(h.lines for h in hints)
+
+
 @pytest.mark.parametrize("reverse", (False, True))
 async def test_names_and_lines_preserve_the_preview_order(reverse: bool) -> None:
     paths = (_TARGET, _ORIGIN) if reverse else (_ORIGIN, _TARGET)

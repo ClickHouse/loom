@@ -50,7 +50,7 @@ class _Question(NamedTuple):
 
 
 def _question(query: str, sources: SourceCatalog) -> _Question | None:
-    parts = passages.questions(query)
+    parts = passages.questions(query, preview_only=True)
     if not parts or any(
         not passages._ASK.match(part) or passages._SCOPE.search(part) for part in parts[1:]
     ):
