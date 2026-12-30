@@ -77,7 +77,7 @@ const callerOf = (role: TestRole): SourceCaller => ({
   subject: `${role}@example.com`,
   admin: role === "admin",
   writer: role !== "viewer",
-  platformAdmin: false,
+  orgAdmin: false,
   closed: false,
 });
 

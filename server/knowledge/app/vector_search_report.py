@@ -16,9 +16,11 @@ it since.
 What the watch advises is an admin's to read: the methods recommended, why none are (a
 graph the deployment refuses, or a set of the scope's still to serve, among them) and
 the scope's share of the deployment's scan CPU. The report and its incidents
-(`advice_text`) answer an org admin or a platform admin alone, as only they read an org
-whole (`ops.incidents`' `org_whole_read`), and a scope's status carries them for an
-admin of its namespace (`scope_threshold`).
+(`advice_text`) answer an org admin alone, as only it reads an org whole (`ops.incidents`'
+`org_whole_read`), and a scope's status carries them for an admin of its namespace
+(`scope_threshold`). A platform admin reads every org's report on
+`/v1/admin/vector_search.report` (`server.insights.app.admin_routes`), less the orgs that
+refuse it and each restricted namespace it cannot read.
 """
 
 from __future__ import annotations
@@ -30,8 +32,8 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.auth import authz
 from server.auth.context import current_auth, restricted_hidden
+from server.auth.jwt import AuthInfo
 from server.code.app.index import repo_registry
 from server.core import naming
 from server.core.ch import set_query_tag
@@ -61,7 +63,9 @@ log = logging.getLogger(__name__)
 OP: Final = "knowledge.vector_search_report"
 WATCH: Final = "knowledge_vector_method_watch"
 STALE_AFTER: Final = timedelta(seconds=thresholds.FRESH_S)
-EVERY_ORG_REFUSED: Final = "Every organization needs the PLATFORM_ADMIN role; name an org."
+EVERY_ORG_REFUSED: Final = (
+    "every org's report is a platform admin's read on /v1/admin/vector_search.report; name an org"
+)
 # The entry fields a slot's detail holds as they are.
 _ENTRY_DETAIL: Final = (
     "vector_class",
@@ -282,33 +286,25 @@ def stale(at: datetime | None) -> bool:
     return at is None or utc_now() - at > STALE_AFTER
 
 
-async def handle_vector_search_report(
-    input: VectorSearchReportInput,
-) -> VectorSearchReportOutput:
-    set_query_tag(OP)
-    auth = current_auth()
-    platform = authz.is_platform_admin(auth)
-    if input.org is None and not platform:
-        raise AuthInsufficientError(EVERY_ORG_REFUSED)
+async def watch_summary() -> dict[str, Any]:
+    """The fields every answer of the report carries: when the watch last completed a pass,
+    a stale watch noted in `degraded`, and the share past which a scope is listed."""
     at, read = await last_pass()
     if read and stale(at):
         degradations.partial("knowledge", "watch_stale")
-    answer: dict[str, Any] = {
-        "last_pass_at": at,
-        "report_share": settings.vector_method_report_share,
-    }
-    hidden: set[str] = set()
-    if input.org is not None and not platform:
-        found, unverified = await restricted_hidden(input.org)
-        if found == ["*"] or unverified:
-            degradations.partial("knowledge", "restricted_unread")
-            return VectorSearchReportOutput(**answer)
-        hidden = set(found)
-    listed = sorted(
-        (e for e in await rows(input.org, input.vector_class) if e.namespace not in hidden),
-        key=rank_key,
-    )
-    subject = auth.subject if auth is not None else "-"
+    return {"last_pass_at": at, "report_share": settings.vector_method_report_share}
+
+
+def paged(
+    input: VectorSearchReportInput,
+    listed: list[VectorSearchReportEntry],
+    summary: dict[str, Any],
+    caller: AuthInfo | None,
+) -> VectorSearchReportOutput:
+    """The page `input` asks for of `listed`, the entries the caller is shown, ranked by
+    `rank_key`; its cursor is bound to the org `input` names, the caller and the class."""
+    listed = sorted(listed, key=rank_key)
+    subject = caller.subject if caller is not None else "-"
     scope = [OP, input.org or "*", subject, input.vector_class or "*"]
     if input.cursor:
         after = _after(input.cursor, scope)
@@ -317,4 +313,23 @@ async def handle_vector_search_report(
     next_cursor = None
     if len(listed) > input.page_size:
         next_cursor = encode_bound_key(scope, json.dumps(list(rank_key(page[-1]))))
-    return VectorSearchReportOutput(**answer, entries=page, next_cursor=next_cursor)
+    return VectorSearchReportOutput(**summary, entries=page, next_cursor=next_cursor)
+
+
+async def handle_vector_search_report(
+    input: VectorSearchReportInput,
+) -> VectorSearchReportOutput:
+    """One org's report, for an org admin of it, less each restricted namespace hidden from
+    the caller. Every org's is a platform admin's read on `/v1/admin/vector_search.report`:
+    the op refuses a call that names no org."""
+    set_query_tag(OP)
+    if input.org is None:
+        raise AuthInsufficientError(EVERY_ORG_REFUSED)
+    summary = await watch_summary()
+    found, unverified = await restricted_hidden(input.org)
+    if found == ["*"] or unverified:
+        degradations.partial("knowledge", "restricted_unread")
+        return VectorSearchReportOutput(**summary)
+    hidden = set(found)
+    listed = [e for e in await rows(input.org, input.vector_class) if e.namespace not in hidden]
+    return paged(input, listed, summary, current_auth())

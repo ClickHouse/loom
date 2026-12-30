@@ -118,7 +118,7 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
-import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
+import { administersOrg, hasOrgAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
@@ -895,7 +895,7 @@ function ScopedSourcesList({
     subject,
     admin: manageable,
     writer: manageable || connectedManageable,
-    platformAdmin: hasPlatformAdminClaim(whoami),
+    orgAdmin: administersOrg(whoami) && whoami?.org === org,
     closed,
   };
   // Whether a namespace admin may place a legal hold here: read as a menu first opens.

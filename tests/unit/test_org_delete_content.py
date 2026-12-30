@@ -1,0 +1,677 @@
+"""An org deletion's steps on content shards (`server/erasure/app/org_delete_content.py`,
+docs/architecture/content-shards.md#deleting-an-org), on fakes: the content key step, the
+content shard step and `loom doctor`'s dropped warehouses. The real statements are in
+tests/integration/test_org_delete_content_pg.py."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.cli import doctor
+from server.clients import clickhouse_cloud
+from server.core import content_directory, content_placement, election_fence, pg
+from server.core.ch_errors import error_code
+from server.core.content_directory import Entry, Shard, ShardRange, Warehouse
+from server.core.content_placement import Placed
+from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.erasure.app import org_delete_content as odc
+from server.erasure.store import org_content, org_deletions, org_scope
+from server.erasure.store.org_deletions import Deletion
+from server.knowledge.app import content_backups, content_erasure, content_writer
+from server.settings import settings
+from tests.unit.ch_fake import server_error
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+TEAM = Entry(
+    org="acme",
+    namespace="team",
+    org_id=7,
+    ns_id=11,
+    shards=(ShardRange(0, 3, 1),),
+    state="active",
+    generation=1,
+    writer_buckets=4,
+)
+# The org's second namespace, on its dedicated shard 9, mid-move to pooled shard 2.
+OPS = Entry(
+    org="acme",
+    namespace="ops",
+    org_id=7,
+    ns_id=12,
+    shards=(ShardRange(0, 1, 9),),
+    state="active",
+    generation=2,
+    writer_buckets=2,
+    target=(ShardRange(0, 1, 2),),
+)
+POOLED = Shard(1, "pooled", "", "pool", "c1", "", 0)
+OWN = Shard(9, "dedicated", "acme", "acme-wh", "acme_db", "", 0)
+OWN_WH = Warehouse("acme-wh", "w.acme:9440", "s.acme:9440")
+
+
+class _World:
+    """The directory, the shards and what the steps did, in order."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.org_id: int | None = 7
+        self.entries = [TEAM, OPS]
+        self.places = {1: [11], 9: [12]}
+        self.shards = {1: POOLED, 9: OWN}
+        self.warehouses = {
+            "pool": Warehouse("pool", "w.pool:9440", "w.pool:9440"),
+            "acme-wh": OWN_WH,
+        }
+        # `placement` rows by shard, as each reads back.
+        self.placed: dict[int, dict[int, Placed]] = {
+            1: {11: Placed(7, 11, 3, "dropped", 0, "", "")},
+            9: {12: Placed(7, 12, 2, "dropping", 0, "acme", "ops")},
+        }
+        self.keeps = True  # whether the keeper shard keeps the ids it is given
+        self.cached: tuple[int, int] | Exception = (2, 0)  # replicas read, cached bytes
+        self.backups_left = True
+        # Each ClickHouse Cloud service's (backup period, retention) in hours.
+        self.cloud: dict[str, tuple[float, float] | Exception] = {}
+        self.saved: list[Deletion] = []
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    w = _World()
+
+    async def org_places(org: str) -> tuple[int | None, dict[int, list[int]]]:
+        return w.org_id, dict(w.places) if w.org_id is not None else {}
+
+    async def org_entries(org: str, names: Any = None) -> list[Entry]:
+        return list(w.entries)
+
+    @contextlib.asynccontextmanager
+    async def leases(
+        org: str, ns: str, buckets: Any, *, entry: Any = None, waited: bool = False
+    ) -> AsyncIterator[None]:
+        # The org's stop wait has outlasted every writer: a take wait would only stall.
+        assert waited
+        w.calls.append(("leases", ns, list(buckets)))
+        yield None
+
+    async def mark_dropping(entry: Entry, shards: Any = None) -> None:
+        w.calls.append(("mark_dropping", entry.namespace, list(shards)))
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[str]:
+        yield "w"
+
+    async def set_state(_w: Any, org: str, ns: str, state: str) -> None:
+        w.calls.append(("set_state", ns, state))
+
+    class Conn:
+        async def fetchval(self, sql: str) -> datetime:
+            assert sql == "SELECT clock_timestamp()"
+            return NOW
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[Conn]:
+        w.calls.append(("begin",))
+        yield Conn()
+        w.calls.append(("commit",))
+
+    async def delete_content_keys(conn: Any, org: str) -> int:
+        w.calls.append(("delete_content_keys", org))
+        return 3
+
+    async def save(record: Deletion, conn: Any = None) -> None:
+        w.calls.append(("save", record.step, conn is not None))
+        w.saved.append(record)
+
+    async def clock() -> datetime:
+        return NOW
+
+    async def registry() -> Any:
+        return content_directory._Registry(1, 0.0, dict(w.shards), dict(w.warehouses))
+
+    async def writer_client(shard_id: int) -> int:
+        return shard_id
+
+    async def warehouse_client(name: str) -> str:
+        return name
+
+    async def rows(c: int, org_id: int, ns_ids: list[int]) -> dict[int, Placed]:
+        return {n: p for n, p in w.placed.get(c, {}).items() if n in ns_ids}
+
+    async def insert(c: int, placed: list[Placed]) -> None:
+        w.calls.append(("insert_placed", c, placed))
+        if w.keeps:
+            w.placed.setdefault(c, {}).update({p.ns_id: p for p in placed})
+
+    async def drop_database(c: str, database: str) -> None:
+        w.calls.append(("drop_database", c, database))
+
+    async def forget_dropped(shard: Shard, c: str) -> bool:
+        w.calls.append(("forget_backups", shard.shard))
+        return w.backups_left
+
+    async def service_clients(warehouse: Warehouse) -> list[str]:
+        return list(dict.fromkeys((warehouse.writer, warehouse.search)))
+
+    async def drop_cache(c: str) -> None:
+        w.calls.append(("drop_cache", c))
+
+    async def cached_bytes(c: str) -> tuple[int, int]:
+        if isinstance(w.cached, Exception):
+            raise w.cached
+        return w.cached
+
+    async def backup_configuration(service: str) -> clickhouse_cloud.BackupConfiguration:
+        found = w.cloud[service]
+        if isinstance(found, Exception):
+            raise found
+        return clickhouse_cloud.BackupConfiguration(*found)
+
+    async def forget_org(org: str, org_id: int, names: Any, limit: int) -> None:
+        w.calls.append(("forget_org", org, org_id, list(names)))
+
+    monkeypatch.setattr(content_directory, "org_places", org_places)
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_state", set_state)
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_directory, "warehouse_client", warehouse_client)
+    monkeypatch.setattr(content_directory, "service_clients", service_clients)
+    monkeypatch.setattr(content_directory, "forget_org", forget_org)
+    monkeypatch.setattr(content_writer, "operation_leases", leases)
+    monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
+    monkeypatch.setattr(election_fence, "transaction", transaction)
+    monkeypatch.setattr(org_scope, "delete_content_keys", delete_content_keys)
+    monkeypatch.setattr(org_deletions, "save", save)
+    monkeypatch.setattr(org_deletions, "clock", clock)
+    monkeypatch.setattr(content_placement, "rows", rows)
+    monkeypatch.setattr(content_placement, "insert", insert)
+    monkeypatch.setattr(org_content, "drop_database", drop_database)
+    monkeypatch.setattr(org_content, "drop_cache", drop_cache)
+    monkeypatch.setattr(org_content, "cached_bytes", cached_bytes)
+    monkeypatch.setattr(content_backups, "forget_dropped", forget_dropped)
+    monkeypatch.setattr(clickhouse_cloud, "backup_configuration", backup_configuration)
+    monkeypatch.setattr(settings, "cell_number", 3)
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    return w
+
+
+def _record(step: str = "content_keys", **kw: Any) -> Deletion:
+    return Deletion(org="acme", stop_from=NOW, d_s=0.0, step=step, **kw)
+
+
+def _ample() -> float:
+    """The time left in a pass that never runs out."""
+    return 600.0
+
+
+async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_commit(
+    world: _World,
+) -> None:
+    """Fails when a namespace can still write or be read when its keys go, when the keys,
+    the content id and the step land in different transactions, or when a run again moves
+    `unreadable_at`."""
+    record = _record()
+    assert await odc.key_step(record, _ample)
+    assert world.calls == [
+        # In name order. Its dedicated shard turns, and so does a move's target.
+        ("leases", "ops", [0, 1]),
+        ("mark_dropping", "ops", [9, 2]),
+        ("set_state", "ops", "dropping"),
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
+        ("set_state", "team", "dropping"),
+        ("begin",),
+        ("delete_content_keys", "acme"),
+        ("save", "pg", True),
+        ("commit",),
+    ]
+    assert record.content == {"org_id": 7} and record.unreadable_at == NOW
+    assert record.step == "pg" and record.cursor is None
+    # A run again (a count that found rows sends the org back) keeps the first time.
+    record.step, record.unreadable_at = "content_keys", NOW - timedelta(days=1)
+    await odc.key_step(record, _ample)
+    assert record.unreadable_at == NOW - timedelta(days=1)
+
+
+async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_step_dropped(
+    world: _World,
+) -> None:
+    """`loom org erase` on an org stuck in its shard step after a dedicated database was
+    dropped starts at the key step again. Fails when that run writes to the dropped
+    database (UNKNOWN_DATABASE on every run, so the org stays stuck for good), or when a
+    pooled shard of a namespace already `dropping` is not marked again: a held erasure that
+    stopped leaves the directory row `dropping` with its `placement` rows `active`."""
+    world.entries = [
+        dataclasses.replace(TEAM, state="dropping"),
+        dataclasses.replace(OPS, state="dropping"),
+        dataclasses.replace(OPS, namespace="docs", ns_id=13, target=(), state="dropping"),
+    ]
+    await odc.key_step(_record(), _ample)
+    assert world.calls == [
+        # docs, on its dedicated shard alone: no lease taken, no shard written.
+        # ops: its dedicated shard is left out; the move's pooled target is marked again.
+        ("leases", "ops", [0, 1]),
+        ("mark_dropping", "ops", [2]),
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
+        ("begin",),
+        ("delete_content_keys", "acme"),
+        ("save", "pg", True),
+        ("commit",),
+    ]
+
+
+async def test_a_key_step_out_of_time_saves_the_last_namespace_it_stopped_and_goes_on_after_it(
+    world: _World,
+) -> None:
+    """Fails when the key step stops every namespace however long its share of the pass, so
+    an org of many namespaces holds the pass past its deadline; when a step cut short
+    deletes the keys or moves the record; or when the next pass stops the first namespaces
+    again, so an org whose namespaces take longer than a pass never reaches its commit."""
+    left = iter([1.0, 0.0])
+    record = _record()
+    assert not await odc.key_step(record, lambda: next(left))
+    assert world.calls == [
+        ("leases", "ops", [0, 1]),
+        ("mark_dropping", "ops", [9, 2]),
+        ("set_state", "ops", "dropping"),
+        ("save", "content_keys", False),
+    ]
+    assert record.cursor == {"stopped": "ops"}
+    assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
+    world.calls.clear()
+    assert await odc.key_step(record, _ample)
+    assert [c[:2] for c in world.calls if c[0] == "leases"] == [("leases", "team")]
+    assert world.calls[-1] == ("commit",) and (record.step, record.cursor) == ("pg", None)
+
+
+async def test_a_key_step_that_fails_on_a_namespace_goes_on_from_that_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cursor moves past a namespace before its stop returned, so a run after
+    the failure leaves it writable and readable when the keys go."""
+    marked = content_erasure.mark_dropping
+
+    async def mark_dropping(entry: Entry, shards: Any = None) -> None:
+        if entry.namespace == "team":
+            raise ConnectionError("the shard did not answer")
+        await marked(entry, shards)
+
+    monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
+    record = _record()
+    with pytest.raises(ConnectionError):
+        await odc.key_step(record, _ample)
+    assert record.cursor == {"stopped": "ops"}
+    monkeypatch.setattr(content_erasure, "mark_dropping", marked)
+    world.calls.clear()
+    assert await odc.key_step(record, _ample)
+    assert world.calls[:3] == [
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
+        ("set_state", "team", "dropping"),
+    ]
+
+
+async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolled-back transaction leaves the record at the batches with an
+    `unreadable_at`, which the job's failure handler would then save: the keys would still
+    exist, and the first-time rule would keep that false time for good. Its cursor keeps the
+    namespaces stopped, so the run after goes straight to the transaction."""
+
+    class Conn:
+        async def fetchval(self, sql: str) -> datetime:
+            return NOW
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[Conn]:
+        yield Conn()
+        raise ConnectionError("the connection dropped at the commit")
+
+    monkeypatch.setattr(election_fence, "transaction", transaction)
+    record = _record()
+    with pytest.raises(ConnectionError):
+        await odc.key_step(record, _ample)
+    assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
+    assert record.cursor == {"stopped": "team"}
+
+
+async def test_an_org_with_no_content_namespace_deletes_its_keys_and_keeps_no_id(
+    world: _World,
+) -> None:
+    world.org_id, world.entries = None, []
+    record = _record()
+    assert await odc.key_step(record, _ample)
+    assert world.calls == [
+        ("begin",),
+        ("delete_content_keys", "acme"),
+        ("save", "pg", True),
+        ("commit",),
+    ]
+    assert record.content is None and record.unreadable_at is None
+    # Its shard step has nothing to do.
+    assert await odc.shard_step(record) is True and world.calls[-1] == ("commit",)
+
+
+async def test_the_shard_step_waits_for_the_masking_pass_on_a_pooled_shard(world: _World) -> None:
+    """Fails when a dedicated database is dropped, or a directory row deleted, while a
+    pooled shard still holds a namespace of the org."""
+    world.placed[1][11] = Placed(7, 11, 2, "dropping", 0, "acme", "team")
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is False
+    assert world.calls == []
+
+
+async def test_a_dedicated_shard_keeps_its_ids_before_its_database_and_backups_go(
+    world: _World,
+) -> None:
+    """Fails when a dedicated database is dropped before the warehouse's caches are read or
+    a pooled shard keeps its namespaces' ids, when the caches are not read back empty after
+    it, or when the directory rows go before the deletion records its warehouses and times."""
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is True
+    kept = Placed(7, 12, 3, "dropped", 3, "", "")
+    assert world.calls == [
+        ("drop_cache", "w.acme:9440"),
+        ("drop_cache", "s.acme:9440"),
+        ("insert_placed", 1, [kept]),
+        ("drop_database", "acme-wh", "acme_db"),
+        ("forget_backups", 9),
+        ("drop_cache", "w.acme:9440"),
+        ("drop_cache", "s.acme:9440"),
+        ("save", "content_shards", False),
+        ("forget_org", "acme", 7, ["acme-wh"]),
+    ]
+    expire = NOW + timedelta(days=2 * settings.content_backup_window_days)
+    assert (record.dropped_at, record.backups_expire_at) == (NOW, expire)
+    assert record.content == {
+        "org_id": 7,
+        "warehouses": [
+            {"name": "acme-wh", "services": ["w.acme:9440", "s.acme:9440"], "cloud_service": ""}
+        ],
+    }
+    # A run again, after the directory rows went: the recorded warehouse is forgotten again,
+    # and the first drop's times stay.
+    world.calls.clear()
+    world.shards, world.places = {1: POOLED}, {}
+    later = record.backups_expire_at
+    assert await odc.shard_step(record) is True
+    assert world.calls == [
+        ("save", "content_shards", False),
+        ("forget_org", "acme", 7, ["acme-wh"]),
+    ]
+    assert record.backups_expire_at == later
+
+
+async def test_a_shard_whose_ids_are_kept_already_is_not_written_again(world: _World) -> None:
+    world.placed[1][12] = Placed(7, 12, 3, "dropped", 3, "", "")
+    assert await odc.shard_step(_record("content_shards", content={"org_id": 7})) is True
+    assert not [c for c in world.calls if c[0] == "insert_placed"]
+
+
+async def test_a_keeper_that_does_not_read_its_ids_back_stops_the_drop(world: _World) -> None:
+    world.keeps = False
+    with pytest.raises(RuntimeError, match="did not take"):
+        await odc.shard_step(_record("content_shards", content={"org_id": 7}))
+    assert not [c for c in world.calls if c[0] == "drop_database"]
+
+
+@pytest.mark.parametrize(
+    ("cloud", "backups_done", "cached", "drops", "done"),
+    [
+        ("", False, (2, 0), True, False),  # its service still backs the shard up
+        ("svc-1", False, (2, 0), True, True),  # a ClickHouse Cloud service's backups are its own
+        ("", True, (2, 10), True, False),  # a replica still caches bytes
+        ("", True, (0, 0), False, False),  # a read that names no replica
+        # A replica that does not answer, or a cluster the service does not know: the read
+        # fails, and the step waits with no round counted and the database in place.
+        ("", True, ConnectionError("replica 2 did not answer"), False, False),
+        ("", True, (2, 0), True, True),
+    ],
+)
+async def test_the_step_holds_until_backups_and_caches_are_gone(
+    world: _World,
+    cloud: str,
+    backups_done: bool,
+    cached: tuple[int, int] | Exception,
+    drops: bool,
+    done: bool,
+) -> None:
+    world.warehouses["acme-wh"] = Warehouse(
+        "acme-wh", OWN_WH.writer, OWN_WH.search, cloud_service=cloud
+    )
+    world.cloud["svc-1"] = (24.0, 48.0)
+    world.backups_left, world.cached = backups_done, cached
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is done
+    assert (("drop_database", "acme-wh", "acme_db") in world.calls) is drops
+    assert (("forget_backups", 9) in world.calls) is (drops and cloud == "")
+    assert (record.dropped_at is not None) is done
+    assert any(c[0] == "forget_org" for c in world.calls) is done
+
+
+@pytest.mark.parametrize("cluster", ["", "default"])
+async def test_a_cloud_warehouse_with_no_cluster_set_waits_for_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch, cluster: str
+) -> None:
+    """A ClickHouse Cloud service's endpoint balances over its replicas. Fails when the
+    step takes the replica one read reaches for the service's cache with no cluster set,
+    or drops the org's database before it finds it cannot read the cache."""
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    world.warehouses["acme-wh"] = Warehouse(
+        "acme-wh", OWN_WH.writer, OWN_WH.search, cloud_service="svc-1"
+    )
+    world.cloud["svc-1"] = (24.0, 48.0)
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is bool(cluster)
+    sent = [c[0] for c in world.calls if c[0] in ("drop_cache", "drop_database")]
+    assert sent == (["drop_cache"] * 2 + ["drop_database"] + ["drop_cache"] * 2 if cluster else [])
+
+
+@pytest.mark.parametrize("warehouse", ["pool", "acme-wh"])
+async def test_backups_expire_after_the_longest_retention_of_a_cloud_service_that_held_the_org(
+    world: _World, warehouse: str
+) -> None:
+    """A Cloud service keeps its backups for its own retention, which may pass two backup
+    windows. Fails when `backups_expire_at`, after which `loom doctor` names the services
+    for deletion, comes before a Cloud backup of a pooled warehouse or of the org's own
+    that held the org's rows expired."""
+    held = world.warehouses[warehouse]
+    world.warehouses[warehouse] = dataclasses.replace(held, cloud_service="p")
+    world.cloud["p"] = (24.0, 30 * 24.0)  # 30 days of daily backups
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is True
+    assert record.backups_expire_at == NOW + timedelta(days=31)
+    # Two backup windows when every Cloud retention is shorter.
+    world.cloud["p"] = (24.0, 24.0)
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is True
+    window = timedelta(days=2 * settings.content_backup_window_days)
+    assert record.backups_expire_at == NOW + window
+
+
+@pytest.mark.parametrize(
+    "configured", [(24.0, 90 * 24.0), clickhouse_cloud.CloudApiError("429 Too Many Requests")]
+)
+async def test_another_orgs_dedicated_warehouse_does_not_set_the_backup_expiry(
+    world: _World, configured: tuple[float, float] | Exception
+) -> None:
+    """A dedicated warehouse holds only its org's shards. Fails when another org's Cloud
+    service, its retention or a refused read of its configuration, delays this org's
+    `backups_expire_at` or holds its step."""
+    world.shards[5] = Shard(5, "dedicated", "beta", "beta-wh", "beta_db", "", 0)
+    world.warehouses["beta-wh"] = Warehouse(
+        "beta-wh", "w.beta:9440", "w.beta:9440", cloud_service="b"
+    )
+    world.cloud["b"] = configured
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is True
+    window = timedelta(days=2 * settings.content_backup_window_days)
+    assert record.backups_expire_at == NOW + window
+
+
+async def test_a_cloud_configuration_not_read_holds_the_step_before_any_drop(
+    world: _World,
+) -> None:
+    world.warehouses["pool"] = Warehouse("pool", "w.pool:9440", "w.pool:9440", cloud_service="p")
+    world.cloud["p"] = clickhouse_cloud.CloudApiError("the API did not answer")
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is False
+    assert record.dropped_at is None and record.backups_expire_at is None
+    assert world.calls == []
+
+
+async def test_a_cell_with_no_pooled_shard_keeps_no_dedicated_ids_and_drops_nothing(
+    world: _World,
+) -> None:
+    world.shards = {9: OWN}
+    world.places = {9: [12]}
+    with pytest.raises(RuntimeError, match="no pooled content shard"):
+        await odc.shard_step(_record("content_shards", content={"org_id": 7}))
+    assert world.calls == []
+
+
+async def test_doctor_names_a_dropped_warehouse_past_its_backups_while_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expired = NOW - timedelta(days=1)
+    warehouses = [
+        {"name": "up", "services": ["w.up:9440"], "cloud_service": "svc-1"},
+        {"name": "gone", "services": ["w.gone:9440"], "cloud_service": ""},
+        {"name": "none", "services": []},
+    ]
+
+    async def dropped() -> list[tuple[str, datetime, list[dict[str, Any]]]]:
+        return [("acme", expired, warehouses)]
+
+    class Client:
+        def __init__(self, endpoint: str) -> None:
+            self.endpoint = endpoint
+
+        async def query_one(self, sql: str) -> dict[str, int]:
+            if "gone" in self.endpoint:
+                raise ConnectionError("no such host")
+            return {"one": 1}
+
+    async def endpoint_client(endpoint: str) -> Client:
+        return Client(endpoint)
+
+    monkeypatch.setattr(org_deletions, "dropped_warehouses", dropped)
+    monkeypatch.setattr(content_directory, "endpoint_client", endpoint_client)
+    [(level, text)] = await odc.findings()
+    assert level == content_backups.WARN
+    assert "warehouse up of deleted org acme" in text and "ClickHouse Cloud service svc-1" in text
+    assert expired.isoformat() in text
+
+
+@pytest.mark.parametrize(
+    ("found", "lines"),
+    [
+        (
+            [],
+            [
+                (
+                    "deleted_org_warehouses",
+                    doctor.PASS,
+                    "no deleted org's warehouse is left to delete",
+                )
+            ],
+        ),
+        (
+            [(content_backups.WARN, "warehouse up of deleted org acme ...")],
+            [("deleted_org_warehouses", doctor.WARN, "warehouse up of deleted org acme ...")],
+        ),
+        (RuntimeError("loom.org_deletions not read"), None),
+    ],
+)
+def test_the_doctor_reads_dropped_warehouses_on_a_line_of_their_own(
+    monkeypatch: pytest.MonkeyPatch, found: Any, lines: Any
+) -> None:
+    """Fails when a failed read of the deletions, or a probe that raises, takes another
+    doctor line with it, such as `content_backups`, whose FAIL findings it would hide."""
+    closed: list[bool] = []
+
+    async def findings() -> list[tuple[str, str]]:
+        if isinstance(found, Exception):
+            raise found
+        return list(found)
+
+    async def close_pool() -> None:
+        closed.append(True)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "close_pool", close_pool)
+    monkeypatch.setattr(odc, "findings", findings)
+    got = doctor._deleted_org_warehouse_checks()
+    if lines is None:
+        [(name, grade, detail)] = got
+        assert (name, grade) == ("deleted_org_warehouses", doctor.WARN)
+        assert detail.startswith("not checked: ") and detail.endswith("RuntimeError")
+    else:
+        assert got == lines
+    assert closed == [True]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert doctor._deleted_org_warehouse_checks() == []
+
+
+class _Service:
+    """A warehouse service's client: the statements it got, and a cluster it does not
+    know when `unknown`."""
+
+    def __init__(self, unknown: bool = False) -> None:
+        self.sent: list[tuple[str, Any, Any]] = []
+        self.unknown = unknown
+
+    def _check(self, sql: str) -> None:
+        if self.unknown and ("ON CLUSTER" in sql or "clusterAllReplicas" in sql):
+            raise server_error("Requested cluster 'default' not found", CLUSTER_DOESNT_EXIST)
+
+    async def execute(self, sql: str) -> None:
+        self.sent.append((sql, None, None))
+        self._check(sql)
+
+    async def query_all(self, sql: str, params: Any, settings: Any) -> list[dict[str, int]]:
+        self.sent.append((sql, params, settings))
+        self._check(sql)
+        return [{"replicas": 3, "cached": 0}]
+
+
+@pytest.mark.parametrize("cluster", ["default", ""])
+async def test_the_cache_statements_read_every_replica_of_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, cluster: str
+) -> None:
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    c = _Service()
+    await org_content.drop_cache(c)  # type: ignore[arg-type]
+    assert await org_content.cached_bytes(c) == (3, 0)  # type: ignore[arg-type]
+    (drop, _, _), (read, params, sent) = c.sent
+    assert drop.endswith(
+        "SYSTEM DROP FILESYSTEM CACHE" + (" ON CLUSTER `default`" if cluster else "")
+    )
+    assert ("clusterAllReplicas({cluster:String}" in read) is bool(cluster)
+    assert params == ({"cluster": cluster} if cluster else {})
+    assert sent == {"skip_unavailable_shards": 0}
+
+
+async def test_a_cluster_the_service_does_not_know_fails_rather_than_read_one_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an unknown cluster name falls back to the connected replica alone, which
+    would report a three-replica service's caches empty from one of them."""
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    c = _Service(unknown=True)
+    with pytest.raises(Exception) as dropped:
+        await org_content.drop_cache(c)  # type: ignore[arg-type]
+    with pytest.raises(Exception) as read:
+        await org_content.cached_bytes(c)  # type: ignore[arg-type]
+    assert error_code(dropped.value) == error_code(read.value) == CLUSTER_DOESNT_EXIST
+    assert len(c.sent) == 2

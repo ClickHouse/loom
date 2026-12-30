@@ -1,6 +1,7 @@
-"""The platform-admin API for accounts and bots: what `loom sso` and `loom bot`
-do on the host, for an admin signed in from anywhere (`loom call`, the SDK). The bots
-listing also answers an org admin, for its own org."""
+"""The platform-admin API for accounts and bots: what `loom sso` and `loom bot` do on the
+host, for an admin signed in from anywhere (`loom call`, the SDK), with the deployment's
+credentials and an org's model-call lock. The bots listing also answers an org admin, for
+its own org."""
 
 from __future__ import annotations
 
@@ -33,8 +34,12 @@ from server.core.principals import (
     READS_AS_MAX_LABELS,
     org_of_end_user_revocation,
     revocation_refusal,
+    subject_in,
 )
-from server.identity.app import account_admin, bot_view
+from server.identity.api.models_credentials import CredentialsListInput
+from server.identity.api.models_model_calls import ModelCallsLockInput, OrgModelCallsOutput
+from server.identity.app import account_admin, bot_view, model_calls
+from server.identity.app.credentials import handle_credentials_list
 from server.identity.store import bot_use
 from server.insights.app.admin_routes import (
     admit_org,
@@ -43,18 +48,19 @@ from server.insights.app.admin_routes import (
     every_org_admits,
     refuse_unsendable_namespace,
     require_admin,
-    require_org_admin,
+    require_org_or_platform_admin,
 )
 from server.knowledge.app import source_reads_as
+from server.observability import audit
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
 # The routes an org admin reaches too, each keeping it to its own org.
-org_router = APIRouter(dependencies=[Depends(require_org_admin)])
+org_router = APIRouter(dependencies=[Depends(require_org_or_platform_admin)])
 # The verified admin (None with auth off); FastAPI runs the gate once per request.
 Admin = Annotated[AuthInfo | None, Depends(require_admin)]
-OrgAdmin = Annotated[AuthInfo | None, Depends(require_org_admin)]
+OrgAdmin = Annotated[AuthInfo | None, Depends(require_org_or_platform_admin)]
 
 
 def _by(info: AuthInfo | None) -> str:
@@ -167,7 +173,7 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     orgs or a decision that cannot be read answer 503. The plan, and an `apply` with
     `keep_tokens`, write no cutoff."""
     set_query_tag("admin.sso_adopt")  # this route is not under the transports
-    await admit_org(info, input.org, "adopt accounts in")
+    await admit_org(info, input.org, "adopt accounts in", platform=True)
     if input.apply:
         _only_a_person(info, "accounts are adopted", "loom sso adopt")
         if not input.keep_tokens:
@@ -210,7 +216,7 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     An address another account names is refused with a 422. It names that account where
     the account's org admits the subject the token acts for, and the address alone where
     it refuses."""
-    await admit_org(info, input.org, "link an account in")
+    await admit_org(info, input.org, "link an account in", platform=True)
     refuse_unsendable_namespace(input.namespace)  # before the account is looked up by it
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
@@ -236,7 +242,7 @@ async def sso_unlink(input: EmailInput, info: Admin) -> dict[str, Any]:
     With no `org` the accounts of every org that admits the subject the token acts for
     are unlinked and listed; an account in an org that refuses it is passed over, as if
     the email had none there."""
-    await admit_org(info, input.org, "unlink accounts in")
+    await admit_org(info, input.org, "unlink accounts in", platform=True)
     _only_a_person(info, "an SSO link is undone", "loom sso unlink")
     accounts = await account_admin.unlink(input.email, input.org, by=_by(info), admit=_admit(info))
     return {"unlinked": [{"org": org, "namespace": ns} for org, ns in accounts]}
@@ -250,7 +256,7 @@ async def sso_password_link(input: EmailInput, info: Admin, request: Request) ->
     With no `org` only the accounts of the orgs that admit the subject the token acts for
     count: none answers as an email with no SSO account, and several orgs answer the 422
     that lists them."""
-    await admit_org(info, input.org, "give accounts a password in")
+    await admit_org(info, input.org, "give accounts a password in", platform=True)
     _only_a_person(info, "an SSO account is given a password", "loom sso password-link")
     try:
         code, namespaces = await account_admin.password_link(
@@ -372,7 +378,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     With `dry_run` nothing is saved and no other field is checked: the answer is what the
     `reads_as` labels would read as (`_reads_as_dry_run`)."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
-    await admit_org(info, input.org, "register a bot in")
+    await admit_org(info, input.org, "register a bot in", platform=True)
     if input.dry_run:
         return await _reads_as_dry_run(info, input)
     if input.platform_admin:
@@ -525,7 +531,7 @@ async def bots_list(
     if info is not None and not info.has_role(Role.PLATFORM_ADMIN):
         org = org or info.org  # an org admin reads its own org
     if org:
-        await admit_org(info, org, "list the bots of")
+        await admit_org(info, org, "list the bots of", platform=True)
     set_current_auth(info)  # the org-wide view reads the bound caller
     rows = [r for r in await machines.listed() if not org or r["org"] == org]
     if not org:
@@ -540,6 +546,40 @@ async def bots_list(
         "use_unread": any(b["use"] is None for b in bots),
         "bots": bots,
     }
+
+
+@router.post("/v1/admin/model_calls.set")
+async def model_calls_set(input: ModelCallsLockInput, info: Admin) -> OrgModelCallsOutput:
+    """`org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform
+    admin also locks or unlocks the setting (`locked`), and switches a locked org back on.
+    Under the lock the org's own admins may still switch its calls off, never on. The change
+    writes the `org.set_model_calls` audit row in the org, which its admins read."""
+    set_query_tag("admin.model_calls_set")  # this route is not under the transports
+    await admit_org(info, input.org, "set the model calls of", platform=True)
+    # In another org the operator is named by its `platform:` spelling there.
+    by = subject_in(info, input.org) if info is not None else "admin"
+    out = await model_calls.set_locked(input, by)
+    await audit.emit(
+        "org.set_model_calls",
+        org=input.org,
+        namespace="-",
+        actor=by,
+        subject=audit.input_subject(input),
+    )
+    return out
+
+
+@router.post("/v1/admin/credentials.list")
+async def credentials_list(input: CredentialsListInput, info: Admin) -> dict[str, Any]:
+    """`credentials.list` of the deployment (`scope` deployment), for a platform admin: the
+    deployment's own credentials, never an org's, which its org admins list with the op.
+    Answered as a plain object: the op's models are the op's schema components already."""
+    set_query_tag("admin.credentials_list")  # this route is not under the transports
+    set_current_auth(info)
+    listed = await handle_credentials_list(
+        input.model_copy(update={"scope": "deployment"}), platform=True
+    )
+    return listed.model_dump(mode="json")
 
 
 class NameInput(_Input):
@@ -610,18 +650,21 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     revocation already there is never weakened: a cutoff is recorded beside the
     subject's own revocation and only ever moves later. The spellings `org`'s
     directory pairs with the subject, its email verified or not, are revoked with
-    it: a person's email and the login handle of each account naming it. A subject
-    that more than 1,000 pairs of handle and address name there is revoked as
-    written, an email under its lower case too, under each stored handle that is
-    the subject in another case and, unless more than 1,000 pairs with a verified
-    email name it, under each spelling of the accounts that hold it as their
-    handle or verified email, and under no other spelling: the request answers 409
-    `PRECONDITION_FAILED` with the `subjects` it revoked, to be followed by one
-    request for each other handle and address the directory pairs with the
-    subject. `org` is also where the audit rows land; an end user's subject,
-    `<org>/user:<id>`, must name it. `sessions` and `tokens` count the sign-in
-    sessions and the tokens made by those subjects that the revocation ends, so a
-    repeat answers the same.
+    it: a person's email and the login handle of each account naming it, and so is
+    each stored handle that is the subject in another case, with or without an
+    email. A subject that more than 1,000 pairs of handle and address name there
+    is revoked as written, an email under its lower case too, under those handles
+    and, unless more than 1,000 pairs with a verified email name it, under each
+    spelling of the accounts that hold it as their handle or verified email, and
+    under no other spelling: the request answers 409 `PRECONDITION_FAILED` with
+    the `subjects` it revoked, to be followed by one request for each other handle
+    and address the directory pairs with the subject. A subject that more than
+    1,000 stored handles are in another case answers that 409 too, revoked under
+    its spellings and the first 1,000 of those handles in order, to be followed by
+    one request for each other handle. `org` is also where the audit rows land; an
+    end user's subject, `<org>/user:<id>`, must name it. `sessions` and `tokens`
+    count the sign-in sessions and the tokens made by those subjects that the
+    revocation ends, so a repeat answers the same.
 
     A subject is revoked with auth off, or for a caller every org admits
     (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
@@ -635,7 +678,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     if not org.strip() or "*" in org or org != org.strip():
         # Asked before the org is measured: the name is written as a refusal writes one.
         raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
-    await admit_org(info, org, "revoke a subject in")
+    await admit_org(info, org, "revoke a subject in", platform=True)
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
@@ -664,9 +707,10 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
                 f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
-                "subject, more than a revocation reads: it is revoked under the spellings in "
-                "`subjects` and under no other handle or address the directory pairs with "
-                "it; revoke each of those by its exact spelling",
+                "subject, or as many stored handles are the subject in another letter case, "
+                "more than a revocation reads: it is revoked under the spellings in `subjects` "
+                "and under no other handle or address the directory holds for it; revoke each "
+                "of those by its exact spelling",
                 reason="too_many_spellings",
                 subjects=list(e.revoked),
             ) from e

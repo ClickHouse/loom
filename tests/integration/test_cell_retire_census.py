@@ -149,8 +149,12 @@ async def test_deleted_rows_name_each_deleted_org_with_the_tables_left_holding_i
             )
             conn = await asyncpg.connect(dsn)
             try:
+                # b's deletion kept its content id at its content key step.
                 await conn.execute(
-                    "INSERT INTO loom.content_orgs (org, org_id) VALUES ($1, $2)", b, org_id
+                    "INSERT INTO loom.org_deletions (org, stop_from, d_s, step, content) "
+                    "VALUES ($1, now(), 0, 'done', jsonb_build_object('org_id', $2::bigint))",
+                    b,
+                    org_id,
                 )
                 await conn.execute(
                     "INSERT INTO loom.org_token_issuers (org, issuer, jwks_url) "
@@ -167,5 +171,5 @@ async def test_deleted_rows_name_each_deleted_org_with_the_tables_left_holding_i
             }
         finally:
             # The suite's purge takes a's rows; the batch logs have no `org` column.
-            await org_scope.delete_orgs(org_scope.BATCH_LOGS, "MergeTree", [b], wait_s=60)
+            await org_scope.delete_batch_logs({org_id: b}, wait_s=60)
             await pg.close_pool()

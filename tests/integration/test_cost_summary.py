@@ -186,17 +186,15 @@ async def test_org_wide_summary_aggregates_namespaces(
     await _wait_for_events(ch_client, ns_a, expected_min=2)
     await _wait_for_events(ch_client, ns_b, expected_min=2)
 
-    # Reader needs PLATFORM_ADMIN to see the org-wide rollup —
-    # cost.summary is scope-aware, so a
-    # plain writer only sees its own namespace. Mint an admin token
-    # for the reader specifically.
+    # cost.summary is scope-aware: a plain writer sees only its own namespace, and an org
+    # admin of the org reads the org-wide rollup.
     from server.auth.jwt import mint_token
 
     admin_tok = mint_token(
         subject="cost-test-admin",
         org=org,
         namespaces=["*"],
-        roles=["platform_admin"],
+        roles=["org_admin"],
         ttl_seconds=600,
         is_service_account=True,
     )

@@ -195,6 +195,7 @@ async def unreviewed(
     items: Mapping[str, str],
     *,
     participants: Mapping[str, Participants] | None = None,
+    for_count: bool = False,
 ) -> frozenset[str]:
     """Of `items` (an id -> the item in `mirror` its per-item decision governs from), those
     no person the item's list admits may review: none of the collection's writers and none
@@ -206,8 +207,9 @@ async def unreviewed(
     whose list refuses a person whose identity could not be resolved, nor when the
     collection's writers cannot all be named (a grant to everyone, a group of groups, past
     the bound) or a read fails, which `degraded` names: a decision is never withheld from a
-    reviewer on a guess. One check of every item, stopping at the first person each
-    admits."""
+    reviewer on a guess. With `for_count`, a failure affects only the admin's count.
+    A page needs to be read again only when its own reviewer check fails."""
+    failure = "reviewer_count_unread" if for_count else "reviewers_unread"
     wanted = {key: item for key, item in items.items() if item}
     if not wanted:
         return frozenset()
@@ -229,10 +231,10 @@ async def unreviewed(
             }
             judged = await item_check.readers_by_item(org, asked, first_only=True)
     except Exception as e:  # noqa: BLE001 — a read is served without the no-reviewer state
-        degradations.partial("decision_trust", "reviewers_unread", e)
+        degradations.partial("decision_trust", failure, e)
         return frozenset()
     if judged is None:
-        degradations.partial("decision_trust", "reviewers_unread")
+        degradations.partial("decision_trust", failure)
         return frozenset()
     # A refused person whose identity could not be resolved may be one the list admits.
     nobody = {

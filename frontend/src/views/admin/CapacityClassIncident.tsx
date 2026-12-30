@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert } from "../../components/ui";
 import { isRecord } from "../../lib/guards";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { sharedHealth } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 
@@ -9,15 +9,16 @@ import { useStore } from "../../lib/state";
  * Health's capacity class row: one warning while the deployment is past 80% of its
  * admitted class's bound, worded by the server's readiness check of the same name. It is
  * read from the `/v1/health` answer the page reads already, so it costs no request of its
- * own; that check caches its answer for five minutes. Org admins and up. Apart from
- * Deployment settings' `CapacityClassPanel`, so the two pages share no chunk.
+ * own; that check caches its answer for five minutes. Org admins and platform admins: it
+ * holds the deployment's state and no tenant's content. Apart from Deployment settings'
+ * `CapacityClassPanel`, so the two pages share no chunk.
  */
 export function CapacityClassIncident() {
   const whoami = useStore((s) => s.whoami);
-  const seesOrg = hasOrgAdminClaim(whoami);
+  const sees = hasOrgAdminClaim(whoami) || hasPlatformAdminClaim(whoami);
   const [reason, setReason] = useState("");
   useEffect(() => {
-    if (!seesOrg) return;
+    if (!sees) return;
     let live = true;
     sharedHealth()
       .then((h) => {
@@ -29,8 +30,8 @@ export function CapacityClassIncident() {
     return () => {
       live = false;
     };
-  }, [seesOrg]);
-  if (!seesOrg || !reason) return null;
+  }, [sees]);
+  if (!sees || !reason) return null;
   return (
     <section className="mb-5" aria-label="Capacity class">
       <Alert state="warning" text={incidentWords(reason)} />
