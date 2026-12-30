@@ -1906,10 +1906,11 @@ async def _seen_under_claim(
     body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
 ) -> DocumentRow | None:
     """`_seen` of `head`, the row at the address a write of `body` read under its claim,
-    in the order the steps run. The head is split under `scope`
-    (`write_labels.pair_versions`, whose read by id of a label set the loader did not read
-    runs uncounted in the request), and split again beside the document under the other
-    name of the address when the write reads that one (`_beside_own_kept`). A live `head`
+    in the order the steps run. `scope` takes the head's label set first when the loader
+    did not read it (`write_labels.with_capped_kept`, whose read by id runs uncounted in
+    the request), so no split reads it again; the head is split under it, and split again
+    beside the document under the other name of the address when the write reads that one
+    (`_beside_own_kept`). A live `head`
     stored since the write read the address that its read would have refused
     (`labels.over_other_side`) then refuses the write HeadMoved (409), before any hold
     check, as `_labelled` refuses before `prepare_text`'s: a person's kept version the
@@ -1919,11 +1920,13 @@ async def _seen_under_claim(
     version in passing; the retry's read of the address refuses the write (422
     `row_key_held` or `kept_beside_shared`). Last, a hold placed since on a source tag the
     write drops refuses it (`_holds_kept`, 423). A head the request is not served adds no
-    statement to the request's counted work here."""
+    statement to the request's counted work here but the legal-holds read its source tags
+    call for."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head
     kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
+    scope = await write_labels.with_capped_kept(body.org, scope, [head])
     pair = await write_labels.pair_versions(body.org, [head], scope)
     if (beside := await _beside_own_kept(body, head, pair, kept=kept)) is not None:
         pair = await write_labels.pair_versions(body.org, [head, beside], scope)

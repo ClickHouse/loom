@@ -5,10 +5,10 @@ or the other one, the whole-row read of a head that names a person, its open dra
 retirement of its held rows, the reads its parse record would add to the write's
 anchoring, the read of its label set by id, the read of the address under the other name
 that a kept version would call for under the claim) runs as private work or not at all,
-and none of its held values is placed again in the new document. The exception is a live head a
-hold keeps, which no case here writes over: its anchors and marks stay at the address,
-and the write answers its open marks. The `Server-Timing` of `knowledge.upsert` and
-`knowledge.bulk_add` carries no store part, whatever the address holds.
+and none of its held values is placed again in the new document. The exception is a live
+head a hold keeps, which no case here writes over: its anchors and marks stay at the
+address, and the write answers its open marks. The `Server-Timing` of `knowledge.upsert`
+and `knowledge.bulk_add` carries no store part, whatever the address holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
 ClickHouse client, and each one a pooled Postgres connection reports
@@ -23,13 +23,13 @@ A defect these fail on: a write that removes a live hidden head, under its own n
 the other one, or re-reads its address after, re-reads a hidden head whole because it
 names a person, reads a hidden head's label set by id, reads the address under the other
 name under its claim because a kept version it is not served is there, outdates the
-hidden document's open drafts or retires its held rows, as counted work; one that skips the chunk count a
-write at an empty address sends; one whose own anchoring reads anchor rows or edges
-because the address holds a hidden document's parse record, or carries that record's
-section keys; one that places a hidden document's held row again, retires the write's
-own held row with the hidden document's, or retires held rows when its own row did not
-land; and an answer whose store part tells the statements or bytes a hidden document
-cost."""
+hidden document's open drafts or retires its held rows, as counted work; one that skips
+the chunk count a write at an empty address sends; one whose own anchoring reads anchor
+rows or edges because the address holds a hidden document's parse record, or carries that
+record's section keys; one that places a hidden document's held row again, retires the
+write's own held row with the hidden document's, or retires held rows when its own row
+did not land; and an answer whose store part tells the statements or bytes a hidden
+document cost."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from typing import Any, NamedTuple, cast
 
 import pytest
 
-from server.core import label_scope, per_item_scope, pg, request_work
+from server.core import label_scope, per_item_scope, pg, request_work, set_ids
 from server.core.diagnostics import codes_only
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.api.models_knowledge import (
@@ -882,20 +882,103 @@ async def test_a_bulk_entry_refused_before_its_write_answers_no_store_part(
 
 
 OWN_KEPT, THEIR_KEPT = 8, 9  # the caller's kept set of the shadow, and another person's
-# Reads the target and the caller's kept set; its loader read every set of the shadow, or
-# none of them (as for a capped shadow).
+# Reads the target and the caller's kept set; its loader read every set of the shadow.
 _CLAIM_SCOPE = label_scope.LabelScope(
     targets=(NS,),
     shadows={SHADOW: (OWN_KEPT,)},
     loaded={SHADOW: frozenset({7, OWN_KEPT, THEIR_KEPT})},
     kept={SHADOW: frozenset({OWN_KEPT, THEIR_KEPT})},
 )
-_CAPPED_SCOPE = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (OWN_KEPT,)})
+# A capped shadow, none of whose sets its loader read: a set of entries the caller holds,
+# its own kept entry among them, is admitted by those entries alone.
+_CAPPED_SCOPE = label_scope.LabelScope(
+    targets=(NS,),
+    capped=frozenset({SHADOW}),
+    admit=label_scope.AdmitContext(reader=CALLER.lower()),
+)
+_OWN_UNREAD, _THEIR_UNREAD = (
+    label_scope.label_identity([label_scope.kept_entry(p)], 0) for p in (CALLER, ANOTHER)
+)
+# The entries of each label set of the shadow, as `loom.label_sets` holds them.
+_SETS: dict[int, list[str]] = {
+    7: ["r1#0"],
+    OWN_KEPT: [label_scope.kept_entry(CALLER)],
+    THEIR_KEPT: [label_scope.kept_entry(ANOTHER)],
+    _OWN_UNREAD: [label_scope.kept_entry(CALLER)],
+    _THEIR_UNREAD: [label_scope.kept_entry(ANOTHER)],
+}
+# What a read of label sets by id is at the seam, by whether Postgres is the authority.
+_BY_ID = {False: "read label_sets", True: "postgres statement"}
+
+
+def _sets_answered(seam: _Seam, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read of label sets by id (`namespace_labels.sets_by_id`) answers `_SETS`: through
+    the seam under ClickHouse, and under Postgres as one pooled statement the seam counts
+    (`request_work.note_pg_statement`)."""
+
+    def by_id(ids: Any) -> list[dict[str, Any]]:
+        wanted = {set_ids.u64(int(i)) for i in ids}
+        return [{"label_set_id": i, "input_namespaces": e} for i, e in _SETS.items() if i in wanted]
+
+    seam.on("FROM loom.label_sets FINAL", lambda sql, params: by_id(params["ids"]))
+    fetch_rows = pg.fetch_rows
+
+    async def pg_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.label_sets" not in sql:
+            return await fetch_rows(sql, *args)
+        request_work.note_pg_statement(1.0)
+        return [r | {"label_set_id": set_ids.pg_int64(r["label_set_id"])} for r in by_id(args[2])]
+
+    monkeypatch.setattr(pg, "fetch_rows", pg_rows)
 
 
 def _kept_by(person: str, label: int) -> DocumentRow:
     """`person`'s live kept version at the address, in the shadow."""
     return _theirs(label_set_id=label, input_namespaces=[label_scope.kept_entry(person)])
+
+
+async def _claim_world(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> tuple[_Seam, dict[str, dict[str, DocumentRow]]]:
+    """`_world` with the target's and the shadow's documents apart, and label sets read by
+    id answered (`_sets_answered`)."""
+    docs, seam = _world(monkeypatch, postgres=postgres)
+    await _counting(docs, seam, monkeypatch)
+    _sets_answered(seam, monkeypatch)
+    return seam, _two_names(docs, monkeypatch)
+
+
+async def _judged(
+    seam: _Seam,
+    names: dict[str, dict[str, DocumentRow]],
+    head: DocumentRow | None,
+    scope: label_scope.LabelScope,
+    rows: Rows = Rows.ADMITTED,
+    target: DocumentRow | None = None,
+) -> tuple[Any, Sent, dict[str, str]]:
+    """The judgement under its claim (`writes._seen_under_claim`) of `head` at the address
+    by a write that is not kept, inside an HTTP request, under `scope` and the per-item
+    mode `rows`, with `target` the document under the target's name there: what it
+    decides (HeadMoved for its 409), the statements it sent, and its request's work
+    figures (`event_args.request_work_columns` of its bag), which `cost.summary` and the
+    request's spans follow."""
+    names[SHADOW] = {HIDDEN[1]: head} if head is not None else {}
+    names[NS] = {HIDDEN[1]: target} if target is not None else {}
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=SHADOW, source_uri=HIDDEN[1], title="Mine", content=MINE
+    )
+    work, start = request_work.RequestWork(), len(seam.sent)
+    with (
+        _read_as(CALLER),
+        per_item_scope.bound(PerItemScope(Items.ADMITTED, rows)),
+        request_work.http_owner({}),
+        request_work.bind(work),
+    ):
+        try:
+            seen: Any = await writes._seen_under_claim(body, head, scope)
+        except HeadMoved as e:
+            seen = type(e)
+    return seen, seam.sent[start:], request_work_columns(work)
 
 
 class _AtClaim(NamedTuple):
@@ -911,6 +994,9 @@ class _AtClaim(NamedTuple):
 
 _UNSERVED_AT_CLAIM: dict[str, _AtClaim] = {
     "another's kept version": _AtClaim(lambda: _kept_by(ANOTHER, THEIR_KEPT), True),
+    "another's kept version, its set unread": _AtClaim(
+        lambda: _kept_by(ANOTHER, _THEIR_UNREAD), True, scope=_CAPPED_SCOPE
+    ),
     "own kept version, per-item none": _AtClaim(
         lambda: _kept_by(CALLER, OWN_KEPT), True, Rows.NONE
     ),
@@ -921,48 +1007,45 @@ _UNSERVED_AT_CLAIM: dict[str, _AtClaim] = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(_UNSERVED_AT_CLAIM))
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_the_claims_judgement_of_a_head_its_writer_is_not_served_counts_nothing(
-    monkeypatch: pytest.MonkeyPatch, case: str
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, case: str
 ) -> None:
     """Fails when a write's judgement under its claim of the head at its address
-    (`writes._seen_under_claim`), one its caller is not served, counts a statement that its
-    judgement of an address that holds nothing does not: a write that is not kept over a
-    live kept version read the address under the other name to compare against, though a
-    kept version its caller is not served refuses it 409 whatever that name holds; and a
-    head whose label set its loader did not read has that set read by id
-    (`labels.with_capped_kept`). The request's counted statements and the figures its
-    ledger row carries (`event_args.request_work_columns`) would tell such a head from
-    none, and its kind from another label's document. Each answer stays: 409 (HeadMoved)
-    over a kept version, and none over another label's document, which the write decides
-    over as none."""
+    (`writes._seen_under_claim`), one its caller is not served, counts a statement that
+    its judgement of an address that holds nothing does not: a write that is not kept,
+    over a live kept version, that reads the address under the other name to compare
+    against, though a kept version its caller is not served refuses it 409 whatever that
+    name holds; or a read by id of a label set its loader did not read that counts, or
+    runs more than once. The request's counted statements and its work figures, which
+    `cost.summary` and the request's spans follow, would tell such a head from none, and
+    its kind from another label's document. Each answer stays: 409 (HeadMoved) over a kept
+    version, and none over another label's document, which the write decides over as
+    none."""
     at = _UNSERVED_AT_CLAIM[case]
-    docs, seam = _world(monkeypatch)
-    await _counting(docs, seam, monkeypatch)
-    names = _two_names(docs, monkeypatch)
-    body = KnowledgeUpsertInput(
-        org=ORG, namespace=SHADOW, source_uri=HIDDEN[1], title="Mine", content=MINE
-    )
-
-    async def judged(head: DocumentRow | None) -> tuple[Any, Sent, dict[str, str]]:
-        names[SHADOW] = {HIDDEN[1]: head} if head is not None else {}
-        work, start = request_work.RequestWork(), len(seam.sent)
-        with (
-            _read_as(CALLER),
-            per_item_scope.bound(PerItemScope(Items.ADMITTED, at.rows)),
-            request_work.http_owner({}),
-            request_work.bind(work),
-        ):
-            try:
-                seen: Any = await writes._seen_under_claim(body, head, at.scope)
-            except HeadMoved as e:
-                seen = type(e)
-        return seen, seam.sent[start:], request_work_columns(work)
-
-    (seen, sent, columns), (none, at_empty, empty_columns) = (
-        await judged(at.head()),
-        await judged(None),
-    )
+    seam, names = await _claim_world(monkeypatch, postgres)
+    seen, sent, columns = await _judged(seam, names, at.head(), at.scope, at.rows)
+    none, at_empty, empty_columns = await _judged(seam, names, None, at.scope, at.rows)
     assert (seen, none) == (HeadMoved if at.refused else None, None)
     assert (_counted(sent), columns) == (_counted(at_empty), empty_columns)
-    if at.scope is _CAPPED_SCOPE:  # the set its loader did not read, read by id privately
-        assert ("read label_sets", True) in sent
+    # A set its loader did not read is read by id once, as private work.
+    assert sent.count((_BY_ID[postgres], True)) == (at.scope is _CAPPED_SCOPE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_the_claims_judgement_reads_the_unread_set_of_a_served_kept_version_once(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a write's judgement under its claim of the caller's own kept version,
+    one it is served whose label set the loader of a capped shadow did not read, reads
+    that set by id more than once: to split the head, and again to split it beside the
+    older document under the other name. The write decides over that version, and reads
+    the other name as counted work."""
+    seam, names = await _claim_world(monkeypatch, postgres)
+    head = _kept_by(CALLER, _OWN_UNREAD)
+    older = _doc(HIDDEN[1], version=head.version - 1)  # the target's, unlabelled
+    seen, sent, _ = await _judged(seam, names, head, _CAPPED_SCOPE, target=older)
+    assert seen is head
+    assert sent.count((_BY_ID[postgres], True)) == 1
+    assert _counted(sent)["store documents.get_one"] == 1  # the other name's

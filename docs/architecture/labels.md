@@ -4186,7 +4186,7 @@ tombstoned one included.
   the other name. A write of the text the head holds, which applies its links to that head,
   judges it so too. The write is refused 409, and its retry's read of the address refuses
   it (422 `row_key_held` or `kept_beside_shared`). That judgement counts no statement for a
-  head the caller is not served: the read by id of its label set runs uncounted
+  head the caller is not served: the read by id of its label set runs uncounted, once
   (`labels.with_capped_kept`), and the write reads the address under the other name, to
   compare against, only beside the caller's own kept version it is served
   (`writes._beside_own_kept`). A kept version the caller is not served refuses the write
@@ -4232,13 +4232,15 @@ a call that names no org, refuses the call 503 `label_state_unavailable`
 removed in passing nor refused as kept. A head whose set the loaded copy holds takes no
 statement, and a call over many keys (`key_pairs`, `served_by`: `memory.import`'s key
 heads, the documents a source claims) reads all their heads' unknown sets in one
-statement. A Postgres working-memory transaction, where no statement may run, judges a set
-it does not know by the entries its head row carries (`labels.held_kept`), the entries the
-set was made from. So `on_kept_side`, which reads the set id, answers as
-`label_scope.holds_kept` over the row's own entries does, the one predicate copy, snapshot
-and person checks use. `key_pair`, `key_pairs`, `record_pair`, `document_pair`,
-`served_by` and the working-memory block pairs all go through one of these two, and a unit
-test fails any function under `server/` that calls `pair_of` without either.
+statement. The scope it returns counts every set it read as loaded, so a pair split under
+that scope reads none of them again. A Postgres working-memory transaction, where no
+statement may run, judges a set it does not know by the entries its head row carries
+(`labels.held_kept`), the entries the set was made from. So `on_kept_side`, which reads
+the set id, answers as `label_scope.holds_kept` over the row's own entries does, the one
+predicate copy, snapshot and person checks use. `key_pair`, `key_pairs`, `record_pair`,
+`document_pair`, `served_by` and the working-memory block pairs all go through one of
+these two, and a unit test fails any function under `server/` that calls `pair_of` without
+either.
 
 - **Serve.** A request whose person is the kept version's person is served the newer of
   that version and the shared one, under any per-item mode but `none`; a read sent with

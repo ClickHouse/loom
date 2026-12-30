@@ -28219,6 +28219,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decisions outside a private check, an `audit.list` whose filters allow
       `memory.sensitive_read`, and a lookup by id that clears the row's namespace. Its
       `Server-Timing` already has no `ch` and no `pg` part on both builds.
+      `knowledge.upsert` and `knowledge.bulk_add` hold their store parts back on N too,
+      and N-1 answers both parts for them (rule 1107).
       `out_ch_refused` and `out_pg_wait_ms` go with the figures because they grow with the
       statements: each statement refused adds to the first, each connection checkout to
       the second. The row keeps `latency_ms`, `out_provider_wait_ms`, the stage timings
@@ -28393,24 +28395,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       name or the other one, and re-reads the address after, as private work, reads it
       whole under the claim as private work when it names a person, and reads its label
       set by id as private work; under the claim it reads the address under the other name
-      only beside a kept version its writer is served, so a person's kept version stored
-      there since the write read the address refuses it 409 with no such read; right
-      before the store it outdates that document's open drafts, as its delete would, as
-      private work; it places none of that document's held rows again; once its row is in,
-      it retires that document's held rows but those of the values its own screen held, as
-      private work; and it anchors as over no parse record, so it carries none of that
-      document's section keys and reads no anchor row or edge because of its record. A
-      live document a hold kept keeps its anchors and marks at the address, and the write
-      answers its open marks. The record N writes goes past that record's version. N
-      answers every `knowledge.upsert` and `knowledge.bulk_add` with no `ch` or `pg` part
-      in its `Server-Timing`, and leaves the statement figures off its ledger row, as for
-      any request that holds its store parts back. N-1 runs all of it as the request's
-      counted work, places the hidden document's held row of a placeholder the new text
-      keeps again, answers both parts and writes those figures, and its new document takes
-      the section keys of the hidden document's record, which later writes of the document
-      carry on. Each build reads the rows the other writes, so a rollback needs no step.
-      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      only beside a kept version its writer is served, so a kept version its writer is not
+      served, stored there since the write read the address, refuses it 409 with no such
+      read; right before the store it outdates that document's open drafts, as its delete
+      would, as private work; it places none of that document's held rows again; once its
+      row is in, it retires that document's held rows but those of the values its own
+      screen held, as private work; and it anchors as over no parse record, so it carries
+      none of that document's section keys and reads no anchor row or edge because of its
+      record. A live document a hold kept keeps its anchors and marks at the address, and
+      the write answers its open marks. The record N writes goes past that record's
+      version. N answers every `knowledge.upsert` and `knowledge.bulk_add` with no `ch` or
+      `pg` part in its `Server-Timing`, and leaves the statement figures off its ledger
+      row, as for any request that holds its store parts back. N-1 runs all of it as the
+      request's counted work, places the hidden document's held row of a placeholder the
+      new text keeps again, answers both parts and writes those figures, and its new
+      document takes the section keys of the hidden document's record, which later writes
+      of the document carry on. Each build reads the rows the other writes, so a rollback
+      needs no step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

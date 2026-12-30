@@ -2635,8 +2635,9 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     is not served may carry such a set, and must add nothing to the request's counted
     work. A failed read refuses the call (503 `label_state_unavailable`), with nothing
     written: a head is neither removed in passing nor taken for a kept one, and so does a
-    call that names no org. A shadow read whole takes no statement. Every pair reader
-    calls it before `rules.pair_of`."""
+    call that names no org. A shadow read whole takes no statement. The scope it returns
+    holds every set it read in `loaded`, so a split under that scope reads none of them
+    again. Every pair reader calls it before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope
@@ -2650,7 +2651,10 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e
         more[shadow] = {i for i in ids if label_scope.holds_kept(found.get(i, ()))}
-    return _with_kept(scope, more)
+    loaded = dict(scope.loaded)
+    for shadow, ids in unknown.items():
+        loaded[shadow] = loaded.get(shadow, frozenset()) | frozenset(ids)
+    return dataclasses.replace(_with_kept(scope, more), loaded=loaded)
 
 
 def held_kept(scope: LabelScope, heads: Sequence[Any]) -> LabelScope:

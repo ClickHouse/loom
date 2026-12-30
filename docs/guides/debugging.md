@@ -68,9 +68,9 @@ alike. Its ledger row leaves out the statement figures: it has no `out_ch_statem
 `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and
 each connection checkout adds to the last two, so they grow with the statements. An admin
 of the namespace reads that row through `erasure.export`, and its bytes read would count
-rows its caller may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage timings
-(`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator finds a
-held request's statements in `system.query_log` by its request id
+rows its caller may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage
+timings (`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An
+operator finds a held request's statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded,
 never as 0.
 
