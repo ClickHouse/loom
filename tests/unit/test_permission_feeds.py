@@ -813,14 +813,16 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
     assert turn.notes == ["permission feed: changed files the store gave no list for: 1"]
 
 
-@pytest.mark.parametrize(("per_page", "each"), [(11, 5), (60, 30)])
+@pytest.mark.parametrize(("per_page", "drives", "each"), [(11, 1, 5), (60, 1, 30), (10, 10, 1)])
 async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_its_bound(
-    monkeypatch: pytest.MonkeyPatch, stored: _Store, per_page: int, each: int
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, per_page: int, drives: int, each: int
 ) -> None:
     """A page of a turn's drain hands each corpus the source reads an even share of
     `knowledge_source_feed_changes_per_page` as the bound of its read (`limit` of
-    `gdrive.changes`). The odd size fails a share rounded up, whose bounds add up to more
-    than the setting; the even size fails a share below the exact half."""
+    `gdrive.changes`), and never less than 1. The odd size fails a share rounded up, whose
+    bounds add up to more than the setting; the even size fails a share below the exact
+    half; the source with more corpora than the setting fails a share of 0."""
+    ids = sorted(f"d{n}" for n in range(1, drives + 1))
     asked: list[tuple[str, int]] = []
 
     async def changes(
@@ -832,11 +834,11 @@ async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_i
     monkeypatch.setattr(gdrive, "changes", changes)
     monkeypatch.setattr(app.content_directory, "read_for_write", AsyncMock())
     monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", per_page)
-    stored.row = _row(cursor=json.dumps({"": "t1", "d1": "u1"}))
-    source = _drive({"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d1"})
-    turn = app.TurnFeed(KEY, source, READS, NOW)
+    stored.row = _row(cursor=json.dumps({"": "t1", **dict.fromkeys(ids, "u1")}))
+    shared = [{"type": "shared_drive", "id": drive} for drive in ids]
+    turn = app.TurnFeed(KEY, _drive({"type": "folder", "id": "f1"}, *shared), READS, NOW)
     await app.drain_drive(turn, "tok", lambda: False)
-    assert asked == [("", each), ("d1", each)] and turn.notes == []
+    assert asked == [(corpus, each) for corpus in ("", *ids)] and turn.notes == []
 
 
 # -- the mirror turn ------------------------------------------------------------------------
