@@ -462,6 +462,7 @@ async def held_entity_spellings(
         params,
         org=org,
         targets=namespaces,
+        table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}

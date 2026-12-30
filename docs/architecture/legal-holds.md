@@ -305,7 +305,11 @@ calls of at most 100 addresses (older versions, then retired moved days whole), 
 before the second naming every queued day the turn's own set does not cover, at most 500,
 and before it writes a thread without its messages past retention: one read for each thread
 it is about to render that started before the cut-off and that its own set does not cover,
-and none for a thread that started at or after it. The read is the namespace's active holds,
+and none for a thread that started at or after it. An
+[archive import](document-sources.md#archive-import) makes that read as it judges a thread,
+in its preview and its import, and only for one the cut-off would leave a part of: it counts
+and writes the thread by that answer, its write makes no such read, and a hold placed after
+the read is seen by the next thread it reads for. The read is the namespace's active holds,
 at sequential consistency and as a [decision statement](clickhouse.md#decision-statements):
 one keyed statement, after one registry read in a mirror, which reads its namespace's source
 targets. Only where a hold names a source does it also read the head tags of the addresses
@@ -341,8 +345,8 @@ of that batch: the thread leg's visit and the rolling sweep end as a failed one 
 governance purge call leaves its addresses owed, a rolling turn keeps its queue, and a Slack
 turn keeps both queues beside a purge call and writes no thread before a cut. A thread the
 turn listed or reads again then ends the turn as a failed one, and a thread of an
-[archive import](document-sources.md#archive-import) fails that import's turn while the live
-turn goes on.
+[archive import](document-sources.md#archive-import) fails that import's turn, a preview's
+too, while the live turn goes on.
 
 ## The release leg
 
@@ -1041,7 +1045,7 @@ once per call when any released document had vectors, before its steps or after 
 `journalled_by("erasure.request")`: the erasure's governance record covers what they delete,
 as it covers its saga's steps. A page whose documents overflow one filter runs as two
 halves, down to one document. A finished row is written `done`, with one
-`erasure.hold_wait.finished` audit row (an address hash, no user id); a document left, or a
+`erasure.hold_wait.finished` audit row (a keyed address hash, no user id); a document left, or a
 runner that fails, stays `waiting` for the next pass. A stopped pass writes nothing more,
 since another replica may hold the worker by then: the rows it finished stay `waiting`, and
 the next pass runs them again, deleting nothing new and finding no residue, then writes them

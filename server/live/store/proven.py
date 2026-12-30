@@ -72,7 +72,7 @@ async def example_keys(
         "limit": limit,
     }
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
-    sql = label_scope.fill(_EXAMPLE_KEYS, own, params)
+    sql = label_scope.fill(_EXAMPLE_KEYS, own, params, table="loom.memory")
     rows = await ch.query_all(sql, params=params)
     return [str(r["memory_key"]) for r in rows]
 
@@ -222,7 +222,9 @@ async def shape_keys(
         "per_shape": per_shape,
     }
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
-    sql = label_scope.fill(_SHAPE_KEYS.format(shapes=ranges, copyable=_COPYABLE), own, params)
+    sql = label_scope.fill(
+        _SHAPE_KEYS.format(shapes=ranges, copyable=_COPYABLE), own, params, table="loom.memory"
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [str(r["memory_key"]) for r in rows]
 

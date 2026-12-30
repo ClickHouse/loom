@@ -215,7 +215,8 @@ class ArchiveTurn(Protocol):
 
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """Live sync's rules on the item, with no write and no record kept; ArchivePaused
-        when they cannot be applied yet."""
+        when they cannot be applied yet, HoldsUnreadable when its read of the legal holds
+        fails."""
         ...
 
     async def write(
