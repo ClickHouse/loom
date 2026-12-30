@@ -46,6 +46,8 @@ _NEW = "00000000-0000-0000-0000-0000000000a2"
 _MID = "00000000-0000-0000-0000-0000000000a4"
 _R21 = "00000000-0000-0000-0000-0000000000b1"
 _R16 = "00000000-0000-0000-0000-0000000000b3"
+_R22 = "00000000-0000-0000-0000-0000000000b7"
+_R32 = "00000000-0000-0000-0000-0000000000b6"
 _R31 = "00000000-0000-0000-0000-0000000000b2"
 _MEMORY = "00000000-0000-0000-0000-0000000000ff"
 _KEY = "decision:storage:which-store"
@@ -380,13 +382,15 @@ async def _count_purged(
     heads: dict[str, Any],
     *,
     redacted: Sequence[int] = (10,),
+    namespace: str = "team",
     journal: dict[str, list[tuple[int, str, bool]]] | None = None,
 ) -> tuple[int, list[str]]:
-    """`_purge_kind_records` of the `redacted` versions of the target `team` (its plain
-    version 10 by default), the key's `versions` by name (version, outcome, tombstoned)
-    and its decision `records` (id, stamp, outcome), with the live `heads` by name;
-    returns the count and the ids purged. With `journal`, under the Postgres authority, whose journal holds those
-    versions by name, read through `pg_memory.key_versions`."""
+    """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
+    target `team`'s version 10 by default), the key's `versions` by name (version,
+    outcome, tombstoned) and its decision `records` (id, stamp, outcome), with the live
+    `heads` by name; returns the count and the ids purged. With `journal`, under the
+    Postgres authority, whose journal holds those versions by name, read through
+    `pg_memory.key_versions`."""
     by_name = {
         name: [{"version": v, "sha": _sha(text), "tomb": int(tomb)} for v, text, tomb in rows]
         for name, rows in versions.items()
@@ -427,7 +431,7 @@ async def _count_purged(
         monkeypatch.setattr(pg, "fetch", fetch)
         _postgres_records(monkeypatch, ch)
     count = await curation._purge_kind_records(
-        "acme", _target(namespace="team"), list(redacted), heads
+        "acme", _target(namespace=namespace), list(redacted), heads
     )
     ids = {tuple(s.params["ids"]) for s in ch.statements(kind="execute")}
     assert len(ids) <= 1
@@ -552,6 +556,88 @@ async def test_a_pin_under_the_other_name_takes_no_record_from_a_restatement_the
     versions = {"team": team, "team~derived": hidden}
     purged = await _count_purged(monkeypatch, versions, records, heads, redacted=(10, 15))
     assert purged == (2, [_OLD, _R16])
+
+
+@pytest.mark.parametrize("redacted_in", ["shadow", "target"])
+async def test_a_row_moved_out_of_the_shadow_keeps_the_record_it_was_written_with(
+    monkeypatch: pytest.MonkeyPatch, redacted_in: str
+) -> None:
+    """A declassification or a disclosure copies a shadow row to the target with no new
+    record, then tombstones the row in the shadow. With `shadow`, X written in the shadow
+    at 10 (record 11) moved to the target at 20, the shadow's tombstone at 21; an admin
+    who reads the label redacts version 10, and its tombstone copy with it. With
+    `target`, X at the target's 10 (record 11), restated under a label in the shadow at
+    20 (record 21), which tombstoned the target at 21, moved back to the target at 30,
+    the shadow's tombstone at 31; an admin redacts version 10, and its tombstone copy 21.
+    The target's live head holds X either way and both records state it: nothing is
+    purged. Fails with `shadow` when a head's run of copies stops at the move: record
+    11, the only record of a decision every reader of the target is served, is purged
+    (1). Fails with `target` when a record goes with the newest live version before it
+    and one that states a redacted text goes whatever its version: record 21, the moved
+    row's own, is purged and version 10's kept (1)."""
+    if redacted_in == "shadow":
+        team = [(20, "x", False)]
+        shadow = [(10, "x", False), (21, "x", True)]
+        records = [(_OLD, 11, "x")]
+        heads = _live(20)
+    else:
+        team = [(10, "x", False), (21, "x", True), (30, "x", False)]
+        shadow = [(20, "x", False), (31, "x", True)]
+        records = [(_OLD, 11, "x"), (_R21, 21, "x")]
+        heads = _live(30)
+    versions = {"team": team, "team~derived": shadow}
+    namespace = "team~derived" if redacted_in == "shadow" else "team"
+    purged = await _count_purged(
+        monkeypatch, versions, records, heads, redacted=(10, 21), namespace=namespace
+    )
+    assert purged == (0, [])
+
+
+@pytest.mark.parametrize("copy", ["none", "other_text", "same_text"])
+async def test_a_record_that_lands_after_a_copy_under_the_other_name_stays_with_its_version(
+    monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """The target holds X at 10 (record 11), Y at 20 (record 21) and X restated at 30,
+    its live head, whose record lands at 32: a record op writes the row, then the
+    record, under no key lock. An admin redacts version 10. With `other_text`, the
+    shadow holds a kept Z at 5 (record 6) under a label the admin does not read, and an
+    entity pass copies it at 31, between the head's row and its record; with
+    `same_text`, the kept version and its copy hold X, so record 32 could be either the
+    head's or the copy's. The count and the ids purged are 1, version 10's record, with
+    record 32 kept. Fails with `other_text` when a record goes with the newest live
+    version before it whatever its text: record 32 goes with the copy at 31, which
+    neither head keeps, and, stating the redacted text, is purged (2)."""
+    team = [(10, "x", False), (20, "y", False), (30, "x", False)]
+    records = [(_OLD, 11, "x"), (_R21, 21, "y"), (_R32, 32, "x")]
+    heads = _live(30)
+    shadow: list[tuple[int, str, bool]] = []
+    if copy != "none":
+        text = "z" if copy == "other_text" else "x"
+        shadow = [(5, text, False), (31, text, False)]
+        records.append((_MID, 6, text))
+        heads.update(_live(31, "team~derived"))
+    versions = {"team": team, "team~derived": shadow}
+    assert await _count_purged(monkeypatch, versions, records, heads) == (1, [_OLD])
+
+
+@pytest.mark.parametrize("labelled", ["x", "z"])
+async def test_a_record_of_a_version_the_redaction_leaves_stays_whatever_it_states(
+    monkeypatch: pytest.MonkeyPatch, labelled: str
+) -> None:
+    """The target holds X at 10 (record 11); a labelled write stores `labelled` in the
+    shadow at 20 (record 22) and tombstones the target at 21; a plain Y at the target's
+    30, its live head, tombstones the shadow at 31. An admin who does not read the label
+    redacts version 10, and its tombstone copy 21. The labelled version stays as it is,
+    and so does its record: the count and the ids purged are 1, version 10's record,
+    whether the labelled write held X or Z. Fails with `x` when every record that states
+    a redacted text is purged: record 22 goes too (2), so the count tells whether a
+    version the admin is not served stated the text."""
+    team = [(10, "x", False), (21, "x", True), (30, "y", False)]
+    shadow = [(20, labelled, False), (31, labelled, True)]
+    records = [(_OLD, 11, "x"), (_R22, 22, labelled)]
+    versions = {"team": team, "team~derived": shadow}
+    purged = await _count_purged(monkeypatch, versions, records, _live(30), redacted=(10, 21))
+    assert purged == (1, [_OLD])
 
 
 async def test_under_postgres_a_tombstone_only_the_journal_holds_marks_the_rewrite(

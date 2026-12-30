@@ -1191,16 +1191,17 @@ personal detail that leaked into an earlier version.
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
-the version: `memory.record.history` of that record returns nothing, and
-`records_deleted` counts the records (0 for any other memory, and on a repeat). The
-redacted version row stays as the marker. A record that states the redacted text is
-deleted whichever version of the key it was written with, the live head's aside. The
-key's other records keep every field; a conflict row that named the deleted record goes
-with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
-holds the record with the changes its source stated. A decision's lineage edges stay:
-their quotes are the source document's words, which the decision cascade empties once
-the document is removed for privacy, and so does an erasure of the document's writer or
-namespace.
+the version: `memory.record.history` of that record returns nothing, and `records_deleted`
+counts the records (0 for any other memory, and on a repeat). The redacted version row
+stays as the marker. A record goes with the version it was written with, found by its
+stamp and the text it states: the record of a version the redaction leaves in place stays
+even when it states the redacted text, and so does one that could be either a redacted
+version's or that of a later version with the same text. The key's other records keep
+every field; a conflict row that named the deleted record goes with it, and so does a
+decision proposal built on it (`loom.decision_proposals`), which holds the record with the
+changes its source stated. A decision's lineage edges stay: their quotes are the source
+document's words, which the decision cascade empties once the document is removed for
+privacy, and so does an erasure of the document's writer or namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema

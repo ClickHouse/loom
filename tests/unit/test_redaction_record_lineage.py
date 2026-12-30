@@ -168,6 +168,52 @@ def test_a_head_is_judged_by_the_versions_under_its_own_name() -> None:
     assert records_of_versions(copied, [10, 25], records, live=20, apart={10, 25}) == ["r1"]
 
 
+def test_a_head_moved_out_of_the_shadow_continues_its_run_there() -> None:
+    """A declassification copies the shadow's X at 10 (record 11) to the target at 20
+    and tombstones it in the shadow at 21: with `moves_in`, the target head's run goes on
+    into the shadow, so a redaction of version 10 and its tombstone copy keeps record 11,
+    the record the moved row was written with. A shadow head takes no move in, and a
+    target write of the same text after the shadow's version was deleted copies nothing:
+    the record goes."""
+    moved = [
+        Version(10, _sha("x")),
+        Version(20, _sha("x")),
+        Version(21, _sha("x"), tombstoned=True),
+    ]
+    records = [_record("r11", 11, "x")]
+    shadow = {10, 21}
+    assert records_of_versions(moved, [10, 21], records, live=20, apart=shadow, moves_in=True) == []
+    assert records_of_versions(moved, [10, 21], records, live=20, apart=shadow) == ["r11"]
+    deleted = [
+        Version(10, _sha("x")),
+        Version(15, _sha("x"), tombstoned=True),
+        Version(20, _sha("x")),
+    ]
+    shadow = {10, 15}
+    assert records_of_versions(
+        deleted, [10, 15], records, live=20, apart=shadow, moves_in=True
+    ) == ["r11"]
+
+
+def test_a_version_the_redaction_leaves_keeps_its_record() -> None:
+    """X at 10, Y at 20, X written again at 30 and Z at 40, the live head: version 30 is
+    no copy of 10, so a redaction of 10 leaves it, and its record stays though it states
+    the redacted text."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("z")),
+    ]
+    records = [
+        _record("r11", 11, "x"),
+        _record("r21", 21, "y"),
+        _record("r31", 31, "x"),
+        _record("r41", 41, "z"),
+    ]
+    assert records_of_versions(history, [10], records, live=40) == ["r11"]
+
+
 def test_a_rewrite_after_a_tombstone_takes_the_heads_records_back() -> None:
     """Plain writes put X at the target's 10, Y at 20 and X at 30; a labelled write
     stores L in the shadow at 40 and tombstones the target at 41; a plain writer writes X

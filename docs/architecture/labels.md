@@ -3913,24 +3913,26 @@ tombstoned one included.
   a delete announces no version it does not serve; a failure is logged with the version's
   org, id and number for an operator to scrub it again. A kind's records are filed under
   the target whichever name holds the row, so the scrub purges them there, matched to the
-  key's versions under both names. The record of each of the key's live heads, under
-  either name, stays, since it exists only because that head does, so the purge and the
-  count are those of a key with no such head when the caller is not served it. A head's
-  records are judged by the versions under its own name: one under the other name with the
-  same text is never taken for a copy of the head. A record is the head's when the newest
-  live version of the key at or before its stamp, under either name, is of the head's run:
-  any live version may stamp a record (a write, a restatement, a rewrite or a restore
-  after a tombstone), and a tombstone stamps none. A request to change the memory is filed
-  under the name of the head it was refused on or under the target a caller names, so the
-  key's requests are purged under both names. A definition's drafts and plans are filed
-  under the target and scrubbed there, unless the key's live head stored under the target
-  still serves the text. A head in the shadow spares none, since drafts kept for it would
-  tell a caller it does not serve that a live version still holds the text; a reader of
-  the label who redacts an older copy of the shadow head's text therefore loses that
-  text's drafts and plan item, where a key with no shadow keeps them. A head stored under
-  the target spares them even when a removal the caller lacks hides it, as for a key with
-  no shadow, so the drafts kept then show that a version the caller is not served holds
-  the text.
+  key's versions under both names. A record goes only with the version it was written
+  with, paired by its stamp and its text under either name: a version the scrub leaves in
+  place keeps its record whatever text the record states, and so does the run of copies of
+  each of the key's live heads, so the purge and the count do not depend on a version the
+  caller is not served. A record that could be either a redacted version's or that of a
+  later version with the same text stays. A head's run is read under its own name, where a
+  copy is stored: a version under the other name with the same text is no copy of the
+  head. A move is the exception: a declassification or a disclosure copies a shadow row to
+  the target with no new record, so a target head holding the text of the shadow's live
+  version right before it keeps the records written with the shadow's run. A request to
+  change the memory is filed under the name of the head it was refused on or under the
+  target a caller names, so the key's requests are purged under both names. A definition's
+  drafts and plans are filed under the target and scrubbed there, unless the key's live
+  head stored under the target still serves the text. A head in the shadow spares none,
+  since drafts kept for it would tell a caller it does not serve that a live version still
+  holds the text; a reader of the label who redacts an older copy of the shadow head's
+  text therefore loses that text's drafts and plan item, where a key with no shadow keeps
+  them. A head stored under the target spares them even when a removal the caller lacks
+  hides it, as for a key with no shadow, so the drafts kept then show that a version the
+  caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

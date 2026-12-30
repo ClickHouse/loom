@@ -1491,7 +1491,8 @@ async def _purge_kind_records(
     of the version's namespace, where a record write files them whichever name holds the
     key's row, and matched to the key's versions under both of its names. `heads` are the
     key's live heads by the name each is stored under (`KeyHeads.by_name`): each keeps
-    its record, judged by the versions under its own name, so a record goes only when
+    its record, judged by its run of copies under its own name, and a head under the
+    target by the shadow's run a move copied to it too, so a record goes only when
     judging it by every live head purges it. A head the caller is not served counts too:
     its record exists only because the head does, so keeping it leaves the purge and the
     count as with no such head. A version of any other memory reads no record table, and
@@ -1521,6 +1522,8 @@ async def _purge_kind_records(
             records,
             live=head.version,
             apart={v.version for n, versions in by_name.items() if n != name for v in versions},
+            # A declassification or a disclosure moves a row from the shadow to the target.
+            moves_in=name == home,
             stated_only=stated_only,
         )
         for name, head in heads.items()
