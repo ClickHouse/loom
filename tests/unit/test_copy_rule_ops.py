@@ -1011,11 +1011,19 @@ async def test_project_route_needs_one_live_personal_rule(
         assert await route(ALICE) == (name if char == "a" else "")
         assert await route(BOB) == ""
         assert await route(ROBOT) == ""
+    second = rules.rows[ORG, TEAM, name]
+    second["from_namespace"] = "hidden"
+    assert await route(ALICE) == ""
+    second["from_namespace"] = SOURCE
     rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION - 1
     await save(ALICE, name, conditions=conditions, enabled=False)
     assert await route(ALICE) == ""
     rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION
     assert await route(ALICE) == "project-" + "a" * 32
+    for reason in ("restricted", "owner_revoked", "owner_lost_access", "unverified"):
+        rules.standing = reason
+        assert await route(ALICE) == ""
+    rules.standing = "ok"
     rules.unread.add(SOURCE)
     assert await route(ALICE) == ""
     rules.unread.clear()

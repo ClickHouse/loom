@@ -128,13 +128,15 @@ async def _tick() -> dict[str, int]:
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return done
-    opted = await store.opted_in(limit=_OPTED_IN_CAP + 1, refused=refused)
+    opted = await store.opted_in(
+        limit=_OPTED_IN_CAP + 1,
+        refused=refused,
+        findings_only=settings.curator_enabled == "findings",
+    )
     if len(opted) > _OPTED_IN_CAP:
         over = RuntimeError(f"more than {_OPTED_IN_CAP} namespaces set a curator mode")
         pass_context.note_failure(over, "selection")
         opted = opted[:_OPTED_IN_CAP]
-    if settings.curator_enabled == "findings":
-        opted = [row for row in opted if row["mode"] == codes.MODE_FINDINGS]
     if not opted:
         return done
     # The read leaves out only suspended orgs. In a process that holds the map, this

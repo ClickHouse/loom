@@ -211,7 +211,10 @@ def _rows(out: Any) -> dict[tuple[str, str, str], tuple[str, str]]:
 
 
 @needs_clickhouse
-async def test_project_lessons_only_match_the_intended_team_and_rule(preview: Any) -> None:
+async def test_project_lessons_only_match_the_intended_team_and_rule(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(copy_rules, "MAX_CANDIDATES", 1)
     rule_id = "project-" + "a" * 32
     preview.rules[rule_id] = _rule(rule_id=rule_id)
     prefix = f"lessons/{rule_id}/"
@@ -226,8 +229,10 @@ async def test_project_lessons_only_match_the_intended_team_and_rule(preview: An
             _source("lessons/without-rule", tags=intended),
         )
     )
-    assert (await run()).matched == 0
+    generic = await run()
+    assert generic.matched == 0 and not generic.truncated
     out = await run(rule_id=rule_id)
+    assert not out.truncated
     assert [(r.memory_key, r.status) for r in out.rows] == [(prefix + "ours", "would_apply")]
 
 

@@ -388,7 +388,7 @@ export function NamespacePickerList({
     else items[to].focus();
   };
   const onPick = (namespace: string) => {
-    const picked = (rows ?? stored)?.find((r) => r.namespace === namespace);
+    const picked = allRows?.find((r) => r.namespace === namespace);
     pickNamespace(namespace);
     onClose();
     if (

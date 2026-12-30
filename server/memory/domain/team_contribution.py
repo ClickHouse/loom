@@ -10,6 +10,7 @@ from server.memory.domain import lock, sensitivity, trust
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import TeamPromotion
 
+PROJECT_KEY = r"^lessons/(project-[0-9a-f]{32})/"
 SHARE = "share-with-team"
 PUBLISH = "auto-publish"
 _PRIVATE = (
@@ -28,7 +29,7 @@ _PRIVATE = (
 
 def routed_to(row: Any, team: str, rule_id: str) -> bool:
     """A generic rule must not take a lesson marked for a different team or consent."""
-    reserved = re.match(r"^lessons/(project-[0-9a-f]{32})/", row.memory_key)
+    reserved = re.match(PROJECT_KEY, row.memory_key)
     targets = {tag for tag in row.tags or () if tag.startswith("project-team:")}
     if reserved is None:
         return not targets

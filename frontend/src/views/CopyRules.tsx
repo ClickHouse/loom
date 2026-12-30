@@ -168,7 +168,12 @@ function RuleList() {
       if (was === null || was.error != null) return was;
       const listed = was.rules.find((r) => r.rule_id === rule.rule_id);
       const row = { ...rule, last_run: rule.last_run ?? listed?.last_run };
-      return { ...was, rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId) };
+      return {
+        ...was,
+        rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId),
+        project_rule_id:
+          was.project_rule_id === row.rule_id && !isProjectRule(identity.namespace, row) ? "" : was.project_rule_id,
+      };
     });
 
   const toggle = async (rule: CopyRule, enabled: boolean) => {
@@ -292,7 +297,7 @@ function RuleList() {
                 ? `Loom checks for lessons marked for ${identity.namespace} every ${project.schedule.every_hours === 1 ? "hour" : project.schedule.every_hours + " hours"}. Pausing stops future copies. Existing proposals and published lessons stay.`
                 : "Automatic sharing is paused. Preview the rule below to check what will be shared before scheduling it."}
             </p>
-            {project.enabled && project.from_namespace && (
+            {project.enabled && project.schedule?.live && project.from_namespace && (
               <Button htmlType="button" type="secondary" onClick={() => void toggle(project, false)}>
                 Pause sharing
               </Button>

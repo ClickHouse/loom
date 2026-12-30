@@ -183,18 +183,37 @@ describe("CopyRules", () => {
     });
     return project;
   }
-  it("offers sharing again after a member deletes their active project rule", async () => {
-    const user = userEvent.setup();
+  it.each(["deletes", "revises"])(
+    "offers sharing again after a member %s their active project rule",
+    async (action) => {
+      const user = userEvent.setup();
+      const project = listedProject();
+      useStore.setState({
+        whoami: { ...person(OLGA), is_service_account: false },
+        myNamespaces: [member("writer"), { ...member("admin"), namespace: project.from_namespace, kind: "memory" }],
+      });
+      page();
+      const menu = await menuOf(user, project.rule_id);
+      if (action === "deletes") {
+        await user.click(menu.remove);
+        const confirm = await screen.findByRole("dialog", { name: `Delete copy rule ${project.rule_id}?` });
+        await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+      } else {
+        await user.click(menu.revise);
+        const dialog = await screen.findByRole("dialog", { name: "Revise copy rule" });
+        await user.type(within(dialog).getByLabelText("Key starts with"), "ops/");
+        await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      }
+      expect(await screen.findByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
+    },
+  );
+  it("does not offer to pause a project rule after its schedule is turned off", async () => {
     const project = listedProject();
-    useStore.setState({
-      whoami: { ...person(OLGA), is_service_account: false },
-      myNamespaces: [member("writer"), { ...member("admin"), namespace: project.from_namespace, kind: "memory" }],
-    });
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: { ...project, schedule: null }, revised: false });
     page();
-    await user.click((await menuOf(user, project.rule_id)).remove);
-    const confirm = await screen.findByRole("dialog", { name: `Delete copy rule ${project.rule_id}?` });
-    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
-    expect(await screen.findByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
+    await userEvent.setup().click(await screen.findByRole("switch", { name: `Run on a schedule: ${project.rule_id}` }));
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pause sharing" })).toBeNull();
   });
   it("pauses a member’s automatic sharing without deleting any rule", async () => {
     const project = listedProject();

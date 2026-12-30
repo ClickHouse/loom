@@ -434,8 +434,7 @@ async def _project_rule_id(org: str, team: str, rules: list[CopyRule]) -> str:
     active = [
         rule
         for rule in rules
-        if rule.from_namespace
-        and rule.readable
+        if rule.readable
         and rule.enabled
         and rule.schedule
         and rule.schedule.live
@@ -449,9 +448,13 @@ async def _project_rule_id(org: str, team: str, rules: list[CopyRule]) -> str:
         return ""
     rule = mine[0]
     if (
-        not await row_in_scope(org, team, Role.WRITER)
+        not rule.from_namespace
+        or not rule.schedule
+        or not await row_in_scope(org, team, Role.WRITER)
         or not await row_in_scope(org, rule.from_namespace, Role.WRITER)
         or not await namespace_is_own(org, rule.from_namespace)
+        or await standing(org, rule.owner, rule.from_namespace, team, rule.schedule.consented_at)
+        != "ok"
     ):
         return ""
     return rule.rule_id
@@ -792,6 +795,8 @@ async def _evaluate(
             org,
             source,
             conditions,
+            team=namespace,
+            rule_id=rule_id,
             now=now,
             scope=scope,
             limit=MAX_CANDIDATES + 1,
