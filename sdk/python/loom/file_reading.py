@@ -51,6 +51,9 @@ def _docstring(node: Node, lines: list[str]) -> range:
     value = first.named_child(0)
     if value is None or value.type != "string":
         return range(0)
+    # An interpolated string can execute calls inside its braces.
+    if any(child.type == "interpolation" for child in value.named_children):
+        return range(0)
     lo, hi = value.start_point.row, value.end_point.row
     # Leave the lines alone when either boundary shares a line with code.
     if (
@@ -111,7 +114,12 @@ def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) 
         if root is None:
             continue
         for node in _nodes(
-            root, *_ROUTINES, "identifier", "property_identifier", "field_identifier"
+            root,
+            *_ROUTINES,
+            "identifier",
+            "property_identifier",
+            "field_identifier",
+            "type_identifier",
         ):
             if node.type in _ROUTINES:
                 name = _text(node.child_by_field_name("name"))

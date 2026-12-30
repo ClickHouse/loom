@@ -56,6 +56,30 @@ def test_a_long_docstring_cannot_separate_the_signature_from_a_short_body() -> N
     assert len(hits["cancel.py"]) < 20
 
 
+@pytest.mark.parametrize("prefix", ["f", "fr", "RF"])
+def test_an_interpolation_can_execute_a_call(prefix: str) -> None:
+    source = (
+        "def process(ticket):\n    "
+        + prefix
+        + '"""\n    {charge(ticket)}\n    """\n    return True\n'
+        + "\n" * 40
+    )
+    assert 3 in _selected({"orders.py": source}, "Where does charge run?")["orders.py"]
+
+
+def test_a_java_constructor_call_keeps_the_caller() -> None:
+    sources = {
+        "src/App.java": "\n" * 40 + "class App { void run() { new Worker(); } }",
+        "src/Worker.java": "\n" * 40 + "class Worker { Worker() { applyRetryDelay(); } }",
+    }
+    assert _selected(sources, "Where is the retry delay?") == {p: {41} for p in sources}
+
+
+def test_headers_share_the_byte_limit_without_displacing_short_source_lines() -> None:
+    sources = {p + ".py": "total = 3\n" * 32 for p in "abc"}
+    assert _selected(sources, "Where is the total?") == {p: set(range(1, 33)) for p in sources}
+
+
 def test_separated_actions_keep_their_own_code() -> None:
     noise = "    pending = pending.next\n" * 130
     text = (

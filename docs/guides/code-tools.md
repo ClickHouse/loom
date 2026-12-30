@@ -687,10 +687,11 @@ and mark gaps between ranges. An empty tuple leaves the choice to the host.
 For example, one file can be too large or lack a useful match. Each file
 must fit in 256 KiB and contain at most 16,000 line feeds.
 
-The plan allows up to 96 lines and 4,800 UTF-8 bytes in all. This counts
-each path on its own line and each source line with its number, a tab and
-a line feed. Separate ranges in a file can have a line of three dots
-between them. Tool wrappers and the question take additional space.
+The plan allows up to 96 source lines across the files. A separate
+limit of 4,800 UTF-8 bytes covers each path on its own line and each
+source line with its number, a tab and a line feed. The byte limit
+includes room for a line of three dots between ranges in the same file.
+Tool wrappers and the question take additional space.
 
 The helper uses words from the question. With a supported syntax parser it
 can keep a short routine together and suggest a call beside a declaration
