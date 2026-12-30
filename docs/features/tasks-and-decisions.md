@@ -715,9 +715,10 @@ one a writer gave. A row whose read reads them names in `source_class` the copie
 (`imported` or `external`), as a decision row does, where a copy wrote that record under a row written in Loom, so the
 fence reads a name the record's writer sent as copied text. It names that class also where the record names no one or
 `search.query`'s `fields` leave them out of the answer, and a row whose read reads none of them names its own class
-([provenance](provenance.md#copied-text-reaching-a-model)). A `conflicts.list` row names no class of its decision, so
-the fence reads its people as copied text, beside any basis and with none. A decision the extractor recorded names no
-decision maker unless a quote of its conversation says who decided
+([provenance](provenance.md#copied-text-reaching-a-model)). A `conflicts.list` row reads its records within 40 ms and
+names its memory's class alone when that read did not answer, and when its record stores no class, which is read by
+the row's: the fence reads a conflict row's people as copied text, beside any basis and with none. A decision the
+extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address

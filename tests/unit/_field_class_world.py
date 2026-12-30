@@ -115,7 +115,10 @@ async def requests_with_another_party(
     party: the person `ci` under the audience `group:g` as the gate binds it for `op`, the
     agent `sa:helper:triage` of a bot, the person `u1` whose call runs through the bot
     `sa:helper`, and the person `u1` and the bot `sa:helper` on a call the trusted caller
-    `gateway` carries. A case runs each inside `acting_as(auth)` and `reach.bound(bound)`."""
+    `gateway` carries. A case runs each inside `acting_as(auth)` and `reach.bound(bound)`,
+    past the gate, which answers a narrowed audience 403 `audience_unsupported` before the
+    handler for an op that cannot keep its answer to one: the first reaches such an op's
+    handler here alone."""
 
     def admin(subject: str, **fields: Any) -> AuthInfo:
         return principal(
