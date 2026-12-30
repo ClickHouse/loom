@@ -376,24 +376,30 @@ async def test_the_masking_pass_works_on_a_moves_source_copies(
 
 
 @pytest.mark.parametrize("state", ["dropping", "dropped", "active"])
-async def test_an_erasures_heads_go_on_the_moved_copy_and_a_refusal_fails_unless_it_drops(
+async def test_an_erasures_rows_go_on_the_moved_copy_and_a_refusal_fails_unless_it_drops(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    """A refusal on the source copy is left once its drop began; any other fails the batch
-    before its heads land on the namespace's shard, so the step runs again on both."""
+    """A hold's kept keys and an erasure's heads go on the source copy under the erasure
+    guard; a refusal there is left once its drop began, and any other fails the batch
+    before its rows land on the namespace's shard, so the step runs again on both. A batch
+    with neither reads no move."""
     flipped = Entry(**{**ENTRY.__dict__, "state": "active", "shards": ENTRY.target, "target": ()})
     bucket = content_writer.Bucket(flipped, 0, None)  # type: ignore[arg-type]
-    sent: list[tuple[str, bool]] = []
+    sent: list[tuple[str, str, bool]] = []
+    reads: list[int] = []
 
-    async def draining(_org: str, _ns: str, _ns_id: int) -> list[int]:
+    async def draining(_org: str, _ns: str, ns_id: int) -> list[int]:
+        reads.append(ns_id)
         return [1]
 
     async def writer_client(shard_id: int) -> str:
         return f"shard{shard_id}"
 
-    async def insert_heads(_b: Any, c: str, heads: Any, *, erasure: bool = False) -> bool:
-        sent.append((c, erasure))
-        return True  # the copy's guard refused
+    async def insert_guarded(
+        _b: Any, c: str, table: str, rows: Any, *, erasure: bool = False
+    ) -> bool:
+        sent.append((c, table, erasure))
+        return bool(rows)  # the copy's guard refuses every row
 
     async def rows(c: str, org_id: int, ns_ids: Any) -> dict[int, content_placement.Placed]:
         assert (c, org_id, list(ns_ids)) == ("shard1", 7, [11])
@@ -401,14 +407,21 @@ async def test_an_erasures_heads_go_on_the_moved_copy_and_a_refusal_fails_unless
 
     monkeypatch.setattr(moves, "draining", draining)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
-    monkeypatch.setattr(content_writer, "_insert_heads", insert_heads)
+    monkeypatch.setattr(content_writer, "_insert_guarded", insert_guarded)
     monkeypatch.setattr(content_placement, "rows", rows)
-    if state == "active":
-        with pytest.raises(BackendUnavailableError, match="shard 1 took no erasure heads"):
-            await content_writer._erase_draining(bucket, [{"state": "erased"}])
-    else:
-        await content_writer._erase_draining(bucket, [{"state": "erased"}])
-    assert sent == [("shard1", True)]
+    await content_writer._on_draining(bucket, [], [])
+    assert reads == [] and sent == []
+    for held, heads, tables in (
+        ([{"hold_no": 1}], [], ["held_keys"]),
+        ([], [{"state": "erased"}], ["held_keys", "heads"]),
+    ):
+        sent.clear()
+        if state == "active":
+            with pytest.raises(BackendUnavailableError, match="shard 1 refused"):
+                await content_writer._on_draining(bucket, held, heads)
+        else:
+            await content_writer._on_draining(bucket, held, heads)
+        assert sent == [("shard1", t, True) for t in tables]
 
 
 def _flip_run(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> Any:

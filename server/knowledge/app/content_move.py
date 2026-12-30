@@ -42,9 +42,8 @@ started again goes on after the last one.
    every one the target holds.
 8. A reader that still has the old row finds the source `draining` and reads the
    directory again (`content_placement.served`). Every erasure step's batch writes its
-   heads on both copies until the drop (`content_writer`), and the masking pass masks
-   both. The hold rule writes on the target alone: a set-back onto the source copy writes
-   it again (`content_holds.rule_after_restore`).
+   heads on both copies until the drop (`content_writer`), and so do a hold's kept keys
+   and the hold rule (`content_holds`); the masking pass masks both.
 9. Once a complete backup of the target started after the flip, the run marks the move
    `dropping` in a transaction that holds the namespace's directory row lock, finds the row
    still serving from the target and finds no restore of the target unfinished; a restore's
@@ -557,11 +556,10 @@ async def _next_generation(run: _Run) -> int:
 SET_BACK: Final = (
     "the restore of the target shard, which sets the namespace back on its source copy"
 )
-# What a run waits for while the namespace reads `dropping` under its id: a namespace
-# erasure under a legal hold turns it `active` again, and an org deletion drops both copies.
+# What a run waits for while the namespace reads `dropping` under its id.
 DROPPING: Final = (
-    "the erasure or org deletion that reads the namespace dropping, which turns it active "
-    "again or drops both copies"
+    "the namespace's drop: a namespace erasure under a legal hold, which turns it active "
+    "again, or the org's deletion, which drops both copies"
 )
 
 

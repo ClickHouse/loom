@@ -46,6 +46,7 @@ from server.knowledge.workers import source_governance
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import server_error
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
@@ -600,13 +601,16 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
     ]
 
 
-async def test_the_rule_leaves_a_flipped_moves_source_copy_to_a_set_back(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("state", ["draining", "dropping", "active"])
+async def test_the_rule_writes_on_every_bucket_of_a_flipped_moves_source_copy_until_its_drop(
+    monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    """Fails when the rule writes on the source copy a flipped move keeps until its drop: a
-    document target's `held_keys` rows reach the target alone, so the rule there would end
-    versions the hold keeps, and a set-back onto that copy writes the rule again once its
-    replay brought those rows back (`rule_after_restore`)."""
+    """Fails when the rule skips the source copy a flipped move keeps until its drop, which
+    then keeps the versions the rule ends on the target, plaintext vectors and postings
+    among them, until an operator's next move run; when that copy takes only the buckets
+    the directory row places on it, though it holds them all; when a refusal there because
+    its drop began fails the step, or marks the copy for a recount; or when a refusal on a
+    copy whose `draining` row never landed passes."""
     calls: list[tuple[Any, ...]] = []
 
     async def rule(*_a: Any) -> tuple[str, dict[str, Any]]:
@@ -616,23 +620,49 @@ async def test_the_rule_leaves_a_flipped_moves_source_copy_to_a_set_back(
         return f"shard{shard_id}"
 
     async def apply_rule(c: Any, sql: str, params: dict[str, Any]) -> int:
+        if c == "shard5" and state != "draining":
+            raise server_error(f"{content_placement.GUARD_MESSAGE}: while executing throwIf")
         calls.append(("rule", c, params["first"]))
         return 1
 
     async def mark_recount(c: Any, **_kw: Any) -> None:
         calls.append(("recount", c))
 
-    async def draining(*_a: Any) -> list[int]:
+    async def draining(_org: str, _ns: str, ns_id: int) -> list[int]:
+        assert ns_id == TEAM.ns_id
         return [5]
+
+    async def rows(c: Any, org_id: int, ns_ids: Any) -> dict[int, content_placement.Placed]:
+        assert (c, org_id, list(ns_ids)) == ("shard5", 7, [11])
+        return {11: content_placement.Placed(7, 11, 2, state, 0, "acme", "team")}
 
     monkeypatch.setattr(content_holds, "_rule", rule)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(shard_store, "apply_rule", apply_rule)
     monkeypatch.setattr(content_holds, "mark_recount", mark_recount)
     monkeypatch.setattr(content_moves, "draining", draining)
+    monkeypatch.setattr(content_placement, "rows", rows)
+    holds = content_holds.Holds("team", (1,), NO_HOLDS)
     first, _ = bucket_range(0, TEAM.writer_buckets)
-    assert await content_holds.apply_rule(TEAM, content_holds.Holds("team", (1,), NO_HOLDS)) == 1
-    assert calls == [("rule", "shard1", first), ("recount", "shard1")]
+    second, _ = bucket_range(1, TEAM.writer_buckets)
+    # The directory row places bucket 0 alone on shard 1.
+    on_target = [("rule", "shard1", first), ("recount", "shard1")]
+    if state == "active":
+        with pytest.raises(BackendUnavailableError, match="shard 5 refused"):
+            await content_holds.apply_rule(TEAM, holds)
+        assert calls == on_target
+        return
+    written = await content_holds.apply_rule(TEAM, holds)
+    if state == "dropping":
+        assert written == 1 and calls == on_target
+        return
+    assert written == 3
+    assert calls == [
+        *on_target,
+        ("rule", "shard5", first),
+        ("rule", "shard5", second),
+        ("recount", "shard5"),
+    ]
 
 
 # -- more targets than one field carries ---------------------------------------------------

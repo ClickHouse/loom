@@ -312,6 +312,16 @@ async def draining(org: str, namespace: str, ns_id: int) -> list[int]:
     return [] if row is None else _move(row).source_shards()
 
 
+async def org_shards(org: str) -> set[int]:
+    """Every source and target shard of `org`'s moves, ended ones among them: an aborted or
+    reverted move's target and a flipped move's source may hold a copy of a namespace's
+    rows the directory places on no shard, until the masking pass drops it."""
+    rows = await pg.fetch("SELECT source, target FROM loom.content_moves WHERE org = $1", org)
+    return {r.shard for row in rows for r in _ranges(row["source"])} | {
+        int(row["target"]) for row in rows
+    }
+
+
 async def flipped_onto(shard: int) -> list[Move]:
     """The flipped moves onto `shard` whose drop no run has claimed (`claim_drop`): until
     the target's next backup holds what they copied, no backup or batch log does, and a
@@ -723,6 +733,7 @@ __all__ = [
     "insert",
     "now",
     "open_move",
+    "org_shards",
     "postings_bound",
     "sending",
     "sending_until",

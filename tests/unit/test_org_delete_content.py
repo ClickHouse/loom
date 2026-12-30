@@ -84,8 +84,12 @@ class _World:
         self.saved: list[Deletion] = []
         # The source shards of each namespace's flipped move whose copy is not dropped yet.
         self.moved: dict[str, list[int]] = {}
+        # Every shard a move of the org named, ended ones among them: OPS's, 9 to 2.
+        self.move_shards = {2, 9}
         # Each namespace's directory row state under its lock, where not `active`.
         self.locked: dict[str, str] = {}
+        # The shards whose writer service does not answer.
+        self.down: set[int] = set()
 
 
 @pytest.fixture
@@ -112,6 +116,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def moved_from(entry: Entry) -> list[int]:
         return w.moved.get(entry.namespace, [])
+
+    async def moved_shards(org: str) -> set[int]:
+        return set(w.move_shards)
 
     async def stop_move(entry: Entry) -> Entry:
         # An unflipped move is aborted, and its target copy marked `dropping` by the abort.
@@ -156,6 +163,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return content_directory._Registry(1, 0.0, dict(w.shards), dict(w.warehouses))
 
     async def writer_client(shard_id: int) -> int:
+        if shard_id in w.down:
+            raise ConnectionError(f"shard {shard_id} does not answer")
         return shard_id
 
     async def warehouse_client(name: str) -> str:
@@ -212,6 +221,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_writer, "operation_leases", leases)
     monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
     monkeypatch.setattr(content_erasure, "moved_from", moved_from)
+    monkeypatch.setattr(content_erasure, "moved_shards", moved_shards)
     monkeypatch.setattr(content_erasure, "stop_move", stop_move)
     monkeypatch.setattr(election_fence, "transaction", transaction)
     monkeypatch.setattr(org_scope, "delete_content_keys", delete_content_keys)
@@ -409,6 +419,7 @@ async def test_a_flipped_moves_source_copy_is_dropped_and_waited_for_too(
     `draining`, which the masking pass then masks for good and never drops, or when the
     shard step goes on before the masking pass dropped that copy on its pooled shard."""
     world.moved = {"team": [4]}
+    world.move_shards.add(4)
     world.shards[4] = dataclasses.replace(POOLED, shard=4, database="c4")
     await odc.key_step(_record(), _ample)
     assert ("mark_dropping", "team", [1, 4]) in world.calls
@@ -443,6 +454,25 @@ async def test_an_unflipped_moves_target_copy_is_aborted_and_waited_for(world: _
     world.placed[2][12] = Placed(7, 12, 4, "dropped", 0, "", "")
     assert await odc.shard_step(record) is True
     assert world.calls[-1] == ("forget_org", "acme", 7, ["acme-wh"])
+
+
+async def test_the_shard_step_reads_no_pooled_shard_the_org_never_held_a_row_on(
+    world: _World,
+) -> None:
+    """Fails when the step reads every pooled shard of the cell: one that does not answer, a
+    lost shard or one a whole restore is restoring into, then fails every org's deletion
+    there, which goes stuck after three rounds. A shard one of the org's moves named, ended
+    or not, is still read."""
+    world.shards[8] = dataclasses.replace(POOLED, shard=8, database="c8")
+    world.down = {8}
+    record = _record("content_shards", content={"org_id": 7})
+    assert await odc.shard_step(record) is True
+    assert world.calls[-1] == ("forget_org", "acme", 7, ["acme-wh"])
+    world.calls.clear()
+    world.move_shards.add(8)
+    with pytest.raises(ConnectionError, match="shard 8"):
+        await odc.shard_step(record)
+    assert world.calls == []
 
 
 async def test_a_namespace_that_turned_moving_since_its_read_refuses_its_stop(

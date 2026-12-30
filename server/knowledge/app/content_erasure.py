@@ -553,6 +553,12 @@ async def moved_from(entry: Entry) -> list[int]:
     return await content_moves.draining(entry.org, entry.namespace, entry.ns_id)
 
 
+async def moved_shards(org: str) -> set[int]:
+    """Every shard a move of `org` copied a namespace from or to, ended moves among them:
+    an org deletion waits there too for the masking pass to drop what the org left."""
+    return await content_moves.org_shards(org)
+
+
 async def mark_dropping(entry: Entry, shard_ids: Sequence[int] | None = None) -> None:
     """`entry`'s `placement` row on each of its shards, and on the source copy of its
     flipped move until the move drops it, or on each of `shard_ids`, `dropping` one

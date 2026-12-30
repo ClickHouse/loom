@@ -11,13 +11,14 @@ ClickHouse-only and Loom Lite never import this module.
    wrap its memory and journal keys too.
 2. The content shard step, after the batches (`shard_step`): on pooled shards the masking
    pass drops the org's namespaces whole, and the copies their moves left, and turns their
-   `placement` rows `dropped`, ids only; the step waits until every row of the org on every
-   pooled shard reads so. Then it reads the Cloud backup configurations, and each dedicated
-   warehouse's services drop their filesystem caches and read them back, so a cell that
-   cannot do either waits with every database in place. Each dedicated shard's namespaces
-   get id-only `dropped` rows on a pooled shard, then its database is dropped and, where
-   Loom backs it up, its backups deleted; the caches are dropped again and must read back
-   empty on every replica. Then the directory rows go (`content_directory.forget_org`).
+   `placement` rows `dropped`, ids only; the step waits until every row of the org reads
+   so on each pooled shard the directory or one of the org's moves names. Then it reads
+   the Cloud backup configurations, and each dedicated warehouse's services drop their
+   filesystem caches and read them back, so a cell that cannot do either waits with every
+   database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
+   pooled shard, then its database is dropped and, where Loom backs it up, its backups
+   deleted; the caches are dropped again and must read back empty on every replica. Then
+   the directory rows go (`content_directory.forget_org`).
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -135,7 +136,9 @@ async def shard_step(record: Deletion) -> bool:
     _, places = await content_directory.org_places(org)
     registry = await content_directory.registry()
     dedicated = _dedicated(registry.shards.values(), org)
-    if not await _pooled_dropped(org, org_id, _pooled(registry.shards.values()), places):
+    named = set(places) | await content_erasure.moved_shards(org)
+    pooled = [s for s in _pooled(registry.shards.values()) if s in named]
+    if not await _pooled_dropped(org, org_id, pooled, places):
         return False
     held = _held(registry.shards.values(), registry.warehouses, org)
     kept = await _backups_kept(held) if record.dropped_at is None else timedelta()
@@ -187,7 +190,9 @@ async def _pooled_dropped(
     """Whether every `placement` row of the org on each of the `pooled` shards reads
     `dropped`, one for each namespace the directory `places` there among them: the masking
     pass's drop of each namespace has returned, and of each copy a move left, which the
-    directory may not name (an aborted or reverted move's target, a source copy)."""
+    directory may not name (an aborted or reverted move's target, a source copy). The
+    `pooled` shards are those the directory or a move of the org names: the deletion reads
+    no pooled shard that never held a row of the org."""
     for shard_id in pooled:
         c = await content_directory.writer_client(shard_id)
         found = {p.ns_id: p.state for p in await content_placement.org_rows(c, org_id)}

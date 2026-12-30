@@ -11,15 +11,17 @@ step; a flip cut short before its commit leaves the namespace serving from the s
 one cut short after it is finished by the next run while erasures wait for it; queue rows
 parked at the epoch or stamped ahead of the source's clock reach the target; a namespace
 erasure before the flip aborts the move and drops what the target holds, whenever it read
-the namespace's row, and one after the flip drops both copies; an org deletion's key step
-aborts an unflipped move, and its shard step waits for the target copy's drop; a move does
-not start under an erasure's key step; a restore of the target before the drop sets the namespace back on
-its source copy with what it took since, whether or not the flip's `draining` row landed
-there, and a restore of the org that held only that namespace there restores no backup; a
-move's drop and a set-back never both take the source copy, whichever comes first; the drop
-waits while a restore of the target runs, and a restore after the drop's claim refuses a
-backup older than the flip; a move does not flip onto a target a restore runs on, or that is
-not `active`; a foreign target is refused."""
+the namespace's row, and one after the flip drops both copies; a held erasure and the
+hold's release after the flip end versions on both copies, the hold's kept key on both; an
+org deletion's key step aborts an unflipped move, and its shard step waits for the target
+copy's drop; a move does not start under an erasure's key step; a restore of the target
+before the drop sets the namespace back on its source copy with what it took since,
+whether or not the flip's `draining` row landed there, and a restore of the org that held
+only that namespace there restores no backup; a move's drop and a set-back never both take
+the source copy, whichever comes first; the drop waits while a restore of the target runs,
+and a restore after the drop's claim refuses a backup older than the flip; a move does not
+flip onto a target a restore runs on, or that is not `active`; a foreign target is
+refused."""
 
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ from server.erasure.store import org_deletions
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS
 from server.knowledge.app import (
     content_erasure,
+    content_holds,
     content_move,
     content_restore,
     content_term_stats,
@@ -54,12 +57,14 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.legal_holds import Target
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_moves, shard_writes
 from server.knowledge.store import content_restores as restore_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import unique_org
+from tests.integration.test_content_holds_pg import _place, _release
 
 pytestmark = pytest.mark.asyncio
 
@@ -496,6 +501,54 @@ async def test_an_erasure_after_the_flip_runs_on_both_copies_until_the_drop(
     # The run then ends the move: the erasure drops both copies.
     assert (await content_move.move(org, "docs")).step == "dropped"
     assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+
+
+async def _held_keys(shard: int, entry: content_directory.Entry, uri: str) -> list[int]:
+    c = await content_directory.writer_client(shard)
+    rows = await c.query_all(
+        f"SELECT hold_no FROM held_keys FINAL WHERE {_NS} AND doc_key = {{k:FixedString(16)}}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id, "k": doc_address(uri)},
+    )
+    return sorted(int(r["hold_no"]) for r in rows)
+
+
+async def test_a_held_erasure_and_its_release_after_the_flip_end_versions_on_both_copies(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace erasure under a document hold after the flip writes the hold's kept key
+    on the source copy as well, and ends there, as on the target, the version no hold
+    keeps; the hold's release then ends the held one on both copies. Neither waits for the
+    drop."""
+    org = unique_org("cm-held")
+    source, target = shards.pooled
+    entry = await directory_cases.place(org, "docs", source)
+    writes = [_write(entry, FIRST, "the named one"), _write(entry, SECOND, "free notes")]
+    assert await cw.submit(entry, writes) == [None, None]
+
+    async def waits(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", waits)
+    assert (await content_move.move(org, "docs", target)).step == "flipped"
+    await _place(org, 1, Target("document", FIRST))
+
+    async def mark(_conn: Any) -> None:
+        return None
+
+    assert await content_erasure.drop_namespaces(org, ["docs"], mark=mark, saga="") == 1
+    after = await _now(org, "docs")
+    assert (after.ns_id, after.state) == (entry.ns_id, "active")
+    for shard in (target, source):
+        assert await _held_keys(shard, after, FIRST) == [1]
+        assert await _newest_state(shard, after, FIRST) == "live"
+        assert await _newest_state(shard, after, SECOND) == "erased"
+
+    await _release(org, 1)
+    released = content_holds.Released()
+    await content_holds._let_go(org, "docs", 1, released)
+    assert released.holds == 1
+    for shard in (target, source):
+        assert await _newest_state(shard, after, FIRST) == "erased"
 
 
 @pytest.mark.parametrize("drained", [True, False], ids=["draining", "drain_not_landed"])
@@ -1021,7 +1074,7 @@ async def test_a_flip_cut_short_after_its_commit_is_finished_by_the_next_run(
     assert await _move_row(org) == {"step": "flipped", "target": target, "ended": False}
     source_row = await _placed(source, entry)
     assert source_row is not None and source_row.state == "active"
-    with pytest.raises(BackendUnavailableError, match="took no erasure heads"):
+    with pytest.raises(BackendUnavailableError, match="refused an erasure step.s rows"):
         await content_erasure.erase_user(org, "ann", ["ann"])
     after = await _now(org, "docs")
     assert await _newest_state(target, after, FIRST) == "live"

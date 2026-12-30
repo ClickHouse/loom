@@ -1969,6 +1969,36 @@ async def test_an_erasure_steps_heads_land_on_a_moved_namespaces_source_copy_too
     assert sent == [] and [rows for name, rows in fakes.calls if name == "heads"] == landed
 
 
+async def test_a_holds_kept_keys_land_on_a_moved_namespaces_source_copy_first(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until a flipped move drops its source copy, the `held_keys` rows a namespace erasure
+    under a hold carries go there as well, under the erasure guard, ahead of the
+    namespace's own: a failure there leaves the target lacking them, so the step's next
+    run writes them on both copies, and the hold rule finds them on the source copy."""
+    sent: list[tuple[Any, str]] = []
+    fake_insert = shard_writes.insert
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "held_keys" and rows:
+            sent.append((c, ch._insert_guard_var.get()))
+        await fake_insert(c, table, rows, token)
+
+    async def writer_client(shard_id: int) -> Any:
+        return f"shard {shard_id}"
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw.content_directory, "writer_client", writer_client)
+    fakes.draining = [5]
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [carry]) == [None]
+    erasure_guard = content_placement.head_guard(DIRECTORY, erasure=True)
+    assert [c for c, _ in sent] == ["shard 5", "shard"]
+    assert sent[0][1] == erasure_guard and erasure_guard not in sent[1][1]
+
+
 async def test_an_unanswered_send_blocks_the_bucket_until_it_can_no_longer_run(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
