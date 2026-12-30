@@ -204,7 +204,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
-    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map((k) => `passage_${k}`),
+    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
+      (k) => `passage_${k}`,
+    ),
     "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
