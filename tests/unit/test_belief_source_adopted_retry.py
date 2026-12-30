@@ -6,19 +6,28 @@ session never finds it. The failure names each adopted row by its key and id
 (`adopted`), and the retry links those rows under the capture's agent and user alone,
 after reading the capture's session as for its own rows. A failure an older build
 recorded names no adopted row: the retry links what it names, and gives up one that names
-no row at all, since no later pass can tell which rows its capture adopted."""
+no row at all, since no later pass can tell which rows its capture adopted. A failure none
+of whose rows is live is given up once it is older than the delivery bound: its writer
+deleted them. Younger, it stays, since under the Postgres memory authority `loom.memory`
+holds a committed row only once its delivery published it."""
 
 from __future__ import annotations
 
 import dataclasses
+import uuid
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import jobs
+from server.core.ch import sequential_reads_active
+from server.core.datetimes import naive_utc_now
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import projection_failures as pf
 from server.memory.app.pipeline_state import WorkflowState
+from tests.unit.clickhouse_local import KeptCH, ddl
 from tests.unit.test_belief_source_retry_scope import (
     _LINKS,
     MINE,
@@ -31,6 +40,8 @@ from tests.unit.test_belief_source_retry_scope import (
 )
 
 ADOPTED = "00000000-0000-0000-0000-0000000000a1"
+OTHER_AGENT = "00000000-0000-0000-0000-0000000000b1"
+NOW = naive_utc_now()
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +118,142 @@ async def test_an_older_failure_that_names_no_row_is_given_up(tmp_path: Path) ->
         pf.NO_ROWS_NAMED,
     )
     assert await ch.query_all(_LINKS) == []
+
+
+def _rows(tmp_path: Path, *rows: tuple[str, str, str, str, bool]) -> KeptCH:
+    """A store whose `loom.memory` holds `rows`, each (agent, session, key, memory id,
+    tombstoned) of user `u1` in org `o`, namespace `n`, and no evidence link."""
+    values = ", ".join(
+        f"('o', 'n', '{agent}', 'u1', '{session}', '{key}', '{memory_id}', 1,"
+        f" {'now()' if gone else 'NULL'})"
+        for agent, session, key, memory_id, gone in rows
+    )
+    return KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_belief_sources"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version, tombstoned_at) VALUES {values}",
+    )
+
+
+def _aged(failure: pf.ProjectionFailureRow, age_s: float, held: str) -> pf.ProjectionFailureRow:
+    """`failure` recorded `age_s` before `NOW`: by its row's creation time, as the
+    ClickHouse table lists it, or by its job's, as a claimed job under the Postgres
+    authority holds it (and its row none)."""
+    created = NOW - timedelta(seconds=age_s)
+    if held == "row":
+        return dataclasses.replace(failure, created_at=created)
+    job = jobs.Job(
+        org="o",
+        id=uuid.uuid4(),
+        kind="projection_repair",
+        namespace="n",
+        payload={},
+        attempts=0,
+        token=1,
+        created_at=created.replace(tzinfo=UTC),
+        deadline=0.0,
+    )
+    return dataclasses.replace(failure, created_at=None, job=job)
+
+
+@pytest.fixture
+def _now(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pf, "naive_utc_now", lambda: NOW)
+
+
+@needs_clickhouse
+async def test_a_retry_links_no_adopted_row_of_another_agent(tmp_path: Path) -> None:
+    """Fails when the repair links an adopted row of another agent of the capture's user:
+    a capture adopts only rows of its own agent, so that row would take turns that never
+    decided it."""
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, False), ("b", "s0", "k2", OTHER_AGENT, False))
+    failure = _failure(["k1"], session_id="s1", adopted=[["k2", OTHER_AGENT]])
+    assert (await pf._retry(failure, ch=ch)).resolved
+    assert await ch.query_all(_LINKS) == [
+        {"memory_key": "k1", "memory_id": MINE, "evidence_id": TURN}
+    ]
+
+
+@needs_clickhouse
+async def test_a_deleted_adopted_row_beside_a_written_row_takes_no_link(tmp_path: Path) -> None:
+    """Fails when the repair links an adopted row its writer deleted since, or gives up
+    the written row beside it: a deleted row needs no link, and the live one still does."""
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, False), ("a", "s0", "k2", ADOPTED, True))
+    failure = _failure(["k1"], session_id="s1", adopted=[["k2", ADOPTED]])
+    assert (await pf._retry(failure, ch=ch)).resolved
+    assert await ch.query_all(_LINKS) == [
+        {"memory_key": "k1", "memory_id": MINE, "evidence_id": TURN}
+    ]
+
+
+# The failure of a capture that only adopted `k2`, whose row its writer deleted since.
+_GONE = [("a", "s0", "k2", ADOPTED, True)]
+
+
+@needs_clickhouse
+@pytest.mark.usefixtures("_now")
+@pytest.mark.parametrize("held", ["row", "job"])
+async def test_a_failure_none_of_whose_rows_is_live_is_given_up_past_the_bound(
+    tmp_path: Path, held: str
+) -> None:
+    """Fails when the repair keeps retrying, on every pass, a failure none of whose rows is
+    live once it is older than the delivery bound: its writer deleted them, and a deleted
+    row needs no link. Under the Postgres authority the age is the job's."""
+    ch = _rows(tmp_path, *_GONE)
+    failure = _failure([], session_id="s1", adopted=[["k2", ADOPTED]])
+    retried = await pf._retry(_aged(failure, pf.OWED_GRACE_S + 1, held), ch=ch)
+    assert (retried.resolved, retried.abandoned, retried.reason) == (
+        False,
+        True,
+        pf.NO_LIVE_ROWS,
+    )
+    assert await ch.query_all(_LINKS) == []
+
+
+@needs_clickhouse
+@pytest.mark.usefixtures("_now")
+@pytest.mark.parametrize(
+    ("age_s", "held"),
+    [(pf.OWED_GRACE_S - 1, "row"), (pf.OWED_GRACE_S - 1, "job"), (None, "row")],
+    ids=["row", "job", "age_unread"],
+)
+async def test_a_failure_whose_rows_are_not_live_yet_stays_within_the_bound(
+    tmp_path: Path, age_s: float | None, held: str
+) -> None:
+    """Fails when the repair gives up a failure whose rows it does not find before the
+    delivery bound passed, or whose age it cannot read: under the Postgres memory
+    authority `loom.memory` holds a committed row only once its delivery published it, so
+    the failure stays active for a later pass."""
+    ch = _rows(tmp_path, *_GONE)
+    failure = _failure([], session_id="s1", adopted=[["k2", ADOPTED]])
+    failure = failure if age_s is None else _aged(failure, age_s, held)
+    retried = await pf._retry(failure, ch=ch)
+    assert (retried.resolved, retried.abandoned, retried.error) == (False, False, "ValueError")
+    assert await ch.query_all(_LINKS) == []
+
+
+@needs_clickhouse
+async def test_the_retry_reads_its_rows_with_sequential_consistency(tmp_path: Path) -> None:
+    """Fails when the repair reads the rows to link without sequential consistency: a
+    replica that has not seen a row yet answers none, and a failure past the bound would be
+    given up for rows that are live."""
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, False))
+    seen: list[bool] = []
+
+    class Recorded:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(ch, name)
+
+        async def query_all(self, sql: str, *a: Any, **kw: Any) -> list[Any]:
+            if "FROM loom.memory FINAL" in sql:
+                seen.append(sequential_reads_active())
+            return await ch.query_all(sql, *a, **kw)
+
+    assert (await pf._retry(_failure(["k1"], session_id="s1"), ch=Recorded())).resolved
+    assert seen == [True]
 
 
 @pytest.mark.parametrize("written", [["k1"], []], ids=["wrote_and_adopted", "adopted_only"])

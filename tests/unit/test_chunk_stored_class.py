@@ -285,7 +285,6 @@ async def test_a_failed_link_insert_records_the_request_s_chunks_and_turns(
     assert failure["payload"] == {
         "session_id": "s",
         "chunk_count": 1,
-        "source_resource_id": "memory.set_from_messages:s",
         "chunks": [[0, chunk["content_sha256"], 1, 2]],
         "evidence_refs": [[1, 1, "e1"], [2, 2, "e2"]],
     }
@@ -378,7 +377,6 @@ async def test_a_link_retry_links_the_failed_request_s_chunks_to_its_own_turns(
         payload={
             "session_id": "s",
             "chunk_count": 1,
-            "source_resource_id": "memory.set_from_messages:s",
             "chunks": [[0, "b" * 64, 1, 2]],
             "evidence_refs": [
                 [1, 1, "00000000-0000-0000-0000-000000000003"],

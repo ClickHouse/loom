@@ -28142,25 +28142,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       payload, or for a failure N-1 recorded from its source name
       (`memory.set_from_messages:<session>:<run>`) when that name splits into exactly
       those three parts. Otherwise it reads and writes nothing and gives the failure up
-      as `unread_session`: the source name does not tell the session apart, and the
-      repair gives it up rather than guess. So a failure N-1 recorded for a capture
-      whose session or run id holds `:` is given up. A chunk write's repair reads the
-      source's turns under the capture's session alone. N links the turns of a
-      `memory_belief_sources` failure to the live rows of its keys under the capture's
-      agent, user and session, one row a key. N-1 reads no `session_id` there: it
-      replays every `memory_belief_sources` failure, N's too, by linking every live row
-      of its keys under the agent, across users and sessions, and it reads the session
-      of a chunk write's failure from the text between the first two `:` of its source
-      name. So on N-1 a row the capture did not write takes the capture's turns as its
-      evidence, and since those links share the table's sort key (`org`, `namespace`,
-      `memory_key`, `evidence_id`) and their `created_at`, the table keeps one of them
-      under FINAL and after a merge, which can name another user's row in place of the
-      capture's; and the chunks of a capture whose session id holds `:` are stored again
-      under part of that id, or under `-`. While an N-1 replica runs the repair, a
-      failure it replays can still do so; once only N replays, each failure is replayed
-      under its capture's session or given up. No pass removes a link or a chunk an
-      earlier repair wrote. A rollback restores N-1's replay, which reads N's failures
-      as its own and leaves a failure N gave up abandoned, and needs no step.
+      as `unread_session`, since the name does not tell the session apart. So a failure
+      N-1 recorded for a capture whose session or run id holds `:` is given up. A chunk
+      write's repair reads the source's turns under the capture's session alone. N links
+      the turns of a `memory_belief_sources` failure to the live rows of its keys under
+      the capture's agent, user and session, one row a key. N-1 reads no `session_id`
+      there: it replays every `memory_belief_sources` failure, N's too, by linking every
+      live row of its keys under the agent, across users and sessions, and it reads the
+      session of a chunk write's failure from the text between the first two `:` of its
+      source name, and reads every turn stored under that name as the capture's. So on
+      N-1 a row the capture did not write takes the capture's turns as its evidence, and
+      since those links share the table's sort key (`org`, `namespace`, `memory_key`,
+      `evidence_id`) and their `created_at`, the table keeps one of them under FINAL and
+      after a merge, which can name another user's row in place of the capture's; the
+      chunks of a capture whose session id holds `:` are stored again under part of that
+      id, or under `-`; and two captures whose session and run ids spell the same name
+      share their turns. While an N-1 replica runs the repair, a failure it replays can
+      still do so; once only N replays, each failure is replayed under its capture's
+      session or given up. No pass removes a link or a chunk an earlier repair wrote. A
+      rollback restores N-1's replay, which reads N's failures as its own and leaves a
+      failure N gave up abandoned, and needs no step.
       `tests/unit/test_belief_source_retry_scope.py`,
       `tests/unit/test_projection_failures.py` and
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
@@ -28168,24 +28169,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1100. **A failed evidence link is linked again to the memories its capture adopted** (no
       migration, no setting, no wire field; the payload of a `memory_belief_sources`
-      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
-      records in the payload of a failed `memory_belief_sources` link the key and id of
-      each stored undecided memory the capture adopted (`adopted`): a row of the
-      capture's agent and user that keeps the session it was written in. N's repair links
-      each such row that is live under that agent and user, by its key and id, beside the
-      rows of the failure's keys under the capture's session, and links neither when that
-      session does not read (`unread_session`). A failure N-1 recorded names no adopted
-      row: N links what it names, the rows of its keys, and the rows its capture adopted
-      stay without that link, as they do on N-1. One that names no key either, from a
-      capture that only adopted, N gives up as `no_rows_named` before any read, since no
-      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
-      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
-      so an adopted row stays without that link when an N-1 replica resolves the failure,
-      and an N failure from a capture that only adopted fails N-1's retry and stays active
+      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`
+      or `no_live_rows`). N records in the payload of a failed `memory_belief_sources`
+      link the key and id of each stored undecided memory the capture adopted
+      (`adopted`): a row of the capture's agent and user that keeps the session it was
+      written in. N's repair links each such row that is live under that agent and user,
+      by its key and id, beside the rows of the failure's keys under the capture's
+      session, and links neither when that session does not read (`unread_session`). It
+      links each row to every turn of the capture, as it does the rows the capture
+      wrote. A `memory_belief_sources` or `memory_belief_sources_apart` failure none of
+      whose rows is live N gives up as `no_live_rows` once it is older than
+      `OWED_GRACE_S` (600 s), by its row's creation time or its job's: its writer
+      deleted them, and a deleted row needs no link. Younger, it stays active, since
+      under the Postgres memory authority `loom.memory` holds a committed row only once
+      its delivery published it. N-1 fails its retry of such a failure on every pass and
+      leaves it active. A failure N-1 recorded names no adopted row: N links what it
+      names, the rows of its keys, and the rows its capture adopted stay without that
+      link, as they do on N-1. One that names no key either, from a capture that only
+      adopted, N gives up as `no_rows_named` before any read, since no pass can tell
+      which rows its capture adopted; N-1 fails its retry on every pass and leaves it
+      active. N-1 reads no `adopted`: it replays N's failure by its keys alone, so an
+      adopted row stays without that link when an N-1 replica resolves the failure, and
+      an N failure from a capture that only adopted fails N-1's retry and stays active
       until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
-      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N
+      gave up abandoned, and needs no step.
+      `tests/unit/test_belief_source_adopted_retry.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -170,14 +170,17 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 
 # The `error_type` of a failure recorded with Loom-written text, not an exception.
 TEXT_REASON = "-"
-# Why a retry gives up a failure whose capture's session it cannot read (`_failure_session`):
-# the source name does not tell the session apart, and the repair gives it up rather than
-# guess.
+# Why a retry gives up a failure whose session its source name does not tell apart.
 UNREAD_SESSION = "unread_session"
 # Why a retry gives up a `memory_belief_sources` failure that names no row: a capture that
 # only adopted rows (`adopted`), recorded by a build that did not name them, left nothing
 # any pass can link.
 NO_ROWS_NAMED = "no_rows_named"
+# Why a retry gives up a belief-source failure (`memory_belief_sources`, its rows stored
+# apart too) none of whose rows is live, once it is older than `OWED_GRACE_S`: its writer
+# deleted them, and a deleted row needs no link. Younger, it stays: under the Postgres
+# memory authority `loom.memory` holds a committed row only once its delivery published it.
+NO_LIVE_ROWS = "no_live_rows"
 
 
 def projection_failure_row(
@@ -1019,8 +1022,8 @@ async def _retry_belief_sources(
     *,
     ch: Any,
 ) -> str:
-    """Link the rows a capture's failed link insert left unlinked to its turns
-    (`evidence_ids`); the reason that gives the failure up, or ''. A
+    """Link the rows a capture's failed link insert left unlinked to every one of its
+    turns (`evidence_ids`, no span); the reason that gives the failure up, or ''. A
     `memory_belief_sources` failure's rows are those its capture linked: the live rows of
     its keys under the capture's agent, user and session, one a key, as
     `extract.evidence._written_links` read them, and the rows it adopted, which keep
@@ -1028,7 +1031,8 @@ async def _retry_belief_sources(
     with no session read (`_failure_session`) it links nothing. Rows stored apart
     (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no row the capture
     did not link takes its turns: the table keeps one link per key and turn, so a second
-    row of a key would replace the capture's link under FINAL."""
+    row of a key would replace the capture's link under FINAL. With none of its rows live,
+    the failure stays until it is older than `OWED_GRACE_S` (`NO_LIVE_ROWS`)."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids:
         raise ValueError("memory_belief_sources retry requires evidence_ids")
@@ -1036,7 +1040,9 @@ async def _retry_belief_sources(
     # Rows stored apart are linked by the ids their failure names: another user's row of
     # the same key in that namespace is not theirs to link.
     ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else set()
-    adopted = set() if apart else _adopted_rows(failure)
+    # The rows a capture adopted, (memory_key, memory_id): none in a failure an older build
+    # recorded, which names only the rows its capture wrote.
+    adopted = {(str(k), str(mid)) for k, mid in failure.payload.get("adopted") or ()}
     if not (failure.memory_keys or adopted):
         return NO_ROWS_NAMED
     params: dict[str, Any] = {
@@ -1053,19 +1059,21 @@ async def _retry_belief_sources(
         params["uid"] = str(failure.payload.get("user_id") or "-")
         params["sid"] = session
         params["adopted"] = sorted(mid for _, mid in adopted)
-    rows = await ch.query_all(
-        f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, session_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND agent = {{agent:String}}
-          {"" if apart else _CAPTURE_ROWS}
-          AND memory_key IN {{keys:Array(String)}}
-          AND tombstoned_at IS NULL
-        """,
-        params=params,
-    )
+    # Read as `_written_links` reads them: a replica that has not seen a row answers none.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT memory_key, toString(memory_id) AS memory_id, session_id
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND agent = {{agent:String}}
+              {"" if apart else _CAPTURE_ROWS}
+              AND memory_key IN {{keys:Array(String)}}
+              AND tombstoned_at IS NULL
+            """,
+            params=params,
+        )
     own = set(failure.memory_keys)
     links = []
     for row in rows:
@@ -1076,6 +1084,8 @@ async def _retry_belief_sources(
             linked = (key, mid) in adopted or (key in own and row["session_id"] == session)
         if mid and linked:
             links.append((key, mid))
+    if not links and _older_than(failure, OWED_GRACE_S):
+        return NO_LIVE_ROWS
     if not links:
         raise ValueError("no live memories found for belief-source retry")
     from server.memory.app.evidence import link_belief_sources
@@ -1091,18 +1101,13 @@ async def _retry_belief_sources(
     return ""
 
 
-# A capture's rows under its user: those of its session, and the rows it adopted by id.
+# A capture's rows under its user: those of its session, and the rows it adopted by id. With
+# `adopted` empty the second term folds away, and the read keeps `session_id` in its key
+# range (`EXPLAIN indexes = 1`).
 _CAPTURE_ROWS = (
     "AND user_id = {uid:String}"
     " AND (session_id = {sid:String} OR toString(memory_id) IN {adopted:Array(String)})"
 )
-
-
-def _adopted_rows(failure: ProjectionFailureRow) -> set[tuple[str, str]]:
-    """The (memory_key, memory_id) of each stored row a capture adopted (`pipeline._adopt`)
-    that its failed link names; none for a failure an older build recorded, which names
-    only the rows the capture wrote."""
-    return {(str(key), str(mid)) for key, mid in failure.payload.get("adopted") or ()}
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
@@ -1140,6 +1145,15 @@ def _younger_than(failure: ProjectionFailureRow, seconds: float) -> bool:
     created = failure.created_at
     return created is not None and (
         (naive_utc_now() - to_naive_utc(created)).total_seconds() <= seconds
+    )
+
+
+def _older_than(failure: ProjectionFailureRow, seconds: float) -> bool:
+    """Whether `failure` was recorded more than `seconds` ago: by its row's creation time,
+    or under the Postgres authority its claimed job's. False when neither is known."""
+    created = failure.created_at or (failure.job.created_at if failure.job else None)
+    return created is not None and (
+        (naive_utc_now() - to_naive_utc(created)).total_seconds() > seconds
     )
 
 
@@ -1438,9 +1452,10 @@ async def _retry_memory_chunks(
     links that name each turn a chunk copies; the reason that gives the failure up, or ''.
     The chunks store the class of those turns (`probation.class_of_turns`): `external`
     when one of them stores it, so a source whose requests declared different classes is
-    held whole by its chunks' rows. They are stored under the capture's session, and with
-    no session read (`_failure_session`) nothing is read or written: chunks under another
-    session would serve the turns to its readers."""
+    held whole by its chunks' rows. The turns are read, and the chunks stored, under the
+    capture's session. With no session read (`_failure_session`) nothing is read or
+    written: under a session guessed from part of the source name (`proj` for `proj:42`)
+    the read finds none of the capture's turns, or another capture's."""
     session_id = _failure_session(failure)
     if session_id is None:
         return UNREAD_SESSION
