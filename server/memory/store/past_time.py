@@ -62,10 +62,12 @@ not read either, and then hides the key.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
-bound. It reads without `FINAL` (measured at an eighth more time with it over 2,500,000
-version rows and half again over 50,000: `tests/integration/test_past_time_list_scale.py`),
-so it flags a key whose head version holds rows that differ and leaves that key to the
-statements above, which do read with `FINAL`.
+bound. It reads without `FINAL`: over ten unmerged parts, `FINAL` took a tenth more time
+over 2,510,000 version rows and two to four times as much over 50,000, though without it
+each thread holds a state of every key, three to four times the memory
+(`tests/integration/test_past_time_list_scale.py` compares the forms). So it flags a key
+whose head version holds rows that differ and leaves that key to the statements above,
+which do read with `FINAL`.
 """
 
 from __future__ import annotations
@@ -998,9 +1000,10 @@ def scope_reduction(
     later than the settle window after its first stamp. The keys of a user under an
     erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
 
-    The mirror is read without `FINAL`, which costs the statement an eighth to a half
-    more time by the scope's size. Two rows may share a key and a version with different
-    state, so a key whose head version holds rows that differ in a column the statement
+    The mirror is read without `FINAL`: over unmerged parts, `FINAL` costs the statement
+    a tenth more time to four times as much by the scope's size (the module docstring
+    has the figures). Two rows may share a key and a version with different state, so a
+    key whose head version holds rows that differ in a column the statement
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
     reads with `FINAL`. The namespace is read by the names of `label` alone, less the kept
@@ -1630,12 +1633,13 @@ def _changes(
     The heads are read under the range the history is (`_change_range`). The `IN` sets
     of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
     to their granules, and many take longer to look up than to read unpruned. Measured
-    on 2,500,000 version rows and 250,000 heads, the median of three runs: with 100,000
-    keys touched, a page of 500 reads 16,128 rows in 70 ms and the counts 7,753,968 rows
-    in 335 ms with 151 MiB, where looking the whole set up took 4,022 ms and 445 MiB;
-    with 50 keys touched, the page and the counts each read 5,001,162 rows in 162 ms
-    (the narrow pass twice, and the granules of those keys), where reading unpruned read
-    7,754,362 rows in 236 ms."""
+    on 2,510,000 version rows and 318,752 heads, the median of three runs: with 100,000
+    keys touched, a page of 500 (its three statements) reads 124,804 rows in 121 ms and
+    the counts 4,998,082 rows in 322 ms with 126 MiB, where looking the whole set up took
+    14,121 ms and 447 MiB; with 50 keys touched, the page reads 41,604 rows in 158 ms and
+    the counts 28,226 rows in 108 ms, where reading unpruned read 296,002 rows in 134 ms.
+    For a request that also reads the shadow's 572,499 rows, the counts of 100,000 keys
+    read 9,560,307 rows in 484 ms with 250 MiB, the line columns included."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
