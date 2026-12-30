@@ -1457,7 +1457,8 @@ def _init_run_instruments(meter: Any) -> None:
     # carry, by kind (`shadow`, `target`) and op. A receipted answer's items count on
     # each reply; past them, a read outside the receipts wrapper that does not select the
     # columns, a receipted handler that notes a row without them in a namespace no item
-    # names, and a replayed stored answer count, and `op` names the op.
+    # names, a replayed stored answer, and a handler that served nothing for an op with no
+    # `run_reads._SERVED_IN` entry count, and `op` names the op.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
         description=(

@@ -12,6 +12,7 @@ match's receipt names the namespace the row is stored in, at the version the rea
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -24,6 +25,8 @@ from server.memory.app import read_receipts as rr
 from server.memory.domain.labels import token_run_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import run_reads as run_reads_store
+from server.memory.store.rows import MemoryRow
+from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.receipt_fakes import captured_inserts, receipt, receipts_of, run
 from tests.unit.test_label_for_write import LABEL_READS, STABLE, World
@@ -226,3 +229,76 @@ async def test_a_write_after_a_related_read_of_a_shadow_row_carries_its_set(
     ctx = labels.WriteContext(ORG, "team", STABLE, auth, p, "")  # type: ignore[arg-type]
     label = await labels.label_for_write(ctx, labels.Declared((), "", None))
     assert label.entries == ("hr#0",)
+
+
+async def _recorded_reply(
+    monkeypatch: pytest.MonkeyPatch, source: MemoryRow | None
+) -> tuple[MemoryRelatedOutput, list[tuple[str, str]]]:
+    """A bot's memory.related of a source the read finds no entities on, and the probe of
+    whether it exists answers `source`, recorded as the transport records it, under a
+    scope that admits the shadow's set 41; with the fallbacks the record counted."""
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics, "count_run_reads_label_fallback", lambda kind, op: counted.append((kind, op))
+    )
+
+    async def find(*args: Any, **kwargs: Any) -> Any:
+        return ([], [], {})
+
+    async def get_by_key(*args: Any, **kwargs: Any) -> MemoryRow | None:
+        return source
+
+    monkeypatch.setattr(memory_repo, "find_related_by_entities", find)
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    with request_work.collect_served() as served:
+        request_work.note_admitted({SHADOW: (41,)}, {})
+        rec = await run_reads.recording(RELATED, _bot(), ORG, _input(), "team")
+        assert rec is not None
+        answer = await RELATED.handler(_input())
+    await run_reads.record_reply(rec, RELATED, "team", served, answer)
+    assert isinstance(answer, MemoryRelatedOutput)
+    return answer, counted
+
+
+async def test_a_related_read_of_a_missing_key_records_no_set_and_counts_no_fallback(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reply that found no source served no row. Fails when memory.related's answer
+    fields are not listed (`run_reads._SERVED_IN`): the record then takes every set the
+    scope admits in the shadow, `hr`, and counts a shadow fallback."""
+    SETS[SHADOW] = ((41, ("hr#0",)),)
+    answer, counted = await _recorded_reply(monkeypatch, None)
+    assert answer.reason == "source_not_found"
+    assert _recorded(store) == [("team", 0)]
+    assert counted == []
+
+
+async def test_a_labelled_source_without_entities_records_its_set(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`source_has_no_entities` says the source row exists, so the record takes that row,
+    stored in the shadow under the set 41, whose entry names `hr`. Fails when the probed
+    row is not noted: the reply then records `team` alone."""
+    SETS[SHADOW] = ((41, ("hr#0",)),)
+    source = MemoryRow(
+        memory_id="00000000-0000-0000-0000-000000000001",
+        org=ORG,
+        namespace=SHADOW,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="src",
+        memory_type="semantic",
+        value="v",
+        confidence=1.0,
+        version=3,
+        pinned=False,
+        created_at=datetime(2026, 9, 19),
+        expires_at=None,
+        label_set_id=41,
+        reach_removed=[],
+    )
+    answer, counted = await _recorded_reply(monkeypatch, source)
+    assert answer.reason == "source_has_no_entities"
+    assert _recorded(store) == [("hr", 0), ("team", 0)]
+    assert counted == []

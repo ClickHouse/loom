@@ -49,7 +49,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_selected, row_label
+from server.memory.app.read_receipts import note_selected, note_served_rows, row_label
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -598,8 +598,11 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         src = await memory_repo.get_by_key(
             identity, input.memory_key, fresh=True, scope=scope, include_expired=False
         )
-        reason = "source_not_found" if src is None else "source_has_no_entities"
-        return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
+        if src is None:
+            return MemoryRelatedOutput(results=[], source_entities=[], reason="source_not_found")
+        # The reason says the row exists: the run's record takes it with its label.
+        note_served_rows([src])
+        return MemoryRelatedOutput(results=[], source_entities=[], reason="source_has_no_entities")
 
     # The answer serves the source's entities and each match's excerpt: each row goes to
     # the run's record under the namespace it is stored in, a derived shadow's with its
