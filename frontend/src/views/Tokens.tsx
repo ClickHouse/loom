@@ -746,15 +746,31 @@ function TokenForm({
     }
     setLoadFailure(null);
     setRows(fresh);
+    // Access may change while registering or retrying. Keep the search order
+    // and any narrower role the person picked, even after they stop waiting.
+    const available = new Map<string, GrantRole>();
+    for (const entry of fresh) {
+      if (entry.status === "pending" || (isCollectionName(entry.namespace) && !offersCollection(entry))) continue;
+      available.set(entry.namespace, entry.kind !== "code" && isGrantRole(entry.role) ? entry.role : "viewer");
+    }
+    const added = grant && available.has(grant.namespace) ? grant.namespace : undefined;
+    setSelectedNs((prev) => {
+      const kept = prev.filter((ns) => available.has(ns));
+      return added && !kept.includes(added) ? [...kept, added] : kept;
+    });
+    setNsRole((prev) => {
+      const next: [string, GrantRole][] = [];
+      for (const [ns, role] of available) {
+        const chosen = prev[ns];
+        if (isGrantRole(chosen) || ns === added) next.push([ns, rolesUpTo(role).includes(chosen) ? chosen : role]);
+      }
+      return Object.fromEntries(next);
+    });
+    setMoved("");
     if (!saved) return;
     registered.current = null;
     setAddingNs(false);
     const { ns } = saved;
-    if (grant) {
-      setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
-      setMoved("");
-      setNsRole((m) => ({ ...m, [ns]: grantRoleOf(fresh, ns) }));
-    }
     if (saved.created === false) toast(existedLine(ns), "info", { stays: true });
     else toast(grant?.role === "admin" ? `Created ${ns}; you are its admin` : `Created ${ns}`, "ok");
   };

@@ -675,8 +675,55 @@ describe("the token form", () => {
       if (result === "kept") expect(box).toHaveFocus();
       else expect(screen.getByLabelText("New namespace name")).toHaveFocus();
       expect(createToken).not.toHaveBeenCalled();
+      if (result === "lost") {
+        expect(await create()).toMatchObject({
+          namespaces: [{ namespace: "weekly-review", role: "admin" }],
+          saves_to: "weekly-review",
+        });
+      }
     },
   );
+
+  it.each(["skip", "pending", "downgrade"])("rechecks earlier choices on a fresh list (%s)", async (stage) => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    if (stage !== "skip") {
+      await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+      await pickOption(/Role on ns-b/, /^Viewer$/);
+    }
+    vi.mocked(listMine).mockResolvedValueOnce(ROWS);
+    await createNamespaceNamed("weekly-review");
+    const skip = stage === "skip";
+    const retry = await screen.findByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }, WAIT);
+    const a = stage === "pending" ? row("ns-a", { status: "pending" }) : row("ns-a", { role: "viewer" });
+    vi.mocked(listMine).mockResolvedValueOnce(skip ? [] : [row("weekly-review"), row("ns-b"), a]);
+    await userEvent.click(retry);
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3), WAIT);
+    if (skip) {
+      expect(await screen.findByText("No namespaces are available for this token yet.", undefined, WAIT)).toBeVisible();
+      expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      expect(createToken).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(await create()).toMatchObject({
+      namespaces: [
+        ...(stage === "pending" ? [] : [{ namespace: "ns-a", role: "viewer" }]),
+        { namespace: "ns-b", role: "viewer" },
+        { namespace: "weekly-review", role: "admin" },
+      ],
+      saves_to: "weekly-review",
+    });
+  });
 
   it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
     const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
