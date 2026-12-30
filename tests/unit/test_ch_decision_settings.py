@@ -3338,6 +3338,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
+    "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
     ),

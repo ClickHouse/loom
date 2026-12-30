@@ -19,7 +19,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, label_scope
+from server.core import audit_label, ch_params, governance_journal, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -3108,7 +3108,12 @@ async def insert_many(
     refused (503) before anything is written, under either authority; a tombstone and
     a retired row store no text and need no name. The argument has no default, so no
     writer reaches the store unchecked. Rows a Postgres commit admitted are published
-    by the delivery worker without a second admission."""
+    by the delivery worker without a second admission.
+
+    Inside a removal its store records (`governance_journal.removal` with
+    `at_store_write`), the removal's governance record goes once the refusals above
+    passed: under the ClickHouse authority right before the first write, under the
+    Postgres authority in the heads' commit. A refused tombstone leaves no record."""
     from server.core import pg
 
     if not rows:
@@ -3118,6 +3123,7 @@ async def insert_many(
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
+        await governance_journal.record_pending()
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
         except asyncio.CancelledError as e:  # its row may land: the writer keeps its chunks
