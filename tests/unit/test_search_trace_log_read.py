@@ -586,3 +586,52 @@ def test_rows_equal_but_for_their_keys_come_in_one_order(monkeypatch: pytest.Mon
     finally:
         set_current_auth(None)
     assert served[0] == served[1] and sorted(served[0]) == [["a"], ["b"], ["c"]]
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch, name: str, answer) -> None:
+    """The store read `name` counts one statement on the request, as the client counts each
+    statement's summary, and answers `answer`."""
+    import server.memory.store as memory_repo
+    from server.core import request_work
+
+    async def read(*_a, **_kw):
+        request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+        return answer
+
+    monkeypatch.setattr(memory_repo, name, read)
+
+
+async def test_the_keys_judged_leave_no_statement_on_the_request(monkeypatch):
+    """Fails when the reads that judge a page's keys count on the request: which of them
+    run, and what they read, follow the kinds of key listed and the rows hidden from the
+    reader, so a page that lists a chunk's id hidden from it would show more statements,
+    rows and bytes in `Server-Timing` than one that lists no key. Only the page's own read
+    counts."""
+    from server.core import request_work
+    from server.memory.store import HiddenKeys
+
+    _counted(monkeypatch, "read_chunks", [])
+    _counted(monkeypatch, "hidden_keys", HiddenKeys(set(), set()))
+    _counted(monkeypatch, "withheld_writer_keys", set())
+    _counted(monkeypatch, "read_entity_summaries", set())
+    counts = []
+    for listed in (["chunk:s1:3"], []):
+        fake = _FakeCH([{**_ROW, "returned_keys": listed, "returned_scores": [0.5] * len(listed)}])
+        page_read = fake.query_all
+
+        async def query_all(sql, params=None, page_read=page_read):
+            request_work.note_ch_summary({"read_rows": 1, "read_bytes": 10, "elapsed_ns": 1000})
+            return await page_read(sql, params)
+
+        monkeypatch.setattr(fake, "query_all", query_all)
+        monkeypatch.setattr(ms, "get_client", lambda fake=fake: fake)
+        bag = request_work.begin()
+        try:
+            out = await ms.handle_memory_search_trace_log(
+                SearchTraceLogInput(org="o", namespace="n")
+            )
+        finally:
+            request_work._current.set(None)
+        assert [r.returned_keys for r in out.rows] == [[]]
+        counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert counts[0] == counts[1] == (1, 1, 10)

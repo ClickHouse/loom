@@ -24,7 +24,6 @@ from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
-from server.memory.domain.search_types import TRACE_KEYS_READ_MAX
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
@@ -920,19 +919,22 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
     return last
 
 
-async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
+async def traced_recall_keys(
+    ch: Any, org: str, ns: str, run_id: str, after: str, limit: int
+) -> list[str]:
     """Distinct keys memory.search returned under the run, from the trace log, in key
-    order, at most `TRACE_KEYS_READ_MAX`: a caller leaves out the keys it does not serve
-    before it cuts the rest to `DERIVED_LIMIT`."""
+    order, at most `limit` after `after` (`key_holders.served_pages` reads them a page at
+    a time)."""
     rows = await ch.query_all(
         """
-        SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-        FROM loom.search_trace_log
+        SELECT DISTINCT k AS memory_key
+        FROM loom.search_trace_log ARRAY JOIN returned_keys AS k
         WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
+          AND k > {after:String}
         ORDER BY memory_key
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": ns, "rid": run_id, "lim": TRACE_KEYS_READ_MAX},
+        params={"org": org, "ns": ns, "rid": run_id, "after": after, "lim": limit},
     )
     return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
 

@@ -1182,6 +1182,8 @@ whoever searched, and a label may have lapsed since. `run.get` and `run.list` se
 `run.get` and `run.complete` count in `recalled`, only the recalled keys whose rows, chunks,
 digests or summaries your labels read now, as `memory.search_trace_log` lists them
 ([labels](../architecture/labels.md)); a key no row holds any more is left out too.
+`run.complete` counts before it writes anything, so a count that fails fails the call with
+nothing written, and the call can be sent again.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list

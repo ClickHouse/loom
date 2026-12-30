@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_temporal import MemoryOutcomeInput, MemoryOutcomeRunInput
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 class _FakeCH:
@@ -230,9 +231,10 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     env, monkeypatch
 ) -> None:
     """Fails when memory.outcome_run counts in `keys_matched` a key the run's trace lists
-    that the caller's label scope reads no row of, or reads the recalled rows under the
-    namespace's name alone: a labelled row the run recalled, stored in the derived shadow,
-    would take no credit, and a hidden row of the namespace would."""
+    that the caller's label scope does not serve, or reads the recalled rows beyond the
+    namespace's own: a labelled row, stored in the derived shadow, would be credited and
+    counted in `applied` under the namespace named, where the usage fold finds no memory
+    of the shadow's (`_recalled_rows`)."""
     from server.core import label_scope
     from server.memory import store as memory_repo
     from server.memory.app.ops import handle_memory_outcome_run
@@ -251,7 +253,7 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     fake, events = env
     fake.all.append([{"memory_key": "k1"}, {"memory_key": "secret"}])  # the run's trace
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n~derived"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     out = asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", run_id="r1")
@@ -260,85 +262,105 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     assert (out.applied, out.keys_matched) == (1, 1)
     assert asked == [["k1", "secret"]]
     sql, params = fake.calls[-1]
-    assert "namespace = {ns:String}" not in sql and params["keys"] == ["k1"]
-    assert "n~derived" in json.dumps(params)
-    assert [e["memory_id"] for e in events] == ["id-a"]
+    # The shadow is named nowhere in the read: its rows take no credit.
+    assert "n~derived" not in repr(params) and params["keys"] == ["k1"]
+    assert [(e["memory_id"], e["namespace"]) for e in events] == [("id-a", "n")]
 
 
-def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
-    env, monkeypatch
-) -> None:
-    """Fails when memory.outcome_run reads the run's trace keys under `max_keys`, then
-    leaves out the hidden ones: a hidden key inside the cut takes the place of one the
-    caller reads past it, which goes uncredited. The keys are read in key order under a
-    bound of their own, judged, then cut."""
-    from server.memory import store as memory_repo
-    from server.memory.app.ops import handle_memory_outcome_run
-    from server.memory.domain.search_types import TRACE_KEYS_READ_MAX
-    from server.memory.store import HiddenKeys
-
-    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
-        read = {k: [{"memory_key": k}] for k in keys if k != "a-secret"}
-        return HiddenKeys({"a-secret"}, set(keys), read)
-
-    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
-    fake, events = env
-    trace = [{"memory_key": k} for k in ("a-secret", "b", "c")]
-    answered = fake.query_all
-
-    async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
-        if "loom.search_trace_log" in sql:
-            fake.calls.append((sql, params or {}))
-            return trace[: (params or {})["lim"]]
-        return await answered(sql, params)
-
-    monkeypatch.setattr(fake, "query_all", query_all)
-    fake.all.append([{"memory_id": "id-b", "memory_key": "b", "namespace": "n"}])
-    out = asyncio.run(
-        handle_memory_outcome_run(
-            MemoryOutcomeRunInput(
-                org="o", namespace="n", outcome="positive", run_id="r1", max_keys=1
-            )
-        )
-    )
-    assert (out.applied, out.keys_matched) == (1, 1)
-    sql, params = fake.calls[0]
-    assert "ORDER BY memory_key" in sql and params["lim"] == TRACE_KEYS_READ_MAX
-    assert fake.calls[-1][1]["keys"] == ["b"]
-    assert [e["memory_id"] for e in events] == ["id-b"]
-
-
-def test_an_outcome_credits_the_callers_own_rows_and_no_requested_version(env, monkeypatch) -> None:
-    """Fails when memory.outcome_run reads the recalled rows under a condition other than
-    a read of the live heads with no requested version: the caller's own rows of a set it
-    reads on its own rows alone, which its searches serve it, would take no credit, and
-    the version an open publication request names, which is not yet published, would."""
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_recalled_rows_are_the_namespaces_own_that_the_caller_reads(monkeypatch) -> None:
+    """Run against the table. Fails when the rows an outcome is recorded for take in a
+    labelled row of the derived shadow, which the caller reads but whose credit, recorded
+    under the namespace named, the usage fold would never find, or a row of the namespace
+    carrying a removal the caller does not hold."""
     from server.core import label_scope
-    from server.memory.app.ops import handle_memory_outcome_run
-
-    requested = label_scope.RequestedRow(
-        memory_id="00000000-0000-0000-0000-000000000005",
-        label_set_id=5,
-        content_sha256="ab" * 32,
-        target="n",
-    )
+    from server.memory.app.ops import _recalled_rows
 
     async def load(org, targets):
         return label_scope.LabelScope(
-            targets=tuple(targets),
-            own_only={"n~derived": frozenset({9})},
-            own_actor="sa:me",
-            requested={"n~derived": (requested,)},
+            targets=tuple(targets), shadows={"n~derived": (7,)}, unheld={"n": (_REMOVAL,)}
         )
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    fake, _ = env
-    asyncio.run(
+    local = LocalCH(
+        ddl("memory"),
+        _memory_row("n", "k1", "00000000-0000-0000-0000-000000000001"),
+        _memory_row("n~derived", "k1", "00000000-0000-0000-0000-000000000002", label_set_id=7),
+        _memory_row("n", "k2", "00000000-0000-0000-0000-000000000003", removed=_REMOVAL),
+    )
+    inp = MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", run_id="r1")
+    rows = asyncio.run(_recalled_rows(inp, ["k1", "k2"], local))
+    assert [(r["memory_id"], r["namespace"]) for r in rows] == [
+        ("00000000-0000-0000-0000-000000000001", "n")
+    ]
+
+
+def _memory_row(
+    namespace: str, key: str, memory_id: str, *, label_set_id: int = 0, removed: str = ""
+) -> str:
+    entries = f"['{removed}']" if removed else "[]"
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, value, version, label_set_id, reach_removed) VALUES ('o',"
+        f" '{namespace}', 'a', '-', '-', '{key}', '{memory_id}', 'v', 1, {label_set_id},"
+        f" {entries})"
+    )
+
+
+def _paged_trace(fake: Any, monkeypatch: Any, keys: list[str]) -> list[tuple[str, int]]:
+    """The run's trace lists `keys`: a read of it answers, in key order, at most its
+    `lim` keys after its `after`, as the statement does; each read's `after` and `lim`
+    are kept."""
+    answered = fake.query_all
+    reads: list[tuple[str, int]] = []
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.search_trace_log" not in sql:
+            return await answered(sql, params)
+        bound = params or {}
+        assert "ORDER BY memory_key" in sql and "k > {after:String}" in sql
+        reads.append((bound["after"], bound["lim"]))
+        later = sorted(k for k in set(keys) if k > bound["after"])
+        return [{"memory_key": k} for k in later[: bound["lim"]]]
+
+    monkeypatch.setattr(fake, "query_all", query_all)
+    return reads
+
+
+@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
+    env, monkeypatch, hidden
+) -> None:
+    """Fails when memory.outcome_run cuts the run's trace keys, to `max_keys` or to a read
+    bound, before it leaves out the hidden ones: hidden keys that sort first take the
+    places of keys the caller reads past them, which go uncredited. The keys are read a
+    page at a time in key order, each page judged, until the cut is filled or the keys
+    run out."""
+    from server.memory import store as memory_repo
+    from server.memory.app import key_holders
+    from server.memory.app.ops import handle_memory_outcome_run
+    from server.memory.store import HiddenKeys
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys if not k.startswith("a")}
+        return HiddenKeys({k for k in keys if k.startswith("a")}, set(keys), read)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake, events = env
+    secret = [f"a{i:05d}" for i in range(hidden)]
+    shown = [f"b{i:04d}" for i in range(600)]
+    reads = _paged_trace(fake, monkeypatch, secret + shown)
+    fake.all.append([{"memory_id": f"id-{k}", "memory_key": k, "namespace": "n"} for k in shown])
+    out = asyncio.run(
         handle_memory_outcome_run(
-            MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", memory_keys=["k1"])
+            MemoryOutcomeRunInput(
+                org="o", namespace="n", outcome="positive", run_id="r1", max_keys=500
+            )
         )
     )
-    sql, params = fake.calls[-1]
-    assert "FROM loom.memory FINAL" in sql and params["keys"] == ["k1"]
-    assert "actor = {ls_o:String}" in sql and params["ls_o"] == "sa:me"
-    assert requested.memory_id not in json.dumps(params)
+    assert out.keys_matched == 500
+    assert fake.calls[-1][1]["keys"] == shown[:500]
+    # A page short of the cut reads the next one, after its last key.
+    page, ordered = key_holders.TRACE_KEYS_PAGE, sorted(secret + shown)
+    pages = [("", page)] if len(ordered) < page else [("", page), (ordered[page - 1], page)]
+    assert reads == pages

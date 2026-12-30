@@ -2757,10 +2757,10 @@ async def _judged[K](
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
     authority, as memory.keys does. The request's read scope is not tested: every op that
     reads through it (memory.export_evidence, memory.backlinks, memory.search_trace_log,
-    memory.outcome_run and run.get) refuses a request bound below the namespace, as the
-    transports do first (`read_scope.honours_read_scope`), but run.complete, which takes
-    only how many keys the searches under the caller's own run were served, and names
-    none. Each row is judged under the rows the request serves
+    memory.outcome_run, run.get and run.list) refuses a request bound below the namespace,
+    as the transports do first (`read_scope.honours_read_scope`), but run.complete, which
+    takes only how many keys the searches under the caller's own run were served, and
+    names none. Each row is judged under the rows the request serves
     (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
     rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])

@@ -1,15 +1,18 @@
 """Which memory keys a namespace holds now, for a caller that serves a key only while
 the namespace holds a row at it, and which keys a search hit names a request is served
-(`keys_read`), for a read that lists the keys a search served."""
+(`keys_read`), for a read that lists the keys a search served, a page at a time when it
+reads them by run (`served_pages`)."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
+from server.core.diagnostics import private_work
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
@@ -24,6 +27,8 @@ COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
 OBSERVATION_PREFIX: Final = "observation:"
 # An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
+# The keys one read of a run's trace rows takes (`served_pages`).
+TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
 
 
 async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set[str]:
@@ -93,11 +98,16 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
       that name holds are hidden from it.
 
-    It fails closed: a key no row holds now is not served, since nothing tells whether
-    the row retention or an erasure removed was labelled, nor is any key once a read
-    fails. Under the Postgres authority the reads start once ClickHouse holds every
-    revision committed in the namespace and its shadow, or fail (`published_reads`). The
-    chunks are read first, then the rest side by side. No key, no statement."""
+    A key is judged by its name, not by the row its hit was read from: one at which the
+    request reads any row is served. It fails closed: a key no row holds now is not
+    served, since nothing tells whether the row retention or an erasure removed was
+    labelled, nor is any key once a read fails. Under the Postgres authority the reads
+    start once ClickHouse holds every revision committed in the namespace and its shadow,
+    or fail (`published_reads`). The chunks are read first, then the rest side by side,
+    as private work (`diagnostics.private_work`): which reads run, and what they read,
+    follow the kinds of key listed and the rows hidden from the request, so none of it
+    reaches the request's `Server-Timing`. The label scope is taken before, where its
+    notes reach the request. No key, no statement."""
     asked = {k for k in keys if k}
     if not asked:
         return set()
@@ -112,20 +122,24 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     }
     named = asked - chunk_at.keys() - observed.keys() - entity_of.keys()
     pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
-    async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
-        found = await memory_repo.read_chunks(org, namespace, pairs)
-        # `gather_or_cancel` takes awaitables of one type: the results are typed here.
-        reads: tuple[Awaitable[Any], ...] = (
-            chunk_parents(
-                org, namespace, {c.parent for c in found}, named | set(observed.values())
-            ),
-            link_ends.withheld_digests(org, namespace, named),
-            memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
-        )
-        parents: ChunkParents
-        digests: set[str]
-        summarised: set[str]
-        parents, digests, summarised = await gather_or_cancel(*reads)
+    # The scope is taken here, where its notes reach the request; the reads use it.
+    await label_scope.scope(org, [namespace])
+    shadow = naming.shadow_of(namespace)
+    with private_work():
+        async with pg_validation.published_reads(org, [namespace, shadow]):
+            found = await memory_repo.read_chunks(org, namespace, pairs)
+            # `gather_or_cancel` takes awaitables of one type: the results are typed here.
+            reads: tuple[Awaitable[Any], ...] = (
+                chunk_parents(
+                    org, namespace, {c.parent for c in found}, named | set(observed.values())
+                ),
+                link_ends.withheld_digests(org, namespace, named),
+                memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
+            )
+            parents: ChunkParents
+            digests: set[str]
+            summarised: set[str]
+            parents, digests, summarised = await gather_or_cancel(*reads)
     judged = parents.keys
     unserved = link_ends.unserved_of(judged, digests)
     chunks = {(c.session_id, c.chunk_index) for c in found if parents.follows(c.parent)}
@@ -137,3 +151,37 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     served |= {k for k, entity in entity_of.items() if entity in summarised}
     served |= {k for k, pair in chunk_at.items() if pair in chunks}
     return served
+
+
+async def served_pages(
+    read_page: Callable[[str, int], Awaitable[list[str]]],
+    judge: Callable[[set[str]], Awaitable[AbstractSet[str]]],
+    cut: int,
+    *,
+    also: Collection[str] = (),
+) -> tuple[list[str], set[str]]:
+    """The keys `read_page` lists that `judge` serves, in its order, at most `cut`, and the
+    keys of `also` it serves, judged with the first page. `read_page(after, limit)` lists
+    at most `limit` keys after `after` in key order ('' first): a page of
+    `TRACE_KEYS_PAGE` is read and judged, then the next, until `cut` keys are served or a
+    page comes back short, so a key left out takes no place in the cut, and no bound but
+    the keys' own decides which served keys are read. A page past the first is read only
+    because hidden keys left the cut short, so it is read as private work."""
+    served: list[str] = []
+    pending = {k for k in also if k}
+    held: set[str] = set()
+    after = ""
+    while True:
+        if after:
+            with private_work():
+                page = await read_page(after, TRACE_KEYS_PAGE)
+        else:
+            page = await read_page(after, TRACE_KEYS_PAGE)
+        if page or pending:
+            judged = await judge(set(page) | pending)
+            held |= pending & set(judged)
+            pending = set()
+            served += [k for k in page if k in judged]
+        if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
+            return served[:cut], held
+        after = page[-1]

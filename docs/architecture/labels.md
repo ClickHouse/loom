@@ -2230,20 +2230,35 @@ It fails closed: a key no row holds now, such as one whose row retention or an e
 removed, is not served, since nothing tells whether that row was labelled, and a read that
 fails serves nothing. Under the Postgres authority the reads start once ClickHouse holds
 every revision committed in the namespace and its shadow (`published_reads`), or the read
-fails. A trace row lists only the served keys, and its `result_count` leaves the others
-out, so neither an admin reading another caller's searches nor a reader whose entry lapsed
-is served a key its labels hide. The page is ordered and cut before any key is judged, by
-its columns other than the keys, their scores and their count, then by a hash of the keys
-and scores, which orders only rows equal in every other column. `run.get` judges the run's
-trace keys and the recalled keys its row stores in one read, and leaves the keys not served
-out of `recalled_keys`, its `recalled` count and the row's metadata; `run.list` leaves them
-out of each row's metadata, and `run.complete` out of its `recalled` count, which it
-counts under a narrowed request too, as it names no key. `run.get`, `run.complete` and
-`memory.outcome_run` read a run's trace keys under a bound of their own, judge them, then
-cut them, so a key left out takes no place in the cut. `memory.outcome_run` neither credits
-nor counts in `keys_matched` a key not served, and credits only the rows at the run's keys
-the scope reads under the condition of a read of the live heads with no requested version,
-the shadow's included.
+fails. A trace row lists only the served keys, and its `result_count` leaves the others out, so
+neither an admin reading another caller's searches nor a reader whose entry lapsed is served
+a key its labels hide. A key is judged by its name, not by the row its hit came from: a key
+the reader reads some row of is listed with the score a hidden row of it took, and a key
+listed twice in a row is shown and counted twice. A key is judged in the namespace the
+trace row is filed under, so a key of another namespace (one an `all_mine` search logged
+under the namespace it addressed, or a promoted copy's) is held by no row there and drops
+out. The row's `abstain`, `retrieval_risk` and `latency_ms` still reflect every hit the
+search took, those a later reader cannot read included. The label scope is read as the
+request's own work, and the rule's reads then run as private work: their statements count
+in no part of `Server-Timing` or of the request's ledger row, so a read costs the same
+whatever kinds of hidden keys a row lists. The page is ordered and cut before any key is
+judged, by its columns other than the keys, their scores and their count, then by a hash of
+the keys and scores, which orders only rows equal in every other column.
+
+`run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
+leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
+metadata; `run.list` leaves them out of each row's metadata. `run.complete` leaves them out
+of its `recalled` count, which it counts under a narrowed request too, as it names no key.
+A client's close counts before it writes anything, so a count that fails writes nothing and
+its retry starts clean; a close the server makes (an idle run's sweep, a session's end)
+counts none. `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace
+keys in key order, 10,000 a page, judge each page and read the next until the served keys
+fill the cut or the keys run out, so a key left out takes no place in the cut; a page past
+the first is private work. `memory.outcome_run` neither credits nor counts in
+`keys_matched` a key not served, and credits, and counts in `applied`, only the
+namespace's own rows at the run's keys the scope reads: it records the outcome under the
+namespace it names, where the usage fold finds no memory of the shadow, so a labelled row
+there takes no credit.
 
 ### Audit rows of labelled rows
 

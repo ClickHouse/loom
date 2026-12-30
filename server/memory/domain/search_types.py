@@ -27,12 +27,6 @@ SHARED_AGENT = "_shared"
 # The assembler ranks by score again after the fact query and any substitutions.
 TAG_DEMOTION = -1000.0
 
-# The distinct keys a read of one run's trace rows takes (`memory.outcome_run`, `run.get`,
-# `run.complete`) before the keys the caller is not served are left out and the rest are
-# cut: the cut a caller asks for does not bound the read, so a key left out takes no place
-# in it.
-TRACE_KEYS_READ_MAX = 10_000  # not a setting: a scale bound
-
 # the score components of the rows a search's anchor and recent tiers place
 TIER_COMPONENTS: tuple[str, ...] = ("anchor_first", "recent_first")
 

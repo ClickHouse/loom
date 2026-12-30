@@ -9,6 +9,7 @@ import logging
 import secrets
 import string
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from server.core import audit_label, label_scope, usage_counters, write_deadline
@@ -48,7 +49,6 @@ from server.memory.app import key_holders
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
 from server.memory.domain.protection import MemoryProtectedError
-from server.memory.domain.search_types import TRACE_KEYS_READ_MAX
 from server.memory.store import (
     ReindexPosition,
     categories,
@@ -897,19 +897,14 @@ async def handle_memory_assign_category(
 async def _recalled_rows(
     input: MemoryOutcomeRunInput, keys: list[str], ch: Any
 ) -> list[dict[str, Any]]:
-    """The live rows at `keys`, any identity's, with their label columns, that the
-    request's label scope of the namespace reads, its derived shadow's included, under the
-    condition a read of the live heads renders (the caller's own rows of a set it reads on
-    its own rows alone among them), less the version an open publication request names:
-    each id an outcome is recorded for. A row the caller may not read takes no credit."""
+    """The namespace's own live rows at `keys`, any identity's, with their label columns,
+    that the request's label scope reads (`without_shadows`): each id an outcome is
+    recorded for. A row the caller may not read takes no credit, nor does a labelled row,
+    stored in the derived shadow: the outcome is recorded under the namespace named, where
+    the usage fold finds no memory of the shadow's."""
     params: dict[str, Any] = {"org": input.org, "keys": keys}
-    names = await label_scope.where(
-        params,
-        org=input.org,
-        targets=[input.namespace],
-        table="loom.memory",
-        requested=False,
-    )
+    own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
+    names = label_scope.namespaces_sql(own, params)
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,
@@ -923,6 +918,29 @@ async def _recalled_rows(
     return rows
 
 
+async def _traced_keys(input: MemoryOutcomeRunInput, ch: Any, after: str, limit: int) -> list[str]:
+    """Distinct keys memory.search returned under the run, from the trace log, in key
+    order, at most `limit` after `after` (`key_holders.served_pages`)."""
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT k AS memory_key
+        FROM loom.search_trace_log ARRAY JOIN returned_keys AS k
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND run_id = {rid:String} AND k > {after:String}
+        ORDER BY memory_key
+        LIMIT {lim:UInt32}
+        """,
+        params={
+            "org": input.org,
+            "ns": input.namespace,
+            "rid": input.run_id,
+            "after": after,
+            "lim": limit,
+        },
+    )
+    return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
+
+
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:
     """Apply an outcome to every memory recalled under a run_id, in one call.
 
@@ -932,8 +950,10 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     negative records a harm event per resolved memory (the memories a failed run relied on
     lose earned reinforcement, floored at
     their write-time base, never their cosine rank), matching memory.outcome. A run's
-    trace key the caller's label scope reads no row of is neither credited nor counted in
-    `keys_matched`, and only the rows that scope reads are credited.
+    trace key the caller's label scope does not serve (`key_holders.keys_read`) is neither
+    credited nor counted in `keys_matched`, and only the namespace's own rows that scope
+    reads are credited and counted in `applied`: a labelled row, stored in the derived
+    shadow, takes none (`_recalled_rows`).
     """
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -943,29 +963,14 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     # recorded keys in the trace log when only a run_id is given.
     keys = [str(k) for k in (getattr(input, "memory_keys", None) or []) if k]
     if not keys and named(input.run_id):
-        # Read under a bound of its own, in key order, then judged, then cut: a key left
-        # out takes no place in the cut.
-        key_rows = await ch.query_all(
-            """
-            SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-            FROM loom.search_trace_log
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND run_id = {rid:String}
-            ORDER BY memory_key
-            LIMIT {lim:UInt32}
-            """,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "rid": input.run_id,
-                "lim": TRACE_KEYS_READ_MAX,
-            },
-        )
-        keys = [str(r["memory_key"]) for r in key_rows if r.get("memory_key")]
         # A trace row lists every key its search served, whoever searched: a key the
-        # caller's label scope does not serve now is neither credited nor counted.
-        served = await key_holders.keys_read(input.org, input.namespace, keys)
-        keys = [k for k in keys if k in served]
+        # caller's label scope does not serve now is neither credited nor counted, and
+        # takes no place in the cut.
+        keys, _ = await key_holders.served_pages(
+            partial(_traced_keys, input, ch),
+            partial(key_holders.keys_read, input.org, input.namespace),
+            int(input.max_keys),
+        )
     keys = keys[: int(input.max_keys)]
     if not keys:
         return MemoryOutcomeRunOutput(applied=0, keys_matched=0, run_id=input.run_id)
