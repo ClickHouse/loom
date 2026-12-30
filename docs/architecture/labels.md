@@ -137,19 +137,19 @@ move removes an edge from the old key only when no other live row there rests on
 another writer's, the writer's own other version (its version under the target's other
 name, a kept version beside its shared one), or a row its caller cannot read, which it
 reads with no label condition as private work (`move._old_key_held`). A kept version and
-the shared one beside it hold one identity and one memory id, so the move reads each name
-apart (`move._live_rows`): read together, the newer of the two would stand for both, and
-a hidden one would hide the other. For the same reason the move's lineage marker reads
-the row's history under the other name only when the version there was deleted by the
-write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
-`move._moved_across`). The move's answer (`old_edges_kept`, `rows_sharing_edges`) counts
-only the rows the caller reads, by its label scope and its read scope, so it names no
-hidden row: it answers `old_edges_kept: false` when only such a row keeps the edges. The
-edges kept stay readable at the old key beside its redirect (`memory.backlinks` lists its
-links out), so a caller that reads `old_edges_kept: false` beside a live link out of the
-old key learns that some row it cannot read rests there, though not which. That residual
-is accepted: removing the link would take from that row what it rests on, which its
-writer did not ask.
+the shared one beside it can hold one identity, so the move reads each name apart
+(`move._live_rows`): read together, the newer of the two would stand for both, and a
+hidden one would hide the other. They can hold one memory id too, so the move's lineage
+marker reads the row's history under the other name only when the version there was
+deleted by the write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
+`move._moved_across`). The move's answer (`old_edges_kept`, `rows_sharing_edges`, one a
+writer identity) counts only the rows the caller reads, by its label scope and its read
+scope, so it names no hidden row: it answers `old_edges_kept: false` when only such a row
+keeps the edges. The edges kept stay readable at the old key beside its redirect
+(`memory.backlinks` lists its links out), so a caller that reads `old_edges_kept: false`
+beside a live link out of the old key learns that some row it cannot read rests there,
+though not which. That residual is accepted: removing the link would take from that row
+what it rests on, which its writer did not ask.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take

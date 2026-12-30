@@ -275,16 +275,16 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     if not out and not evidence:
         return _EdgeMove(marked=await _keeps_chain(source, ch))
     now = datetime.now(UTC)
-    # The rows of both keys the request reads, each name under its part of the scope.
+    # The rows of both keys the request reads, each name under its part of the scope: the
+    # shadow only where the request reads a set of it.
     request = await label_scope.scope(org, [namespace])
     target, shadow = naming.key_names(namespace)
-    readable = [
-        (target, label_scope.without_shadows(request)),
-        (shadow, label_scope.shadows_alone(request)),
-    ]
+    readable = [(target, label_scope.without_shadows(request))]
+    if label_scope.read_names(shadows := label_scope.shadows_alone(request)):
+        readable.append((shadow, shadows))
     stored, live = await asyncio.gather(
         operator_edges.watched_edge_rows(org, namespace, to_key, relations=relations, ch=ch),
-        _live_rows(org, namespace, readable, [from_key, to_key], now, ch),
+        _live_rows(org, namespace, readable, [from_key, to_key], now),
     )
     copies, carried, refreshed = _copies([*out, *evidence], stored, to_key)
     writer = (source.agent, source.user_id, source.session_id)
@@ -294,8 +294,9 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     # writer's own other version and a row the caller cannot read too; the answer names
     # only the rows the caller reads.
     kept = any(i[3] == from_key and (name, i) != _row(source) for name, i in read)
-    held = kept or await _old_key_held(source, namespace, now, ch)
-    sharing = sum(1 for _, i in read if i[3] == to_key and i[:3] != writer)
+    held = kept or await _old_key_held(source, namespace, now)
+    # One a writer identity, as a listing counts the key's rows.
+    sharing = len({i for _, i in read if i[3] == to_key and i[:3] != writer})
     removed = naive_utc_now()
     removals = (
         []
@@ -313,7 +314,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     )
 
 
-async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: Any) -> bool:
+async def _old_key_held(source: MemoryRow, namespace: str, now: datetime) -> bool:
     """Whether another live row at the old key, under either name of `namespace` (the
     source's target), rests on its edges whatever its labels: a row the caller cannot read
     keeps them too, so the move removes no edge a row it does not address rests on. Read
@@ -323,7 +324,7 @@ async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: An
     there, the residual docs/architecture/labels.md names."""
     every = [(name, label_scope.every_row(name)) for name in naming.key_names(namespace)]
     with private_work():
-        rows = await _live_rows(source.org, namespace, every, [source.memory_key], now, ch)
+        rows = await _live_rows(source.org, namespace, every, [source.memory_key], now)
     return bool(rows - {_row(source)})
 
 
@@ -345,17 +346,21 @@ async def _live_rows(
     names: list[tuple[str, label_scope.LabelScope]],
     keys: list[str],
     now: datetime,
-    ch: Any,
 ) -> set[_Row]:
     """The rows live at `now` at `keys`, under each name of `namespace`'s target that
-    `names` pairs with the label it is read by. Each name is read apart: a kept version and
-    the shared one beside it hold one identity and one memory id, so read together the
-    newer of the two would stand for both (`upstream.live_identities`) and a hidden one
-    would cut the other (`upstream_reads.ladder_versions`). Under the Postgres authority a
-    head the history lacks yet counts as live, and one the label hides leaves its identity
-    no row under that name, as `upstream.read_keys` reads them."""
+    `names` pairs with the label it is read by, which reads that name alone. Each name is
+    read apart: a kept version and the shared one beside it can hold one identity, so read
+    together the newer of the two would stand for both (`upstream.live_identities`) and a
+    hidden one would cut the other (`upstream_reads.ladder_versions`). Only the versions'
+    liveness is read, no state; under the Postgres authority a head the history lacks yet
+    counts as live (`upstream.read_ladder`)."""
     reads = await asyncio.gather(
-        *(_name_read(org, namespace, keys, label, ch) for _, label in names)
+        *(
+            upstream.read_ladder(
+                org, namespace, keys, keys, WHOLE_NAMESPACE, label=label, states=False
+            )
+            for _, label in names
+        )
     )
     return {
         (name, i)
@@ -363,21 +368,6 @@ async def _live_rows(
         for key in keys
         for i in upstream.live_identities(read, key, now)
     }
-
-
-async def _name_read(
-    org: str, namespace: str, keys: list[str], label: label_scope.LabelScope, ch: Any
-) -> upstream.KeysRead:
-    """The history of `keys` and their Postgres heads under the names of `label`, which
-    reads one name; only the versions' liveness is read, no state."""
-    (versions, cut), (heads, hidden) = await asyncio.gather(
-        upstream_reads.ladder_versions(
-            org, namespace, keys, scope=WHOLE_NAMESPACE, label=label, states=False, ch=ch
-        ),
-        upstream_reads.pg_head_versions(org, namespace, keys, scope=WHOLE_NAMESPACE, label=label),
-    )
-    versions = {k: [v for v in vs if v.identity not in hidden] for k, vs in versions.items()}
-    return upstream.KeysRead(versions, cut | hidden, heads)
 
 
 async def _moved_across(source: MemoryRow, ch: Any) -> bool:

@@ -674,6 +674,19 @@ def _edge_reads(
     return links
 
 
+def _hiding_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request reads every label set of the shadow named here but `HIDDEN`'s and
+    `KEPT`'s, as a reader other than x, whose version `KEPT` keeps, does."""
+    sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        request_work.note_admitted(sets, {})
+        return label_scope.LabelScope(targets=targets, shadows=sets)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(labels, "_reader", lambda: ("", Rows.ADMITTED))
+
+
 @pytest.mark.parametrize("hidden_at_old", [False, True], ids=["alone", "hidden-row"])
 @pytest.mark.parametrize("label", [LABELLED, None], ids=["labelled", "unlabelled"])
 async def test_a_labelled_rows_move_carries_the_edges_its_target_holds(
@@ -739,14 +752,7 @@ async def test_a_move_of_one_of_its_writers_two_rows_keeps_the_edges_the_other_r
     if ended:
         _live(store, OLD)[left]["valid_to"] = datetime.now(UTC) - timedelta(hours=1)
     if not reads_kept:
-        sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
-
-        async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-            request_work.note_admitted(sets, {})
-            return label_scope.LabelScope(targets=targets, shadows=sets)
-
-        monkeypatch.setattr(label_scope, "_loader", loader)
-        monkeypatch.setattr(labels, "_reader", lambda: ("", Rows.ADMITTED))
+        _hiding_kept(monkeypatch)
     links = _edge_reads(monkeypatch, store)
     out = await mv.handle_memory_move(_move(user_id=X))
     assert out.old_edges_kept is (reads_kept and not ended)
@@ -808,13 +814,7 @@ async def test_another_writers_shared_row_keeps_the_edges_beside_its_newer_kept_
     if kept == "ended":
         xs[SHADOW]["valid_to"] = datetime.now(UTC) - timedelta(hours=1)
     else:
-        sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
-
-        async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-            request_work.note_admitted(sets, {})
-            return label_scope.LabelScope(targets=targets, shadows=sets)
-
-        monkeypatch.setattr(label_scope, "_loader", loader)
+        _hiding_kept(monkeypatch)
     if bound == "own_user":
         _bound(monkeypatch, bound, "u", "-")
     links = _edge_reads(monkeypatch, store)
@@ -822,6 +822,60 @@ async def test_another_writers_shared_row_keeps_the_edges_beside_its_newer_kept_
     assert out.old_edges_kept is (bound == "namespace")
     written = [(r["namespace"], r["from_key"], r["tombstoned_at"] is None) for r in links]
     assert written == [(NS, NEW, True)]
+
+
+@pytest.mark.parametrize("kept", ["hidden", "read"])
+async def test_rows_sharing_the_edges_counts_another_writer_once(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, kept: str
+) -> None:
+    """Fails when the rows at the new key that share the carried edges count x, a writer
+    identity holding a shared row and a newer kept version there, other than once, as a
+    listing of the key counts a writer: a kept version the caller cannot read cut x's
+    shared row from the count, and both read counted x twice."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set("Freezes skip weekends.", key=NEW, label=None, user_id=X)
+    await _set("Freezes skip weekends and holidays.", key=NEW, label=KEPT, user_id=X)
+    xs = {r["namespace"]: r for r in store.final().values() if r["user_id"] == X}
+    assert {ns: r["tombstoned_at"] for ns, r in xs.items()} == {NS: None, SHADOW: None}
+    assert xs[SHADOW]["version"] > xs[NS]["version"]
+    if kept == "hidden":
+        _hiding_kept(monkeypatch)
+    _edge_reads(monkeypatch, store)
+    out = await mv.handle_memory_move(_move())
+    assert (out.rows_sharing_edges, out.old_edges_kept) == (1, False)
+
+
+async def test_a_move_reads_no_shadow_its_request_reads_no_set_of(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move of a row in a namespace whose shadow holds no set the request
+    reads still reads the rows its caller reads under the shadow: a statement of no name
+    (`namespace IN []`), and under the Postgres authority a head read of none. The plain
+    filter still reads both names, as private work: a row there the caller cannot read
+    rests on the edges too."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    heads: list[Any] = []
+
+    async def pg_head_versions(*_a: Any, label: Any, **_kw: Any) -> tuple[dict[Any, Any], set[Any]]:
+        heads.append(label)
+        return {}, set()
+
+    reads: list[tuple[Any, bool]] = []
+    links = _edge_reads(monkeypatch, store, reads)
+    monkeypatch.setattr(upstream_reads, "pg_head_versions", pg_head_versions)
+    out = await mv.handle_memory_move(_move())
+    assert (out.rows_sharing_edges, out.old_edges_kept) == (0, False)
+    names = [(label_scope.read_names(r), private) for r, private in reads]
+    assert names == [([NS], False), ([NS], True), ([SHADOW], True)]
+    assert [label_scope.read_names(r) for r in heads] == [[NS], [NS], [SHADOW]]
+    written = [(r["namespace"], r["from_key"], r["tombstoned_at"] is None) for r in links]
+    assert written == [(NS, NEW, True), (NS, OLD, False)]
 
 
 def _chain_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, into: list[Edge]) -> None:
@@ -896,14 +950,7 @@ async def test_a_moves_marker_reads_no_lineage_of_its_writers_other_version(
     assert kept == shared
     rows = {ns: moved_from(r["source_trace"]) for ns, r in _live(store, OLD).items()}
     assert rows == {NS: None, SHADOW: ("m-0", "deploy/older") if marked == "kept" else None}
-    sets = {SHADOW: tuple(i for i in SETS if i != KEPT.label_set_id)}
-
-    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        request_work.note_admitted(sets, {})
-        return label_scope.LabelScope(targets=targets, shadows=sets)
-
-    monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(labels, "_reader", lambda: ("", Rows.ADMITTED))
+    _hiding_kept(monkeypatch)
     _chain_reads(monkeypatch, store, [])
     out = await mv.handle_memory_move(_move(user_id=X))
     dest = _live(store, NEW)[NS]
@@ -988,7 +1035,7 @@ async def test_under_postgres_each_names_head_of_one_identity_keeps_the_edges(
     history = _ladder(store, keep=lambda r: (r["user_id"], r["namespace"]) != lagging)
     monkeypatch.setattr(upstream_reads, "ladder_versions", history)
     _postgres(monkeypatch)
-    assert await mv._old_key_held(source, NS, datetime.now(UTC), None)
+    assert await mv._old_key_held(source, NS, datetime.now(UTC))
 
 
 def _head(store: MemoryStore, memory_id: str, namespace: str = "") -> dict[str, Any]:
@@ -1091,7 +1138,7 @@ async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys
 
     monkeypatch.setattr(upstream_reads, "ladder_versions", no_history)
     _postgres(monkeypatch)
-    held = await mv._old_key_held(source, NS, datetime.now(UTC), None)
+    held = await mv._old_key_held(source, NS, datetime.now(UTC))
     assert held is hidden_at_old
     assert pg_heads.labels == [label_scope.every_row(NS), label_scope.every_row(SHADOW)]
 
