@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, pg
+from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -2718,7 +2719,7 @@ async def served_chunks(
     if await copy_freshness.hidden(org, namespace, source_uri):
         return [], 0
 
-    served, listed = await asyncio.gather(
+    served, listed = await gather_pair_or_cancel(
         source_claims.served_document(org, namespace, source_uri),
         knowledge_repo.list_for_doc(
             org, namespace, source_uri, embedding_model=get_embedder().model_name

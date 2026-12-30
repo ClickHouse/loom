@@ -9,12 +9,14 @@ loses every hit to the rule, and a search that reads Postgres without its author
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.errors import BackendUnavailableError
 from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving, behind_newest, serves, serves_document
@@ -830,6 +832,44 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     monkeypatch.setattr(pg_documents, "serving", down)
     with pytest.raises(pg.PostgresUnavailableError):
         await document_reads.document_chunks("o", "n", "a.md")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_served_document_stops_the_chunk_read_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The served document's read failing as a store that is down does fails the chunks a
+    synthesis reads, and the address's chunk read beside it is cancelled before the error
+    escapes: fails when that read outlives the call."""
+    from server.knowledge.app import document_reads, source_claims
+    from server.knowledge.store import chunks as knowledge_repo
+
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args: Any, **kw: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    async def not_hidden(*a: Any, **kw: Any) -> bool:
+        return False
+
+    class _Embedder:
+        model_name = "m"
+
+    monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
+    monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", hang)
+    monkeypatch.setattr(source_claims, "served_document", down)
+    with pytest.raises(BackendUnavailableError):
+        await document_reads.served_chunks("o", "n", "a.md")
+    assert stopped.is_set()
 
 
 @pytest.mark.parametrize(

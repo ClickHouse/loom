@@ -445,7 +445,7 @@ def _found(out: app.NearDuplicates) -> list[list[tuple[str, str]]]:
 
 
 def _twin(uri: str, *others: str) -> document_parses.IdenticalBody:
-    places = [(u, "k") for u in (uri, *others)]
+    places = [(u, "k", "docs") for u in (uri, *others)]
     return document_parses.IdenticalBody(body_sha256="h", documents=len(places), places=places)
 
 
@@ -585,8 +585,8 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_compared_ap
 @pytest.mark.asyncio
 async def test_a_verified_section_is_named_by_its_own_documents_record(fake: FakeStore) -> None:
     """A section of a person's kept document is named by that document's parse record,
-    stored under the derived shadow, and a same text's place, which names no namespace,
-    by the target's record. Fails when every verified section is named from the target's
+    stored under the derived shadow, and a same text's place by the record that holds it,
+    here the target's. Fails when every verified section is named from the target's
     record, which names the kept section by the shared document's."""
     shadow = shadow_of("docs")
     fake.docs = {"a.md": [E1], "b.md": [E2]}
@@ -595,14 +595,35 @@ async def test_a_verified_section_is_named_by_its_own_documents_record(fake: Fak
         ("docs", "a.md"): [SectionCol("k-shared", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
         (shadow, "a.md"): [SectionCol("k-kept", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
     }
-    places = [("a.md", "k-shared"), ("c.md", "k-shared")]
+    places = [("a.md", "k-shared", "docs"), ("c.md", "k-shared", "docs")]
     fake.same = [document_parses.IdenticalBody(body_sha256="h", documents=2, places=places)]
     out = await _find()
-    assert _found(out) == [[("a.md", "k-kept"), ("b.md", '#0:["S0"]')], places]
+    assert _found(out) == [
+        [("a.md", "k-kept"), ("b.md", '#0:["S0"]')],
+        [("a.md", "k-shared"), ("c.md", "k-shared")],
+    ]
     assert out.addresses[("a.md", "k-shared")] == out.addresses[("a.md", "k-kept")] == "S0"
     assert fake.calls["sections_of_many"] == [
         {"keys": [("docs", "a.md"), ("docs", "b.md"), ("docs", "c.md"), (shadow, "a.md")]}
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_same_text_place_is_named_by_the_record_that_holds_it(fake: FakeStore) -> None:
+    """A same text's place in a person's kept document, stored only in the derived shadow,
+    is named by the shadow's parse record. Fails when every place is named from the
+    target's record, which holds none at that address and names the place ''."""
+    shadow = shadow_of("docs")
+    fake.records = {
+        ("docs", "a.md"): [SectionCol("k-a", ["Shared"], 0, 1, 0, 500, "h", "", "", "")],
+        (shadow, "k.md"): [SectionCol("k-k", ["Kept"], 0, 1, 0, 500, "h", "", "", "")],
+    }
+    places = [("a.md", "k-a", "docs"), ("k.md", "k-k", shadow)]
+    fake.same = [document_parses.IdenticalBody(body_sha256="h", documents=2, places=places)]
+    out = await _find()
+    assert _found(out) == [[("a.md", "k-a"), ("k.md", "k-k")]]
+    assert [out.addresses[(uri, key)] for uri, key, _ in places] == ["Shared", "Kept"]
+    assert fake.calls["sections_of_many"] == [{"keys": [("docs", "a.md"), (shadow, "k.md")]}]
 
 
 @pytest.mark.asyncio

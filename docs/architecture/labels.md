@@ -2161,7 +2161,8 @@ match a link, a parse record or a check-off flag to its own document by namespac
 address, never by address alone: the target and its shadow can each hold a document at one
 address, and the reader may read only one of them. The same-text read counts the documents
 holding a text by address: the target's and its shadow's at one address count once and
-take one place.
+take one place. A place carries the namespace of the record that holds it, the target's
+when both do, and the report names it from that record.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

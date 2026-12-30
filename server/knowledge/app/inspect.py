@@ -1160,7 +1160,7 @@ class _Inspect:
         # person's kept document in the derived shadow and the shared one in the target at
         # one address are two listed documents, each with its own history.
         stored = [str(r["namespace"]) for r in rows]
-        named = self.guarded("listed.names", lambda: self.names_at(uris), None)
+        names_read = self.guarded("listed.names", lambda: self.names_at(uris), None)
         # Without the server's model, nothing says which chunks search reads.
         if model:
             chunks, names = await gather_pair_or_cancel(
@@ -1169,10 +1169,10 @@ class _Inspect:
                     lambda: store.document_chunks(i.org, i.namespace, uris, model),
                     None,
                 ),
-                named,
+                names_read,
             )
         else:
-            chunks, names = None, await named
+            chunks, names = None, await names_read
         by_doc = {(str(c["namespace"]), str(c["source_uri"])): c for c in chunks or []}
         retired = await self.guarded(
             "listed.retired_versions",
@@ -1256,9 +1256,9 @@ class _Inspect:
     async def names_at(self, uris: list[str]) -> Names:
         """What each name the request reads holds at each of `uris` (`store.stored_names`):
         whether its document there is live, and whether that document is a person's kept
-        one under the request's label scope (`labels.on_kept_side`), with the kept sets a
-        capped shadow's loader did not read read by id (`labels.with_capped_kept`). That
-        read's 503 fails the report, as a store that is down does (`guarded`)."""
+        one under the request's label scope (`labels.on_kept_side`), with each kept set the
+        loader of a capped shadow did not reach read by its id (`labels.with_capped_kept`).
+        That read's 503 fails the report, as a store that is down does (`guarded`)."""
         i = self.inp
         rows, scope = await gather_pair_or_cancel(
             store.stored_names(i.org, i.namespace, uris), label_scope.scope(i.org, [i.namespace])

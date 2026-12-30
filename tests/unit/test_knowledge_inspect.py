@@ -2217,6 +2217,42 @@ async def test_a_failed_read_of_the_stored_names_stops_the_read_beside_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("one", [False, True], ids=["listed", "one"])
+async def test_a_failed_read_of_the_stored_names_stops_the_label_scope_read_beside_it(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool
+) -> None:
+    """The stored names' read failing as a store that is down does fails the report, and
+    the label scope's read beside it, as every other read of the scope that has not
+    answered, is cancelled before the error escapes: fails when that read outlives the
+    report."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    started, hung = asyncio.Event(), list[asyncio.Event]()
+
+    async def hang(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        stopped = asyncio.Event()
+        hung.append(stopped)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        raise AssertionError("never read")
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(label_scope, "_loader", hang)
+    monkeypatch.setattr(store, "stored_names", down)
+    report = ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
+    with pytest.raises(BackendUnavailableError):
+        await asyncio.wait_for(report, 10)
+    assert hung and all(stopped.is_set() for stopped in hung)
+
+
+@pytest.mark.asyncio
 async def test_a_labelled_document_keeps_the_note_of_a_draft_published_before_it_moved(
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

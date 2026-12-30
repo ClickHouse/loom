@@ -119,7 +119,7 @@ async def find(org: str, namespace: str, *, source_uri: str, full: bool) -> Near
         notes.append(
             f"{other} documents have chunks under another embedding model, which were not compared"
         )
-    found, addresses = await _grouped(org, namespace, verified, same)
+    found, addresses = await _grouped(org, verified, same)
     return NearDuplicates(
         groups=found,
         addresses=addresses,
@@ -304,17 +304,16 @@ def node_of(span: SectionSpan, record: Record) -> tuple[Node, str]:
 
 async def _grouped(
     org: str,
-    namespace: str,
     verified: list[tuple[_Row, _Row, float]],
     same: list[document_parses.IdenticalBody],
 ) -> tuple[list[Group], dict[Node, str]]:
     """The groups of the verified pairs and the same texts, and the address of each of
     their nodes. In a report of one document every pair and every text holds a section of
     it, so every group does. A verified section is named by the parse record of its own
-    document, under the namespace that stores it; a same text's place, which names no
-    namespace, by the target's."""
+    document, under the namespace that stores it, and a same text's place by the record
+    that holds it."""
     keys = {_key(r.span) for pair in verified for r in pair[:2]}
-    keys |= {(namespace, uri) for b in same for uri, _ in b["places"]}
+    keys |= {(stored_in, uri) for b in same for uri, _, stored_in in b["places"]}
     read = await document_parses.sections_of_many(org, sorted(keys))
     records = {key: Record(from_record(cols)) for key, cols in read.items()}
     addresses: dict[Node, str] = {}
@@ -326,12 +325,12 @@ async def _grouped(
         pairs.append((na, nb, cosine))
     shared: dict[Node, int] = {}
     for body in same:
-        nodes = [(uri, key) for uri, key in body["places"]]
-        for n in nodes:
+        nodes = [(uri, key) for uri, key, _ in body["places"]]
+        for (uri, key, stored_in), n in zip(body["places"], nodes, strict=True):
             shared[n] = max(shared.get(n, 0), body["documents"])
             if n not in addresses:
-                record = records.get((namespace, n[0]), _NO_RECORD)
-                addresses[n] = record.lookup.address(n[1])
+                record = records.get((stored_in, uri), _NO_RECORD)
+                addresses[n] = record.lookup.address(key)
         pairs += _same_text_pairs(nodes)
     return nd.groups(pairs, shared=shared), addresses
 

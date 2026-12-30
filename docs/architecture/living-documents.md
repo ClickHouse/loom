@@ -1721,7 +1721,8 @@ passages included: which passages a read leaves out is decided from the document
 never their text. The verified pairs and the same texts join into groups (union-find); a
 group in 5 or more documents is shared boilerplate, listed once (its first 10 places) and
 not counted. A compared section is named by its parse record when the record's section at
-the chunks' first offset has the chunks' heading path, else by that path. The full report
+the chunks' first offset has the chunks' heading path, else by that path; a same text's
+place by the record that holds it. The full report
 compares up to 5,000 sections and skips the rule above that, naming `finding:
 near_duplicate_sections`, which compares up to 20,000 sections, whole documents in address
 order, and names the rest in `skipped`; a report of one document compares its own sections
