@@ -1837,6 +1837,51 @@ def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
     _check_bindings(source, expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "expression,test,update,guard,expected",
+    [
+        ("order.active or (order.reversed and False)", "is None", "False", "is not None", ()),
+        ("order.active or (order.reversed and False)", "is None", "not enabled", "is True", _PAIR),
+        ("not order.active or (order.reversed and False)", "is False", "True", "is not False", ()),
+        (
+            "not order.active or (not order.reversed and None)",
+            "is None",
+            "False",
+            "is not None",
+            (),
+        ),
+        ("not order.active or (not order.reversed and None)", "== 0", "True", "!= 0", ()),
+        ("not order.active or (not order.reversed and None)", "is True", "False", "is True", _PAIR),
+    ],
+)
+def test_an_exit_can_depend_on_the_fallback_that_selected_an_update(
+    point: str, expression: str, test: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"enabled = {expression}\n    if enabled {test}: enabled = {update}\n    "
+        f"if enabled {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("guard,expected", [("enabled is True", ()), ("order.extra", _PAIR)])
+def test_repeated_fallbacks_can_exceed_the_limit_for_conditional_updates(
+    guard: str, expected: tuple[str, ...]
+) -> None:
+    # The first comparison uses 17 positions. The second would need 77.
+    setup = (
+        "enabled = order.active or (order.reversed and False)\n    "
+        "if enabled is None: enabled = False\n    "
+        "enabled = enabled or (order.shipped and None)\n    "
+        "if enabled is None: enabled = False\n    "
+        f"if {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(
+        _SOURCE.replace("return ship_order", setup + "return ship_order"), expected=expected
+    )
+
+
 @pytest.mark.parametrize("wrapper", [False, True])
 @pytest.mark.parametrize(
     "default,setup,test,expected",

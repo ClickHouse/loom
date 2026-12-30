@@ -55,6 +55,46 @@ class _Fallback:
         return bool(self.choices[0])
 
 
+class _FallbackComparison:
+    """Keep a branch update aligned with the alternative that selected it."""
+
+    def __init__(self, source: object) -> None:
+        self.source = source
+        self.positions: list[tuple[int, object, object]] = []
+
+    def compare(self, inputs: tuple[object, ...], op: ast.cmpop, literal: object) -> _Runtime:
+        choices = []
+        positions: list[tuple[int, object, object]] = []
+        for index, group in enumerate(inputs):
+            for item in group.choices if isinstance(group, _Fallback) else (group,):
+                result = _compare(item, op, literal)
+                if result is None or len(positions) >= _MAX_COMPARISON_POSITIONS:
+                    # Direct guards can still depend on this test, but an update needs positions.
+                    return _Runtime(
+                        (False, True) if isinstance(op, (ast.Is, ast.IsNot)) else (), self
+                    )
+                choices.append(result)
+                positions.append((index, group, item))
+        self.positions = positions
+        return _Runtime(tuple(choices), self)
+
+    def align(self, value: object, test: ast.expr) -> object:
+        if not self.positions:
+            return test
+        if not isinstance(value, _Runtime) or value.source != self.source:
+            return value
+        inputs = value.choices or _IDENTITY_INPUTS
+        choices = []
+        for index, group, item in self.positions:
+            if index >= len(inputs):
+                return test
+            selected = inputs[index]
+            if isinstance(selected, _Fallback) and selected is not group:
+                return test
+            choices.append(item if selected is group else selected)
+        return _Runtime(tuple(choices), self)
+
+
 class _OtherValue(Enum):
     """A short circuit can return a non-singleton with known truth but unknown equality."""
 
@@ -68,6 +108,7 @@ class _OtherValue(Enum):
 _IDENTITY_INPUTS = (None, False, True, _OtherValue.FALSEY, _OtherValue.TRUTHY)
 _TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
 _MAX_BRANCH_OUTCOMES = 8
+_MAX_COMPARISON_POSITIONS = 32
 
 
 class Site(NamedTuple):
@@ -403,6 +444,8 @@ def _runtime_expression(
                 choices = tuple(_compare(item, op, right.value) for item in inputs)
                 if None not in choices:
                     return _Runtime(choices, source.source)
+                if any(isinstance(item, _Fallback) for item in inputs):
+                    return _FallbackComparison(source.source).compare(inputs, op, right.value)
             # User-defined equality can return an arbitrary value.
             return _Runtime((False, True) if identity else (), value)
         case ast.BoolOp():
@@ -485,6 +528,9 @@ def _branch_value(
     """Keep a bounded set of branch outcomes, distinguishing literals by type."""
     if _same_value(left, right):
         return left
+    if selector and isinstance(selector.source, _FallbackComparison):
+        left = selector.source.align(left, test)
+        right = selector.source.align(right, test)
     shared = selector is not None and all(
         not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
     )
