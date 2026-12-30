@@ -2349,9 +2349,11 @@ document's redraft command names the target, in every reader's notes
 (`text_owner.text_owner`). The open marks and live edges under the stored name are those
 every reader of the document's marks and links reads (`knowledge.get` among them),
 including what the write path leaves there: a write over a document its writer is not
-served stores it as over none, so the `derived_from` edges that document left stay live
-unless the write sends its own, and a removal the store refuses (`writes.STORE_REFUSALS`)
-leaves that document's open marks and edges at the address.
+served decides and stores its own as over none, so the `derived_from` edges that document
+left stay live unless the write sends its own, and a removal refused for a legal hold, for
+holds that cannot be read, or for a head moved or not yet published
+(`writes._head_after_removing_unserved`) leaves that document's open marks and edges at
+the address.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

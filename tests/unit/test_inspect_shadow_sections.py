@@ -100,6 +100,8 @@ class _Sections:
         self.into: list[list[Key]] = []
         self.owners: list[list[Key]] = []
         self.anchors_read: list[tuple[str, list[str]]] = []
+        # Columns every owner row carries beside its address.
+        self.owner: dict[str, Any] = {}
 
         async def one_document(org: str, ns: str, uri: str) -> list[dict[str, Any]]:
             return self.one
@@ -143,7 +145,7 @@ class _Sections:
         async def owner_rows_at(org: str, keys: Any) -> list[dict[str, Any]]:
             self.owners.append(sorted(keys))
             row = {"superseded_at": None, "tags": [], "source_class": "", "protected_by": ""}
-            return [{**row, "namespace": ns, "source_uri": uri} for ns, uri in keys]
+            return [{**row, **self.owner, "namespace": ns, "source_uri": uri} for ns, uri in keys]
 
         async def documents_served(org: str, ns: str, uris: Any) -> dict[str, list[AnchorOut]]:
             self.anchors_read.append((ns, sorted(uris)))
@@ -417,6 +419,32 @@ async def test_a_listing_of_shadow_documents_alone_words_their_notes_by_the_targ
     (kept,) = (await ki.handle_knowledge_inspect(_inp())).listed
     assert [{k: given[0].get(k) for k in ("ns", SHADOW)}] == [{"ns": drafts, SHADOW: drafts}]
     assert kept.marks and "held as a draft" in kept.marks[0].note
+
+
+@pytest.mark.asyncio
+async def test_a_listed_kept_code_documents_notes_redraft_it_under_the_target(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listed code document drafted from code and stored in the shadow: its marks' notes,
+    worded from its owner row under the shadow, name the target in the redraft command, as
+    the history's do. Fails when the command takes the row's namespace, the shadow, which
+    no write names."""
+    _shadow_sets(monkeypatch)
+    reads = _Sections(stubs, monkeypatch)
+    sha = "c" * 64
+    meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": sha}
+    reads.owner = {
+        "tags": ["source-kind:code_doc", "repo:r1"],
+        "code_doc_meta": json.dumps(meta | {"paths": ["src/pkg/storage"]}),
+        "content_sha256": sha,
+    }
+    stubs.answers["newest_documents"] = [_row(SHADOW, 6, label=7)]
+    stubs.answers["stored_names"] = [_stored(SHADOW, URI, label=7)]
+    stubs.answers["document_chunks"] = []
+    (kept,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    (mark,) = kept.marks or []
+    assert "`loom docs from-code src/pkg/storage --repo widgets --namespace ns`" in mark.note
+    assert naming.SHADOW_SUFFIX not in mark.note
 
 
 @pytest.mark.asyncio
