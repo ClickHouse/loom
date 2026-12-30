@@ -3973,24 +3973,33 @@ through `guidance_heads`, which reads Postgres heads there.
 - **Reads.** A sync, a plan and the hide read the repository's refs under `FINAL` in one
   statement that binds the names the caller reads (`instructions.refs_for_repo`): the
   sync's the namespaces it writes and their derived shadows, the plan's its namespaces and
-  their readable shadows, the hide's the namespaces its served rows sit in and their
-  shadows. Each name keeps at most 5,000 refs in sort-key order, a cap of its own
-  (`LIMIT 5001 BY namespace`), so another name's refs never push the caller's out of the
-  read, and a name that keeps any row keeps its watermark (the all-zero memory id sorts
-  first). A sync also reads, in the same statement, the refs of every other namespace
-  whose memory id is one the call names and every namespace's watermark row, so a ref
-  there still holds its id and `unwritable_namespaces` knows whether such a namespace
-  synced the commit; that arm reads the repository's whole range, and only a sync that
-  names an id runs it. A name past the cap is named in the read's answer, and each caller
-  says so: the sync leaves that namespace out of the call (no commit applied, no ref or
+  their readable shadows, under the request's read scope, the hide's the namespaces its
+  served rows sit in and their shadows. Each name keeps at most 5,000 refs in sort-key
+  order, a cap of its own (`LIMIT 5001 BY namespace`), so another name's refs never push
+  the caller's out of the read, and a name that keeps any row keeps its watermark (the
+  all-zero memory id sorts first). A sync also reads, in the same statement, the refs of
+  every other namespace whose memory id is one the call names and every namespace's
+  watermark row, so a ref there still holds its id and `unwritable_namespaces` knows
+  whether such a namespace synced the commit; that arm reads the repository's whole range,
+  and only a sync that names an id runs it. Those refs sort first within each name, the
+  all-zero id among them, so a name past the cap still returns its refs of the ids the
+  call names. A name past the cap is named in the read's answer, and no caller acts on its
+  other refs the read kept, since which ones it kept depends on refs that sort before
+  them: the sync leaves that namespace out of the call (no commit applied, no ref or
   watermark written) and notes a partial answer (`refs_over_cap`), since a sync that
-  missed a ref would locate its marker again and write over the ref's decline or keep; the
-  plan goes on with the refs it read and says in `unavailable` that a declined or kept
-  line may be proposed again (`refs_over_cap`); the hide hides the refs it read and notes
-  a partial answer (`instruction_refs_over_cap`). Whether a name passes the cap counts
-  refs of rows the caller's labels or read scope hide too. No read filters `state` under
-  `FINAL`: ClickHouse may move that predicate to `PREWHERE` and resurrect an older row;
-  every read selects `state` and filters in Python.
+  missed a ref would locate its marker again and write over the ref's decline or keep, and
+  a call that leaves out every namespace counts each entry it was sent unmatched; the plan
+  proposes nothing of that namespace's memories, as the locate's ceiling leaves it none:
+  no rule is added or counted, a named one is refused (`not_found`, the detail naming the
+  namespace), a cited line stays as the file holds it, `unavailable` says so,
+  `scanned.truncated` is set and the answer notes `refs_over_cap`; the hide hides none of
+  them, as a failed read, and notes `instruction_refs_over_cap`. Whether a name passes the
+  cap still counts refs of rows the caller does not read: a shadow's rows under sets the
+  caller does not read for every caller, and other users' rows under a narrowed token for
+  the sync and the hide, which bind no read scope (the sync acts on them, the hide's cache
+  serves every caller). No read filters `state` under `FINAL`: ClickHouse may move that
+  predicate to `PREWHERE` and resurrect an older row; every read selects `state` and
+  filters in Python.
   `memory.get` reads the newest row per repository with `argMax` by the memory's id under
   the namespace and its derived shadow, the name and the id both in the group: a restored
   namespace keeps its memory ids, so another namespace's ref of the id is not the
@@ -4135,7 +4144,9 @@ through `guidance_heads`, which reads Postgres heads there.
   `scanned.truncated` is set. The locate's row ceiling, the cap on a name's refs and the
   cap on the event refs of the out-of-date check count rows and refs the request may not
   read too. The read of the repository's refs binds the plan's namespaces and their
-  readable shadows alone, so a ref of another namespace never shapes the plan. It keeps
+  readable shadows alone, so a ref of another namespace never shapes the plan, and the
+  request's read scope, so another user's ref under a narrowed token neither shapes it nor
+  counts toward the cap. It keeps
   the refs of each readable shadow name, a row under a label set the caller does not read
   included, so it runs as private work, counted nowhere in the request, with the op alone
   in its `log_comment`; the read of label columns forgets those a marker names. A marker

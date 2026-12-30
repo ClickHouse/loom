@@ -22,7 +22,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.naming import target_of
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
@@ -235,11 +235,18 @@ class World:
             and r.user_id in ("-", "", user_id)
         ][:cap]
 
-    async def refs_for_repo(self, org: str, repo_id: str, names: Sequence[str]) -> RepoRefs:
-        """The refs under `names`, as the store binds them."""
+    async def refs_for_repo(
+        self, org: str, repo_id: str, names: Sequence[str], *, scope: ReadFilters | None = None
+    ) -> RepoRefs:
+        """The refs under `names` that `scope` reads, as the store binds them."""
         assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
         return RepoRefs(
-            {key: ref for key, ref in self.refs.items() if key[0] in names},
+            {
+                key: ref
+                for key, ref in self.refs.items()
+                if key[0] in names
+                and (scope is None or row_in_read_scope(scope, ref.user_id, ref.session_id))
+            },
             self.refs_over & frozenset(names),
         )
 

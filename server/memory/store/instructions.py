@@ -281,25 +281,29 @@ async def _query_located(
 # The refs of the names a caller reads, in sort-key order and at most `cap` a name
 # (`LIMIT BY`), so no name's refs push another's out of the read, a cut past the cap is
 # the same rows every time, and a name that keeps any row keeps its watermark (the
-# all-zero memory id sorts first). `/*ids*/` adds the refs of every other name whose
-# memory id starts with one of the ids a sync names.
+# all-zero memory id sorts first). `{of_ids}` adds the refs of every other name whose
+# memory id starts with one of the ids a sync names, and `{ids_first}` sorts those refs
+# first within each name, so the cut keeps them (the sync names the all-zero id too, so a
+# watermark still comes first); `{scope}` binds a narrowed read scope.
 _REFS_FOR_REPO_SQL = """
 SELECT namespace, memory_id, agent, user_id, session_id, memory_key, repo_name, path,
        content_sha8, state, declined_sha8, loaded_by, commit, committed_at, version
 FROM loom.memory_instruction_refs FINAL
-WHERE org = {org:String} AND repo_id = {repo:String}
-  AND (namespace IN {names:Array(String)}/*ids*/)
-ORDER BY namespace, memory_id
-LIMIT {cap:UInt32} BY namespace
+WHERE org = {{org:String}} AND repo_id = {{repo:String}}
+  AND (namespace IN {{names:Array(String)}}{of_ids}){scope}
+ORDER BY namespace{ids_first}, memory_id
+LIMIT {{cap:UInt32}} BY namespace
 """
 _REFS_OF_IDS = " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)}"
+_IDS_FIRST = ", substring(toString(memory_id), 1, 13) NOT IN {ids:Array(String)}"
 
 
 @dataclass(frozen=True, slots=True)
 class RepoRefs:
     """A repository's refs as `refs_for_repo` reads them, keyed by (namespace, memory_id),
-    and the names that hold more than `REFS_PER_NAMESPACE`: of each, only its first
-    `REFS_PER_NAMESPACE` in memory-id order are in `refs`."""
+    and the names that hold more than `REFS_PER_NAMESPACE`: of each, only the refs of the
+    ids asked for and its first others in memory-id order, `REFS_PER_NAMESPACE` in all,
+    are in `refs`."""
 
     refs: dict[tuple[str, str], RefRow]
     over: frozenset[str] = frozenset()
@@ -311,15 +315,18 @@ async def refs_for_repo(
     names: Collection[str],
     *,
     ids: Collection[str] = (),
+    scope: ReadFilters | None = None,
     ch: _CHClient | None = None,
 ) -> RepoRefs:
     """Every ref of the repository under `names`, watermark rows included, and with `ids`
     (each the first 13 characters of a memory id's text, `uuid_prefix`) the refs of every
-    other name whose memory id starts with one of them. A key-prefix read under `FINAL`
-    when no id is given; with ids it reads the repository's whole range. Each name keeps
-    at most `REFS_PER_NAMESPACE` refs, whatever another name holds, and one past it is
-    named in `over`: the caller decides what an answer past the cap is. No names and no
-    ids read nothing."""
+    other name whose memory id starts with one of them. Under `scope` only the refs of
+    rows it reads (`read_scope.scope_and`), so a narrowed scope leaves out watermark rows.
+    A key-prefix read under `FINAL` when no id is given; with ids it reads the
+    repository's whole range. Each name keeps at most `REFS_PER_NAMESPACE` refs, whatever
+    another name holds, and one past it is named in `over`: the caller decides what an
+    answer past the cap is. The refs of `ids` come first in each name, so the cut drops
+    none of them while they number fewer than the cap. No names and no ids read nothing."""
     if not names and not ids:
         return RepoRefs({})
     params: dict[str, Any] = {
@@ -330,7 +337,11 @@ async def refs_for_repo(
     }
     if ids:
         params["ids"] = sorted(set(ids))
-    sql = _REFS_FOR_REPO_SQL.replace("/*ids*/", _REFS_OF_IDS if ids else "")
+    sql = _REFS_FOR_REPO_SQL.format(
+        of_ids=_REFS_OF_IDS if ids else "",
+        ids_first=_IDS_FIRST if ids else "",
+        scope=scope_and(scope, params) if scope is not None else "",
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     kept: dict[str, int] = {}
     over: set[str] = set()

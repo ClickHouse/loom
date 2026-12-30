@@ -89,16 +89,45 @@ async def test_refs_for_repo_binds_the_names_under_final_without_a_state_filter(
 
 async def test_refs_for_repo_with_ids_reads_their_refs_of_every_name_and_nothing_bare() -> None:
     """With ids, the refs of every other name whose memory id starts with one of them are
-    read in the same statement; with no name and no id nothing is read."""
+    read in the same statement, sorted first within each name; with no name and no id
+    nothing is read."""
     ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [])
     await store.refs_for_repo(ORG, REPO, ["P"], ids=["00000001-aaaa"], ch=ch)
     assert (await store.refs_for_repo(ORG, REPO, [], ch=ch)).refs == {}
     (stmt,) = ch.statements()
     assert (
         "AND (namespace IN {names:Array(String)}"
-        " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)})"
+        " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)})\n"
+    ) in stmt.sql
+    assert (
+        "ORDER BY namespace, substring(toString(memory_id), 1, 13) NOT IN {ids:Array(String)},"
+        " memory_id\nLIMIT {cap:UInt32} BY namespace"
     ) in stmt.sql
     assert stmt.params["ids"] == ["00000001-aaaa"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "bound"),
+    [
+        (WHOLE_NAMESPACE, ""),
+        (
+            ReadFilters(scope="own", user_id="u", session_id=None),
+            " AND user_id = {scope_uid:String}",
+        ),
+        (
+            ReadFilters(scope="own_session", user_id="u", session_id="s"),
+            " AND user_id = {scope_uid:String} AND session_id = {scope_sid:String}",
+        ),
+    ],
+    ids=["whole", "own-user", "own-session"],
+)
+async def test_refs_for_repo_binds_a_narrowed_read_scope(scope: ReadFilters, bound: str) -> None:
+    """Under a narrowed read scope the read selects only the refs of rows the scope reads,
+    so the cap counts no other user's. Fails when the scope is left to the caller."""
+    ch = RecordingCH().on("FROM loom.memory_instruction_refs FINAL", [])
+    await store.refs_for_repo(ORG, REPO, ["P"], scope=scope, ch=ch)
+    (stmt,) = ch.statements()
+    assert f"AND (namespace IN {{names:Array(String)}}){bound}\nORDER BY" in stmt.sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -142,6 +171,45 @@ async def test_refs_for_repo_caps_each_name_alone_and_reads_no_other_name(
         ("C", "00000002-aaaa-4bbb-8ccc-dddddddddddd"),
     ]
     assert with_ids.over == frozenset()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_for_repo_keeps_a_ref_of_an_id_asked_past_the_cut_of_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name past the cap (3 here) whose ref of an id asked for sorts after the cut still
+    returns that ref, beside its watermark, and is named in `over`; under a narrowed scope
+    another user's refs count toward no cap. Fails when the cut drops the refs of the ids
+    a sync names, or counts refs the scope does not read."""
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 3)
+    ch = KeptCH(tmp_path, ddl("memory_instruction_refs"))
+
+    def ref(i: int, **kw: Any) -> dict[str, Any]:
+        row = _ref_row(f"0000000{i}-aaaa-4bbb-8ccc-dddddddddddd", namespace="A") | kw
+        return {**row, "org": ORG, "repo_id": REPO}
+
+    wm = {"memory_id": NIL_ID, "state": "synced", "memory_key": "", "user_id": "-"}
+    rows = [ref(0, **wm), *(ref(i) for i in range(1, 9))]
+    await ch.insert("loom.memory_instruction_refs", rows)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], ids=[NIL_ID[:13], "00000008-aaaa"], ch=ch)
+    assert read.over == frozenset({"A"})
+    assert sorted(read.refs) == [
+        ("A", NIL_ID),
+        ("A", "00000001-aaaa-4bbb-8ccc-dddddddddddd"),
+        ("A", "00000008-aaaa-4bbb-8ccc-dddddddddddd"),
+    ]
+    bob = [
+        ref(i, user_id="bob", memory_id=f"0000000{i}-bbbb-4bbb-8ccc-dddddddddddd")
+        for i in (1, 2, 3)
+    ]
+    await ch.insert("loom.memory_instruction_refs", bob)
+    mine = ReadFilters(scope="own", user_id="u", session_id=None)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], scope=mine, ch=ch)
+    assert read.over == frozenset({"A"}), "u's own eight refs pass the cap"
+    assert all(r.user_id == "u" for r in read.refs.values())
+    monkeypatch.setattr(store, "REFS_PER_NAMESPACE", 8)
+    read = await store.refs_for_repo(ORG, REPO, ["A"], scope=mine, ch=ch)
+    assert (read.over, len(read.refs)) == (frozenset(), 8)
 
 
 async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_declines() -> None:

@@ -444,8 +444,9 @@ async def test_the_read_binds_the_calls_names_and_the_ids_it_names(world: World)
 async def test_a_namespace_past_the_cap_is_left_out_of_the_call_and_said_so(world: World) -> None:
     """A namespace whose refs, or its shadow's, pass the read's cap applies no commit and
     gets no ref or watermark written, noted as a partial answer, while another namespace
-    of the call applies as before; a call whose every namespace is past it writes nothing.
-    Fails when a sync acts on the refs it read in part."""
+    of the call applies as before; a call whose every namespace is past it writes nothing
+    and counts each entry it was sent unmatched, as a namespace left out beside one that
+    ran counts its markers. Fails when a sync acts on the refs it read in part."""
     world.writable = {"P", "Q"}
     world.memory(1, "P")
     world.memory(2, "Q")
@@ -458,9 +459,43 @@ async def test_a_namespace_past_the_cap_is_left_out_of_the_call_and_said_so(worl
     assert sorted(r.key for r in world.inserts[0]) == [("P", NIL_ID), ("P", mid(1))]
     assert degradations.current() == ["memory.instructions_sync: refs_over_cap (Q)"]
     world.refs_over = frozenset({"P", "Q"})
-    out = await sync(namespaces=["P", "Q"], commit=C2, committed_at=T2, markers=[marker(1)])
-    assert out == type(out)()
+    out = await sync(
+        namespaces=["P", "Q"],
+        commit=C2,
+        committed_at=T2,
+        markers=[marker(1), marker(2, path="docs/notes.md")],
+        declined=[marker(3)],
+        undeclined=[id12(mid(4))],
+    )
+    assert out == type(out)(unmatched=3), "the loaded marker, the decline and the undo"
     assert len(world.inserts) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_ref_of_a_named_id_past_the_cut_still_holds_its_id(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P holds more refs than the read's cap (2 here), its ref of memory 9 sorting last,
+    so P is left out of the call. Q, in the same call, holds a restored copy of memory 9
+    and no ref of it. The real statement reads the refs of the ids the call names first
+    within each name, so P's ref of 9 is read and still holds the id: the marker is not
+    looked up and no second ref of 9 is written in Q. Fails when the cut drops the ref:
+    the marker is located in Q and a ref of 9 is written there."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    world.writable = {"P", "Q"}
+    for i in (1, 2, 9):
+        world.memory(i, "P")
+        world.ref(i, "P", state="present", loaded_by=BOTH)
+    world.memory(9, "Q")
+    stored = list(world.latest().values())
+    ch = await refs_on_local(tmp_path, ORG, REPO, stored, crowd="A", n=0)
+    monkeypatch.setattr(world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch))
+    degradations.begin()
+    out = await sync(namespaces=["P", "Q"], commit=C1, committed_at=T1, markers=[marker(9)])
+    assert world.locates == []
+    assert [r.key for r in world.inserts[0]] == [("Q", NIL_ID)]
+    assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
+    assert degradations.current() == ["memory.instructions_sync: refs_over_cap (P)"]
 
 
 async def test_unchanged_present_not_rewritten(world: World) -> None:

@@ -226,9 +226,9 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
     stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
     bound: set[str] = set()
 
-    async def counted(org: str, repo_id: str, names: list[str]) -> RepoRefs:
+    async def counted(org: str, repo_id: str, names: list[str], **kw: Any) -> RepoRefs:
         bound.update(names)
-        refs = await stored(org, repo_id, names)
+        refs = await stored(org, repo_id, names, **kw)
         note(len(refs.refs))
         return refs
 
@@ -284,9 +284,9 @@ async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
         logging.getLogger("server.memory.store.instructions").warning(message)
         assert logged(message) == [], "held until the read ends"
 
-    async def read_refs(org: str, repo_id: str, names: list[str]) -> Any:
+    async def read_refs(org: str, repo_id: str, names: list[str], **kw: Any) -> Any:
         unseen("refs", "refs past the cap")
-        return await stored(org, repo_id, names)
+        return await stored(org, repo_id, names, **kw)
 
     async def read_labels(keys: list[tuple[str, ...]], **kw: Any) -> Any:
         unseen("labels", "label heads read")
@@ -1132,22 +1132,116 @@ async def test_refs_of_a_namespace_that_sorts_first_push_none_of_the_plans_out(
     assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
 
 
-async def test_refs_past_the_cap_say_the_plan_read_its_declines_in_part(world: World) -> None:
-    """A name the plan reads whose refs pass the read's cap: the plan goes on with the refs
-    it read and says, in `unavailable` and as a partial answer, that a declined or kept
-    line may be proposed again. Fails when a plan acts on refs read in part silently."""
+async def test_a_namespace_past_the_cap_proposes_nothing_of_its_memories(world: World) -> None:
+    """P's refs pass the read's cap, so which of them a read keeps depends on refs of rows
+    the caller may not read. The plan proposes nothing of P's memories, as the locate's
+    ceiling leaves it none: no automatic rule is added or counted, a named one is refused
+    with the reason, and a cited line whose memory went away stays. It says so in
+    `unavailable`, marks the scan truncated and notes a partial answer, and plans Q's
+    memories as before. Fails when the plan acts on P's refs read in part."""
+    world.readable.add("Q")
     world.memory(1)
-    world.ref(1, state="declined")
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Pin the toolchain.")
+    world.revise(3, tombstoned_at=datetime(2026, 12, 9), status="tombstoned")
+    world.memory(4, "Rebase before merging.", ns="Q")
     world.refs_over = frozenset({"P"})
     degradations.begin()
-    out = await plan(memory_ids=[mid(1)])
-    assert [r.reason for r in out.refused] == ["declined"]
-    assert out.unavailable == [
-        "partial: declined and kept lines — P holds more than 5,000 instruction-file refs "
-        "for this repository; only the first 5,000 were read, so check that no line a "
-        "review declined or kept is proposed again"
+    out = await plan(
+        {"AGENTS.md": f"# App\n{line(3, 'Pin the toolchain.')}\n"},
+        namespaces=["P", "Q"],
+        memory_ids=[mid(2)],
+    )
+    assert (added_ids(out), out.removed, out.updated) == ([mid(4)], [], [])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(2),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
     ]
+    assert (out.scanned.repo_tagged, out.scanned.truncated) == (1, True)
+    assert out.unavailable[0] == (
+        "partial: rules from Loom — P holds more than 5,000 instruction-file refs for this "
+        "repository; its rules were left out, as the plan cannot tell which lines a review "
+        "declined or kept"
+    )
     assert "memory.instructions_plan: refs_over_cap (P)" in degradations.current()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_another_users_refs_before_the_callers_past_the_cap_change_no_plan(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a token narrowed to user u, P holds u's decline of memory 9 and, sorting
+    before it, more refs of bob's memories than the read's cap (2 here). The real
+    statement reads u's refs alone, so bob's count toward no cap: the plan refuses memory
+    9 as declined and notes nothing, as it does without bob's refs. Fails when the read
+    selects bob's refs: P passes the cap and the plan proposes nothing of P."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    world.scope = ReadFilters(scope="own", user_id="u", session_id=None)
+    world.memory(9, user_id="u")
+    declined = world.ref(9, state="declined")
+    bobs = []
+    for i in (1, 2, 3):
+        world.memory(i, user_id="bob", located=False)
+        bobs.append(world.ref(i, state="present", loaded_by=("claude-code",)))
+    world.refs.clear()
+    answers = []
+    for others in ([], bobs):
+        path = tmp_path / str(len(others))
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", [declined, *others], crowd="A", n=0)
+        read = functools.partial(refs_store.refs_for_repo, ch=ch)
+        monkeypatch.setattr(world, "refs_for_repo", read)
+        degradations.begin()
+        out = await plan(memory_ids=[mid(9)], user_id="u")
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert ([r.reason for r in out.refused], out.unavailable) == (["declined"], [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_past_the_cap_leaves_its_namespace_out_whichever_refs_sort_first(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads label set 1 of P's derived shadow, which holds three refs, past the
+    read's cap (2 here): the decline of a memory under set 1 and refs of two memories
+    under set 3, which the caller does not read. In one plan the readable memory's ref
+    sorts last, behind the hidden ones, and the real statement's cut drops it; in the
+    other it sorts first and is kept. Both plans propose nothing of P, P's own memory 5
+    included, and answer the same. Fails when the plan acts on the refs it read: the
+    first proposes the declined memory again."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(5, "Keep migrations additive.")
+    answers = []
+    for readable in (3, 1):
+        world.located.clear()
+        world.heads.clear()
+        world.memory(5, "Keep migrations additive.")
+        refs = []
+        for i in (1, 2, 3):
+            seen = i == readable
+            value = RULE if seen else f"Hidden rule {i}."
+            world.memory(i, value, ns=SHADOW, label_set_id=1 if seen else 3, located=seen)
+            state = "declined" if seen else "present"
+            refs.append(world.ref(i, value, ns=SHADOW, state=state, loaded_by=("claude-code",)))
+        world.refs.clear()
+        path = tmp_path / str(readable)
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", refs, crowd="A", n=0)
+        monkeypatch.setattr(
+            world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch)
+        )
+        degradations.begin()
+        out = await plan({"AGENTS.md": "# App\n"})
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert (out.added, out.refused) == ([], [])
+    assert [u.split(" — ")[0] for u in out.unavailable] == ["partial: rules from Loom"]
+    assert "memory.instructions_plan: refs_over_cap (P)" in answers[0][1]
 
 
 async def test_declined_at_old_hash_allowed(world: World) -> None:

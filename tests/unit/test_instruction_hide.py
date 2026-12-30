@@ -281,21 +281,65 @@ async def test_the_read_binds_the_served_rows_namespaces_and_their_shadows(store
     assert store.names == [["app", "app~derived", "team", "team~derived"]]
 
 
-async def test_a_namespace_past_the_cap_hides_what_it_read_and_says_so(store: _Store) -> None:
-    """A namespace whose refs, or its shadow's, pass the read's cap hides the refs the read
-    kept and notes a partial answer; another namespace of the same request is read whole
-    and hides as before. Fails when a namespace past the cap hides silently."""
+async def test_a_namespace_past_the_cap_hides_nothing_and_says_so(store: _Store) -> None:
+    """A namespace whose refs, or its shadow's, pass the read's cap hides nothing, as a
+    failed read does, and notes a partial answer, from the cache too; another namespace
+    of the same request is read whole and hides as before. Fails when a namespace past
+    the cap hides the refs the read kept, or silently."""
     store.refs = [_ref(), _ref(namespace="team")]
     store.over = frozenset({"team~derived"})
     _from()
-    degradations.begin()
-    assert await _served([_hit(), _hit(namespace="team"), _hit("other")]) == ["other"]
-    assert degradations.current() == [
-        "memory.search: instruction_refs_over_cap (more than 5000 in a namespace)"
-    ]
+    for _ in range(2):
+        degradations.begin()
+        hits = [_hit(), _hit(namespace="team"), _hit("other")]
+        assert await _served(hits) == [KEY, "other"]
+        assert degradations.current() == [
+            "memory.search: instruction_refs_over_cap (more than 5000 in a namespace)"
+        ]
+    assert store.repo_reads == 1
     degradations.begin()
     assert await _served([_hit()]) == []
     assert degradations.current() == [], "a namespace within the cap notes nothing"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_another_users_refs_before_the_callers_past_the_cap_change_nothing_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The served row's namespace holds its ref and two refs of another user's memories,
+    past the read's cap (2 here), which the real statement reads too. Whether the other
+    user's refs sort before the row's ref, so the cut drops it, or after it, the row is
+    served and the answer notes the cap. Fails when the hide acts on the refs the read
+    kept: the row is hidden only when its ref sorts first."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    _from()
+    answers = []
+    for mine, theirs in (
+        ("ffffffff", ("00000001", "00000002")),
+        ("00000001", ("fffffffe", "ffffffff")),
+    ):
+        shown = replace(_ref(), memory_id=f"{mine}-0000-4000-8000-000000000000")
+        others = [
+            replace(
+                _ref(f"theirs/{i}"), user_id="bob", memory_id=f"{i}-0000-4000-8000-000000000000"
+            )
+            for i in theirs
+        ]
+        path = tmp_path / mine
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, REPO, [shown, *others], crowd="a-ops", n=0)
+        monkeypatch.setattr(refs_store, "_default_client", lambda ch=ch: ch)
+        hide._PRESENT.clear()
+        degradations.begin()
+        answers.append((await _served([_hit(), _hit("other")]), degradations.current()))
+    assert (
+        answers[0]
+        == answers[1]
+        == (
+            [KEY, "other"],
+            ["memory.search: instruction_refs_over_cap (more than 2 in a namespace)"],
+        )
+    )
 
 
 @pytest.mark.parametrize("refs", ["none", "another-namespace"])
@@ -846,9 +890,10 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_looku
     """memory.for_file reads the repository's refs of the namespaces its rows sit in. Its
     answer, the statements, rows and bytes it counts, its ledger columns and its
     `Server-Timing` are the same with or without a ref in a namespace the caller does not
-    read, beside a ref in one it reads or none. The refs read counts nowhere, and the
-    statement noted once the hide returns counts. Fails when the request counts the read,
-    or none past the hide."""
+    read and a ref of another user's memory of the same key and hash in the rows'
+    namespace, which the read selects, beside a ref in one it reads or none. The refs read
+    counts nowhere, and the statement noted once the hide returns counts. Fails when the
+    request counts the read, or none past the hide, or another user's ref hides a row."""
     from server.core import request_work
     from server.memory.app import for_file as mff
     from server.observability.event_args import request_work_columns
@@ -867,7 +912,12 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_looku
     _from()
     seen: dict[tuple[int, int], tuple[Any, ...]] = {}
     for shown in ([], [ref_row("session", KEY, sha8=SHA[:8])]):
-        for hidden in ([], [ref_row("platform", KEY, sha8=SHA[:8])]):
+        theirs = replace(
+            ref_row("session", KEY, sha8=SHA[:8]),
+            user_id="bob",
+            memory_id=str(uuid.uuid5(uuid.NAMESPACE_URL, "session/bob")),
+        )
+        for hidden in ([], [ref_row("platform", KEY, sha8=SHA[:8]), theirs]):
             refs.hold(*shown, *hidden)
             bag = request_work.RequestWork()
             with request_work.http_owner({}), request_work.bind(bag):
@@ -880,7 +930,12 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_looku
             )
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
             assert (work, refs.served) == ((1, 0, 0), 1), (shown, hidden)
-            seen[(len(shown), len(hidden))] = (answer, work, request_work_columns(bag), header)
+            seen[(len(shown), int(bool(hidden)))] = (
+                answer,
+                work,
+                request_work_columns(bag),
+                header,
+            )
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
     assert (seen[(0, 0)][0][0], seen[(1, 0)][0][0]) == ([KEY, "other"], ["other"])
