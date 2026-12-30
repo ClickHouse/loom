@@ -23,13 +23,16 @@ def admin_of(world: str) -> Any:  # noqa: F811
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
+    # An org admin of the org, who names `org_readable`, and an admin of the org's
+    # repositories, which `code.repo.update` asks of its caller: org_admin reaches no
+    # repository by itself.
     set_current_auth(
         AuthInfo(
-            subject="ops@x",
+            subject="lee@x",
             org=world,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
-            is_service_account=True,
+            roles=(Role.ORG_ADMIN, Role.ADMIN),
+            is_service_account=False,
         )
     )
     yield world

@@ -731,7 +731,7 @@ async def test_a_person_receipt_names_a_notice_only_where_the_reader_sees_its_na
         return row
 
     async def view(*_: Any, **__: Any) -> OrgWideView:
-        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
+        return OrgWideView(hidden=frozenset({"vault"}), readable=frozenset())
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None

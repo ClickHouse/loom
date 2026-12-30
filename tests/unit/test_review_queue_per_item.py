@@ -252,6 +252,7 @@ async def test_only_a_collection_admin_reads_how_many_decisions_no_one_may_revie
     nobody = {"m-04", "m-02"}
 
     async def unreviewed(org: str, ns: str, items: Any, **kw: Any) -> frozenset[str]:
+        assert kw.get("for_count") is True
         return frozenset(mid for mid in items if mid in nobody)
 
     async def count(grants: rq._Grants | None) -> tuple[int, bool]:

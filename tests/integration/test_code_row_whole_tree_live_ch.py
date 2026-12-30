@@ -191,7 +191,7 @@ async def test_a_plain_add_without_prefixes_ingests_its_per_commit_files(
             subject="ops@x",
             org=w.org,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.WRITER, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )

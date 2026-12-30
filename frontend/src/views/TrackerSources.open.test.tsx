@@ -108,9 +108,16 @@ describe("opening a tracker source", () => {
     ]);
   });
 
-  it("Back saves a platform admin's pick that only the role opens in the browser only", async () => {
+  it("Back saves an org admin's pick that only its reach opens in the browser only", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: ["PLATFORM_ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        namespaces: [],
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+      },
     });
     localStorage.setItem("loom_namespace_v1", "code-loom");
     // Open saves the tracker namespace in this browser, as the real save does.
