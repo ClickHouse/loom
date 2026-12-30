@@ -59,7 +59,7 @@ The `knowledge.document.purged` rows of every mirror `input.namespace` has had, 
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
 | `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
-| `cursor` | `str \| None` | `None` | opaque token from prior page |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `namespace`, `since` and `until` as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads, as audit.list's; unset, every field. |
 
 | Output field | Type | Meaning |

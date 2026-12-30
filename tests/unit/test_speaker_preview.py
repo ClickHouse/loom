@@ -667,7 +667,7 @@ async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidde
 
     monkeypatch.setattr(sp.speaker_added, "person_record", no_record)
     # A preview of two namespaces needs the org-wide view: whoever administers both holds it.
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: world.admin_of == {"a", "b"})
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: world.admin_of == {"a", "b"})
     both = ["a", "b"]
     listed = [("a", ["Weekly planning"]), ("b", ["Call with ACME-7"])]
     alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)

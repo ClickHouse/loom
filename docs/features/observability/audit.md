@@ -756,7 +756,8 @@ the `knowledge.document.purged` rows of every mirror a namespace has had, each w
 `mirror` whatever a `fields` projection names. Those rows say which documents an erasure
 purged in a mirror, by the sha256 of each address and the erasure's id as `pass_id`. Any
 other caller, and every caller with auth off, is refused with the same 403 whatever the
-namespace. `audit.list` rows carry `mirror` too, always `false`.
+namespace. It pages as `audit.list` does, its cursor bound to the namespace, `since` and
+`until`. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

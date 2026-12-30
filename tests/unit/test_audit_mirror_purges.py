@@ -12,20 +12,21 @@ own statements on clickhouse-local, over the production tables."""
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from server.auth import authz
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, CursorInvalidError
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
     AuditMirrorPurgesInput,
 )
 from server.insights.app import audit as handler
+from server.insights.app import audit_pages
 from server.knowledge.app.removal_audit import (
     PURGED,
     REMOVED,
@@ -281,3 +282,38 @@ async def test_a_namespace_with_no_mirror_answers_the_empty_page(
             AuditMirrorPurgesInput(org=ORG, namespace="never-registered")
         )
     assert nothing == AuditListOutput(rows=[], next_cursor=None)
+
+
+@needs_clickhouse
+async def test_the_mirrors_purges_page_under_a_cursor_bound_to_the_namespace(
+    auth_on: None, store: _Store
+) -> None:
+    """Fails when pages of one row do not reach every purge in the mirrors once through
+    their cursors, or when a cursor reads back for another namespace or as an `audit.list`
+    cursor."""
+    for i, row in enumerate(store.audit):  # one write a row, so a page of one is one row
+        row["ts"] += timedelta(seconds=i)
+        row["request_id"] = f"r{i}"
+    pages: list[list[str]] = []
+    cursors: list[str] = []
+    with acting_as(PLATFORM):
+        while True:
+            asked = AuditMirrorPurgesInput(
+                org=ORG, namespace=NS, limit=1, cursor=cursors[-1] if cursors else None
+            )
+            out = await handler.handle_audit_mirror_purges(asked)
+            pages.append([r.request_id for r in out.rows])
+            if out.next_cursor is None:
+                break
+            cursors.append(out.next_cursor)
+        assert [len(p) for p in pages] == [1, 1, 1]
+        expected = [_stored(store, m, u) for m, u in ((MIRROR, MIRRORED), (MIRROR, REWRITTEN))]
+        expected.append(_stored(store, FORGOTTEN, OLD_COPY))
+        assert sorted(i for p in pages for i in p) == sorted(r["request_id"] for r in expected)
+        with pytest.raises(CursorInvalidError):
+            await handler.handle_audit_mirror_purges(
+                AuditMirrorPurgesInput(org=ORG, namespace=OTHER, limit=1, cursor=cursors[0])
+            )
+        listing = handler.list_scope(AuditListInput(org=ORG, namespace=NS, limit=1))
+        with pytest.raises(CursorInvalidError):
+            audit_pages.opened(listing, cursors[0])
