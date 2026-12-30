@@ -251,18 +251,30 @@ def _triggers(workflow: dict) -> dict[str, dict]:
     return {event: body for event, body in triggers.items() if isinstance(body, dict)}
 
 
+def _where(events: list[str]) -> str:
+    """The location of a filter: the trigger that writes its list, with the triggers that
+    repeat the list by an alias."""
+    first, *aliases = (f"on.{event}.paths" for event in events)
+    return first + (f" (aliased by {', '.join(aliases)})" if aliases else "")
+
+
 def _filters(workflow: dict, text: str = "") -> dict[str, tuple[list[str], str, bool]]:
     """Each path filter of the workflow, on whichever trigger holds one (pull_request,
     pull_request_target and push take `paths`): its location, its entries, how a line reads
     in `text`, the workflow's source, and False for no sparse checkout. A trigger without a
-    filter runs on every change and has no list to hold. The source is parsed once for the
-    forms of all its filters, and not at all for a workflow with none."""
-    held = {
-        event: body["paths"] for event, body in _triggers(workflow).items() if body.get("paths")
-    }
+    filter runs on every change and has no list to hold. A list that a later trigger repeats
+    by an alias, of the list or of the whole trigger, is one filter at the trigger that
+    writes it: the source has one place for a line. The source is parsed once for the forms
+    of all its filters, and not at all for a workflow with none."""
+    held: dict[int, tuple[list[str], list[str]]] = {}
+    for event, body in _triggers(workflow).items():
+        if body.get("paths"):
+            # An alias gives its trigger the list object of the anchor.
+            held.setdefault(id(body["paths"]), (body["paths"], []))[1].append(event)
     triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on") if text and held else None
     return {
-        f"on.{event}.paths": (paths, _line(triggers, event), False) for event, paths in held.items()
+        _where(events): (entries, _line(triggers, events[0]), False)
+        for entries, events in held.values()
     }
 
 
@@ -938,6 +950,42 @@ def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(
 ) -> None:
     _tree(tmp_path, {**_SUITE, _CHECK: workflow})
     assert _unheld(tmp_path, {}) == _refusal(_CHECK, *adds)
+
+
+# A filter written as a flow list on one line under the first trigger, as `_one_step` takes
+# it: `{0}` and `{1}` take an anchor on the trigger and on the list. Then a trigger that
+# repeats the list by its alias.
+_FLOW = '["tests/__init__.py", "tests/conftest.py", "tests/suite/**"]'
+_ANCHORED = "\n  pull_request:{0}\n    paths:{1} " + _FLOW
+_ON_LIST = _ANCHORED.format("", " &carried")
+_ALIAS = "\n  {0}:\n    paths: *carried"
+_BY_PUSH = "on.pull_request.paths (aliased by on.push.paths)"
+
+
+@pytest.mark.parametrize(
+    ("on", "where"),
+    [
+        pytest.param(_ON_LIST + _ALIAS.format("push"), _BY_PUSH, id="the list"),
+        pytest.param(
+            _ANCHORED.format(" &filtered", "") + "\n  push: *filtered",
+            _BY_PUSH,
+            id="the whole trigger",
+        ),
+        pytest.param(
+            _ON_LIST + _ALIAS.format("pull_request_target") + _ALIAS.format("push"),
+            "on.pull_request.paths (aliased by on.pull_request_target.paths, on.push.paths)",
+            id="the list, by two triggers",
+        ),
+    ],
+)
+def test_a_filter_repeated_by_an_alias_is_one_list_with_one_line_to_add(
+    tmp_path: Path, on: str, where: str
+) -> None:
+    """Fails when the rule asks for a line under a trigger that holds an alias, where the
+    source has no list to take one, or forms the line from the text under that trigger and
+    not from the list the alias names."""
+    _tree(tmp_path, {**_SUITE, _CHECK: _one_step(on, _PYTEST)})
+    assert _unheld(tmp_path, {}) == _refusal(_CHECK, f'{where}: add `"tests/helper.py"`')
 
 
 # An input of `workflow_dispatch` named as the trigger written below it.
