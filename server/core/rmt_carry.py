@@ -366,13 +366,15 @@ async def writing() -> AsyncIterator[None]:
         _carried.reset(token)
 
 
-def note_ended(query_id: str, *, resent: bool = False) -> None:
+def note_ended(query_id: str, *, resent: bool = False, unsettled: bool = False) -> None:
     """The server answered this send (its rows, or an error of its own): the query
     is over and holds nothing back. With `resent`, the driver may have sent the batch again
     by itself under the same id: the send before it may still run on another replica, so a
-    claim that asked for it keeps the id (`claim_writes`)."""
+    claim that asked for it keeps the id (`claim_writes`). With `unsettled`, the answer
+    does not say whether the write is in (UNKNOWN_STATUS_OF_INSERT), and such a claim
+    keeps the id too."""
     for claim in _claim_writes.get():
-        if not (resent and claim.keep_resent):
+        if not ((resent or unsettled) and claim.keep_resent):
             claim.pending.discard(query_id)
     write = _carried.get()
     if write is not None:
@@ -456,8 +458,9 @@ def unanswered_sends(*, keep_resent: bool = False) -> Iterator[set[str]]:
     """Track in the set it yields the guarded sends of this block that the server has
     not answered, in every enclosing block too: whether they can still run is
     `unanswered_over`'s to say. With `keep_resent`, a batch the driver may have sent again
-    by itself counts as unanswered whatever its answer, for a block whose end says that no
-    send of it can still land."""
+    by itself counts as unanswered whatever its answer, and so does one answered with
+    UNKNOWN_STATUS_OF_INSERT (`note_ended`), for a block whose end says that no send of it
+    can still land."""
     pending: set[str] = set()
     token = _claim_writes.set((*_claim_writes.get(), _Claim(pending, keep_resent)))
     try:

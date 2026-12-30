@@ -1700,10 +1700,12 @@ def _stray_columns_sql(table: str, stored: frozenset[str]) -> str:
 FENCE_MESSAGE = "rmt carry fence"
 # Server errors that do not prove a carried send's query ended: the same id still
 # running (216, a driver re-send after a reset) and the connection's own failures
-# (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR). 319 UNKNOWN_STATUS_OF_INSERT ends the query,
-# but its part may still be served (Keeper was lost as the part was committed), so the
-# send stays unanswered and is settled as one with no answer.
-_NOT_ENDED_CODES = frozenset({209, 210, 216, 319})
+# (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR).
+_NOT_ENDED_CODES = frozenset({209, 210, 216})
+# UNKNOWN_STATUS_OF_INSERT ends the query, but not the question of its write: Keeper was
+# lost as the part was committed, and the part may still be served. A claim that keeps a
+# batch the driver may have sent twice keeps this send too (`rmt_carry.note_ended`).
+_UNKNOWN_STATUS_OF_INSERT = 319
 DEADLINE_MESSAGE = "rmt carry deadline"
 # A carried send's server-side limit when the write class sets none: a write the
 # client gave up on must not run on past the barrier.
@@ -3106,11 +3108,13 @@ class CHClient:
                         resent=not all(_sent_once(b.resent) for b in handed),
                     )
                 except Exception as e:
-                    if error_code(e) not in (None, *_NOT_ENDED_CODES):
+                    code = error_code(e)
+                    if code not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
                         rmt_carry.note_ended(
                             str(fenced["query_id"]),
                             resent=not all(_sent_once(b.resent) for b in handed),
+                            unsettled=code == _UNKNOWN_STATUS_OF_INSERT,
                         )
 
                     late = late_send(e, f"rmt carry: a write to {table}")
