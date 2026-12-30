@@ -26,6 +26,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.observability import degradations
 from tests.unit.checked_pack_fakes import install_pack_target
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.principals import acting_as, principal
 
 HOME = "home"
@@ -321,14 +322,14 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
 def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_count(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A startup pack's first read of the repository's refs selects them in every namespace
-    of the org, those the caller does not read too. Its sections, the statements it counts
-    and its `Server-Timing` are the same with or without a ref of a namespace the caller
-    does not read, beside a ref of one it reads or none; each read of the refs is noted as
-    one statement of 100 bytes a ref it selects. Fails when the request counts either read."""
+    """A startup pack's first read of the repository's refs reads every namespace of the
+    org, including those the caller does not read. Its sections, the statements it counts
+    and its `Server-Timing` are the same with or without a ref in a namespace the caller
+    does not read, beside a ref in one it reads or none. The org probe and the refs read
+    count nowhere, and the statement noted once the hide returns counts. Fails when the
+    request counts either read, or none past the hide."""
     from server.core import request_work
     from server.memory.app import instruction_hide
-    from server.memory.store.instructions import RefRow
     from server.transport.http import server_timing_header
 
     stated = "a" * 64
@@ -339,32 +340,7 @@ def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_coun
             _row("team", "rules/review", "Every change has a reviewer.", day=2),
         ],
     )
-
-    def ref(namespace: str) -> RefRow:
-        return RefRow(
-            namespace=namespace,
-            memory_id=f"00000000-0000-4000-8000-00000000000{len(namespace)}",
-            agent="claude-code",
-            memory_key="rules/lint",
-            content_sha8=stated[:8],
-            loaded_by=("claude-code",),
-        )
-
-    refs: list[RefRow] = []
-
-    def note(n: int) -> None:
-        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
-
-    async def _has_refs(org: str, **_: Any) -> bool:
-        note(min(len(refs), 1))
-        return bool(refs)
-
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        note(len(refs))
-        return {r.key: r for r in refs}
-
-    monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
-    monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
+    refs = CountedRefs(monkeypatch)
     monkeypatch.setattr(instruction_hide, "current_request_repo", lambda: "0123456789")
     monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
 
@@ -380,12 +356,12 @@ def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_coun
         return out.sections, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), header
 
     seen: dict[tuple[int, int], tuple[Any, ...]] = {}
-    for shown in ([], [ref("team")]):
-        for hidden in ([], [ref("hidden-team")]):
-            refs[:] = [*shown, *hidden]
-            instruction_hide._PRESENT.clear()
-            instruction_hide._ORG.clear()
+    for shown in ([], [ref_row("team", "rules/lint", sha8=stated[:8], agent="claude-code")]):
+        hide = [ref_row("platform", "rules/lint", sha8=stated[:8], agent="claude-code")]
+        for hidden in ([], hide):
+            refs.hold(*shown, *hidden)
             seen[(len(shown), len(hidden))] = asyncio.run(_counted())
+            assert seen[(len(shown), len(hidden))][1] == (1, 0, 0) and refs.served == 1
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
     assert "rules/lint" in seen[(0, 0)][0]["other_namespaces"]

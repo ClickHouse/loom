@@ -294,16 +294,17 @@ async def test_forget_drops_org_entries(store: _Store) -> None:
     assert store.repo_reads == 1
 
 
-@pytest.mark.parametrize("op", ["memory.search", "context.pack", "memory.for_file"])
 async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, op: str
+    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The first read of a repository's refs selects them in every namespace of the org, so
-    it runs as private work, which counts its statements in no `Server-Timing` and sends an
-    empty `log_comment`, and names its op there (`ch.op_named`), so an operator finds it in
-    `system.query_log`. The request id stays off, in `log_comment` and in `query_id`: the
-    compute meter would count the reads in the request's ledger row. What the read logs is
-    logged once it ends. Fails when the read carries the request id or is counted."""
+    """The org probe and the refs read cover every namespace of the org, so they run as
+    private work: their statements count in no statement total or `Server-Timing`, and
+    their `log_comment` holds the op alone (`ch.op_named`), so an operator still finds
+    them in `system.query_log`. The request id is in neither `log_comment` nor `query_id`,
+    or the compute meter would count the reads in the request's ledger row. A record they
+    log is held until they end. A statement after the hide returns counts. Fails when a
+    read carries the request id or counts, when its record is logged at once or dropped,
+    or when the request's bag stays hidden past the hide."""
     import logging
 
     from server.core import ch, request_work
@@ -325,6 +326,7 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     async def _refs(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
         seen()
         logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
+        assert not caplog.records, "held until the reads end"
         return await refs_for_repo(org, repo_id, **kw)
 
     monkeypatch.setattr(hide.store, "org_has_refs", _has_refs)
@@ -332,14 +334,16 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     _from()
     bag = request_work.begin()
     try:
-        with ch.query_tag(f"{op} req-123"):
-            refs = await hide.present_refs(ORG, op=op)
-            assert ch.query_settings()["log_comment"] == f"{op} req-123"
+        with ch.query_tag("memory.search req-123"):
+            refs = await hide.present_refs(ORG, op="memory.search")
+            assert ch.query_settings()["log_comment"] == "memory.search req-123"
+        request_work.note_ch_summary({"read_rows": 0, "read_bytes": 0, "elapsed_ns": 1})
     finally:
         request_work._current.set(None)
-    assert refs.masks and comments == [op, op]
+    assert comments == ["memory.search", "memory.search"]
     assert query_ids and not any(q and "req-123" in q for q in query_ids)
-    assert bag.ch_statements == 0
+    assert bag.ch_statements == 1
+    assert refs.masks, "the record was held, so the read did not fail"
     assert [r.getMessage() for r in caplog.records] == ["refs past the cap"]
 
 

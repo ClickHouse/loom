@@ -117,12 +117,10 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
 async def present_refs(org: str, *, op: str) -> Stated:
     """What the request's repository already states for the request's client. NOTHING
     without `X-Loom-Repo`, for an org with no refs, and when the read fails (noted as a
-    partial answer: the memory is served). The reads run as private work with the op alone
-    in their `log_comment` (`ch.op_named`), and what they log is logged once they end:
-    whether the org holds a ref and the repository's refs are read in every namespace of
-    the org, so counted they would make the request's statements and `Server-Timing` tell
-    refs of namespaces its caller does not read. The answer takes only the refs of the
-    hits it serves (`Stated.holds`)."""
+    partial answer: the memory is served). Both reads select refs of every namespace of
+    the org, so they run as private work, counted in no statement total or `Server-Timing`,
+    with the op alone in their `log_comment` (`ch.op_named`); what they log is logged once
+    they end."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING

@@ -21,6 +21,7 @@ from server.memory.domain import fact_scope
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.memory_search_fakes import install_search_fakes
 
 HOME = "ns"
@@ -1601,64 +1602,28 @@ async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(
     assert "memory:t1/copy " in pack.sections["taken_up_memories"]
 
 
-def _counted_refs(monkeypatch: pytest.MonkeyPatch, refs: list[Any]) -> None:
-    """The refs store the hide reads, holding `refs`, every namespace's of the org: each
-    read noted as one statement of 100 bytes a ref it selects, as the client notes a
-    statement's summary (`request_work.note_ch_summary`)."""
-    from server.core import request_work
-    from server.memory.app import instruction_hide
-
-    def note(n: int) -> None:
-        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
-
-    async def _has_refs(org: str, **_: Any) -> bool:
-        note(min(len(refs), 1))
-        return bool(refs)
-
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, Any]:
-        note(len(refs))
-        return {ref.key: ref for ref in refs}
-
-    monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
-    monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
-
-
 @pytest.mark.parametrize("op", ["memory.search", "context.pack"])
 async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and_no_count(
     world: _World, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """The hide's first read of a repository's refs (`instruction_hide.present_refs`) selects
-    them in every namespace of the org, those the caller does not read too. The answer, the
+    """The hide's first read of a repository's refs (`instruction_hide.present_refs`) reads
+    every namespace of the org, including those the caller does not read. The answer, the
     statements the request counts and its `Server-Timing` are the same with or without a
-    ref of a namespace the caller does not read, beside a ref of one it reads or none: the
-    statement that finds whether the org holds a ref, and the bytes the refs read selects,
-    are counted nowhere. Fails when the request counts either read."""
+    ref in a namespace the caller does not read, beside a ref in one it reads or none. The
+    org probe and the refs read count nowhere, and the statement noted once the hide
+    returns counts. Fails when the request counts either read, or none past the hide."""
     from server.core import request_work
-    from server.memory.app import instruction_hide
     from server.memory.domain.request_repo import set_request_client, set_request_repo
-    from server.memory.store.instructions import RefRow
     from server.transport.http import server_timing_header
 
     world.namespace("t1", ("stated", 0.9), ("b", 0.8))
-
-    def ref(namespace: str) -> RefRow:
-        return RefRow(
-            namespace=namespace,
-            memory_id=f"00000000-0000-4000-8000-00000000000{len(namespace)}",
-            agent="a",
-            memory_key="stated",
-            content_sha8=_sha("t1/stated")[:8],
-            loaded_by=("claude-code", "codex"),
-        )
-
+    refs = CountedRefs(monkeypatch)
     set_request_repo("repo:0123456789")
     set_request_client("claude-code")
     seen: dict[tuple[int, int], tuple[Any, ...]] = {}
-    for shown in ([], [ref("t1")]):
-        for hidden in ([], [ref("hidden-team")]):
-            _counted_refs(monkeypatch, [*shown, *hidden])
-            instruction_hide._PRESENT.clear()
-            instruction_hide._ORG.clear()
+    for shown in ([], [ref_row("t1", "stated", sha8=_sha("t1/stated")[:8])]):
+        for hidden in ([], [ref_row("platform", "stated", sha8=_sha("t1/stated")[:8])]):
+            refs.hold(*shown, *hidden)
             bag = request_work.begin()
             try:
                 if op == "memory.search":
@@ -1671,6 +1636,9 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
             finally:
                 request_work._current.set(None)
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            # One statement for each return from the hide (the search's pool and its
+            # taken-up hits each ask it), none for its reads.
+            assert refs.served and work == (refs.served, 0, 0), (op, shown, hidden)
             seen[(len(shown), len(hidden))] = (answer, work, header)
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]

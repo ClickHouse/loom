@@ -3980,8 +3980,10 @@ through `guidance_heads`, which reads Postgres heads there.
   other name when the version under its own name is the one a move left, as the reads
   above show it, and the list's own label condition admits the row or leaves it out: a
   ref of a row the caller's labels hide adds no entry, count or page. A `LIMIT 1` probe of
-  the refs, behind the cached answer of whether the org holds any ref, answers an empty
-  page without reading `loom.memory` when no memory is in the state. Both read refs
+  the namespace's refs answers an empty page without reading `loom.memory` when no memory
+  is in the state, or when the cached answer of whether the org holds any ref says none
+  holds one. That answer is read over every namespace of the org, so it is read as
+  private work, as the hide reads it, and the probe runs whatever it says. Both read refs
   whatever the caller's labels serve, so a list whose answer notes what the request's
   per-item scope leaves out or asks for (its `applied` entry and left-out count: under a
   scope that counts, or a recency list that folds in or asks for the per-item decisions)
@@ -4037,12 +4039,16 @@ through `guidance_heads`, which reads Postgres heads there.
   The repository's present refs are read once a minute per replica, by key prefix under
   `FINAL`, and an org with no refs reads only the per-org probe; a sync drops its
   replica's cache at once, and another replica serves the old answer for at most a
-  minute. The probe and the read select refs of every namespace of the org, those the
-  caller does not read too, so both run as private work: the request counts neither in
-  its statements or `Server-Timing`, their `log_comment` names the op alone, and what
-  they log is logged once they end. A failed read serves every memory and notes a
-  partial answer. The dashboard,
-  the SDKs and a plain MCP client send no header and see every memory.
+  minute. The probe and the read select refs of every namespace of the org, including
+  those the caller does not read, so both run as private work: the request counts them
+  in neither its statements nor its `Server-Timing`, their `log_comment` names the op
+  alone, and what they log is logged once they end. A failed read serves every memory
+  and notes a partial answer (`instruction_refs_unread`). The repository read runs only
+  when the probe finds a ref, so a ref in a namespace the caller does not read still
+  changes two things: the request's time (`app` and `handler` in `Server-Timing`, the
+  ledger row's duration, and the waits of its other statements for a share slot), and,
+  when that read fails, the partial-answer note. The dashboard, the SDKs and a plain MCP
+  client send no header and see every memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
   those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
