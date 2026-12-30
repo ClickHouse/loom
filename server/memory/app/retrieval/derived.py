@@ -108,10 +108,13 @@ async def fetch_derived_aggregate(
     guesses from a recalled passage. Returns::
 
         {source_class, count, sum, avg, first_at, last_at, span_days,
-         items: [{object, numeric_value, unit, occurred_at}, ...]}
+         items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
 
     `source_class` is the copied class of the counted operands' memories
     (`provenance.copied_of`), which the items' objects and units are served under.
+    An item names the memory its operand was read from (`memory_key`): the hit the search
+    makes of the aggregate quotes the items it prints under those keys
+    (`search.evidence._derived_evidence_hit`).
     With `probation` (a read for memory.ask, which holds an external row nobody attested
     out of its pool) the operands of such a memory are not counted.
 
@@ -225,7 +228,7 @@ async def fetch_derived_aggregate(
         "FROM loom.derived_facts WHERE " + where_sql + settings_sql
     )
     items_sql = (
-        "SELECT object, numeric_value, unit, occurred_at "
+        "SELECT object, numeric_value, unit, occurred_at, memory_key "
         "FROM loom.derived_facts WHERE " + where_sql + " "
         "ORDER BY occurred_at ASC, object "
         f"LIMIT {int(max_items)}" + settings_sql
@@ -263,6 +266,7 @@ async def fetch_derived_aggregate(
                 "numeric_value": r.get("numeric_value"),
                 "unit": str(r.get("unit") or ""),
                 "occurred_at": r.get("occurred_at"),
+                "memory_key": str(r.get("memory_key") or ""),
             }
             for r in item_rows
         ],
@@ -535,8 +539,8 @@ async def fetch_current_state_observation(
     # The hit quotes this row under no key of its own: the row's namespace and label go to
     # the run's record here, a derived shadow's included, and the hit keeps the row's
     # identity, namespace and label columns, which a parked page tests its reader against,
-    # and the row's key as stored (`derived_from`): a cached model response of memory.ask
-    # lists the hit under that key beside its own.
+    # and the row's key as stored (`derived_from`): the search serves it, and a cached model
+    # response of memory.ask lists the hit under that key beside its own.
     note_selected(namespace, [row])
     repeated = str(row.get("memory_key") or "")
     attr = repeated.strip() or "value"
