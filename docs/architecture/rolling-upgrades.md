@@ -19523,7 +19523,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      whichever build counted. For a key with a head in the namespace and one in a shadow
      the request reads, N's `bounds_and_heads` reads both heads, under the Postgres
      authority too, and every past-time read by key, `memory.history` and N's check of a
-     `memory.changes` page judge such a key under each name, as rule 1120 states. N-1
+     `memory.changes` page judge such a key under each name, as rule 1134 states. N-1
      judges it by whichever head it read last, and under the Postgres authority by the
      namespace's head alone, so on N-1 a past-time read answers a key whose only head is
      in the shadow as one that never existed. N's `memory.clean_up` rows name the copied
@@ -19636,7 +19636,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      change statement, which `memory.changes` runs for its pages and counts and
      `namespace.history_coverage` for its `changes` counts, tests the head's expiry and
      first write on each name's head, and the name of the head a read by key serves
-     decides for the key, as rule 1120 states; N-1 tests them on the history's newest
+     decides for the key, as rule 1134 states; N-1 tests them on the history's newest
      version, which can be a newer version of the namespace that no read serves, above
      the shadow's served head. When one of the two is due and the other is not, N-1
      leaves out a key a read by key serves, or counts one that its page check
@@ -29434,7 +29434,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1120. **A read at another time judges a key under each name it is held under, the upstream
+1134. **A read at another time judges a key under each name it is held under, the upstream
       ladder ends each name's list apart, and the history and more label reads serve a
       writer's own labelled rows** (no migration, no setting, no wire field; nothing is
       stored in a new form; `label_scope.OWN_ACTOR_COLUMNS`, `label_scope.kept_read`,
