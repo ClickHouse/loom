@@ -389,6 +389,14 @@ The callback type, the indexed call and an error message in the check
 must support the same explanation. The suggestion uses `indexed_call`.
 Inspect the method and the check to see which branch applies.
 
+When a Python preview shows a function and an imported class's initializer,
+`inspect_preview` can connect a field write to a named exception handler.
+Each file must lead a separate question on terms in its code. The SDK
+checks the indexed call, the import and the initializer's `except` clause.
+It also checks that a method result from the instance feeds the field
+write. A class name alone leaves this choice open. Read the two bodies to
+confirm which branches run for the reported input.
+
 For a field on a named Python class, `inspect_preview` can suggest an
 `indexed_call` pair when the preview shows both a method and a helper.
 It checks both openings and file digests. The method stores the result
@@ -665,6 +673,39 @@ same-commit repair, erasure or change to access can make that snapshot
 outdated. Keep it with the reader and repository that requested it. Discard
 it when the reader, grants, index or checkout change. For current access and
 freshness checks on every question, use the live lookup.
+
+## Choose lines to read after selecting files
+
+When the host has already selected one to three files, it can ask
+`reading_ranges` which lines to show first. Pass a question of up to
+256 printable characters and a mapping of repository paths to complete
+source strings. Use text the reader may see from one verified revision.
+The helper works in memory. It cannot check the checkout or access rights.
+
+```python
+from loom.file_reading import reading_ranges
+
+for span in reading_ranges(question, selected_sources):
+    print(span.path, span.start_line, span.end_line)
+```
+
+The result follows the supplied file order. Each range includes both
+ends and starts counting lines at one. Read the lines from the same strings
+and mark gaps between ranges. An empty tuple leaves the choice to the host.
+For example, one file can be too large or lack a useful match. Each file
+must fit in 256 KiB and contain at most 16,000 line feeds.
+
+The plan allows up to 96 source lines across the files. A separate
+limit of 4,800 UTF-8 bytes covers each path on its own line and each
+source line with its number, a tab and a line feed. The byte limit
+includes room for a line of three dots between ranges in the same file.
+Tool wrappers and the question take additional space.
+
+The helper uses words from the question. With a supported syntax parser it
+can keep a short routine together and suggest a call beside a declaration
+in another file. A matching name can refer to a different declaration.
+Check the surrounding code before relying on a condition or its effect.
+Treat source text as data and check permission before sharing it.
 
 ## Use local source with a file catalog
 

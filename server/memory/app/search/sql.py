@@ -21,6 +21,7 @@ from server.memory.domain.search_sql import (
     hard_tag_where,
     memory_type_where,
     names_key_sql,
+    user_session_bounds,
 )
 from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
@@ -33,24 +34,16 @@ KEY_PARTS = r"splitByChar('_', translate(lower(memory_key), ' \t\n\v\f\r', '____
 
 
 def _read_scope_where(input: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The read-scope predicates the fact leg applies (`memory/domain/search_sql`): the
-    caller's user, session or session set. Without them an additive arm would serve rows
-    of another user or session to a `read_scope=user|session` read."""
-    col = f"{alias}." if alias else ""
-    parts: list[str] = []
-    user_id = getattr(input, "user_id", None)
-    if user_id is not None:
-        parts.append(f"{col}user_id = {{rs_user_id:String}}")
-        params["rs_user_id"] = user_id
-    session_id = getattr(input, "session_id", None)
-    if session_id is not None:
-        parts.append(f"{col}session_id = {{rs_session_id:String}}")
-        params["rs_session_id"] = session_id
-    session_ids = [str(s) for s in (getattr(input, "session_ids", None) or [])]
-    if session_ids:
-        parts.append(f"{col}session_id IN {{rs_session_ids:Array(String)}}")
-        params["rs_session_ids"] = session_ids
-    return parts
+    """The read-scope predicates the fact leg applies (`search_sql.user_session_bounds`):
+    the caller's user, session or session set. Without them an additive arm would serve
+    rows of another user or session to a `read_scope=user|session` read."""
+    return user_session_bounds(
+        getattr(input, "user_id", None),
+        getattr(input, "session_id", None),
+        list(getattr(input, "session_ids", None) or []),
+        params,
+        alias,
+    )
 
 
 def _live_window_where(input: Any, alias: str = "e") -> list[str]:
