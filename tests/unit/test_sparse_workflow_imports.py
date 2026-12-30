@@ -30,9 +30,9 @@ _SPARSE = (_LAB, ".github/workflows/http-contract.yml")
 # workflow's filters need not carry what those steps load.
 _EXEMPT = {
     (_DOCS_SITE, "indexnow"): (
-        "the job runs on the ref of `main` only, which no run of a pull request has, and the "
-        "one path filter is on `pull_request`: "
-        "test_the_docs_site_job_that_submits_pages_runs_on_the_ref_of_main_alone holds both"
+        "the job runs on the ref of `main` only, which no run of a pull request with the "
+        "default activity types has, and the one path filter is on `pull_request`: "
+        "test_the_docs_site_job_that_submits_pages_runs_on_the_ref_of_main_alone holds all three"
     ),
     (".github/workflows/lite.yml", "integration"): (
         "the job runs on a manual dispatch only, which no path filter starts: "
@@ -231,7 +231,8 @@ def _line(text: str, event: str) -> str:
     and `"{}"` in one written on one line, each with the quotes of the filter's first entry.
     Two filters may differ in form. The filter is the `paths` of the event's key under `on`
     in the parsed document, so a key of the event's name elsewhere, such as an input of
-    `workflow_dispatch` named `push`, is not taken for it. No source gives the block form."""
+    `workflow_dispatch` named `push`, is not taken for it. With no source, the form is the
+    block one."""
     if not text:
         return "- {}"
     triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on")
@@ -348,7 +349,7 @@ def _missing(lists: dict[str, tuple[list[str], str, bool]], needed: dict[str, st
 
 
 @pytest.mark.parametrize("name", _SPARSE)
-def test_the_sparse_checkout_and_path_filters_carry_every_imported_tests_module(
+def test_the_sparse_checkout_and_path_filters_carry_every_imported_module(
     name: str,
 ) -> None:
     """Fails when a scripts/ or tests/ module the job imports is missing from the sparse
