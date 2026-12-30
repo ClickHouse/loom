@@ -15,14 +15,15 @@ without its mark is looked for at every position; the cases cover both.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC
 from typing import Any
 
 import pytest
 
-from server.core import pg
-from server.memory.domain.refusals import ANCHOR
+from server.core import naming, pg
+from server.memory.domain.refusals import ANCHOR, inspect
 from server.memory.store import refusals
 from server.memory.store.refusals import ReadProbe, read_probe
 from tests.integration._pg_database import own_database
@@ -333,7 +334,15 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
     probe = _probes()[0]
     user = probe.key[2]
     policy = await _plan(
-        conn, refusals._PG_POLICY, "o", "ns", [user], ANCHOR + 4, ANCHOR, refusals._ERASURE_ROWS
+        conn,
+        refusals._PG_POLICY,
+        "o",
+        "ns",
+        [user],
+        ANCHOR + 4,
+        ANCHOR,
+        refusals._ERASURE_ROWS,
+        "ns",
     )
     assert {n["Index Name"] for n in policy} == {
         "memory_refusals_pkey",
@@ -360,3 +369,30 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
     ]
     for node in scans:
         assert "digest" in node["Index Cond"] and "scope_value" in node["Index Cond"], node
+
+
+async def test_a_write_stored_in_a_derived_shadow_waits_for_an_erasure_of_its_target(
+    conn: Any,
+) -> None:
+    """The ledger leg of a write's policy read (`_PG_POLICY`) reads the stored
+    namespace's target: a write keyed under `n`'s derived shadow waits while an erasure
+    of `n` is unfinished, and passes once it completed, though an erasure of another
+    namespace is still unfinished."""
+    erasure = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'namespace', 'n', now()), ($1, $3, 'namespace', 'other', now())",
+        "o",
+        erasure,
+        uuid.uuid4(),
+    )
+    key = ("o", naming.shadow_of("n"), "u")
+    inspected = [inspect("User drinks green tea.")]
+    with pytest.raises(refusals.ErasureUnfinished):
+        await refusals._matches_postgres(conn, key, inspected)
+    await conn.execute(
+        "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",
+        "o",
+        erasure,
+    )
+    assert not await refusals._matches_postgres(conn, key, inspected)

@@ -40,7 +40,11 @@ const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({
 /** What the panel's footer opens once the panel has closed: the create dialog, or the
  *  members dialog on a namespace's add field (with its kind from the panel's read, else from
  *  the stored rows). */
-export type PickerDialogOpen = { create: true } | { invite: string; kind?: MyNamespaceEntry["kind"] };
+const ProjectSharing = lazy(() => import("../flows/ProjectSharing").then((m) => ({ default: m.ProjectSharing })));
+export type PickerDialogOpen =
+  | { share: string; org: string }
+  | { create: true }
+  | { invite: string; kind?: MyNamespaceEntry["kind"] };
 
 /** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
 export function PickerDialog({
@@ -62,6 +66,11 @@ export function PickerDialog({
     e.preventDefault();
     triggerRef.current?.focus();
   };
+  if ("share" in dialog) {
+    return dialog.share === identity.namespace && dialog.org === identity.org ? (
+      <ProjectSharing key={dialog.share} onClose={onClose} />
+    ) : null;
+  }
   // The picker's Suspense holds these too.
   return "invite" in dialog ? (
     <MembersDialog
@@ -94,6 +103,7 @@ export function NamespacePickerList({
   onClose,
   onCreate,
   onInvite,
+  onShare,
 }: {
   /** The search field, which the popover focuses as it opens. */
   inputRef: RefObject<HTMLInputElement>;
@@ -105,6 +115,7 @@ export function NamespacePickerList({
   onCreate: () => void;
   /** Close the popover and open the members dialog on `namespace`'s add field. */
   onInvite: (namespace: string, kind?: MyNamespaceEntry["kind"]) => void;
+  onShare?: (org: string, namespace: string) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
@@ -377,8 +388,20 @@ export function NamespacePickerList({
     else items[to].focus();
   };
   const onPick = (namespace: string) => {
+    const picked = allRows?.find((r) => r.namespace === namespace);
     pickNamespace(namespace);
     onClose();
+    if (
+      identity &&
+      useStore.getState().view !== "copy-rules" &&
+      picked?.is_new &&
+      picked.kind === "memory" &&
+      picked.status !== "pending" &&
+      !picked.inherited &&
+      (picked.role === "writer" || picked.role === "admin")
+    ) {
+      onShare?.(identity.org, namespace);
+    }
   };
   const rowProps = { current, onPick, onCancelPending, tabIndexOf };
 

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, pg
+from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -1108,7 +1109,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             anchor_views.read(doc),
             _outline_marks(doc),
         )
-        rows, _ = await pg_serving.keep_served(input.org, listed)
+        # The chunks stored with the document outlined: a person's kept document in the
+        # derived shadow at its address is another document.
+        stored = [r for r in listed if r.namespace == doc.namespace]
+        rows, _ = await pg_serving.keep_served(input.org, stored)
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
@@ -2701,23 +2705,34 @@ async def document_chunks(
 async def served_chunks(
     org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
 ) -> tuple[list[CorpusChunk], int]:
-    """The document's served chunks for the current embedding model, in document order, each
-    with its section path, the revision it was written as and its locator; and how many
-    chunks the original hid were left out. A chunk the original hid is read only with
-    `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
-    its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
-    or a document of a native source withheld past its deletion bound."""
+    """The served chunks for the current embedding model of the document `knowledge.get`
+    serves at the address (`source_claims.served_document`), in document order, each with
+    its section path, the revision it was written as and its locator; and how many chunks
+    the original hid were left out. None when no document is served there, and none of
+    another document at the address: a person's kept document beside the shared one, or
+    the older of the two when the served one has no chunk under the model. A chunk the
+    original hid is read only with `include_hidden` (a person's read), and any chunk with
+    a hidden-text reason is led by its label for the model. Empty for a document chunked
+    under another model, until `loom rechunk`, and for a copy of an assigned source nobody
+    verified within the bound or a document of a native source withheld past its deletion
+    bound."""
     # served: hidden_text.served
+    from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
 
     if await copy_freshness.hidden(org, namespace, source_uri):
         return [], 0
 
-    listed = await knowledge_repo.list_for_doc(
-        org, namespace, source_uri, embedding_model=get_embedder().model_name
+    served, listed = await gather_pair_or_cancel(
+        source_claims.served_document(org, namespace, source_uri),
+        knowledge_repo.list_for_doc(
+            org, namespace, source_uri, embedding_model=get_embedder().model_name
+        ),
     )
-    rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    if served is None:
+        return [], 0
+    stored = [r for r in listed if r.namespace == served.namespace]
+    rows, _ = await pg_serving.keep_served(org, stored)  # as the outline's
     for r in rows:
         # The call's audit rows name a labelled document only to the readers of its label.
         audit_label.note(r)
