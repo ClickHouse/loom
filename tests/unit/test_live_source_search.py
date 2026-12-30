@@ -40,7 +40,9 @@ async def _request(auth, *, bag=True, tail=True, protected=True, token_reach=Fal
         headers = [(b"x-loom-session-protection", b"v1")] if protected else []
         stack.enter_context(request_declaration({"headers": headers}))
         stack.enter_context(acting_as(auth))
-        work = request_work.RequestWork()
+        # Read at the call: a bag made under `budget_clock` starts on that clock.
+        began = time.perf_counter()
+        work = request_work.RequestWork(began=began, last_mark=began)
         if bag:
             stack.enter_context(request_work.bind(work))
         if tail:
@@ -1130,6 +1132,18 @@ async def idle_clock(monkeypatch):
         yield clock
 
 
+@pytest.fixture
+def budget_clock(idle_clock, indexed, monkeypatch):
+    """`search.query`'s latency budget on `idle_clock`: the clock a request's start, its
+    budget and its provider waits are read on (`time.perf_counter`), and the instant the
+    sections' deadline is made. Only a wait spends the budget then, and a wait the budget
+    leaves out spends none of it, whatever the host's load."""
+    made = indexed.BudgetDeadline
+    monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
+    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: made(made=idle_clock.monotonic()))
+    return idle_clock
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_source_that_never_answers_is_cut_alone(named, idle_clock):
     limit = live_search.settings.knowledge_live_search_timeout_s
@@ -1496,10 +1510,14 @@ async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch,
     ]
 
 
-async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(named, indexed, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(
+    named, indexed, monkeypatch, budget_clock
+):
     """Fails when a renewal's wait on its provider counts against the search's latency
     budget: under a live deadline longer than that budget, one hung renewal would run the
-    section out of time and cut every source's hits and legs with it."""
+    section out of time and cut every source's hits and legs with it. The budget, the
+    live deadline and the renewal's wait run on `budget_clock`."""
     from server.observability import budgets
 
     # A 600 ms budget cuts the sections after 0.5 s of Loom time; the renewals wait up to
@@ -1533,13 +1551,15 @@ async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(named, ind
     assert legs["live:fine"] == ("searched", None, 1)
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
-    named, indexed, monkeypatch
+    named, indexed, monkeypatch, budget_clock
 ):
     """Fails when a leg's wait for a slot of its org's share counts against the search's
     latency budget: under a live deadline longer than that budget, a leg waiting on the
     org's other live calls would run the section out of time, and the section would read
-    `cut_off` with no leg of the source, instead of the source `skipped: budget`."""
+    `cut_off` with no leg of the source, instead of the source `skipped: budget`. The
+    budget, the live deadline and the leg's wait run on `budget_clock`."""
     from server.live.app import broker
     from server.observability import budgets
     from tests.fixtures.live.registrations import leg, reach, registration
