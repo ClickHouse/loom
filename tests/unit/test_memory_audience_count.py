@@ -235,15 +235,22 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
     are read beside that namespace's own read, in a count of their own that asks the pool
     for a slot for each of its statements once the scopes are loaded, as the presence and
     cut reads ask for theirs. Fails when the shadow of a cut namespace goes uncounted, a
-    memory is counted under both `audience` and `label`, or a check asks for the slots of
-    the other count's reads."""
+    memory is counted under both `audience` and `label`, a check asks for the slots of the
+    other count's reads, or a count asks before the scopes it awaits are loaded."""
     scope, reads = _withheld_world(monkeypatch, "s")
-    rooms: list[tuple[str, int]] = []
+    world_scope = label_scope.scope
+    events: list[tuple[str, Any]] = []
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        found = await world_scope(org, targets)
+        events.append(("loaded", tuple(targets)))
+        return found
 
     def room(slots: int) -> bool:
-        rooms.append((_asking(), slots))
+        events.append(("room", slots))
         return True
 
+    monkeypatch.setattr(label_scope, "scope", scope_of)
     monkeypatch.setattr(audience_count, "pool_has_room", room)
     ctx = _ctx(top_k=2)
     with coverage_tally.collect() as tally:
@@ -258,8 +265,10 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
         "audience": {("s", "s1"), ("s", "s2")},
         "label": {("s~derived", "w1")},
     }
-    # Once the scopes are loaded, the presence and cut reads together, the label read apart.
-    assert sorted(rooms) == [("_labelled", 1), ("_reads", 1 + 1)]
+    # Both scopes load first; then the presence and cut reads ask together, the label read
+    # apart.
+    assert sorted(events[:2]) == [("loaded", ("k",)), ("loaded", ("s",))], events
+    assert sorted(events[2:]) == [("room", 1), ("room", 1 + 1)], events
     assert not tally.audience_uncounted
 
 

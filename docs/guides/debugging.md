@@ -45,12 +45,11 @@ the caller is served, and for a delete of one version of a key of a searchable t
 (`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
 at the version they read), whose put-back of the chunks that version shares reads rows the
 caller may not be served. They are omitted too for a read by key, id or working-memory
-block, at a past time too, under a label scope that can leave a version at the key out, for
-a list, a count or a search that scans a namespace under a label scope that can leave a row
-out, and, in an org that may hold a labelled row, for every such read and scan, a write's
-read of a key's head or versions included: a labelled row is stored beside the rows of its
-namespace
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+block, at a past time too, under a label scope that can leave a version at the key out,
+for a list, a count or a search that scans a namespace under a label scope that can leave
+a row out, and, in an org that may hold a labelled row, for every such read and scan, a
+write's read of a key's head or versions included: a labelled row is stored beside the
+rows of its namespace ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
