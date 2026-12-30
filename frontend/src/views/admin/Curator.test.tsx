@@ -849,7 +849,7 @@ describe("CuratorPanel", () => {
 
   // Fails when the tab asks for fewer findings than the report lists, when a card draws
   // every row at once, or when a folded card does not say how many it holds back.
-  it("asks each section for 50 findings and draws the first 10", async () => {
+  it("requests a limit of 50 and shows the first 10 memories in each list", async () => {
     await show({
       ...FULL,
       flagged: { items: many(37), unavailable: "" },
@@ -1926,6 +1926,27 @@ describe("CuratorPanel's Drafted answers card", () => {
     evidence: { verdict: "found", passage: "The refund window is thirty days.", quote_spans: [[4, 17]] },
   });
   const draftsCard = () => within(card("Drafted answers"));
+
+  it("folds long memory lists while keeping reported documents and drafts visible", async () => {
+    const docs = Array.from({ length: 12 }, (_, i) => ({ source_uri: `policy/${i}.md`, count: 1, ref: `r-${i}` }));
+    await show({
+      ...FULL,
+      flagged: {
+        items: many(12),
+        reports: { ...NO_REPORTS, outdated: 12, documents: docs },
+        unavailable: "",
+      },
+      drafts: { open: 12, cap: 20, items: Array.from({ length: 12 }, (_, i) => draft(i)), unavailable: "" },
+    });
+    const title = "Needs a second look";
+    const look = within(card(title));
+    const reported = within(look.getByRole("table", { name: "Reported documents" }));
+    expect(keysOf(title)).toHaveLength(10);
+    expect(reported.getAllByRole("link", { name: /open report on policy/ })).toHaveLength(12);
+    expect(draftsCard().getAllByRole("button", { name: /Review the draft/ })).toHaveLength(12);
+    await userEvent.click(look.getByRole("button", { name: "Show the other 2" }));
+    expect(keysOf(title)).toHaveLength(12);
+  });
 
   // Fails when the open drafts are not counted against the cap, when a draft has no link to
   // its review, when the link opens another tab or names no candidate, or when the card
