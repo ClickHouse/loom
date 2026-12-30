@@ -614,11 +614,11 @@ def _verdicts(
     quote that is not found carries `partial_word` when its characters stand in the
     text: the matcher's first look for them told that, so no text is searched twice.
     With `passages`, each `found` answer carries the text around its quote and the
-    stored words that text was cut from (`_passage_source`). With `place` (the text is a
-    meeting's or chat's), each `found` answer carries where its quote stands in
-    `content` (`_quote_doc_span`). Both come from one index of the text (`_placed`).
-    With `folded`, a quote is found where it stands in the folded text
-    (`quotes.quote_held`), and its answer carries no token."""
+    stored words that text was cut from, None when they are not known
+    (`_passage_source`). With `place` (the text is a meeting's or chat's), each `found`
+    answer carries where its quote stands in `content` (`_quote_doc_span`). At most one
+    index of the text serves both (`_placed`). With `folded`, a quote is found where it
+    stands in the folded text (`quotes.quote_held`), and its answer carries no token."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}

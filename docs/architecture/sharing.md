@@ -649,7 +649,8 @@ hidden value:
   under the class of the value stored in that spelling rather than of a value it is a form
   of. A person value also matches its handle, an address its key. Each spelling is looked
   for as stored, with every run of whitespace read as one space, in that form without the
-  inline markup, the closing `#` run and the heading id a heading is cleaned of, as a
+  opening `#` run or `<hN>` tags, the inline markup, the closing `#` run and the heading
+  id a heading is cleaned of, in the cleaned form without any `*` or backtick, as a
   heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked

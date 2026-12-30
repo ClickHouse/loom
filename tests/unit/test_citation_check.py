@@ -2095,10 +2095,10 @@ def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
     """Fails when a found answer asked with its passage does not carry the stored words
     the passage was cut from: the passage itself where the compared form differs from the
     text in whitespace alone, with no index of the text built, else a run of the text's
-    whole words whose compared form holds the passage, from one index of the text for
-    all its quotes, shared with the place of a meeting's quotes. Fails also when words
-    that cannot be placed or that run past the bound are kept, or when an answer asked
-    without its passage carries any."""
+    whole words whose compared form holds the passage, no wider than the words that hold
+    it, from one index of the text for all its quotes, shared with the place of a
+    meeting's quotes. Fails also when words that cannot be placed or that run past the
+    bound are kept, or when an answer asked without its passage carries any."""
     from server.knowledge.domain import discussion
 
     built: list[int] = []
@@ -2141,6 +2141,8 @@ def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
             source = answer._passage_source
             assert source is not None and f" {source} " in f" {words} "
             assert answer._passage in compared_text(source)
+            # No wider: the passage's own words, the ellipsis as the text holds it.
+            assert source == answer._passage.replace("...", "\u2026")
             assert (answer._quote_doc_span is not None) is place
         assert built == [len(folded)]
 

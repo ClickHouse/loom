@@ -92,7 +92,12 @@ from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
-from server.knowledge.domain.section_split import _clean_title, without_closing_hashes
+from server.knowledge.domain.section_split import (
+    _HTML_H,
+    _atx_line,
+    _clean_title,
+    without_closing_hashes,
+)
 from server.knowledge.store import field_classes as store
 from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
@@ -130,6 +135,9 @@ _ITEM_TEXT: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 # What a heading is cleaned of holds one of these (`section_split._clean_title`, with the
 # closing `#` run and the heading id): a spelling without any is its own cleaned form.
 _HEADING_MARKUP: Final = frozenset("<`*#\x00")
+# The emphasis and code marks a cleaned form still holds where the spelling holds one
+# end of a pair.
+_MARKS_OUT: Final = str.maketrans("", "", "*`")
 # Texts cut out of a longer one, which may begin or end inside a value (`Terms.mask`).
 _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DocumentPassage: frozenset({"content"}),
@@ -304,11 +312,14 @@ class ItemMasking:
         in its stored words masked, compared and masked again; where it does not, or its
         stored words are not known, the whole text reads MASKED, under the classes the
         three masks found, else the classes of the item's values. A text that names no
-        passage is read as one whose stored words are not known. An empty text, and the
-        text of an item with no spelling, is masked as `masked` does."""
+        passage, and a passage that is empty or does not lie in the text, is read as one
+        whose stored words are not known. An empty text, and the text of an item with no
+        spelling, is masked as `masked` does."""
         served = self.terms.mask(text, cut=Cut.BOTH)
         unknown: Sequence[CutFrom] = [(0, len(text), None)]
         for start, end, source in (cut_from or unknown) if text and self.terms.spellings else ():
+            if not 0 <= start < end <= len(text):
+                source = None
             if source == text[start:end]:
                 continue
             classes = self.value_classes
@@ -531,16 +542,22 @@ def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
 
 def _forms(spellings: Iterable[str]) -> Iterator[str]:
     """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
-    it, where that differs: with every run of whitespace one space and, for a spelling
-    that holds markup, also without the inline markup, the closing `#` run and the
-    heading id, as a heading is cleaned (`section_split`), and in the form quotes are
-    compared in (`compared_text`), which the passage around a quote is cut from. A form
-    shorter than MIN_TERM_CHARS is left out, as a stored spelling that short is."""
+    it, where that differs, each distinct form once: with every run of whitespace one
+    space; for a spelling that holds markup, as a heading is cleaned (`section_split`),
+    which is the heading text of a spelling that is an ATX or `<hN>` heading line, else
+    the spelling, without the inline markup, the closing `#` run and the heading id,
+    and that cleaned form without any `*` or backtick, which one end of an emphasis pair
+    or of a code span leaves in it; and in the form quotes are compared in
+    (`compared_text`), which the passage around a quote is cut from. A form shorter than
+    MIN_TERM_CHARS is left out, as a stored spelling that short is."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
-            forms.append(_clean_title(without_closing_hashes(s)))
-        for form in forms:
+            atx, tagged = _atx_line(s), _HTML_H.match(s)
+            text = atx[1] if atx else tagged.group(2) if tagged else without_closing_hashes(s)
+            cleaned = _clean_title(text)
+            forms += [cleaned, " ".join(cleaned.translate(_MARKS_OUT).split())]
+        for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
 

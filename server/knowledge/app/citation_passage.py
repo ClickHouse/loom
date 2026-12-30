@@ -144,7 +144,8 @@ def _joined_again(joined: Joined, excerpts: Sequence[tuple[int, str, MaskedText]
     before and its masked text: a quote's span moves by what the masks before it in its
     own excerpt changed, and by where that excerpt now starts. Spans that share a
     character once moved (two quotes under one `masked`) are one span, as
-    `citations.joined_passages` makes one of quotes that overlap."""
+    `citations.joined_passages` makes one of quotes that overlap. Two that only touch
+    once moved stay two."""
     passage = ""
     spans: list[list[int]] = []
     for n, (low, excerpt, text) in enumerate(excerpts):
@@ -154,7 +155,7 @@ def _joined_again(joined: Joined, excerpts: Sequence[tuple[int, str, MaskedText]
         for start, end in joined.quote_spans:
             if low <= start and end <= high:
                 first, last = at + text.at(start - low), at + text.at(end - low, end=True)
-                if spans and first <= spans[-1][1]:
+                if spans and first < spans[-1][1]:
                     spans[-1][1] = max(spans[-1][1], last)
                 else:
                     spans.append([first, last])

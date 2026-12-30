@@ -234,7 +234,8 @@ async def test_a_corrections_passage_whose_stored_words_are_not_known_reads_mask
 ) -> None:
     """Fails when a passage whose stored words the check could not keep is served as cut
     where its document holds a value of a class the writer lacks, or reads `masked` where
-    its document holds none."""
+    its document holds none. Fails also when a text that holds the value, beside a cut
+    that selects none of it and names stored words, does not read `masked` whole."""
     world.value("t/1", VALUE)
     text = "Checkout fails since Monday"
     checks = [
@@ -247,6 +248,12 @@ async def test_a_corrections_passage_whose_stored_words_are_not_known_reads_mask
     assert (classed.passage, classed.quote_spans) == (MASKED, [[0, len(MASKED)]])
     assert (plain.passage, plain.quote_spans) == (text, [[0, 14]])
     assert world.counted == [("customer_id", "corrections", 1)]
+    held = f"Checkout fails for {VALUE} since Monday"
+    (empty,) = await field_masking.masked_texts(
+        ORG, [(("support", "t/1"), held)], "corrections", cut_from=[[(9, 9, held)]]
+    )
+    assert (empty.text, empty.cuts) == (MASKED, ((0, len(held)),))
+    assert world.counted == [("customer_id", "corrections", 1)] * 2
 
 
 @pytest.mark.parametrize(

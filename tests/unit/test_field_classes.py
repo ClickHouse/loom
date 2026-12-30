@@ -473,24 +473,34 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
 
 
 @pytest.mark.parametrize(
-    ("stored", "lead"),
+    ("stored", "line", "title"),
     [
-        pytest.param("**ACME Corp**", "Renewal for ", id="emphasis"),
-        pytest.param("`ACME-70`", "Renewal for ", id="code span"),
-        pytest.param("<b>ACME Corp</b>", "Renewal for ", id="inline tag"),
-        pytest.param("ACME Corp ##", "Renewal: ", id="closing hashes"),
-        pytest.param("ACME Corp {#acme}", "Renewal: ", id="heading id"),
+        pytest.param("**ACME Corp**", "## Renewal for ", "Renewal for ", id="emphasis"),
+        pytest.param("`ACME-70`", "## Renewal for ", "Renewal for ", id="code span"),
+        pytest.param("<b>ACME Corp</b>", "## Renewal for ", "Renewal for ", id="inline tag"),
+        pytest.param("ACME Corp ##", "## Renewal: ", "Renewal: ", id="closing hashes"),
+        pytest.param("ACME Corp {#acme}", "## Renewal: ", "Renewal: ", id="heading id"),
+        pytest.param("ACME Corp**", "## **Renewal for ", "Renewal for ", id="end of emphasis"),
+        pytest.param(
+            "ACME-70`", "## Renewal for `plan ", "Renewal for plan ", id="end of a code span"
+        ),
+        pytest.param("## ACME Corp", "", "", id="heading marker"),
+        pytest.param("<h2>ACME Corp</h2>", "", "", id="heading tag"),
+        pytest.param("ACME<br>Corp", "## Renewal for ", "Renewal for ", id="lone tag"),
+        pytest.param("<https://git.example/acme-70>", "## Renewal: ", "Renewal: ", id="autolink"),
+        pytest.param("ACME\x00Corp", "## Renewal for ", "Renewal for ", id="NUL"),
     ],
 )
 async def test_a_read_looks_for_a_value_in_the_form_a_heading_is_cleaned_to(
-    monkeypatch: pytest.MonkeyPatch, stored: str, lead: str
+    monkeypatch: pytest.MonkeyPatch, stored: str, line: str, title: str
 ) -> None:
-    """A section path holds headings without their inline markup, closing `#` run and
-    heading id. Fails when the path of a heading that spells a value stored with them,
-    or the heading line as written, does not read `masked` in place of the value, each
-    counted once; when a cleaned form shorter than MIN_TERM_CHARS is looked for; or when
-    a request that reads the class is served a changed path or reads the item's
-    values."""
+    """A section path holds headings without their marker, inline markup, closing `#` run
+    and heading id. `line` is the heading line up to the value and `title` its cleaned
+    title up to it. Fails when the path of a heading that spells a value stored with
+    any of them, or with one end of an emphasis pair or of a code span, or the heading
+    line as written, does not read `masked` in place of the value, each counted once;
+    when a cleaned form shorter than MIN_TERM_CHARS is looked for; or when a request
+    that reads the class is served a changed path or reads the item's values."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -498,15 +508,15 @@ async def test_a_read_looks_for_a_value_in_the_form_a_heading_is_cleaned_to(
     item = ("a", "doc://made-up/one")
     world.value(item[1], stored, ns="a")
     world.value(item[1], "**ab**", ns="a")
-    heading = f"## {lead}{stored}"
+    heading = f"{line}{stored}"
     sections = detect_sections(f"# Plans\n\n{heading}\n\nThe plan is the annual one.\n")
     path = " > ".join(sections[-1].path)
-    assert path.startswith(f"Plans > {lead}") and stored not in path
+    assert path.startswith(f"Plans > {title}") and stored not in path
 
     texts = [(item, path), (item, heading)]
     served = [m.text for m in await field_masking.masked_texts("org-a", texts, "outline")]
 
-    assert served == [f"Plans > {lead}{MASKED}", f"## {lead}{MASKED}"]
+    assert served == [f"Plans > {title}{MASKED}", f"{line}{MASKED}"]
     assert world.counted == [("customer_id", "outline", 2)]
     # The cleaned form of the second value has two characters.
     (m,) = await field_masking.masked_texts("org-a", [(item, "**ab** is no ab")], "outline")

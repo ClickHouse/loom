@@ -4784,11 +4784,14 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An excerpt is read as one text against the stored words of each passage it was
-    joined from. Fails when an excerpt of two passages that touch beside a value, where
-    the stored text holds a sign that folds to letters, does not read `masked` whole;
-    when the quotes of an excerpt that reads `masked` whole, or two quotes inside one
-    value, are more than one span; or when an excerpt that is its own stored words is
-    not masked in place."""
+    joined from, each passage placed from the excerpt's start. Fails when an excerpt of
+    two passages that touch beside a value, where the stored text holds a sign that
+    folds to letters, does not read `masked` whole; when an excerpt after a break does
+    not, where only the later of its two passages was cut from such words; when the
+    excerpts before and after that one are not served as cut; when the quotes of an
+    excerpt that reads `masked` whole, or two quotes inside one value, are more than one
+    span; when two quotes that only touch once masked are one span; or when an excerpt
+    that is its own stored words is not masked in place."""
     world = classed_world(
         monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
     )
@@ -4799,19 +4802,39 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     at = touching.index("kg")
     cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
     own = "the plan of ACME North Region West is annual"
+    # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
+    # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.
+    first, lapped, last = "the plan is annual", "alpha beta NoACME Corp. gamma", "the seats in May"
+    apart = EXCERPT_BREAK.join((first, lapped, last))
+    low, end = apart.index(lapped), apart.index(last)
+    placed = [
+        (0, len(first), first),
+        (low, low + 10, "alpha beta"),
+        (low + 6, low + len(lapped), "beta \u2116ACME Corp. gamma"),
+        (end, len(apart), last),
+    ]
+    quoted = [[4, 8], [low, low + 5], [end - 7, end - 2], [end + 4, end + 9]]
+    assert [apart[a:b] for a, b in quoted] == ["plan", "alpha", "gamma", "seats"]
+    # One quote ends inside the value, the next starts where the value stops.
+    beside = "for ACME North Region West, yearly"
 
-    whole, in_place = await masked_joined(
+    whole, in_place, between, touch = await masked_joined(
         ORG,
         [
             Joined((NS, "kb://doc-1.md"), touching, [[0, 5], [at + 3, len(touching)]], cuts),
             Joined((NS, "kb://doc-2.md"), own, [[12, 22], [23, 34]], [(0, len(own), own)]),
+            Joined((NS, "kb://doc-1.md"), apart, quoted, placed),
+            Joined((NS, "kb://doc-2.md"), beside, [[0, 8], [26, 34]], [(0, len(beside), beside)]),
         ],
     )
 
     assert (whole.passage, whole.quote_spans) == (MASKED, [[0, len(MASKED)]])
     assert in_place.passage == f"the plan of {MASKED} is annual"
     assert in_place.quote_spans == [[12, 12 + len(MASKED)]]
-    assert world.counted == [("customer_id", "corrections", 2)]
+    assert between.passage == EXCERPT_BREAK.join((first, MASKED, last))
+    assert between.quote_spans == [[4, 8], [low, low + len(MASKED)], [low + 12, low + 17]]
+    assert (touch.passage, touch.quote_spans) == (f"for {MASKED}, yearly", [[0, 10], [10, 18]])
+    assert world.counted == [("customer_id", "corrections", 4)]
 
 
 async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
