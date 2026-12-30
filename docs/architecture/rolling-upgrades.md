@@ -1685,8 +1685,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     it. A row a caller opened under such an id before the fleet reached the migration
     stays in the ledger: its `version` is the nanosecond clock, below the floor every
     read of pass rows applies, so no tick and no later reader takes it for a pass. The
-    switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
-    once it runs N with the switch set. A rollback leaves the pass rows, which N-1
+    switch `LOOM_CURATOR_ENABLED` is read at start. With no override, replicas that
+    default to `findings` run model-free passes. Leave the switch unset for this
+    default during a rolling upgrade, since a build with a boolean switch accepts
+    only `true` or `false`. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. The pass stores its finding counts in `loom.namespace_finding_counts`
     only once every live process is at the migration that adds the table, read the
@@ -1878,6 +1880,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     such as `served_to`, makes a rule unreadable on this build, never wider: `list`
     serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
+    Before every live process reaches `531_project_lesson_routing_gate.sql`, a
+    statement-free migration, `memory.copy_rule.list` withholds `project_rule_id`
+    and this build refuses to enable a rule requiring a `project-team:` tag.
+    Earlier workers can copy a lesson to a second team under a broader rule.
+    Wait for the rollout to finish before writing project lessons. Before reverting
+    to a build without routing checks, stop scheduled and manual copy runs from
+    sources with project lessons. Keep those runs stopped until every worker and
+    server checks the destination again. Pausing only the project rule leaves
+    other rules able to copy the same lessons.
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
 
@@ -27899,6 +27910,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_corpus_synthesis.py` and
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
+
+1094. **The current-state observation and a date difference are read inside a search's
+      session bound, and no entity summary or entity vector is read under one** (no
+      migration, no setting; no wire field added or removed; no stored row changes
+      shape). On N, for a `memory.search` bounded to a session or to a set of sessions
+      (`session_id`, `session_ids`, or `read_scope` `own_session`), the current-state
+      observation and each operand of a computed date difference come from a row of that
+      session or set, under the user and session terms the facts take
+      (`search_sql.identity_bounds`), and among the rows written for no user when the
+      search names no user, and the search reads no entity summary and no entity vector: a
+      summary restates memories of every session, an entity vector names a memory's key,
+      and neither stores a session to test, so the search serves no summary and adds no
+      entity-vector match to a row's rank (`score_components.entity_ann_boost` is 0).
+      While both builds serve, the same search can carry an observation, a date difference
+      or an entity summary on N-1 that N does not serve, and can rank a row by an
+      entity-vector match on N-1 that N does not add; the searches `memory.ask` runs are
+      bounded the same way. A search bounded to no session reads the same rows on both
+      builds. A process answers by its own build, and a page of a list N-1 parked can
+      serve that list's rows on N until the list expires after `search_page_ttl_s`, so the
+      bound holds for every such search once every process runs N and those lists have
+      expired. The change stores nothing, no operator step is needed and a rollback needs
+      none. `tests/unit/test_pool_arms_read_scope.py`,
+      `tests/unit/test_memory_fanout_windows.py`,
+      `tests/unit/test_current_state_observation.py` and
+      `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1095. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
       migration, setting or wire field; the label a destination row stores, the user a

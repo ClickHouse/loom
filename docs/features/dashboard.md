@@ -4944,7 +4944,11 @@ People without admin access see the role required for the report. They may also 
 Only shared memory namespaces can schedule reviews. A namespace admin can choose **Findings only**
 to save counts without model calls. Check the publication rule first. Turning scheduled reviews back on resumes
 any saved rule, so matching copies can go live after passing grades.
-If the deployment has scheduling disabled, ask the operator to check `LOOM_CURATOR_ENABLED`.
+Curator checks shared memory daily by default when you create a namespace.
+It leaves personal memory alone. [Enable automatic sharing](../guides/without-the-dashboard.md#share-future-project-lessons)
+to contribute future project lessons. A team administrator can set a separate rule for publication.
+
+If scheduling is disabled or Assist cannot run, ask the operator to check `LOOM_CURATOR_ENABLED`.
 During an upgrade the operator may need to check server readiness. For a restricted namespace, the operator
 can check worker access. Current findings refresh when you open Curator even while scheduled reviews are blocked.
 
