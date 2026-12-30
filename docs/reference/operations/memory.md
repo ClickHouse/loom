@@ -2211,7 +2211,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `source_class` | `str` | Dry run only: `imported` or `external` when the source row's text was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text. |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
-| `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
+| `old_edges_kept` | `bool` | True when the old key keeps the edges out of it because another live row the caller may read remains there, or because the write merged into a row the store already held. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
 
 ## `memory.move_to_team`

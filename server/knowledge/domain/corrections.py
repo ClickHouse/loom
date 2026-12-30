@@ -108,6 +108,7 @@ def row_person_keys(row: Mapping[str, Any]) -> list[str]:
     """The `person_keys` of a correction row (`person_keys.person_keys`): each name a user
     erasure reads (`predicates.CORRECTION_PERSON`), the persons it rests on, the user id it
     was opened under and who decided it."""
+    # A new name needs a rolling-upgrade rule (docs/architecture/knowledge-reports.md, Person keys).
     names = [*row["people"], row["user_id"], row["decided_by"]]
     return person_keys(str(row["org"]), (str(name) for name in names))
 

@@ -523,6 +523,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
         content_excerpt="the matching passage",
         chunk_sha256=sha,
         distance=0.1,
+        row_namespace="n",
     )
 
     async def found():
@@ -989,7 +990,8 @@ def _folded_chunk_hit() -> _MemorySearchHit:
         chunk_sha256="b" * 64,
     )
     row = SetChunkRow((agent, user, session), 42, (), "asserted", False, "a" * 64, "semantic")
-    (folded,) = fold_set_chunks([chunk], {ChunkId(agent, user, key, 0, "b" * 64): row})
+    named = {ChunkId(agent, user, key, 0, "b" * 64, "n~derived"): row}
+    (folded,) = fold_set_chunks([chunk], named)
     assert (folded.source, folded.memory_key, folded.identity) == ("fact", key, row.identity)
     wire = _MemorySearchHit(
         memory_key=key,
@@ -1052,6 +1054,7 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         rank_score=0.6,
         version=8,
         content_sha256=digest,
+        row_namespace="n",
     )
     chunk = SearchHit(
         memory_key=f"chunk:memory.set:{key}:0",
@@ -1063,9 +1066,10 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         chunk_sha256="c" * 64,
         distance=0.1,
         rank_score=0.9,
+        row_namespace="n",
     )
     rows = {
-        ChunkId("a", "u", key, 0, "c" * 64): SetChunkRow(
+        ChunkId("a", "u", key, 0, "c" * 64, "n"): SetChunkRow(
             identity, 8, (), "asserted", False, digest, "semantic"
         )
     }
