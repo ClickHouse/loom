@@ -185,6 +185,7 @@ ENDS_SEARCH = frozenset(
         "file_dispatch",
         "file_factory_defaults",
         "file_field_writes",
+        "file_forwarded_defaults",
         "file_go_settings",
         "file_headers",
         "file_raised_types",

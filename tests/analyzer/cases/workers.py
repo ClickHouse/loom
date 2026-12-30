@@ -555,6 +555,28 @@ async def _export_erasures(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instance_export._erasures(ch, [ORG])
 
 
+async def _absorb_source(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Absorb reads the source through a synchronous client, including the turn stream."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import consolidate_people, instance_absorb
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: Any) -> Any:
+            ch.calls.append(("query_all", sql, parameters, None))
+            return SimpleNamespace(result_rows=[])
+
+        def query_row_block_stream(self, sql: str, **kwargs: Any) -> Any:
+            self.query(sql, **kwargs)
+            return nullcontext(())
+
+    source = Source()
+    instance_absorb._wait_for_erasures(source, "loom", [ORG], 0, lambda: False)
+    instance_absorb._check_rename(source, "loom", ORG)
+    consolidate_people.People()._participant_keys((source, "loom"), ORG, "target", b"", b"")
+
+
 async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The head scan in both modes and the history lookup for a revised key."""
     from collections.abc import AsyncIterator
@@ -1615,6 +1637,7 @@ def cases() -> list[Case]:
         Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case("cli.export_erasures", "server.cli.instance_export", _export_erasures, {}),
+        Case("cli.absorb_source", "server.cli.instance_absorb", _absorb_source, {}),
         Case("cli.import_history", "server.cli.instance_import", _import_history, {}),
         Case("cli.activity", "server.cli.instance_activity", _activity, {}),
         Case(

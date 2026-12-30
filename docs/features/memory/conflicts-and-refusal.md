@@ -959,6 +959,11 @@ but a `definition` that has a live peer of its type at cosine 0.60 or more, or w
   `action: nothing` and `reason: different_values`.
 - A less certain judgement leaves the pair alone. So does an update or a contradiction
   between two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
+  When the two memories already flag each other, the resolver can record
+  `action: nothing` with a reason. `low_confidence` means the result fell below the
+  threshold. `different_sessions` means the claims may belong to separate tasks.
+  `different_fact` means the comparison did not establish the same subject and
+  property. In **Conflicts**, open the pair to see what to check.
 
 The judge sees when each note's statement holds and which session it comes from.
 A count and a duration can both apply. For example, a service can retry 12 times and
@@ -1064,9 +1069,9 @@ what happened to each memory. It can be waiting for the resolver, still open aft
 or flagged by similarity alone. The card stays hidden when every count is zero.
 The resolver can skip a pinned memory or reach its retry limit. Even when it compared
 two memories, it may have skipped another pair involving the same memory.
-A comparison can also leave no saved decision. If the resolver lacks confidence
-to act, both memories can stay open after the pass. A missing comparison alone
-cannot tell you which of these happened.
+A saved comparison can explain why both memories stayed open. If the model
+omitted a pair, the resolver has no answer to record for it. A missing
+comparison alone cannot tell you what happened.
 
 **Show resolver suggestions** looks for saved comparisons of the loaded pairs.
 If the check finishes with no bulk update, open a pair to see the reason beside

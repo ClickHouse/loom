@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core.pg_lease import PublicationPending
 from server.core.read_envelope import Applied
 from server.identity.domain.ontology_notes import Note
 from server.memory.domain.extraction_prompts import ExtractProfile
@@ -190,6 +191,9 @@ class WorkflowState:
     # (`fix_records.activity_of` reads them); empty for any other capture.
     session_changes: tuple[str, ...] = ()
     errors: list[str] = field(default_factory=list)
+    # The bulk write's PublicationPending when its rows are committed but not yet in
+    # ClickHouse: the handler raises it once what follows the write is done.
+    unpublished: PublicationPending | None = None
     # Drop accounting (see memory/app/drops.py for the durable ledger):
     # fact objects the parser discarded, facts the judge graded WRONG, and
     # extracted keys that collided after sanitisation (disambiguated, not
