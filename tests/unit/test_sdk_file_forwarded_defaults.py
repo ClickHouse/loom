@@ -1812,6 +1812,30 @@ def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
     _check_bindings(source, expected=expected)
 
 
+@pytest.mark.parametrize("point", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "initial,update,expression,guard,expected",
+    [
+        ("None", "not not order.active", "enabled or False", "is not False", _PAIR),
+        ("None", "not not order.active", "enabled or False", "is not None", ()),
+        ("None", "not not order.active", "enabled or 0", "is not False", ()),
+        ("1", "not order.active", "enabled and True", "is not True", _PAIR),
+        ("1", "not order.active", "enabled and 1", "is not True", ()),
+        ("1", "not order.active", "enabled and None", "is not None", _PAIR),
+        ("None", "not not order.active", "enabled or False and None", "is not None", ()),
+        ("None", "not order.active", "(enabled or False) and 1", "is None", _PAIR),
+    ],
+)
+def test_a_short_circuit_returns_the_selected_operand(
+    point: str, initial: str, update: str, expression: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"enabled = {initial}\n    if order.active: enabled = {update}\n    "
+        f"flag = {expression}\n    if flag {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
     source = (
         _SOURCE.replace(
@@ -1868,6 +1892,29 @@ def test_a_reassigned_parameter_cannot_supply_its_own_input(
     _check_bindings(source)
 
 
+@pytest.mark.parametrize(
+    "parameter,field,expected",
+    [("flag", "reversed", _PAIR), ("spin", "reversed", _PAIR), ("spin", "active", ())],
+)
+def test_a_forwarded_field_follows_its_binding(
+    parameter: str, field: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace(
+            "return ship_order",
+            "flag = order.active\n    enabled = not flag\n    return ship_order",
+        )
+        .replace("verify=verify)", f"verify=verify, enabled=enabled, {parameter}=order.{field})")
+        .replace("verify=False", f"verify=False, *, enabled, {parameter}")
+        .replace(
+            "if verify:",
+            f"tmp = enabled\n    if {parameter}: tmp = not tmp\n    "
+            "if tmp: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source, expected=expected)
+
+
 def test_two_parameters_can_receive_the_same_boolean() -> None:
     source = (
         _SOURCE.replace("return ship_order", "inactive = not order.active\n    return ship_order")
@@ -1887,6 +1934,22 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
     [
         ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
         ("enabled = order.active\n    if not enabled: enabled = True", "enabled", ()),
+        (
+            "flag = order.active\n    enabled = not flag\n    flag = order.reversed\n    "
+            "if flag: enabled = not enabled",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "flag = order.active\n    saved = flag\n    enabled = not saved\n    "
+            "if flag: enabled = not enabled",
+            "enabled",
+            (),
+        ),
+        ("enabled = not order.active\n    if order.ready: enabled = True", "enabled", ()),
+        ("enabled = not order.active\n    if order.labels: enabled = True", "enabled", ()),
+        ("enabled = not order.active\n    if order.ready: other = True", "enabled", _PAIR),
+        ("enabled = not order.active\n    if order.ready: enabled = enabled", "enabled", _PAIR),
         (
             "enabled = 999\n    if order.reversed: enabled = order.active\n    else: enabled = 999",
             "enabled is None",

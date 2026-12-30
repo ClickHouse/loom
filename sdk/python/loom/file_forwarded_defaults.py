@@ -38,7 +38,6 @@ class _Runtime(NamedTuple):
         return not self.choices or self.source is not None
 
 
-_RUNTIME_INPUT = _Runtime(())
 _BOOLEANS = (False, True)
 
 
@@ -158,11 +157,15 @@ def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
     return None
 
 
+def _unrestricted(value: object) -> bool:
+    return isinstance(value, _Runtime) and not value.choices
+
+
 def _literal(expr: ast.expr, known: Mapping[str, object]) -> object:
     if isinstance(expr, ast.Constant):
         return expr.value
     value = known.get(_name(expr), expr)
-    return expr if value is _RUNTIME_INPUT else value
+    return expr if _unrestricted(value) else value
 
 
 def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
@@ -207,7 +210,7 @@ class _ExitReads(NamedTuple):
     fields: set[str]
     names: set[str]
     known: dict[str, object]
-    assignments: list[tuple[str, ast.expr]]
+    assignments: list[tuple[str, ast.expr, tuple[ast.expr, ...]]]
     exits: list[tuple[ast.expr, bool]]
 
     def include(self, value: ast.expr) -> None:
@@ -219,9 +222,12 @@ class _ExitReads(NamedTuple):
 
     def trace(self) -> None:
         # Assignments are in reverse order. A later exit can refer to a local alias.
-        for name, value in self.assignments:
-            if name in self.names:
+        for name, value, selectors in self.assignments:
+            # A self-assignment keeps the same input on both paths.
+            if name in self.names and _name(value) != name:
                 self.include(value)
+                for test in selectors:
+                    self.include(test)
 
 
 def _inputs(value: ast.expr) -> Iterator[str]:
@@ -259,7 +265,7 @@ def _exit_inputs(reads: _ExitReads, needed: set[str], multiple: bool) -> set[str
         results[name] = missing
         needed.add(name)
     bound: set[str] = set()
-    for name, value in reads.assignments:
+    for name, value, _ in reads.assignments:
         if name not in needed:
             continue
         if name in results:
@@ -307,7 +313,7 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         case ast.Name(name):
             return isinstance(runtime := known.get(name), _Runtime) and runtime.live
         case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
-            return known.get(name) is _RUNTIME_INPUT
+            return _unrestricted(known.get(name))
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
         case ast.Subscript(ast.Call() as call, ast.Constant()):
@@ -315,17 +321,21 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
     return False
 
 
+def _input(value: ast.expr, known: Mapping[str, object]) -> _Runtime:
+    """A field belongs to its receiver's binding, even across a call."""
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        owner = known.get(value.value.id)
+        if isinstance(owner, _Runtime) and not owner.choices:
+            return _Runtime((), (owner.source, value.attr))
+    return _Runtime((), value)
+
+
 def _condition(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> _Runtime | None:
     """Preserve the order of outcomes when an alias reverses a test."""
     kind = _runtime_expression(value, known, depth)
-    if kind is not _RUNTIME_INPUT:
-        return kind
-    match value:
-        case ast.Attribute(ast.Name(name), field):
-            return _Runtime(_BOOLEANS, (name, field))
-        case ast.Name(name):
-            return _Runtime(_BOOLEANS, name)
-    return _Runtime(_BOOLEANS, value)
+    if kind and not kind.choices:
+        return _Runtime(_BOOLEANS, kind.source)
+    return kind
 
 
 def _runtime_expression(
@@ -354,26 +364,49 @@ def _runtime_expression(
                     return _Runtime(choices, source.source)
             if isinstance(op, (ast.Is, ast.IsNot)):
                 return _Runtime(_BOOLEANS, value)
-            return _RUNTIME_INPUT
-        case ast.BoolOp(op, parts):
-            decisive = isinstance(op, ast.Or)
-            live = []
-            for part in parts:
-                result = _truth(part, known)
-                if result is decisive:
-                    return None
-                if result is None:
-                    live.append(part)
-            # A local can be the negation of another operand.
-            if len(live) != 1:
-                return None
-            kind = _runtime_expression(live[0], known, depth + 1)
-            # A short circuit returns the operand itself, including a non-boolean fallback.
-            if kind is not None and live[0] is not parts[-1]:
-                if not isinstance(_literal(parts[-1], known), bool):
-                    return _RUNTIME_INPUT
-            return kind
-    return _RUNTIME_INPUT if _runtime_read(value, known) else None
+            return _Runtime((), value)
+        case ast.BoolOp():
+            selected = _short_circuit(value, known, depth)
+            return selected if isinstance(selected, _Runtime) else None
+    return _input(value, known) if _runtime_read(value, known) else None
+
+
+def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -> object:
+    """Return the selected operand for each choice of one runtime input."""
+    if depth > 8:
+        return value
+    decisive = isinstance(value.op, ast.Or)
+    live = None
+    for part in value.values:
+        operand = _literal(part, known)
+        if isinstance(part, ast.BoolOp):
+            operand = _short_circuit(part, known, depth + 1)
+        elif isinstance(operand, ast.expr):
+            result = _truth(part, known)
+            operand = (
+                result
+                if result is not None
+                else _runtime_expression(part, known, depth + 1) or part
+            )
+        if isinstance(operand, ast.expr):
+            return value
+        if isinstance(operand, _Runtime):
+            # Two live operands can contradict each other.
+            if live or not operand.live:
+                return value
+            if part is value.values[-1] or (
+                operand.choices and all(bool(item) is decisive for item in operand.choices)
+            ):
+                return operand
+            live = operand
+        elif bool(operand) is decisive or part is value.values[-1]:
+            if not live:
+                return operand
+            if not live.choices:
+                return value if bool(operand) is decisive else _Runtime((), value)
+            selected = tuple(item if bool(item) is decisive else operand for item in live.choices)
+            return _Runtime(selected, live.source)
+    return value
 
 
 def _same_value(left: object, right: object) -> bool:
@@ -398,9 +431,11 @@ def _branch_value(
             not _same_value(value, entry) or isinstance(value, ast.expr)
         ):
             return test
-    if left is _RUNTIME_INPUT or right is _RUNTIME_INPUT:
-        other = right if left is _RUNTIME_INPUT else left
-        return _RUNTIME_INPUT if isinstance(other, _Runtime) or _same_value(other, entry) else test
+    if _unrestricted(left) or _unrestricted(right):
+        other = right if _unrestricted(left) else left
+        if isinstance(other, _Runtime) or _same_value(other, entry):
+            return _Runtime((), joined.setdefault((left, right), object()))
+        return test
 
     # A test and its aliases choose the same input in the same position.
     if selector and all(
@@ -432,7 +467,7 @@ def _branch_value(
 
     key = positions(left, True), positions(right, False)
     if len(outcomes) > 3:
-        return _RUNTIME_INPUT
+        return _Runtime((), object())
     values = tuple(item for _, item in outcomes)
     if len(values) == 1:
         return values[0]
@@ -468,7 +503,7 @@ def _blocked(
                 and _runtime_read(value.values[0], known)
                 and (value.values[1].id not in known or _runtime_read(value.values[1], known))
             ):
-                known[name] = kind or _RUNTIME_INPUT
+                known[name] = kind or _Runtime((), value)
             else:
                 known[name] = value
         if not isinstance(step, ast.If):
@@ -533,7 +568,7 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    known = {a.arg: values.get(a.arg, _RUNTIME_INPUT) for a in fn.args.args + fn.args.kwonlyargs}
+    known = {a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs}
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -546,22 +581,21 @@ def _setup(
         or _blocked(body, known, earlier)
     ):
         return None
-    pending = list(body)
+    pending: list[tuple[ast.stmt, tuple[ast.expr, ...]]] = [(step, ()) for step in body]
     top_level = set(body)
     exposed: set[str] = set()
     while pending:
-        step = pending.pop()
+        step, selectors = pending.pop()
         match step:
             case ast.If(test, yes, no):
-                pending.extend(yes)
-                pending.extend(no)
+                pending.extend((child, (*selectors, test)) for child in (*yes, *no))
                 value = test
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
                 if isinstance(target, ast.Attribute) and value and writes[source]:
                     # A later call can change the forwarded input through this attribute.
                     earlier.include(value)
                 if isinstance(target, ast.Name) and value:
-                    earlier.assignments.append((target.id, value))
+                    earlier.assignments.append((target.id, value, selectors))
                     if target.id in exposed and isinstance(
                         value, (ast.Name, ast.Attribute, ast.Subscript)
                     ):
@@ -757,7 +791,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), _RUNTIME_INPUT)
+            else known.get(_name(argument), _input(argument, known))
         )
         if (
             key != flag
