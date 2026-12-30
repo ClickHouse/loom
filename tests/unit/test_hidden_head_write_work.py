@@ -75,7 +75,8 @@ from tests.unit.test_link_effects import (
     _publication_pending,
 )
 
-UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={})  # admits no labelled document
+# Admits no labelled document; its loader read the shadow's sets, the hidden one's (7) too.
+UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})})
 MINE = "# Mine\n\nMy own text.\n"
 _DIFFER = {"doc_id", "revision"}  # the hidden head's revision still numbers the write's
 _TABLE = re.compile(r"\bloom\.(\w+)")
@@ -773,7 +774,8 @@ async def _op_world(
     await _counting(docs, seam, monkeypatch)
     names = _two_names(docs, monkeypatch)
     _labelled_as(monkeypatch, label)
-    await op("kb/warm-op.md")
+    with request_work.http_owner({}):
+        await op("kb/warm-op.md")
     _emptied(docs, seam, names)
     return docs, seam, names
 
@@ -785,8 +787,10 @@ def _theirs(**over: Any) -> DocumentRow:
 
 
 async def _sent(seam: _Seam, op: Callable[[], Awaitable[Any]]) -> tuple[Any, Sent]:
+    """`op`'s answer inside an HTTP request, as the op runs, and the statements it sent."""
     start = len(seam.sent)
-    out = await op()
+    with request_work.http_owner({}):
+        out = await op()
     return out, seam.sent[start:]
 
 
@@ -819,7 +823,7 @@ async def _timed(op: Callable[[], Awaitable[Any]]) -> tuple[Any, str, int]:
     """`op`'s answer, its `Server-Timing`, and how many ClickHouse statements its work
     counted."""
     work = request_work.RequestWork()
-    with request_work.bind(work):
+    with request_work.http_owner({}), request_work.bind(work):
         out = await op()
         return out, server_timing_header(0, narrowed=False), work.ch_statements
 

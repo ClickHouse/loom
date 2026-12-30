@@ -391,7 +391,7 @@ async def test_a_memory_key_pairs_read_of_an_unknown_set_counts_no_statement(
 
         monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
         work = request_work.RequestWork()
-        with request_work.bind(work):
+        with request_work.http_owner({}), request_work.bind(work):
             pair = await labels.key_pair(identity, "k", scope=WHOLE_NAMESPACE)
         assert pair.served is shared
         return work.ch_statements

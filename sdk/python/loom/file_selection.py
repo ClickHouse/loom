@@ -964,7 +964,7 @@ def source_command(query: str, owners: Collection[str]) -> str:
     return command_text(join_locations(inline_names(query, owners)))
 
 
-def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+def _locations(query: str, paths: tuple[str, ...], *, same_owner: bool = False) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
     if not paths or (len(paths) > 1 and (_EXCLUSION.search(query) or _context_only(query))):
         return ()
@@ -977,6 +977,10 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
         elif expected != "1" and len(paths) == 1:
             # A filename cannot establish that both declarations are in it.
             return ()
+    # Two independently checked operations may lead to the same file.
+    # An explicit request for a number of files still takes precedence.
+    if same_owner and len(paths) == 1:
+        return paths
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):

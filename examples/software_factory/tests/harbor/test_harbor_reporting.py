@@ -64,6 +64,7 @@ class HarborReporting(unittest.TestCase):
         self.protocol = {
             "suite": {"adapter": "examples.software_factory.evals.flask.profile"},
             "output_root": str(self.root),
+            "attempt_budget_usd": None,
             "reporting": {"publish_charts": False},
             "schedule": schedule,
             "historical_manifest": str(self.root / "historical.json"),
@@ -216,10 +217,12 @@ class HarborReporting(unittest.TestCase):
             if slot["arm"].startswith("baseline"):
                 slot["mode"] = "baseline"
         self.protocol["schedule_sha256"] = digest(self.protocol["schedule"])
+        self.protocol["attempt_budget_usd"] = "0.6"
         (self.source / "result.json").unlink()
         before = hashes(self.source)
         summary = export(self.protocol)
         self.assertEqual(summary["observed"], 0)
+        self.assertEqual(summary["attempt_budget_usd"], "0.6")
         self.assertEqual(summary["reporting"]["native_views"]["status"], "awaiting_source_job")
         report = read(self.root / "reports/comparison.json")
         self.assertFalse(report["complete"])
@@ -302,6 +305,26 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual(len(list((self.root / "reports/scenarios").glob("*.json"))), 3)
         self.assertEqual(report["primary_arms"]["baseline"]["mean_native_duration_s"], 36)
         self.assertEqual(report["primary_arms"]["baseline"]["mean_end_to_end_s"], 37.25)
+        self.assertEqual(report["primary_arms"]["baseline"]["budget_stopped"], 0)
+        self.assertNotIn("budget cap", (self.root / "reports/COMPARISON.md").read_text())
+
+    def test_budget_stops_are_counted_per_arm_and_in_the_comparison_text(self):
+        self.add(45)
+        # Orders 0 and 5 are no-Loom attempts; order 1 is the first tree-sitter attempt.
+        for order, stopped in ((0, True), (5, True), (1, False)):
+            self.entries[order]["result"]["budget_stopped"] = stopped
+        self.protocol["attempt_budget_usd"] = "0.6"
+        report = generate_reports(self.protocol, self.entries)
+        self.assertEqual(report["attempt_budget_usd"], "0.6")
+        self.assertEqual(report["primary_arms"]["baseline"]["budget_stopped"], 2)
+        self.assertEqual(report["primary_arms"]["loom-treesitter"]["budget_stopped"], 0)
+        comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("a per-attempt budget cap of 0.6 USD.", comparison)
+        self.assertIn("The per-attempt budget cap ended 2 coding session(s).", comparison)
+        pages = self.root / "reports/attempts"
+        for page in ("attempt-00.md", "attempt-05.md"):
+            self.assertIn("budget cap ended this session", (pages / page).read_text())
+        self.assertNotIn("budget cap", (pages / "attempt-01.md").read_text())
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)
