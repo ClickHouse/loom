@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from server.core import label_scope, pg
 from server.core.ch import caller_shaped, decision_reads
+from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
 from server.memory.domain.record_kinds import ends_at_valid_to
@@ -196,7 +197,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field {field_name!r}",
+                    "message": f"invalid field {quoted_name(field_name)}",
                 },
             )
         fn, vp = f"fn{i}", f"v{i}"
@@ -212,7 +213,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field {pred.field!r}",
+                    "message": f"invalid field {quoted_name(pred.field)}",
                 },
             )
         op = _OP_SQL.get(pred.op, "=")

@@ -1259,7 +1259,7 @@ earlier build wrote names the address by its sha256 (`address_sha256`,
 day's check reads the address of each such sha256 from the document's removal record while
 the record lasts, and matches its keyed hash too, so the purge and the released hold's
 delete this build wrote join the earlier build's removal or deferral row; it answers the
-pairs in `document_sha256_of` ([rolling upgrades](rolling-upgrades.md), rule 1090).
+pairs in `document_sha256_of` ([rolling upgrades](rolling-upgrades.md), rule 1091).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass
