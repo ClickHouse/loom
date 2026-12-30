@@ -33,6 +33,7 @@ import pytest
 from server.core import label_scope
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
+from server.core.secrets_at_rest import open_sealed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops, decision_trust
@@ -243,8 +244,9 @@ def _paged(
 ) -> tuple[list[dict[str, Any]], _RecordedCH]:
     """Every page of `conflicts.list` of `n` over the tables holding `rows`, one row a
     page, from the cursor fields `start` (unset, the first page), as a client reads them:
-    each answer as its JSON, each next page asked with the cursor fields the page before
-    answered. With every statement sent."""
+    each answer as its JSON, its row cursor as it opens (each sealing of one position
+    differs), each next page asked with the cursor fields the page before answered. With
+    every statement sent."""
     ch = _tables(monkeypatch, path, *rows)
     pages: list[dict[str, Any]] = []
     cursor: dict[str, Any] = dict(start or {})
@@ -253,7 +255,9 @@ def _paged(
             {"org": "o", "namespace": "n", "limit": 1, **cursor}
         )
         page = asyncio.run(conflicts_ops.handle_conflicts_list(inp)).model_dump(mode="json")
-        pages.append(page)
+        sealed = page.get("next_row_cursor")
+        opened = sealed and open_sealed(conflict_page.SEAL_PURPOSE, sealed)
+        pages.append({**page, "next_row_cursor": opened})
         if page["next_before_version"] is None:
             break
         cursor = {
@@ -355,12 +359,11 @@ def test_a_kept_version_read_on_its_writer_s_own_rows_folds_the_records_of_its_v
 def test_a_page_boundary_between_two_rows_of_one_version_lists_each_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The rows as an entity pass leaves them, which re-emits the rows it extracted from
-    at one version: `d4` in two sessions and `d6` at one, the shared `d1` and the caller's
-    kept version of it, which hold one id, at another. Read one row a page, every row is
-    listed exactly once, newest version first and, within a version, the namespace's own
-    first. Fails when the cursor is the version alone, where the page after a boundary
-    inside a version starts below it and never lists the rest of it."""
+    """Rows that share a version: `d4` in two sessions and `d6` at one, the shared `d1`
+    and the caller's kept version of it, which hold one id, at another. Read one row a
+    page, every row is listed exactly once, newest version first and, within a version,
+    the namespace's own first. Fails when the cursor is the version alone, where the page
+    after a boundary inside a version starts below it and never lists the rest of it."""
     batch = (
         _row("d4", 5, "Freeze on Monday", _SHARED, version=3),
         _row("d4", 7, "Freeze on Friday", _SHARED, version=3, session="s2"),

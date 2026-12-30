@@ -28551,8 +28551,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       answer, and the call sent again is likely served by N. Neither build refuses the
       other's cursor or lists a row twice. The row cursor is a `cursor_envelope` bound to
       the namespace and the version it goes with, naming the row's stored name only as
-      the namespace's own or its shadow; nothing about it is stored, so a replica of either
-      build reads it and a rollback needs no step: N-1 ignores the field again.
+      the namespace's own or its shadow, and sealed under the signing root
+      (`secrets_at_rest.seal_handle`). Nothing about it is stored, so every replica of N
+      opens it, and a rollback needs no step: N-1 ignores the field again. A rotation of
+      the signing root retires the row cursors sealed before it: the next page answers
+      422 `CURSOR_INVALID`, and the reader starts again without one.
       `tests/unit/test_conflicts_stored_rows.py`, `tests/unit/test_conflicts_list.py` and
       `tests/unit/test_conflicts_repo.py` check N's side, and the mixed-version gate does
       not check this rule.

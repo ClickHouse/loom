@@ -83,7 +83,7 @@ def unpack(
         raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
         fields = json.loads(raw.decode())
     # Not base64, not UTF-8, not JSON, or JSON nested deeper than the decoder recurses,
-    # which a bound above about 13,000 characters lets through.
+    # which a long enough bound lets through.
     except (binascii.Error, ValueError, RecursionError):
         raise CursorInvalidError(f"{_RESTART} The cursor cannot be decoded.") from None
     if not isinstance(fields, dict):
