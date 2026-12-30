@@ -29022,14 +29022,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ` nor `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`:
       its grouping spills to disk past 256 MiB, and its time is bounded by
       `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S` or by the read deadline, whichever is
-      shorter, and by nothing when both are 0. A read past that bound answers 504 on N
-      where N-1 answered 422, and with both settings at 0 N-1 read it as
-      `LOOM_CH_READER_USER`, under that user's profile caps, where N sets no time limit.
-      A call whose receipts take the read past the row or memory ceiling answers on N.
-      N-1 refuses such a call with 422 and says how to narrow it, whichever keys the
-      receipts past the ceiling are of, so while both builds serve, one call can be
-      refused on N-1 and answered on N. Both read the passages of the documents an answer
-      lists under the ceilings. Nothing is stored, and a rollback needs no step.
+      shorter, and by nothing when both are 0. A read past that bound answers 504 on N,
+      where N-1 answered 422 when ClickHouse stopped it first. With both settings at 0 and
+      `LOOM_CH_READER_USER` set, N-1 read it under that user's profile caps (30 s as
+      shipped), where N sets no time limit; with no reader user, N-1 also read it as
+      `ch_user` with no time limit. A call whose receipts take the read past the row or
+      memory ceiling answers on N. N-1 refuses such a call with 422 and says how to narrow
+      it, whichever keys the receipts past the ceiling are of, so while both builds serve,
+      one call can be refused on N-1 and answered on N. Both read the passages of the
+      documents an answer lists under the ceilings. Nothing is stored, and a rollback needs
+      no step.
       `tests/unit/test_run_reliance.py` and `tests/unit/test_run_reliance_keys.py` check
       N's side; the mixed-version gate does not check this rule.
 
