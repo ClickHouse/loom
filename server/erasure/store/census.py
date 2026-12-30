@@ -2117,14 +2117,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, owner address, version, state, "
-        "when it was suspended, moved to deleting and deleted, and its owner claim's hash and "
-        "times; no memory, no subject. A deleted org's row is kept, with no display name or "
-        "owner address, so its name stays retired."
+        "when it was suspended, moved to deleting and deleted, its owner claim's hash and "
+        "times, and a scheduled deletion's time, requester, reason and receipt hash; no "
+        "memory. A deleted org's row is kept, with no display name, owner address, requester "
+        "or reason, so its name stays retired and its receipt answers."
     ),
     "loom.org_deletions": (
         "with no router, the org_delete job's record of each org it erases: its step, its "
-        "place in each step, the time its stop wait started and the org's final usage sums; "
-        "no memory content, kept after the org is deleted."
+        "place in each step, the time its stop wait started, the org's final usage sums and "
+        "the rows its last count found in each store, and when; no memory content, kept "
+        "after the org is deleted."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects that are org admins of an org (by a "
@@ -2432,8 +2434,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
     "loom.org_directory": (
-        "none: an org's owner address, which its admins change and the org's deletion "
-        "blanks; a person erasure removes a person's words, not an org's contact"
+        "none: an org's owner address, which its admins change, and who asked for its "
+        "deletion, both blanked once the org is deleted; a person erasure removes a person's "
+        "words, not an org's contact"
     ),
     "loom.org_identity_groups": (
         "none: the org directory's groups by id, display name and the group's own "

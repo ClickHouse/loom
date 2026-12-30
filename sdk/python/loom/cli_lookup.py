@@ -213,7 +213,10 @@ def add_parser(sub: Any) -> None:
     batch.add_argument(
         "--search-misses",
         action="store_true",
-        help="send unresolved prose questions to repository-wide search, which may embed them",
+        help=(
+            "send unresolved prose questions to search. If other file types block "
+            "inspection, retry once with --extension. Search may embed each request"
+        ),
     )
     batch.add_argument(
         "--json",

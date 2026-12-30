@@ -555,8 +555,8 @@ async def _served_hits(org: str, namespace: str, hits: Collection[TraceHit]) -> 
     caller reads as well (its `live_only`), since such a decision is in the namespace's
     mirror, served only to the people its item's list admits. A trace row lists every key
     its search served, whoever searched, a client's list what its session was served, and
-    a label may have lapsed since. One judgment of every hit, which for none waits for
-    Postgres alone."""
+    a label may have lapsed since. One judgment of every hit; no hit: the label scope and
+    the wait for Postgres alone."""
     items = [h.memory_key for h in hits if is_item_key(h.memory_key)]
     return await key_holders.trace_hits_read(org, namespace, hits, live_only=items)
 
