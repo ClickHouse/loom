@@ -1150,7 +1150,10 @@ def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=len(assist.proposals))
 
-    async def revisions_for(org: str, ns: str, samples: list[Any], *, scope: Any) -> dict:
+    async def revisions_for(
+        org: str, ns: str, samples: list[Any], *, scope: Any, for_update: bool
+    ) -> dict:
+        assert for_update is True
         assert samples == []
         return {}
 

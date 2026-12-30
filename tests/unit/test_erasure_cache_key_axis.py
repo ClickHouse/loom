@@ -406,6 +406,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
         events.append("read")
         return SimpleNamespace(
             memory_id=_MEMORY,
+            namespace="n",
             version=9,
             pinned=False,
             locked_until=None,
@@ -413,6 +414,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
             redacted_at=None,
             content_sha256=head_sha,
         )
+
+    async def _heads(identity, key, *, scope, strong):
+        return [await _head(identity, key)]  # the key's head under its own name alone
 
     async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
         return True
@@ -453,6 +457,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []
@@ -511,10 +516,10 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
-    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+    purged: list[tuple[str, list[str], list[tuple[str, str, str, str]]]] = []
 
-    async def _purge_requests(org, namespace, keys, *, ch=None):
-        purged.append((org, namespace, list(keys)))
+    async def _purge_requests(org, namespaces, keys, *, ch=None):
+        purged.append((org, list(namespaces), list(keys)))
 
     monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
@@ -558,7 +563,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
         ("prec", "o", "user_employer"),
     ]
     # The requests agents made to change the key go too: one may quote the redacted text.
-    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
+    assert purged == [("o", ["n", "n~derived"], [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------
