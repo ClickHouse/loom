@@ -3864,6 +3864,13 @@ declined or kept, and which clients load each file. `memory.instructions_sync`
 `memory.list` show a memory's refs as `instruction_refs`; and a session in the repository
 no longer receives a memory its instruction file already carries.
 
+A ref copies its memory's identity as `loom.memory` holds it, so a labelled memory's ref
+is stored under the namespace's derived shadow (`<namespace>~derived`, [labels](labels.md)),
+as its row is. Every read finds a ref by that name and the memory's id, so a ref is read
+only beside the row it was written for. What belongs to the namespace (the namespaces a
+call names and writes, the commit it applies, the watermark) belongs to the shadow's refs
+too: the shadow is never a namespace of its own here.
+
 The refs are a fact about a repository's tree, not about a memory, so they live in their
 own table and a sync writes no memory version, no revision and no webhook event: under
 belief revision a sync changes no belief. Under the Postgres memory authority the table
@@ -3889,8 +3896,9 @@ through `guidance_heads`, which reads Postgres heads there.
   all zeros, `user_id` `-`) holds the newest commit time a sync applied there. Markers
   apply only in a namespace whose watermark is older than the call's `committed_at`; a
   commit time more than a day ahead of the server's clock is refused. A marker missing
-  from a commit a namespace applies turns its `present` row into `declined`. Declines,
-  keeps and undone declines need no commit.
+  from a commit a namespace applies turns its `present` row into `declined`, its derived
+  shadow's rows included; a shadow keeps no watermark. Declines, keeps and undone declines
+  need no commit.
 - **Resolution.** A marker, decline or keep resolves against the stored refs of every
   namespace of the repository first; only ids no ref knows are looked up in `loom.memory`:
   one statement over the namespaces the call writes, and at most one more over those it
@@ -3899,30 +3907,42 @@ through `guidance_heads`, which reads Postgres heads there.
   past it leaves its ids unmatched and notes a partial answer. A located key is recorded
   only when its head is live, still has the same memory id, is active and carries the
   repository's tag. A ref whose marker the commit holds but that did not resolve (two refs
-  of a restored namespace share its id prefix) is left as it is, never declined.
+  of a restored namespace share its id prefix) is left as it is, never declined. The
+  lookup reads the derived shadows the request's label scope reads, so a labelled memory
+  resolves to its shadow. A stored ref of a shadow is read only when the request's label
+  scope admits its memory's head (`label_scope.admits` on `label_heads_by_identity_keys`;
+  a head that cannot be read admits nothing): any other one is not there for the call, so
+  its marker is looked up as one no ref knows and stays unmatched, a commit without it
+  declines nothing, its undo is unmatched, and it names no namespace in
+  `unwritable_namespaces`.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
   sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
   `PREWHERE` and resurrect an older row; every read selects `state` and filters in
-  Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
-  `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
-  holds no ref pays no read, from a per-process cache of whether the org has any. A
-  failed read serves the memory without refs and notes a partial answer. `memory.list`
-  reads the refs of a page's entries in one statement, and every entry carries them
+  Python. `memory.get` reads the newest row per repository with `argMax` by the name the
+  memory's row is stored under and its id, both in the predicate and the group: a restored
+  namespace keeps its memory ids, and a key moved between a namespace and its derived
+  shadow keeps its id under both names. An org that holds no ref pays no read, from a
+  per-process cache of whether the org has any. A failed read serves the memory without
+  refs and notes a partial answer. `memory.list` reads the refs of a page's entries in one
+  statement, each by its row's name and id, and every entry carries them
   (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming the field.
 - **List filters.** `memory.list` `instruction_state` lists the memories whose newest
   ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
-  left out). The list, its counts and the score path filter on `memory_id IN` an
-  `argMax` subquery of the namespace's refs, so the ids stay in ClickHouse however many
-  there are: a bound list of them would outgrow one form field at about 3,000 ids. A
-  `LIMIT 1` probe of the same subquery, behind the cached answer of whether the org holds
-  any ref, answers an empty page without reading `loom.memory` when no memory is in the
-  state. A `known_version` poll under `instruction_state` is never answered `unchanged`: a
-  sync writes refs and no version of the namespace, so the namespace version stands while
-  the memories the filter matches change. `marker` lists the memory whose id starts with
-  the marker's 12 hex digits and reads `loom.memory` only, since a marker in an open rules
-  pull request has no ref yet. Both are refused beside a time field: they read today's
-  state.
+  left out). The list, its counts and the score path filter on `(namespace, memory_id) IN`
+  an `argMax` subquery of the refs of the namespace and its derived shadow, so the ids
+  stay in ClickHouse however many there are (a bound list of them would outgrow one form
+  field at about 3,000 ids), and a ref matches only the row it was written for, which the
+  list's own label condition admits or leaves out: a ref of a row the caller's labels hide
+  adds no entry, count or page. A `LIMIT 1` probe of the same subquery, behind the cached
+  answer of whether the org holds any ref, answers an empty page without reading
+  `loom.memory` when no memory is in the state; a hidden row's ref only sends the list on
+  to `loom.memory`, where the row is not read. A `known_version` poll under
+  `instruction_state` is never answered `unchanged`: a sync writes refs and no version of
+  the namespace, so the namespace version stands while the memories the filter matches
+  change. `marker` lists the memory whose id starts with the marker's 12 hex digits and
+  reads `loom.memory` only, since a marker in an open rules pull request has no ref yet.
+  Both are refused beside a time field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -4007,7 +4027,9 @@ through `guidance_heads`, which reads Postgres heads there.
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
   carries it. An erasure N-1 runs misses the table
-  ([rule 203](rolling-upgrades.md#the-rules)).
+  ([rule 203](rolling-upgrades.md#the-rules)). N-1 records no `present` ref of a labelled
+  memory and reads a shadow's refs apart from its namespace's
+  ([rule 1094](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

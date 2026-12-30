@@ -2,6 +2,10 @@
 files carry, which a review refused or kept, and each namespace's watermark), and the
 locate of a repository's memories in loom.memory.
 
+A ref is stored under its memory's identity as loom.memory holds it: a labelled memory's
+under its namespace's derived shadow (`naming.shadow_of`). A read finds a memory's refs by
+that name and its id, so a ref is read only beside the row it was written for.
+
 The refs table is `ReplacingMergeTree(version)`. No read filters `state` under `FINAL`: a
 predicate ClickHouse moved to PREWHERE would drop the newer row before the merge and bring
 the older one back, so every read selects `state` and the caller filters in Python.
@@ -19,6 +23,7 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks, one_of
+from server.core.naming import key_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -315,10 +320,11 @@ async def refs_for_repo(
 
 
 # `argMax`, not `FINAL`: the bloom filter on `memory_id` then skips granules inside the
-# org's range. `namespace` is in the predicate: a restored namespace keeps memory ids, and
-# another namespace's refs must not show.
+# org's range. `namespace` is in the predicate and the group: a restored namespace keeps
+# memory ids, another namespace's refs must not show, and a key that moved between a
+# namespace and its derived shadow keeps its id under both names.
 _REFS_FOR_MEMORIES_SQL = """
-SELECT repo_id, memory_id,
+SELECT repo_id, namespace, memory_id,
        argMax(repo_name, version)     AS last_repo_name,
        argMax(path, version)          AS last_path,
        argMax(commit, version)        AS last_commit,
@@ -326,28 +332,38 @@ SELECT repo_id, memory_id,
        argMax(content_sha8, version)  AS last_sha8,
        argMax(declined_sha8, version) AS last_declined_sha8
 FROM loom.memory_instruction_refs
-WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
-GROUP BY repo_id, memory_id
+WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}
+GROUP BY repo_id, namespace, memory_id
 LIMIT 10000
 """
 
 
 async def refs_for_memories(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, list[MemoryRef]]:
-    """Each memory's newest ref per repository, keyed by memory id. An undone decline (a
-    `declined` row with no hash) is left out: no reader shows it."""
-    if not memory_ids:
+    org: str, keys: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[MemoryRef]]:
+    """Each memory's newest ref per repository, keyed by (namespace, memory id) as `keys`
+    name them: the name the memory is stored under, a derived shadow's included, and its
+    id. A ref is matched by both, so one stored under the other name of a key is no ref of
+    the memory asked for. An undone decline (a `declined` row with no hash) is left out: no
+    reader shows it."""
+    wanted = set(keys)
+    if not wanted:
         return {}
     rows = await (ch or _default_client()).query_all(
-        _REFS_FOR_MEMORIES_SQL, {"org": org, "ns": namespace, "ids": list(memory_ids)}
+        _REFS_FOR_MEMORIES_SQL,
+        {
+            "org": org,
+            "nss": sorted({ns for ns, _ in wanted}),
+            "ids": sorted({mid for _, mid in wanted}),
+        },
     )
-    out: dict[str, list[MemoryRef]] = {}
+    out: dict[tuple[str, str], list[MemoryRef]] = {}
     for r in rows:
+        key = (str(r["namespace"]), str(r["memory_id"]))
         state, sha8 = str(r["last_state"]), str(r["last_sha8"])
-        if state == "declined" and not sha8:
+        if key not in wanted or (state == "declined" and not sha8):
             continue
-        out.setdefault(str(r["memory_id"]), []).append(
+        out.setdefault(key, []).append(
             MemoryRef(
                 repo_id=str(r["repo_id"]),
                 repo_name=str(r["last_repo_name"]),
@@ -361,18 +377,21 @@ async def refs_for_memories(
     return out
 
 
-# memory.list's `instruction_state` filter: the ids of the namespace's memories whose newest
-# ref in some repository is in one of `ref_states`. `argMax`, not `FINAL`, and the state is
-# tested after the merge (`HAVING`), so an older row never stands in for a newer one. A
-# `declined` row with no hash is an undone decline and never matches; a watermark row's
-# `synced` state is never asked for. The list, its counts and the score order read it as a
-# subquery (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a
-# bound id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
+# memory.list's `instruction_state` filter: the (namespace, memory_id) of each memory of the
+# namespace or its derived shadow (`ref_names`, `naming.key_names`) whose newest ref in some
+# repository is in one of `ref_states`. A listed row matches by the name it is stored under
+# and its id, so a ref is matched only beside the row it was written for, which the list's
+# own label condition admits or leaves out. `argMax`, not `FINAL`, and the state is tested
+# after the merge (`HAVING`), so an older row never stands in for a newer one. A `declined`
+# row with no hash is an undone decline and never matches; a watermark row's `synced`
+# state is never asked for. The list, its counts and the score order read it as a subquery
+# (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a bound
+# id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
 REF_STATE_IDS_SQL = """
-SELECT memory_id
+SELECT namespace, memory_id
 FROM loom.memory_instruction_refs
-WHERE org = {org:String} AND namespace = {ns:String}
-GROUP BY repo_id, memory_id
+WHERE org = {org:String} AND namespace IN {ref_names:Array(String)}
+GROUP BY repo_id, namespace, memory_id
 HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}
    AND (argMax(state, version) != 'declined' OR argMax(content_sha8, version) != '')
 """
@@ -381,11 +400,14 @@ HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}
 async def any_memory_in_state(
     org: str, namespace: str, ref_states: Sequence[str], *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether some memory of the namespace has its newest ref in one of `ref_states`
-    (`REF_STATE_IDS_SQL`), so a list that would match none reads nothing in loom.memory."""
+    """Whether some memory of the namespace or its derived shadow has its newest ref in one
+    of `ref_states` (`REF_STATE_IDS_SQL`), so a list that would match none reads nothing in
+    loom.memory. A ref of a row the list's label condition leaves out only sends the list
+    to loom.memory, where that row is not read: the answer is the one a list that matches
+    no row gives."""
     rows = await (ch or _default_client()).query_all(
         f"{REF_STATE_IDS_SQL}LIMIT 1",
-        {"org": org, "ns": namespace, "ref_states": list(ref_states)},
+        {"org": org, "ref_names": key_names(namespace), "ref_states": list(ref_states)},
     )
     return bool(rows)
 

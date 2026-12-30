@@ -9,6 +9,12 @@ apply whatever the commit. Every ref write takes the version `max(now_ms, stored
 later write always wins, whatever the commit dates say. A watermark row's version is its
 commit time in milliseconds, so of two overlapping syncs the newer commit's watermark wins.
 
+A ref is stored under its memory's identity, a labelled memory's under its namespace's
+derived shadow (`naming.shadow_of`), and belongs to the shadow's target: the namespace a
+call names, writes, applies a commit in and keeps the watermark of. A ref of a shadow whose
+memory the request's label scope leaves out is not read: its marker answers as one no ref
+knows, and the call neither declines nor counts it.
+
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
 memory in a namespace the token cannot write never resolves: it answers as a random marker
@@ -21,13 +27,17 @@ import asyncio
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
+from typing import Any
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.index.remote import reference_tag, stored_reference
+from server.core import label_scope
+from server.core.ch_params import chunks
 from server.core.errors import ValidationError
+from server.core.naming import is_shadow, target_of
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_instructions import (
     InstructionMarker,
@@ -39,7 +49,8 @@ from server.memory.app import instruction_hide
 from server.memory.domain.instruction_lines import NIL_ID, id12, loaded_path, uuid_prefix
 from server.memory.store import instructions as store
 from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, label_heads_by_identity_keys
+from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -177,14 +188,45 @@ async def _sync_namespaces(
     return written, [], []
 
 
+async def _hidden_refs(org: str, refs: Iterable[RefRow], targets: Collection[str]) -> set[Key]:
+    """The keys of `refs` stored in the derived shadow of one of `targets` whose memory the
+    request's label scope over `targets` leaves out (`label_scope.admits`, as the locate
+    renders it): its shadow is not one the request reads, its head is not read, or the
+    head's label leaves it out. A ref of another name is never one. Reads nothing when no
+    ref is of such a shadow, and the heads only of the shadows the request reads."""
+    shadowed = [r for r in refs if is_shadow(r.namespace) and target_of(r.namespace) in targets]
+    if not shadowed:
+        return set()
+    label = await label_scope.scope(org, sorted(set(targets)))
+    names = set(label_scope.read_names(label))
+    read = {r.key: _identity(org, r) for r in shadowed if r.namespace in names}
+    heads: dict[IdentityKey, dict[str, Any]] = {}
+    # A call takes one form field of keys: under Postgres it binds them all in one
+    # statement.
+    for part in chunks(sorted(set(read.values()))):
+        heads |= await label_heads_by_identity_keys(part, include_tombstoned=True)
+    admitted = {
+        key
+        for key, identity in read.items()
+        if (head := heads.get(identity)) is not None and label_scope.admits(head, label)
+    }
+    return {r.key for r in shadowed} - admitted
+
+
+def _identity(org: str, r: RefRow) -> IdentityKey:
+    """The identity key of the memory a ref names."""
+    return org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key
+
+
 class _Refs:
-    """The repository's stored refs, found by the 12 hex digits a marker names."""
+    """The repository's stored refs, found by the 12 hex digits a marker names. A ref of a
+    derived shadow is one of its target's."""
 
     def __init__(self, stored: dict[Key, RefRow], namespaces: Sequence[str]) -> None:
         self.stored = stored
         self.namespaces = frozenset(namespaces)
-        # The refs of the namespaces this call writes.
-        self.mine = {key: r for key, r in stored.items() if key[0] in self.namespaces}
+        # The refs of the namespaces this call writes, their shadows' included.
+        self.mine = {key: r for key, r in stored.items() if target_of(key[0]) in self.namespaces}
         self._by_id12: dict[str, list[RefRow]] = defaultdict(list)
         for r in stored.values():
             if r.memory_id != NIL_ID:
@@ -195,13 +237,14 @@ class _Refs:
         return self._by_id12.get(id12_, [])
 
     def one_mine(self, id12_: str) -> RefRow | None:
-        """The one ref of a namespace this call writes whose memory id starts with `id12_`;
-        None for none or several."""
-        mine = [r for r in self.anywhere(id12_) if r.namespace in self.namespaces]
+        """The one ref of a namespace this call writes, or of its shadow, whose memory id
+        starts with `id12_`; None for none or several."""
+        mine = [r for r in self.anywhere(id12_) if target_of(r.namespace) in self.namespaces]
         return mine[0] if len(mine) == 1 else None
 
     def watermark(self, namespace: str) -> int:
-        """The newest default-branch commit time applied in `namespace`; 0 for none."""
+        """The newest default-branch commit time applied in `namespace`, a name a call
+        writes, never a shadow; 0 for none."""
         row = self.stored.get((namespace, NIL_ID))
         return row.committed_at if row else 0
 
@@ -223,9 +266,10 @@ async def _resolve(org: str, tag: str, refs: _Refs, id12s: Iterable[str]) -> dic
 
 
 async def _locate(org: str, tag: str, namespaces: list[str], id12s: list[str]) -> dict[str, RefRow]:
-    """id12 → the memory it names, for the prefixes exactly one key of `namespaces` holds
-    whose head is live, active and still tagged for the repository. None when the locate
-    passes its row ceiling: those markers stay unmatched, and the call carries on."""
+    """id12 → the memory it names, for the prefixes exactly one key of `namespaces` or of a
+    derived shadow of theirs the request reads holds whose head is live, active and still
+    tagged for the repository, under the name the key is stored under. None when the
+    locate passes its row ceiling: those markers stay unmatched, and the call carries on."""
     try:
         located = await store.locate_repo_keys(
             org, namespaces, tag, scope=request_scope(), prefixes=[uuid_prefix(p) for p in id12s]
@@ -375,7 +419,9 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
             return InstructionsSyncOutput(reason="not_writable", refused_namespace=readable[0])
         return InstructionsSyncOutput(reason="no_namespace")
 
-    refs = _Refs(await store.refs_for_repo(input.org, repo_id), namespaces)
+    stored = await store.refs_for_repo(input.org, repo_id)
+    hidden = await _hidden_refs(input.org, stored.values(), namespaces)
+    refs = _Refs({key: r for key, r in stored.items() if key not in hidden}, namespaces)
     applies = {ns for ns in namespaces if input.commit and input.committed_at > refs.watermark(ns)}
     loaded = [m for m in input.markers if loaded_path(m.path)]
     # Markers count only where a namespace's watermark is older than the commit.
@@ -428,15 +474,16 @@ def _apply_markers(
     applies: set[str],
     input: InstructionsSyncInput,
 ) -> None:
-    """In each namespace that applies the commit: a marker found is present (kept stays kept
-    at the same hash), a present or kept ref whose marker is gone from the commit is
-    declined, and the watermark moves. A ref whose marker the commit holds but that did not
-    resolve (two refs of a restored namespace share its id prefix) stays as it is."""
+    """In each namespace that applies the commit, its derived shadow's refs included: a
+    marker found is present (kept stays kept at the same hash), a present or kept ref whose
+    marker is gone from the commit is declined, and the watermark moves. A ref whose marker
+    the commit holds but that did not resolve (two refs of a restored namespace share its id
+    prefix) stays as it is."""
     in_commit = {m.id12 for m in markers}
     seen: dict[Key, InstructionMarker] = {}
     for m in sorted(markers, key=lambda m: m.path):  # the first path wins
         hit = resolved.get(m.id12)
-        if hit is not None and hit.namespace in applies:
+        if hit is not None and target_of(hit.namespace) in applies:
             seen.setdefault(hit.key, m)
     for key, m in seen.items():
         stored = refs.mine.get(key)
@@ -455,7 +502,7 @@ def _apply_markers(
         writes.put(row, state)
     for key, ref in refs.mine.items():
         if (
-            ref.namespace in applies
+            target_of(ref.namespace) in applies
             and ref.state in ("present", "kept")
             and key not in seen
             and id12(ref.memory_id) not in in_commit
@@ -543,20 +590,24 @@ async def _unwritable(
     undeclined: list[str],
 ) -> list[str]:
     """The namespaces this call tried and could not write (`candidates`) that the token
-    reads and that hold the memory of an id this call left unresolved, at most
-    `MAX_UNWRITABLE`, in the order tried. A namespace held only by a marker counts only
-    while its watermark is older than the commit: a sync of it at the commit already applied
-    the markers. A declined, kept or undeclined id always counts. Reads nothing when the
-    stored refs answer; locates only ids no ref knows; writes nothing."""
+    reads and that hold the memory of an id this call left unresolved, in themselves or in
+    their derived shadow, at most `MAX_UNWRITABLE`, in the order tried. A namespace held
+    only by a marker counts only while its watermark is older than the commit: a sync of it
+    at the commit already applied the markers. A declined, kept or undeclined id always
+    counts. A stored ref of a shadow holds its target only where the request's label scope
+    reads its memory (`_hidden_refs`). Reads nothing when the stored refs of the namespaces
+    themselves answer; locates only ids no ref knows; writes nothing."""
     if not candidates or not (markers or reviewed or undeclined):
         return []
     held: set[str] = set()
+    # A shadow's refs, each with whether a marker found it, judged once the namespaces the
+    # token reads are known.
+    shadowed: list[tuple[RefRow, bool]] = []
 
     def hold(namespace: str, *, by_marker: bool) -> None:
-        if namespace in candidates and (
-            not by_marker or refs.watermark(namespace) < input.committed_at
-        ):
-            held.add(namespace)
+        target = target_of(namespace)
+        if target in candidates and (not by_marker or refs.watermark(target) < input.committed_at):
+            held.add(target)
 
     unknown_markers: list[str] = []
     unknown_reviewed: list[str] = []
@@ -568,14 +619,23 @@ async def _unwritable(
         for p in ids:
             found = refs.anywhere(p)
             for ref in found:
-                hold(ref.namespace, by_marker=by_marker)
+                if not is_shadow(ref.namespace):
+                    hold(ref.namespace, by_marker=by_marker)
+                elif target_of(ref.namespace) in candidates:
+                    shadowed.append((ref, by_marker))
             if not found and unknown is not None:
                 unknown.append(p)
-    if not held and not (unknown_markers or unknown_reviewed):
+    if not held and not shadowed and not (unknown_markers or unknown_reviewed):
         return []
     readable = await _readable(input.org, candidates, limit=MAX_DEFAULT_NAMESPACES)
     if not readable:
         return []
+    if shadowed:
+        of_readable = [(r, by) for r, by in shadowed if target_of(r.namespace) in readable]
+        hidden = await _hidden_refs(input.org, [r for r, _ in of_readable], readable)
+        for ref, by_marker in of_readable:
+            if ref.key not in hidden:
+                hold(ref.namespace, by_marker=by_marker)
     if unknown_markers or unknown_reviewed:
         prefixes = [uuid_prefix(p) for p in dict.fromkeys([*unknown_markers, *unknown_reviewed])]
         try:
@@ -595,29 +655,31 @@ async def instruction_refs_of(
     org: str, namespace: str, memory_id: str, sha256: str, *, op: str
 ) -> list[InstructionRef]:
     """A memory's refs as memory.get and memory.get_by_id show them (`instruction_refs_by_id`
-    for one memory)."""
-    refs = await instruction_refs_by_id(org, namespace, {memory_id: sha256}, op=op)
-    return refs.get(memory_id, [])
+    for one memory, `namespace` the name its row is stored under)."""
+    key = (namespace, memory_id)
+    return (await instruction_refs_by_id(org, {key: sha256}, op=op)).get(key, [])
 
 
 async def instruction_refs_by_id(
-    org: str, namespace: str, sha256_by_id: dict[str, str], *, op: str
-) -> dict[str, list[InstructionRef]]:
-    """The refs of the namespace's memories, keyed by memory id; `sha256_by_id` holds each
-    memory's current content hash, which tells whether a ref is at it. Empty for an org that
-    never synced, and empty, noted, when the read fails: the refs are detail on a read."""
-    if not sha256_by_id:
+    org: str, sha256_by_key: dict[Key, str], *, op: str
+) -> dict[Key, list[InstructionRef]]:
+    """The refs of the memories a read serves, each keyed by (namespace, memory id): the
+    name its row is stored under, a derived shadow's included, and its id, so a ref is
+    served only beside the row it was written for. `sha256_by_key` holds each memory's
+    current content hash, which tells whether a ref is at it. Empty for an org that never
+    synced, and empty, noted, when the read fails: the refs are detail on a read."""
+    if not sha256_by_key:
         return {}
     try:
         if not await instruction_hide.org_has_refs_cached(org):
             return {}
-        found = await store.refs_for_memories(org, namespace, list(sha256_by_id))
+        found = await store.refs_for_memories(org, list(sha256_by_key))
     except Exception as e:  # noqa: BLE001 — the refs are optional detail on a memory read
         degradations.partial(op, "instruction_refs_unread", e)
         return {}
     return {
-        memory_id: [_instruction_ref(r, sha256_by_id.get(memory_id, "")[:8]) for r in refs]
-        for memory_id, refs in found.items()
+        key: [_instruction_ref(r, sha256_by_key.get(key, "")[:8]) for r in refs]
+        for key, refs in found.items()
     }
 
 

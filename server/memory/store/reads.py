@@ -2945,8 +2945,9 @@ def memory_id_where(
     kept_sets: Sequence[int] = (),
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
-    `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
-    the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
+    `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, over the
+    statement's `org` and the names of its `ns`, `naming.key_names`) and matched by the name
+    each row is stored under and its id, only ids whose text starts with `id_prefix` ('' = no
     filter), only memories kept for the scope `applies` names ('' = any,
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
     branches as (repo tag, branch tag, merged at); the private notes `private_tag` asks
@@ -2954,7 +2955,8 @@ def memory_id_where(
     of the statement's `ns`'s derived shadow under a label set `kept_sets` names, the
     person's kept rows `kept_only` asks for (none = no such filter)."""
     if ref_states is not None:
-        where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
+        where.append(f"(namespace, memory_id) IN ({REF_STATE_IDS_SQL})")
+        params["ref_names"] = key_names(params["ns"])
         params["ref_states"] = list(ref_states)
     if id_prefix:
         where.append("startsWith(toString(memory_id), {id_prefix:String})")

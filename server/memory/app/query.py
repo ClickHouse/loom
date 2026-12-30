@@ -362,13 +362,14 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
 
 
 async def _instruction_refs(
-    input: MemoryListInput, sha256_by_id: dict[str, str]
-) -> dict[str, list[InstructionRef]]:
-    """The listed memories' instruction-file refs, keyed by memory id: one read per page,
+    input: MemoryListInput, sha256_by_key: dict[tuple[str, str], str]
+) -> dict[tuple[str, str], list[InstructionRef]]:
+    """The listed memories' instruction-file refs, keyed by the name each row is stored
+    under, a derived shadow's included, and its memory id (`_row_ref`): one read per page,
     and none in an org that never synced an instruction file."""
     from server.memory.app.instructions import instruction_refs_by_id
 
-    return await instruction_refs_by_id(input.org, input.namespace, sha256_by_id, op="memory.list")
+    return await instruction_refs_by_id(input.org, sha256_by_key, op="memory.list")
 
 
 async def _hidden_under_prefix(
@@ -610,9 +611,7 @@ async def _handle_memory_list(
     note_served_rows(rows)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
-    refs = await _instruction_refs(
-        input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
-    )
+    refs = await _instruction_refs(input, {_row_ref(r): _trust.row_content_sha256(r) for r in rows})
     total, today = await _counts_noting_left_out(
         input, identity, tag_filter, _served, scope, mark, ids, decision_filter
     )
@@ -668,7 +667,7 @@ async def _handle_memory_list(
                 # A short secret's hash can be guessed; a high row's comes with the value.
                 content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
                 char_limit=r.char_limit,
-                instruction_refs=refs.get(str(r.memory_id), []),
+                instruction_refs=refs.get(_row_ref(r), []),
                 fact_scope_label=person_label(input.org, r.tags, r.actor),
             )
             for r, mirrored, (pv, pcut) in (
@@ -1021,8 +1020,14 @@ class _ListPage(NamedTuple):
 
 def _row_ref(row: Any) -> tuple[str, str]:
     """A listed row's store and id: a kept per-item decision a widening moved into the
-    namespace keeps its id there while its copy in the mirror waits for its purge."""
+    namespace keeps its id there while its copy in the mirror waits for its purge, and a
+    key moved between the namespace and its derived shadow keeps its id under both."""
     return str(row.namespace), str(row.memory_id)
+
+
+def _stored_ref(row: Mapping[str, Any]) -> tuple[str, str]:
+    """`_row_ref` of a score row, which selects the name it is stored under."""
+    return str(row["namespace"]), str(row["memory_id"])
 
 
 async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
@@ -1444,7 +1449,7 @@ async def _list_by_score(
     score_total = int(_total_row["n"]) if _total_row else 0
     await _note_score_left_out(input, params, score_total, where_under)
     refs = await _instruction_refs(
-        input, {str(r["memory_id"]): _trust.selected_row_sha256(r) for r in rows_dict}
+        input, {_stored_ref(r): _trust.selected_row_sha256(r) for r in rows_dict}
     )
     return MemoryListOutput(
         total=score_total,
@@ -1514,7 +1519,7 @@ async def _note_score_left_out(
 async def _score_entries(
     input: MemoryListInput,
     rows: list[dict[str, Any]],
-    refs: dict[str, list[InstructionRef]],
+    refs: dict[tuple[str, str], list[InstructionRef]],
     *,
     code_states: bool,
 ) -> list[_MemoryListEntry]:
@@ -1523,9 +1528,7 @@ async def _score_entries(
     linked to."""
     lapses: labels.Lapses = {}
     entries = [
-        _score_entry(
-            r, refs.get(str(r["memory_id"]), []), await labels.view_of(input.org, r, lapses)
-        )
+        _score_entry(r, refs.get(_stored_ref(r), []), await labels.view_of(input.org, r, lapses))
         for r in rows
     ]
     pairs = list(zip(entries, rows, strict=True))

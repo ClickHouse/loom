@@ -1,7 +1,8 @@
 """memory.instructions_sync: which memories a repository's instruction files carry.
 
 The store, the head read and the namespace checks are replaced by `World`, which keeps the
-refs table in memory and reads it back as `FINAL` would (the newest version of each key).
+refs table in memory and reads it back as `FINAL` would (the newest version of each key),
+and the request's label scope by the label sets of each derived shadow it reads.
 """
 
 from __future__ import annotations
@@ -13,7 +14,10 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
+from server.core.naming import is_shadow, target_of
 from server.memory.api.models_instructions import InstructionMarker, InstructionsSyncInput
 from server.memory.api.ops_instructions import memory_instructions_sync
 from server.memory.app import instruction_hide, instructions
@@ -72,11 +76,23 @@ class World:
     readable: set[str] = field(default_factory=set)
     unverified: set[str] = field(default_factory=set)
     taken_up: list[str] = field(default_factory=list)
+    # The label sets of each derived shadow the request reads, and each memory's set.
+    read_sets: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    labels: dict[tuple[str, ...], int] = field(default_factory=dict)
 
     # ---- setup
 
-    def memory(self, i: int, ns: str = "P", *, status: str = "active", tagged: bool = True) -> None:
-        """A memory of `ns` tagged for the repository, as a locate and a head read find it."""
+    def memory(
+        self,
+        i: int,
+        ns: str = "P",
+        *,
+        status: str = "active",
+        tagged: bool = True,
+        label: int = 0,
+    ) -> None:
+        """A memory of `ns` tagged for the repository, as a locate and a head read find it;
+        with `label`, a labelled memory of a derived shadow stored under that set."""
         self.located.append(
             Located(
                 namespace=ns,
@@ -94,6 +110,14 @@ class World:
             )
         )
         self.heads[(ORG, ns, "a", "u", "-", f"k{i}")] = head(mid(i), status=status, tagged=tagged)
+        self.labels[(ORG, ns, "a", "u", "-", f"k{i}")] = label
+
+    def reads(self, namespace: str, identity: tuple[str, ...]) -> bool:
+        """Whether the request's label scope reads the memory: one of a namespace, or of a
+        shadow under a set the request reads there."""
+        return not is_shadow(namespace) or self.labels.get(identity) in self.read_sets.get(
+            namespace, ()
+        )
 
     def ref(self, i: int, ns: str = "P", **kw: Any) -> RefRow:
         row = RefRow(
@@ -150,12 +174,29 @@ class World:
         return [
             r
             for r in self.located
-            if r.namespace in namespaces and r.memory_id[:13] in prefixes and repo_tag in r.tags
+            if target_of(r.namespace) in namespaces
+            and self.reads(r.namespace, (ORG, r.namespace, r.agent, r.user_id, "-", r.memory_key))
+            and r.memory_id[:13] in prefixes
+            and repo_tag in r.tags
         ]
 
     async def read_heads(self, keys: Sequence[tuple[str, ...]]) -> dict[Any, Any]:
         """`guidance_heads`: a key's head, a tombstoned one included."""
         return {k: self.heads[k] for k in keys if k in self.heads}
+
+    async def label_heads(self, keys: Sequence[tuple[str, ...]], **kw: Any) -> dict[Any, Any]:
+        """`label_heads_by_identity_keys`: a key's namespace and label set."""
+        return {
+            k: {"namespace": k[1], "label_set_id": self.labels[k], "input_namespaces": []}
+            for k in keys
+            if k in self.labels
+        }
+
+    async def scope(self, org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        """The request's label scope over `targets`: each target's shadow read under the
+        sets `read_sets` names."""
+        shadows = {s: ids for s, ids in self.read_sets.items() if target_of(s) in (targets or ())}
+        return LabelScope(targets=targets, shadows=shadows)
 
     async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
         self.reaches.append((ns, role))
@@ -177,6 +218,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     monkeypatch.setattr(instructions, "store", w)
     monkeypatch.setattr(instructions, "guidance_heads", w.read_heads)
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", w.label_heads)
+    monkeypatch.setattr(label_scope, "_loader", w.scope)
     monkeypatch.setattr(instructions, "row_reach", w.row_reach)
     monkeypatch.setattr(
         "server.identity.app.namespace_membership.taken_up_memory_namespaces", w.taken
@@ -654,6 +697,99 @@ async def test_undeclined_without_ref_unmatched(world: World) -> None:
     out = await sync(undeclined=[id12(mid(1))])
     assert (out.undeclined, out.unmatched) == (0, 1)
     assert world.inserts == [] and world.locates == []
+
+
+# ---- a labelled memory, stored in its namespace's derived shadow
+
+SHADOW = "P~derived"
+
+
+async def test_a_labelled_memory_is_recorded_in_its_shadow_and_applies_with_its_namespace(
+    world: World,
+) -> None:
+    """Fails when a sync records no ref of a labelled memory whose marker it finds, or a
+    later commit without the marker leaves its ref present: the ref is stored under the
+    shadow, the name loom.memory holds the memory under, and is the namespace's, which
+    applies the commit and keeps the only watermark."""
+    world.read_sets = {SHADOW: (21,)}
+    world.memory(1, SHADOW, label=21)
+    out = await sync(commit=C1, committed_at=T1, repo_name="o/app", markers=[marker(1)])
+    assert (out.applied, out.present, out.unmatched) == (True, 1, 0)
+    assert world.row(1, SHADOW) == RefRow(
+        namespace=SHADOW,
+        memory_id=mid(1),
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key="k1",
+        repo_name="o/app",
+        path="AGENTS.md",
+        content_sha8=H1,
+        state="present",
+        loaded_by=BOTH,
+        commit=C1,
+        committed_at=T1,
+        version=NOW_MS,
+    )
+    assert [r.namespace for r in world.table if r.memory_id == NIL_ID] == ["P"]
+    out = await sync(commit=C2, committed_at=T2, markers=[])
+    assert (out.applied, out.declined, out.unmatched) == (True, 1, 0)
+    assert (world.row(1, SHADOW).state, world.row(1, SHADOW).commit) == ("declined", C2)
+
+
+async def test_a_labelled_memorys_decline_is_undone_through_its_shadow_ref(world: World) -> None:
+    """Fails when an undecline does not find the ref a decline wrote under the shadow."""
+    world.read_sets = {SHADOW: (21,)}
+    world.memory(1, SHADOW, label=21)
+    out = await sync(declined=[marker(1, sha=H2)])
+    assert (out.declined, out.unmatched) == (1, 0)
+    out = await sync(undeclined=[id12(mid(1))])
+    assert (out.undeclined, out.unmatched) == (1, 0)
+    row = world.row(1, SHADOW)
+    assert (row.state, row.content_sha8, row.declined_sha8) == ("declined", "", "")
+
+
+@pytest.mark.parametrize("read_sets", [{}, {SHADOW: (22,)}], ids=["no-set", "another-set"])
+async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(
+    world: World, read_sets: dict[str, tuple[int, ...]]
+) -> None:
+    """A ref of the shadow a caller who reads the memory's label set wrote. To a caller
+    whose label scope leaves the memory out (it reads no set of the shadow, or another
+    one), the ref is not there: its marker is located as a random one is and stays
+    unmatched, a commit without it declines nothing, and its undo is unmatched. Fails
+    when a sync resolves, declines, counts or undoes through it."""
+    world.read_sets = read_sets
+    world.memory(1, SHADOW, label=21)
+    stored = world.ref(1, SHADOW, state="present")
+    world.watermark("P", T1)
+    out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+    assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
+    assert world.locates == [(["P"], [mid(1)[:13]])]
+    out = await sync(commit=C3, committed_at=T3, markers=[])
+    assert (out.applied, out.declined) == (True, 0)
+    out = await sync(undeclined=[id12(mid(1))])
+    assert (out.undeclined, out.unmatched) == (0, 1)
+    assert world.row(1, SHADOW) == stored
+    assert all(r.memory_id == NIL_ID for rows in world.inserts for r in rows)
+
+
+async def test_unwritable_names_a_namespace_whose_shadow_holds_a_memory_the_caller_reads(
+    world: World,
+) -> None:
+    """A memory of Q's shadow the caller reads, found by a locate or by its stored ref,
+    names Q, which the call could not write; one of a set the caller does not read names
+    nothing. Fails when a shadow's memory is held under the shadow's own name."""
+    world.writable, world.readable = {"P"}, {"Q"}
+    world.read_sets = {"Q~derived": (21,)}
+    world.memory(1, "Q~derived", label=21)
+    world.memory(2, "Q~derived", label=22)
+    world.memory(3, "Q~derived", label=21)
+    world.ref(3, "Q~derived", state="present")
+    world.memory(4, "Q~derived", label=22)
+    world.ref(4, "Q~derived", state="present")
+    for i, named in ((1, ["Q"]), (2, []), (3, ["Q"]), (4, [])):
+        out = await sync(namespaces=["P", "Q"], commit=C1, committed_at=T1 + i, markers=[marker(i)])
+        assert (out.unmatched, out.unwritable_namespaces) == (1, named), i
 
 
 # ---- namespaces

@@ -85,10 +85,14 @@ async def test_refs_for_repo_keeps_the_first_rows_past_its_cap(
     assert "holds more than 2" in caplog.text
 
 
-async def test_refs_for_memories_reads_by_id_in_the_namespace_and_drops_undone_declines() -> None:
-    def row(repo: str, state: str, sha8: str) -> dict[str, Any]:
+async def test_refs_for_memories_reads_by_name_and_id_and_drops_undone_declines() -> None:
+    """A ref is a memory's only under the name its row is stored under: the shadow's ref of
+    an id asked for under the namespace is not its."""
+
+    def row(repo: str, state: str, sha8: str, namespace: str = "P") -> dict[str, Any]:
         return {
             "repo_id": repo,
+            "namespace": namespace,
             "memory_id": MID,
             "last_repo_name": "o/app",
             "last_path": "AGENTS.md",
@@ -100,15 +104,25 @@ async def test_refs_for_memories_reads_by_id_in_the_namespace_and_drops_undone_d
 
     ch = RecordingCH().on(
         "FROM loom.memory_instruction_refs",
-        [row("r1", "present", "aaaaaaaa"), row("r2", "declined", ""), row("r3", "declined", "b")],
+        [
+            row("r1", "present", "aaaaaaaa"),
+            row("r2", "declined", ""),
+            row("r3", "declined", "b"),
+            row("r4", "present", "aaaaaaaa", namespace="P~derived"),
+        ],
     )
-    refs = await store.refs_for_memories(ORG, "P", [MID], ch=ch)
+    refs = await store.refs_for_memories(ORG, [("P", MID)], ch=ch)
     (stmt,) = ch.statements()
     assert "FINAL" not in stmt.sql and "argMax(state, version)" in stmt.sql
-    assert "namespace = {ns:String}" in stmt.sql
-    assert stmt.params == {"org": ORG, "ns": "P", "ids": [MID]}
-    assert [(r.repo_id, r.state) for r in refs[MID]] == [("r1", "present"), ("r3", "declined")]
-    assert await store.refs_for_memories(ORG, "P", [], ch=ch) == {}
+    assert "namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}" in stmt.sql
+    assert "GROUP BY repo_id, namespace, memory_id" in stmt.sql
+    assert stmt.params == {"org": ORG, "nss": ["P"], "ids": [MID]}
+    assert list(refs) == [("P", MID)]
+    assert [(r.repo_id, r.state) for r in refs[("P", MID)]] == [
+        ("r1", "present"),
+        ("r3", "declined"),
+    ]
+    assert await store.refs_for_memories(ORG, [], ch=ch) == {}
     assert len(ch.statements()) == 1
 
 
@@ -278,14 +292,16 @@ def refs_read(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         calls.append(("has", org))
         return org == ORG
 
-    async def for_memories(org: str, ns: str, ids: list[str]) -> dict[str, list[MemoryRef]]:
-        calls.append((org, ns, ids))
+    async def for_memories(
+        org: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[MemoryRef]]:
+        calls.append((org, keys))
 
         def ref(repo: str, state: str, sha8: str, declined: str = "") -> MemoryRef:
             return MemoryRef(repo, "o/app", "AGENTS.md", "1" * 40, state, sha8, declined)
 
         return {
-            MID: [
+            ("P", MID): [
                 ref("r1", "present", "aaaaaaaa"),
                 ref("r2", "kept", "cccccccc", declined="aaaaaaaa"),
                 ref("r3", "declined", "cccccccc"),
@@ -300,7 +316,7 @@ def refs_read(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def test_a_memorys_refs_say_whether_they_are_at_its_current_hash(refs_read) -> None:
     sha = "aaaaaaaa" + "0" * 56
     refs = await instructions.instruction_refs_of(ORG, "P", MID, sha, op="memory.get")
-    assert refs_read == [("has", ORG), (ORG, "P", [MID])]
+    assert refs_read == [("has", ORG), (ORG, [("P", MID)])]
     assert [(r.repo, r.state, r.current, r.rewrite_declined) for r in refs] == [
         ("repo:r1", "present", True, False),
         ("repo:r2", "kept", False, True),

@@ -27900,6 +27900,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1094. **A labelled memory's instruction-file refs are its namespace's, stored and read under
+      its derived shadow** (no migration; no wire field added or removed; no stored row
+      changes shape). A ref copies its memory's identity, so both builds store a labelled
+      memory's ref under the namespace's derived shadow. N records a `present` ref of a
+      labelled memory whose marker a commit holds, where N-1 resolves the marker and writes
+      nothing for it, since the shadow is no namespace the call writes. N applies a commit
+      to the shadow's refs with the namespace's: a commit without the marker declines the
+      shadow's `present` or `kept` ref, and an undecline finds the shadow's decline. N-1
+      does neither, and answers a marker or an undecline whose only ref is the shadow's as
+      unmatched. A sync N-1 applies moves the namespace's watermark past a commit without
+      the marker and leaves the shadow's `present` ref as it was, so a session in the
+      repository keeps not receiving that memory at that hash (both builds hide by the
+      ref) until N applies a later commit, which declines it. N reads no shadow ref whose
+      memory the caller's label scope leaves out: its marker is unmatched, its undo is
+      unmatched and no commit declines it, as on N-1. N's `memory.list` probes and matches
+      `instruction_state` over the namespace and its shadow, and reads each entry's
+      `instruction_refs`, by the name a row is stored under and its id; N-1 reads the
+      namespace's own name, by id alone, so N-1 lists a labelled memory under neither
+      state and serves it no refs on the list. `memory.get` and `memory.get_by_id` read a
+      row's refs by its name and id on both. While both serve, a sync's counts and a
+      list's matches depend on the replica that served the call. After a rollback the
+      shadow's `present` refs N wrote stay, and N-1 declines none of them: such a memory
+      stays out of sessions in the repository while its ref is at its hash, until N
+      serves again and applies a later commit. No operator step is needed, and none
+      deletes them. `tests/unit/test_instructions_sync.py` and
+      `tests/unit/test_memory_list_instruction_filters.py` check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -3,9 +3,11 @@
 `instruction_state` lists the memories a repository's instruction file carries (`present`,
 a kept line included) or whose line a review declined (`declined`, an undone decline left
 out), from loom.memory_instruction_refs, read as a subquery so the ids stay in ClickHouse.
-`marker` lists the memory whose id starts with a
-pasted marker's 12 hex digits, from loom.memory alone. Every entry carries its refs as
-`instruction_refs`, projected or not, and leaves the field out when it has none."""
+A ref is stored under the name its memory's row is (a labelled row's under the namespace's
+derived shadow) and matched by that name and the row's id. `marker` lists the memory whose
+id starts with a pasted marker's 12 hex digits, from loom.memory alone. Every entry carries
+its refs as `instruction_refs`, projected or not, and leaves the field out when it has
+none."""
 
 from __future__ import annotations
 
@@ -15,7 +17,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core import label_scope
 from server.core.errors import PastTimeUnsupportedError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput
@@ -28,18 +32,25 @@ from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS = "acme", "team"
+SHADOW = "team~derived"
 IN_FILE = "01234567-89ab-4ccc-8ddd-eeeeeeeeeeee"
 PLAIN = "11111111-2222-4333-8444-555555555555"
+LABELLED = "22222222-3333-4444-8555-666666666666"
+HIDDEN = "33333333-4444-4555-8666-777777777777"
+MOVED = "44444444-5555-4666-8777-888888888888"
+# The store's reads, before a case's fixture replaces them.
+ANY_MEMORY_IN_STATE = refs_store.any_memory_in_state
+REFS_FOR_MEMORIES = refs_store.refs_for_memories
 SHA = "aaaaaaaa" + "0" * 56
 # The dashboard's fields: `instruction_refs` is never named (an older replica answers a
 # named unknown field with 422).
 PAGE_FIELDS = ["memory_key", "value", "tags"]
 
 
-def _row(key: str, memory_id: str) -> MemoryRow:
+def _row(key: str, memory_id: str, namespace: str = NS) -> MemoryRow:
     return MemoryRow(
         org=ORG,
-        namespace=NS,
+        namespace=namespace,
         agent="bot",
         user_id="-",
         session_id="-",
@@ -100,9 +111,9 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def org_has_refs(org: str, **kw: Any) -> bool:
         return True
 
-    async def refs_for_memories(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, Any]:
-        seen["refs"].append(sorted(ids))
-        return {IN_FILE: [_ref("present")]}
+    async def refs_for_memories(org: str, keys: Any, **kw: Any) -> dict[Any, Any]:
+        seen["refs"].append(sorted(keys))
+        return {(NS, IN_FILE): [_ref("present")]}
 
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
@@ -202,12 +213,16 @@ async def test_the_state_probe_reads_the_newest_ref_without_final() -> None:
     assert await refs_store.any_memory_in_state(ORG, NS, ["declined"], ch=ch.on("", [])) is False
     stmt = ch.statements()[0]
     assert "FINAL" not in stmt.sql and "PREWHERE" not in stmt.sql
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in stmt.sql
-    assert "GROUP BY repo_id, memory_id" in stmt.sql
+    assert "WHERE org = {org:String} AND namespace IN {ref_names:Array(String)}" in stmt.sql
+    assert "GROUP BY repo_id, namespace, memory_id" in stmt.sql
     assert "HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}" in stmt.sql
     assert "argMax(content_sha8, version) != ''" in stmt.sql
     assert stmt.sql.rstrip().endswith("LIMIT 1")
-    assert stmt.params == {"org": ORG, "ns": NS, "ref_states": ["present", "kept"]}
+    assert stmt.params == {
+        "org": ORG,
+        "ref_names": [NS, SHADOW],
+        "ref_states": ["present", "kept"],
+    }
 
 
 class _BoundCH(clickhouse_local.KeptCH):
@@ -308,9 +323,10 @@ async def test_the_store_reads_add_both_id_predicates() -> None:
     statements = ch.statements("FROM loom.memory FINAL")
     assert len(statements) == 2
     for stmt in statements:
-        assert f"memory_id IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
+        assert f"(namespace, memory_id) IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
         assert "startsWith(toString(memory_id), {id_prefix:String})" in stmt.sql
-        assert (stmt.params["org"], stmt.params["ns"]) == (ORG, NS), "the subquery's scope"
+        assert stmt.params["org"] == ORG
+        assert stmt.params["ref_names"] == [NS, SHADOW], "the subquery's scope"
         assert stmt.params["ref_states"] == ["declined"]
         assert stmt.params["id_prefix"] == "01234567-89ab"
 
@@ -335,7 +351,8 @@ async def test_the_score_order_applies_both_filters(monkeypatch: pytest.MonkeyPa
     )
     page, total = ch.statements("FROM loom.memory FINAL")
     for stmt in (page, total):
-        assert f"memory_id IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
+        assert f"(namespace, memory_id) IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
+        assert stmt.params["ref_names"] == [NS, SHADOW]
         assert "startsWith(toString(memory_id), {id_prefix:String})" in stmt.sql
         assert stmt.params["ref_states"] == ["declined"]
 
@@ -349,7 +366,7 @@ async def test_refs_ride_projected_entries_and_are_left_out_when_none(
     """One refs read for the page; the dashboard names `fields` without the refs and still
     gets them, and an entry with none carries no field."""
     out = await Q._handle_memory_list(_list(fields=PAGE_FIELDS), None)
-    assert reads["refs"] == [sorted([IN_FILE, PLAIN])]
+    assert reads["refs"] == [sorted([(NS, IN_FILE), (NS, PLAIN)])]
     in_file, plain = out.model_dump(mode="json")["entries"]
     assert in_file["instruction_refs"] == [
         {
@@ -380,8 +397,8 @@ async def test_an_org_that_never_synced_reads_no_ref_for_the_page(
 async def test_a_ref_at_an_older_hash_is_not_current(
     reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def older(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, Any]:
-        return {IN_FILE: [_ref("kept", sha8="bbbbbbbb", declined="aaaaaaaa")]}
+    async def older(org: str, keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {(NS, IN_FILE): [_ref("kept", sha8="bbbbbbbb", declined="aaaaaaaa")]}
 
     monkeypatch.setattr(refs_store, "refs_for_memories", older)
     out = await Q._handle_memory_list(_list(), None)
@@ -419,8 +436,8 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
     async def has(org: str, **kw: Any) -> bool:
         return True
 
-    async def refs(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, Any]:
-        return {IN_FILE: [_ref("present"), _ref("kept", sha8="bbbbbbbb")]}
+    async def refs(org: str, keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {(NS, IN_FILE): [_ref("present"), _ref("kept", sha8="bbbbbbbb")]}
 
     monkeypatch.setattr(refs_store, "org_has_refs", has)
     monkeypatch.setattr(refs_store, "refs_for_memories", refs)
@@ -438,3 +455,108 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         ("present", True),
         ("kept", False),
     ]
+
+
+# ------------------------------------------------------------- a labelled row's refs
+
+
+def _reads_sets(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+    """The request's label scope over a namespace: its derived shadow read under `sets`."""
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: sets} if sets else {})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+_REFS_INSERT = (
+    "INSERT INTO loom.memory_instruction_refs (org, repo_id, namespace, memory_id, state, "
+    "content_sha8, version) VALUES "
+)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_labelled_rows_ref_is_matched_by_its_name_and_a_hidden_rows_adds_nothing(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync stores a labelled memory's ref under the namespace's derived shadow, the name
+    loom.memory holds the row under. `instruction_state` lists the row under a label scope
+    that reads its set. A ref of a row the scope leaves out (another set) adds nothing to
+    the list or its count, and nor does the shadow's ref of a key moved into the shadow,
+    which keeps its id, beside the namespace's deleted row of the key: a ref matches by
+    the name and the id of the row it was written for. Fails when the filter reads the
+    refs of the namespace's own name alone, or matches a ref by its id alone."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_instruction_refs")
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, status, version, label_set_id, tombstoned_at) VALUES "
+        f"('acme', 'team', 'bot', '-', '-', 'k/plain', '{PLAIN}', 'semantic', '\"v\"', "
+        "'active', 1, 0, NULL), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/labelled', '{LABELLED}', 'semantic', "
+        "'\"v\"', 'active', 1, 21, NULL), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/hidden', '{HIDDEN}', 'semantic', '\"v\"', "
+        "'active', 1, 22, NULL), "
+        f"('acme', 'team', 'bot', '-', '-', 'k/moved', '{MOVED}', 'semantic', '\"v\"', "
+        "'active', 2, 0, '2026-09-01 00:00:00'), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/moved', '{MOVED}', 'semantic', '\"v\"', "
+        "'active', 3, 22, NULL)"
+    )
+    await ch.execute(
+        _REFS_INSERT
+        + ", ".join(
+            f"('acme', 'r1', '{SHADOW}', '{mid}', 'present', 'aaaaaaaa', 1)"
+            for mid in (LABELLED, HIDDEN, MOVED)
+        )
+    )
+    ident = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    present = ["present", "kept"]
+
+    async def listed(**kw: Any) -> list[str]:
+        page = await memory_repo.list_by_namespace(
+            ident, scope=WHOLE_NAMESPACE, ref_states=present, limit=10, ch=ch, **kw
+        )
+        return sorted(r.memory_key for r in page)
+
+    async def counted(**kw: Any) -> int:
+        return await memory_repo.count_by_namespace(
+            ident, scope=WHOLE_NAMESPACE, ref_states=present, ch=ch, **kw
+        )
+
+    _reads_sets(monkeypatch, 21)
+    assert await listed() == ["k/labelled"]
+    assert await listed(include_tombstoned=True) == ["k/labelled"]
+    assert (await counted(), await counted(include_tombstoned=True)) == (1, 1)
+    _reads_sets(monkeypatch)
+    assert await listed() == await listed(include_tombstoned=True) == []
+    assert (await counted(), await counted(include_tombstoned=True)) == (0, 0)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_labelled_row_listed_by_its_state_carries_the_ref_stored_under_its_name(
+    reads: dict[str, list[Any]], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.list` probes the refs of the namespace and its derived shadow, and reads each
+    listed row's refs by the name it is stored under and its id: a labelled row of the
+    shadow is listed under `instruction_state` with the ref a sync wrote there, and not
+    with a ref of the same id under the namespace's own name. Fails when the probe or the
+    row's refs read the namespace's own name alone, or a ref by its id alone."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_instruction_refs"))
+    await ch.execute(
+        _REFS_INSERT + f"('acme', 'r1', '{SHADOW}', '{LABELLED}', 'present', 'aaaaaaaa', 1), "
+        f"('acme', 'r1', 'team', '{LABELLED}', 'declined', 'cccccccc', 2)"
+    )
+    monkeypatch.setattr(refs_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(refs_store, "any_memory_in_state", ANY_MEMORY_IN_STATE)
+    monkeypatch.setattr(refs_store, "refs_for_memories", REFS_FOR_MEMORIES)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[MemoryRow]:
+        reads["list"].append(kw)
+        return [_row("rules/labelled", LABELLED, namespace=SHADOW)]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    out = await Q._handle_memory_list(_list(instruction_state="present"), None)
+    (entry,) = out.entries
+    assert entry.memory_id == LABELLED
+    assert [(r.state, r.current) for r in entry.instruction_refs] == [("present", True)]

@@ -146,8 +146,10 @@ _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
-    "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "an assign's or a review's target (`stewardship._label_rows`), an instructions "
+    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`), "
+    "and an instructions sync's test of the memories a shadow's stored refs name "
+    "(`instructions._hidden_refs`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
