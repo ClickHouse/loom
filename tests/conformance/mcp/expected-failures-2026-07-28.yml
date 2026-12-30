@@ -5,6 +5,8 @@
 server:
   - server-stateless:sep-2575-server-rejects-undeclared-capability # needs the suite's fixture tool; Loom answers a tool it does not serve with a tool error
   - server-stateless:sep-2575-missing-capability-http-400 # needs the suite's fixture tool; Loom answers a tool it does not serve with a tool error
+  - server-stateless:sep-2575-server-sends-prompts-list-changed-on-subscription # needs the suite's fixture tool, which changes the prompt list
+  - server-stateless:sep-2575-server-sends-tools-list-changed-on-subscription # needs the suite's fixture tool, which changes the tool list
   - completion-complete # Loom serves no argument completion
   - tools-call-image # needs the suite's fixture tool; Loom's tools answer JSON text
   - tools-call-audio # needs the suite's fixture tool; Loom's tools answer JSON text
@@ -29,5 +31,4 @@ server:
   - input-required-result-result-type # Loom asks the client for no input mid-request
   - input-required-result-tampered-state # Loom asks the client for no input mid-request
   - input-required-result-capability-check # Loom asks the client for no input mid-request
-  - input-required-result-ignore-extra-params # Loom asks the client for no input mid-request
   - input-required-result-validate-input # Loom asks the client for no input mid-request

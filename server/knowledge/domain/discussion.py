@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from server.core import naming
 from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.citations import compared_text
@@ -326,13 +327,14 @@ def loom_titled(doc_metadata: Mapping[str, Any]) -> bool:
 def link_source_of(namespace: str, doc_metadata: Mapping[str, Any]) -> tuple[str, str] | None:
     """The `(namespace, source name)` whose `recording_links` switch gates the recording
     link of a document stored in `namespace`: a recording source's document, which is
-    always of namespace access. None for any other document, whose link is served as
-    stored. A recording document that names no source gates on a name no source has, so
-    its link is never served."""
+    always of namespace access. A source is registered in a labelled document's target,
+    never in the derived shadow that stores it. None for any other document, whose link is
+    served as stored. A recording document that names no source gates on a name no source
+    has, so its link is never served."""
     if doc_metadata.get("source_kind") != "recording":
         return None
     name = doc_metadata.get("source_name")
-    return namespace, name if isinstance(name, str) else ""
+    return naming.target_of(namespace), name if isinstance(name, str) else ""
 
 
 def normalize_name(value: str) -> str:

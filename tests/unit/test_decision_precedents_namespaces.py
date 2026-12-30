@@ -21,6 +21,7 @@ from server.core.label_scope import ItemRef
 from server.memory.api.models_decision import DecisionPrecedentsInput
 from server.memory.app import decision as h
 from server.memory.app import kind_records
+from server.memory.domain.search_types import Looked
 from server.memory.store import DecisionRecord
 from server.observability import budget_shape, degradations
 from tests.unit.ch_fake import RecordingCH
@@ -46,7 +47,10 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         assert inp.namespace_scope == "this" and inp.memory_type == "decision"
         hits = [SimpleNamespace(memory_key=k, similarity=s) for k, s in HITS[inp.namespace]]
         return SimpleNamespace(
-            results=hits, embedding_model=f"fake-{inp.namespace}", _settled_input=inp
+            results=hits,
+            embedding_model=f"fake-{inp.namespace}",
+            _settled_input=inp,
+            _looked=Looked(),
         )
 
     def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -416,6 +420,37 @@ async def test_a_failed_namespace_search_stops_the_per_item_read_before_any_expo
     with pytest.raises(RuntimeError, match="namespace search failed"):
         await _precedents(top_k=2)
     assert stopped.is_set() and exposed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("supplement", [None, P, Q])
+async def test_a_supplemental_match_does_not_change_a_vector_warning(
+    searched: list[str],
+    per_item: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failed: bool,
+    supplement: str | None,
+) -> None:
+    from server.memory.app import search
+
+    original = search.handle_memory_search
+
+    async def ranked(inp: Any) -> Any:
+        out = await original(inp)
+        if inp.namespace == MIRROR:
+            out.results = [hit for hit in out.results if hit.memory_key == supplement]
+            if failed:
+                out._looked.failed.append(MIRROR)
+        return out
+
+    monkeypatch.setattr(search, "handle_memory_search", ranked)
+    with degradations.scoped():
+        out = await _precedents(top_k=2)
+        expected = [Q, "decision:a"] if supplement == Q else ["decision:a", "decision:b"]
+        assert [row.memory_key for row in out.precedents] == expected
+        warning = "decision.precedents: item_decisions_dropped (vector_leg_empty)"
+        assert degradations.current() == ([warning] if failed else [])
 
 
 @pytest.mark.asyncio

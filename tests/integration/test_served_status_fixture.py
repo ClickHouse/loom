@@ -23,7 +23,9 @@ import pytest
 import bench.served_status_fixture as ssf
 from tests.integration._resources import ch_client_from_env, unique_org
 
-pytestmark = pytest.mark.asyncio
+# The recall harness runs in a process of its own, whose requests declare no session
+# protection.
+pytestmark = [pytest.mark.asyncio, pytest.mark.undeclared]
 
 ROOT = Path(__file__).resolve().parents[2]
 HIDDEN = {"duplicate", "superseded", "proposed", "deleted"}

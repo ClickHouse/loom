@@ -126,7 +126,9 @@ def test_record_d2_returns_s_in_resting_documents(loom: _Loom) -> None:
     loom.document(loom.ns, loom.token)
     loom.rests_on(loom.ns, d)
     out = loom.record("How is a failed charge recovered?", supersedes=[d])
-    assert out["resting_documents"] == [{"namespace": loom.ns, "source_uri": S, "title": TITLE}]
+    assert out["resting_documents"] == [
+        {"namespace": loom.ns, "source_uri": S, "title": TITLE, "source_class": ""}
+    ]
     assert out["resting_documents_total"] == 1
     assert f"1 document rests on {d}" in out["next"] and TITLE in out["next"]
 
@@ -136,7 +138,9 @@ def test_backlinks_list_s_beforehand(loom: _Loom) -> None:
     loom.document(loom.ns, loom.token)
     loom.rests_on(loom.ns, d)
     out = loom.post("memory.backlinks", {"agent": "claude-code", "memory_key": d})
-    assert out["resting_documents"] == [{"namespace": loom.ns, "source_uri": S, "title": TITLE}]
+    assert out["resting_documents"] == [
+        {"namespace": loom.ns, "source_uri": S, "title": TITLE, "source_class": ""}
+    ]
     assert out["resting_documents_total"] == 1
 
 

@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       languages:
-        description: Language codes separated by spaces (empty for all five or configured subset)
+        description: Language codes separated by spaces (empty for every rollout language)
         type: string
         default: ""
 

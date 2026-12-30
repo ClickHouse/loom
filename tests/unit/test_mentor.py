@@ -1102,7 +1102,7 @@ def test_the_stored_read_shape_is_pinned_to_its_kind(monkeypatch: pytest.MonkeyP
     body, whole = _plain_read()
     assert whole
     assert (m.KIND, sorted(body), sorted(body["facts"])) == (
-        "mentor_read/1",
+        "mentor_read/2",
         ["facts", "sessions", "skipped", "usage"],
         [
             "abstains",

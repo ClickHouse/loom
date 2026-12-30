@@ -309,7 +309,9 @@ async def _mcp(space: Space, token: str, toolset: str, name: str, arguments: Any
 async def test_a_finding_written_on_a_read_only_connection_is_refused_and_stores_nothing(
     space: Space,
 ) -> None:
-    write = {"op": "memory.record.write", "arguments": {"namespace": corpus.ENG, **record(ISSUE_2)}}
+    # Each write declares what it read, as `Space.write` does: nothing.
+    sent = {"namespace": corpus.ENG, "labels": []}
+    write = {"op": "memory.record.write", "arguments": {**sent, **record(ISSUE_2)}}
     stored = await _mcp(space, space.agent, "core", "loom_op", write)
     assert stored["isError"] is False, stored
     at = {"namespace": corpus.ENG, "source_uri": ISSUE_2, "links": {"authority": "all"}}
@@ -318,7 +320,7 @@ async def test_a_finding_written_on_a_read_only_connection_is_refused_and_stores
     [edge] = findings(fetched["structuredContent"]["graph"])
     assert edge["authority"] == "lead"
 
-    again = {"op": "memory.record.write", "arguments": {"namespace": corpus.ENG, **record(ISSUE_3)}}
+    again = {"op": "memory.record.write", "arguments": {**sent, **record(ISSUE_3)}}
     refused = await _mcp(space, space.agent, "readonly", "loom_op", again)
     assert refused["isError"] is True
     assert refused["structuredContent"]["code"] == "UNKNOWN_OP", refused

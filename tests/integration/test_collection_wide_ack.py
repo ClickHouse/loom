@@ -723,7 +723,8 @@ async def test_a_worker_sources_preview_offers_its_paths_and_an_update_takes_no_
     assert previewed["reader_count"] == readers and len(previewed["ack_hash"]) == 64
     sent = {**assignment, "collection_wide_ack": previewed["ack_hash"]}
     assigned = await w.ok(w.admin, "knowledge.source.worker_assign", sent)
-    assert assigned["applied"] == []
+    # The one setting applied is the default that keeps mining off.
+    assert [(a["field"], a["served"]) for a in assigned["applied"]] == [("mine_decisions", False)]
     held = await _stored(w.org, team, name)
     assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (readers, "")
 

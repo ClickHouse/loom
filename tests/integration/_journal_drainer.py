@@ -5,6 +5,7 @@ from the environment (LOOM_*), runs `governance_journal_drainer.run_pass` every 
 for `--seconds`, and prints one JSON line a pass: whether the pass drained under the
 journal's lease, the outbox reading it holds, its failure, this process's clock less the
 outbox store's, and on the ClickHouse authority the delay of the replica it reads.
+A line also says when its pass began, how long it took and the rows it left undrained.
 `--prepare` makes the audit key when none is ready, and exits.
 
     python -m tests.integration._journal_drainer --prepare
@@ -40,7 +41,7 @@ async def _prepare() -> int:
     return 0
 
 
-async def _line(ch: Any, error: str) -> str:
+async def _line(ch: Any, error: str, began: datetime, took_s: float) -> str:
     state, in_pg = drainer.state(), pg.enabled()
     try:
         store_now = await outbox.store_now(in_pg=in_pg, ch=ch)
@@ -50,6 +51,9 @@ async def _line(ch: Any, error: str) -> str:
         skew = delay = None
     return json.dumps(
         {
+            "began": began.isoformat(timespec="milliseconds"),
+            "took_s": round(took_s, 2),
+            "undrained": state.undrained,
             "leased": state.held,
             "measured": state.measured,
             "oldest_undrained_seconds": state.oldest_undrained_seconds,
@@ -66,12 +70,13 @@ async def _drain(ch: Any, seconds: float) -> int:
         cell.set_deployment_id(await pg_profile.deployment_id())
     deadline = time.monotonic() + seconds
     while (started := time.monotonic()) < deadline:
-        error = ""
+        error, began = "", datetime.now(UTC)
         try:
             await drainer.run_pass()
         except Exception as e:  # noqa: BLE001 — a failed pass is reported, and the next runs
             error = type(e).__name__
-        print(await _line(ch, error), flush=True)
+        took_s = time.monotonic() - started
+        print(await _line(ch, error, began, took_s), flush=True)
         await asyncio.sleep(max(0.0, started + INTERVAL_S - time.monotonic()))
     return 0
 

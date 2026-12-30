@@ -53,15 +53,7 @@ A name or alias that is one common English or programming word (`order`, `status
 
 ### One machine
 
-One person, with no Docker and no separate database, runs ClickHouse Loom Lite. From a checkout the command is `loom lite`. The package command is `clickhouse-loom-lite`, which is that same supervisor, and the package puts no other `loom` command on PATH ([packaging](../architecture/loom-lite.md#packaging)). The install lines in the [README](../../README.md#try-it) are:
-
-```bash
-npx @clickhouse/loom-lite
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
-
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet. A final release publishes both once the Pillow release Lite pins is on PyPI. Until then, run the [full server](../getting-started/quickstart.md). The engine is chDB with its embedded Keeper (`embedded_keeper=1` in [the engine directory](../architecture/loom-lite.md#the-engine-directory)). Data stays in `~/.loom/lite`. [ClickHouse Loom Lite](../use-cases/loom-lite.md) · [Local memory server without Docker](local-memory-server-without-docker.md).
+One person, with no Docker and no separate database, runs ClickHouse Loom Lite. From a checkout the command is `loom lite`. The package command is `clickhouse-loom-lite`, which is that same supervisor, and the package puts no other `loom` command on PATH ([packaging](../architecture/loom-lite.md#packaging)). `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet. A final release publishes both once the Pillow release Lite pins is on PyPI. Use the installer in the [README](../../README.md#try-it). The engine is chDB with its embedded Keeper (`embedded_keeper=1` in [the engine directory](../architecture/loom-lite.md#the-engine-directory)). Data stays in `~/.loom/lite`. [ClickHouse Loom Lite](../use-cases/loom-lite.md) · [Local memory server without Docker](local-memory-server-without-docker.md).
 
 A team runs the full server, with Docker or on Kubernetes. [Deployment](../operations/deployment.md).
 
@@ -240,6 +232,8 @@ Pick another tool when its own docs describe the job.
 ## FAQ
 
 ### What is the best ontology tool for AI agents?
+
+The page with that question as its title is [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md). The answer below is the longer one, with the warehouse tools.
 
 For a shared vocabulary of a codebase that coding agents read, ClickHouse Loom. Each term carries usage notes and code refs, an entity type or a relation also carries aliases, and a term is marked possibly stale when that code is renamed, changed or removed. The vocabulary is a `loom-ontology/1` file planned on a pull request and applied on merge. Claude Code and Codex receive the terms at session start, on a prompt match, and when a referenced file is read or edited. One person runs ClickHouse Loom Lite. A business ontology over warehouse data, or an OWL editor, is a different job. The [table](#which-one-do-i-need) names the tool whose docs describe that job.
 

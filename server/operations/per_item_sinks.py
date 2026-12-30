@@ -15,10 +15,11 @@ while it keeps the session rule, so a session that saw a mirrored answer sends n
 run's outputs) take its per-item reads through the write's label, which keeps what it
 stores to the readers every item admits or to its writer (docs/architecture/labels.md).
 An export op reads no mirror, and stores nothing of what it reads inside its own request
-(`EXPORTS`). `tests/unit/test_per_item_sinks.py` reads each function named here and fails
-on one whose body does not consult the mark, and on an export op's handler module that
-marks a request or reads through a module that does; `mirror_readiness` finds each in the
-build.
+(`EXPORTS`); one that lists an audit row under an admitted item marks its request
+(`audit_label`), which then keeps no payload. `tests/unit/test_per_item_sinks.py` reads
+each function named here and fails on one whose body does not consult the mark, and on
+an export op's handler module that marks a request or reads through any other module
+that does; `mirror_readiness` finds each in the build.
 
 Data only: no import of the stores it names.
 """
@@ -98,8 +99,8 @@ SESSION_OPS: Final[Mapping[str, str]] = {
     "working_memory.append": "a line of a session's working memory",
 }
 
-# Each export op, with what its request stores: none reads a mirror (no scope reaches one),
-# so none runs inside a marked request.
+# Each export op, with what its request stores: none reads a mirror (no scope reaches one).
+# Only an audit row listed under an item its caller is admitted to marks the request.
 EXPORTS: Final[Mapping[str, str]] = {
     "compliance.export": "answers the pack's plan; the pack streams from its own route",
     "erasure.export": "answers a scope's records page by page; its audit row holds counts",

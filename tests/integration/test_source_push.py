@@ -67,10 +67,16 @@ class _Admin:
 
 @contextlib.asynccontextmanager
 async def _push_app(
-    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, *, org: str, namespace: str
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    org: str,
+    namespace: str,
+    person: bool = False,
 ) -> AsyncIterator[_Admin]:
     """The application in process with push on, the providers' identity reads and the
-    source probe replaced, and an org admin's client on `namespace`."""
+    source probe replaced, and an org admin's client on `namespace`: a service token's,
+    or a `person`'s, who can acknowledge a source's readers."""
     from server.clients import linear, notion
     from server.core.ch import set_query_tag
     from server.knowledge.app import source_probes
@@ -92,7 +98,11 @@ async def _push_app(
 
     monkeypatch.setattr(source_probes, "probe", probe)
     token = mint_test_token(
-        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject=ADMIN,
+        is_service_account=not person,
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(

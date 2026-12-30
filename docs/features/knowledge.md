@@ -10361,8 +10361,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -12045,9 +12045,13 @@ object is compared as its JSON text.
 **Live.** A live citation always reads `unresolved` with `live_not_retained`.
 
 The draft check reads the request's namespace alone, since a marker names no namespace,
-and a citation of an address only another namespace holds answers `missing`. So does a
-document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
-out, whether it is cited or carries the cited link. The lookup by source link scans the
+and a citation of an address only another namespace holds answers `missing`. A cited
+address is read as `knowledge.get` reads it, under the namespace and, when the caller's
+labels may read a row there, its derived shadow, but a link is looked up among the
+namespace's own documents alone, so a link that only a document stored in the shadow
+carries answers `missing`. So does a document the caller's
+[labels](../architecture/labels.md#reading-labelled-rows) leave out, whether it is cited
+or carries the cited link. The lookup by source link scans the
 namespace's document rows, because a source link is not part of the table's key; a
 bloom filter index on the source link skips the blocks that hold none of the links, and
 `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
