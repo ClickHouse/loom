@@ -2130,6 +2130,7 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         return SimpleNamespace(namespaces=[NS])
 
     monkeypatch.setattr(guidance, "guidance_heads", read)
+    monkeypatch.setattr(guidance, "judged_heads", read)
     monkeypatch.setattr(fanout, "resolve_fanout", mine)
     return now
 

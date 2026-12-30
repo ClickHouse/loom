@@ -1027,8 +1027,8 @@ that name the user, through the GIN index on `person_keys`, the keys of each per
 table names the user. The Postgres row is the newest version alone, and a stage only adds to
 `people`, so the row names everyone a correction rests on. A cleared correction keeps its
 version. [Person keys](knowledge-reports.md#person-keys) says how a key is made, how the
-step fails on a correction whose keys name the user while none of its names does, how such a
-row is repaired, and what a change that adds a name to the keys needs.
+step fails on a correction whose keys name the user while none of its names does, what an
+operator does for such a row, and what a change that adds a name to the keys needs.
 
 ## Rolling upgrades
 

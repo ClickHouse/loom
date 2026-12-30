@@ -509,11 +509,12 @@ async def test_a_decision_written_since_the_scan_under_an_unread_set_lends_no_tr
 
 
 @pytest.mark.asyncio
-async def test_the_postgres_head_read_takes_the_scope_it_is_given(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_the_postgres_head_read_takes_the_request_s_scope(
+    monkeypatch: pytest.MonkeyPatch, shadow_set_7: None
 ) -> None:
-    """Under the Postgres authority a head read given the request's scope adds its
-    condition after the six key arrays, and one given none adds nothing."""
+    """Under the Postgres authority the head read for trust fields adds the request's
+    condition, over the target of the key's shadow, after the six key arrays; the parked
+    search page's head read (`judged_heads`) adds nothing."""
     from server.core import pg
     from server.memory.store import reads
 
@@ -527,12 +528,14 @@ async def test_the_postgres_head_read_takes_the_scope_it_is_given(
     monkeypatch.setattr(pg, "fetch", fetch)
     key = ("o", _SHADOW, "a", "-", "-", "d1")
     scope = LabelScope(targets=("n",), shadows={_SHADOW: (7,)})
-    assert await reads.guidance_heads([key], label=scope) == {}
     assert await reads.guidance_heads([key]) == {}
+    assert await reads.judged_heads([key]) == {}
     (scoped, scoped_args), (plain, plain_args) = sent
     arrays: list[Any] = [[part] for part in key]
     bound = list(arrays)
-    where = label_scope.pg_namespaces(scope, label_scope.binder(bound), alias="c")
+    where = label_scope.pg_namespaces(
+        scope, label_scope.binder(bound), alias="c", table="loom.memory"
+    )
     assert "label_set_id" in where
     assert (scoped, scoped_args) == (f"{plain}WHERE {where}", bound)
     assert plain_args == arrays
