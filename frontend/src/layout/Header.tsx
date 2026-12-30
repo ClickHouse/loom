@@ -25,11 +25,7 @@ const AddDocumentDialog = lazy(() =>
 const loadHeaderSearch = () => import("../components/HeaderSearch");
 const HeaderSearch = lazy(() => loadHeaderSearch().then((m) => ({ default: m.HeaderSearch })));
 import { PendingApprovalsBell } from "../components/PendingApprovalsBell";
-// The inbox only appears after the membership read and its task counts have arrived.
-const TaskInboxBell = optionalLazy(
-  () => import("../components/TaskInboxBell"),
-  (m) => m.TaskInboxBell,
-);
+import { TaskInboxBell } from "../components/TaskInboxBell";
 import { IconButton } from "../components/IconButton";
 import { Unavailable } from "../components/ui/Unavailable";
 import { Tip } from "../components/ui/Tooltip";
@@ -219,9 +215,9 @@ export function Header() {
             <RequestAlerts whoami={whoami} org={identity.org} />
           </Suspense>
         )}
-        <Suspense fallback={null}>
-          <TaskInboxBell />
-        </Suspense>
+        {/* Task inbox bell: review items and blocked tasks in
+            this namespace's inboxes. One task.counts call per two minutes. */}
+        <TaskInboxBell />
 
         {whoami && (
           <Menu

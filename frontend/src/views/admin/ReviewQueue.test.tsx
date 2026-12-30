@@ -9529,7 +9529,7 @@ describe("ReviewQueue", () => {
           if (change === "invalidation") resetNamespaceRoleCache();
         });
         await act(async () => {
-          release([member("ns-a", "admin")]);
+          release([member("ns-a", "admin"), member("ns-b", "admin")]);
           await pending;
         });
         expect(listMemoryDuplicates).not.toHaveBeenCalled();

@@ -48,9 +48,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
-import { allGrants } from "./lib/grantPages";
-import { mySpellings, namesMe } from "./lib/grantSubject";
+import { entry, pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
 import { allows, isMinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
@@ -576,27 +574,35 @@ export default function App() {
         // decided, and the list is kept.
         const waitingNow = membershipRead ? readWaiting(PENDING_KEY) : null;
         if (waitingNow) {
+          let leaving = false;
+          const onHide = () => {
+            leaving = true;
+          };
           try {
             const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
-            // Written before the granters are read: a join, withdraw or leave made meanwhile
-            // edits this list, and a later write would undo it.
-            localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
-            const me = w.subject || "";
-            for (const { namespace: ns, asked } of ended) {
-              const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row the reach added (`reachedNamespaces`) and the
-              // creator's grant a client token inherits (`inherited`) are no grant of its own.
-              if (!row || row.role === "jwt" || row.inherited) continue;
-              // The row's granter, which only grants.list names, on any page `allGrants` reads
-              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
-              // matches them; unread, an approval is announced without it and a grant below the
-              // request says nothing.
-              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
-              const spellings = grants ? mySpellings(me, grants.rows) : [];
-              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
-              if (spellings.includes(granter.toLowerCase())) continue;
-              const word = (role: string) => roleWord(row.kind, role);
-              if (isMinRole(asked) && allows(asked, row.role)) {
+            // Keep approvals in the list until the notice is ready. A reload while
+            // reading the grant pages must leave the next boot a request to announce.
+            const notices = ended.flatMap(({ namespace, asked }) => {
+              const row = mine.find((m) => m.namespace === namespace && m.status !== "pending" && !m.pending_role);
+              if (!row || row.role === "jwt" || row.inherited) return [];
+              return [{ namespace, role: row.role, kind: row.kind, asked, key: entry(namespace, asked) }];
+            });
+            localStorage.setItem(PENDING_KEY, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
+            if (!notices.length) return;
+            window.addEventListener("pagehide", onHide);
+            const { grantOrigin } = await import("./lib/grantPages");
+            for (const { namespace: ns, role, kind, asked, key } of notices) {
+              const origin = await grantOrigin({ org: effectiveOrg, namespace: ns }, w.subject || "").catch(() => null);
+              // A cancelled fetch can still settle as the browser closes the page.
+              if (leaving || signIn !== latestSignIn.current || storedToken() !== sent) return;
+              // Another tab may have withdrawn this request or filed a new one.
+              const remaining = readWaiting(PENDING_KEY);
+              if (!remaining?.includes(key)) continue;
+              localStorage.setItem(PENDING_KEY, JSON.stringify(remaining.filter((e) => e !== key)));
+              if (origin?.self) continue;
+              const granter = origin?.granter ?? "";
+              const word = (value: string) => roleWord(kind, value);
+              if (isMinRole(asked) && allows(asked, role)) {
                 toast(
                   granter
                     ? `${granter} approved your ${word(asked)} request on ${ns}`
@@ -605,13 +611,15 @@ export default function App() {
                 );
               } else if (granter) {
                 toast(
-                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
+                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(role)} there`,
                   "info",
                 );
               }
             }
           } catch {
             /* notification check is best-effort */
+          } finally {
+            window.removeEventListener("pagehide", onHide);
           }
         }
       } catch (e) {

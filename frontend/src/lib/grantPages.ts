@@ -1,4 +1,5 @@
 import { listGrants, type GrantEntry } from "../api";
+import { mySpellings, namesMe } from "./grantSubject";
 
 /** Grants read per page, and the pages read on one namespace before a list counts as cut. */
 const GRANTS_PAGE = 500;
@@ -29,4 +30,13 @@ export async function allGrants(id: { org: string; namespace: string }, signal?:
     if (!cursor) return { namespace: id.namespace, rows, defined };
   }
   return { namespace: id.namespace, rows, cut: true, defined };
+}
+
+/** A grant may be on any page under any of the caller's names. Their own grant
+ *  is no approval to announce. */
+export async function grantOrigin(id: { org: string; namespace: string }, subject: string) {
+  const { rows } = await allGrants(id);
+  const spellings = mySpellings(subject, rows);
+  const granter = rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
+  return { granter, self: spellings.includes(granter.toLowerCase()) };
 }

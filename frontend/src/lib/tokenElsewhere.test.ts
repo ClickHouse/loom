@@ -45,7 +45,7 @@ describe("tokenChangedElsewhere", () => {
     useStore.getState().addReachedNamespace(row("group-b-shared", "jwt"));
     expect(useStore.getState().myNamespaces).toHaveLength(2);
     await tokenChangedElsewhere("same-person", null);
-    expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], myNamespaces: [own], reachRefused: null });
+    expect(useStore.getState()).toMatchObject({ reachedNamespaces: [], myNamespaces: null, reachRefused: null });
     expect(useStore.getState().whoami?.roles).toEqual(["ADMIN"]);
   });
 });

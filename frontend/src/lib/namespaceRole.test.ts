@@ -340,6 +340,62 @@ describe("useNamespaceRoleRead", () => {
     expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
   });
 
+  it("does not restore a stale role from a completed read after the store gets a newer list", async () => {
+    signIn();
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    await recoverMemberships("dev");
+    useStore.getState().setMyNamespaces([row("team", "viewer")]);
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+    expect(useStore.getState().myNamespaces).toEqual([row("team", "viewer")]);
+  });
+
+  it("replaces a recovered grant after a later successful picker read", async () => {
+    signIn();
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    await recoverMemberships("dev");
+    const { result } = renderHook(() => useNamespaceRoleRead("team"));
+    expect(result.current.role).toBe("admin");
+    resetNamespaceRoleCache();
+    listMine.mockResolvedValueOnce([]);
+    await act(async () => {
+      await recoverMemberships("dev");
+    });
+    expect(result.current.rows).toEqual([]);
+    expect(result.current.role).not.toBe("admin");
+  });
+
+  it("drops a local fallback when the token is replaced for the same person", async () => {
+    signIn();
+    vi.mocked(storedToken).mockReturnValue("wide");
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    const { result } = renderHook(() => useNamespaceRoleRead("team"));
+    await act(async () => {});
+    expect(result.current.role).toBe("admin");
+    listMine.mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(storedToken).mockReturnValue("narrow");
+    await act(async () => {
+      useStore.getState().setWhoami(user(["USER"]));
+    });
+    expect(result.current).toEqual({ role: null, rows: null, loading: false });
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a stale role for the next panel after leaving the namespace", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const old = recoverMemberships("dev");
+    useStore.setState({ identity: { org: "dev", namespace: "second", agent: "loom-ui" } });
+    const { result } = renderHook(() => useNamespaceRoleRead("second"));
+    expect(listMine).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      answer([row("second", "admin")]);
+      await expect(old).rejects.toThrow();
+    });
+    expect(result.current).toEqual({ role: null, rows: null, loading: false });
+  });
+
   it("does not show a superseded retry in a panel that joined the read", async () => {
     signIn();
     let answer!: (rows: MyNamespaceEntry[]) => void;

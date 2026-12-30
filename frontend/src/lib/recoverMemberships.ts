@@ -2,7 +2,7 @@ import type { MyNamespaceEntry } from "../api";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
-/** A fresh read by the picker or a retry can fill the gap left by a failed boot.
+/** A fresh read by the picker or a retry also refreshes the roles other panels use.
  *  A change of account, scope or grants while it was pending makes its answer stale. */
 export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[]> {
   const { identity, whoami, myNamespaces } = useStore.getState();
@@ -21,6 +21,6 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     if (current) forgetShared(`mine:${org}`);
     throw new Error("The membership check is out of date.");
   }
-  if (whoami && identity?.org === org && myNamespaces === null) now.setMyNamespaces(rows);
+  if (whoami && identity?.org === org && now.myNamespaces !== rows) now.setMyNamespaces(rows);
   return rows;
 }

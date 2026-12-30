@@ -56,15 +56,17 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
     reloadPage();
     return;
   }
-  // The card going away is the sign that the session is back.
+  // The same person's new token may have narrower roles. Drop the previous
+  // answer before the new claims reach any panel, even if the refresh fails.
+  invalidateShared();
+  s().setMyNamespaces(null);
   s().setWhoami(now);
   s().setSessionExpired(false);
   sessionEndedNote();
   try {
-    invalidateShared();
-    // The org boot read them for (`effectiveOrg`).
-    s().setMyNamespaces(await sharedMine(now.org || "dev"));
+    const rows = await sharedMine(now.org || "dev");
+    if (storedToken() === token && s().whoami === now && s().myNamespaces === null) s().setMyNamespaces(rows);
   } catch {
-    /* the roles read at boot stay; a reload reads them again */
+    /* The picker and the page can retry the membership read. */
   }
 }

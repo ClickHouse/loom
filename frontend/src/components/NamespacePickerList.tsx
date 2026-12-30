@@ -158,6 +158,7 @@ export function NamespacePickerList({
   useEffect(() => {
     if (!identity) return;
     const n = ++reads.current.started;
+    setRows(null);
     recoverMemberships(identity.org)
       .then((r) =>
         answer(n, () => {
@@ -171,7 +172,7 @@ export function NamespacePickerList({
           setUnread(true);
         }),
       );
-  }, [identity?.org]);
+  }, [identity?.org, whoami]);
 
   const current = identity?.namespace || "—";
   // The stored rows until the panel's read lands, and again if it fails; the panel's read

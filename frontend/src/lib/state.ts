@@ -14,7 +14,7 @@ import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
-import { invalidateReviewWork } from "./sharedReads";
+import { invalidateReviewWork, invalidateShared } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -897,7 +897,13 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  setMyNamespaces: (rows) =>
+    set((s) => {
+      // A newer list can arrive outside the shared read. Reopening the picker
+      // must not restore a grant from the cached answer it replaced.
+      if (s.myNamespaces && s.myNamespaces !== rows) invalidateShared("mine:");
+      return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
+    }),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
   // reach setter keeps anything once whoami lacks the reach (gone while the read was out).
   addReachedNamespace: (row) =>
