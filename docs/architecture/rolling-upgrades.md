@@ -28231,39 +28231,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1102. **A write over a document its writer is not served sends the statements a write at
-      an empty address sends, a read of the legal holds and the Postgres confirm reads;
-      a live one whose removal was refused is the exception; and `knowledge.upsert` and
-      `knowledge.bulk_add` answer no store part** (no migration, no setting, no wire
-      field; `writes._head_after_removing_unserved`, `writes._write_labelled`,
-      `source_claims.heads_under_claim`, `labels.with_capped_kept`,
-      `document_effects.end_left_behind`, `document_parses.left_behind`,
-      `screening.held_rows`, `screening.retire_unserved`, `WaveReads`,
-      `request_work.withhold_store_parts`). N removes that document, under the write's
-      name or the other one, and re-reads the address after, as private work, reads it
-      whole under the claim as private work when it names a person, and reads its label
-      set by id as private work; right before the store it outdates that document's open
-      drafts, as its delete would, and stores its parse record as a tombstone whose
-      `doc_version` is 0, both as private work; it places none of that document's held
-      rows again; and once its row is in, it retires that document's held rows but those
-      of the values its own screen held, as private work. N reads a record stored so as
-      none, so the write, a retry that applies its links and the reconcile of a row
-      still to publish anchor as over no record: none carries that document's section
+1102. **A write over a document its writer is not served sends, but for a read of the
+      legal holds and the Postgres confirm reads, the statements a write at an empty
+      address sends; a live one whose removal was refused is the exception; and
+      `knowledge.upsert` and `knowledge.bulk_add` answer no store part** (no migration,
+      no setting, no wire field; `writes._head_after_removing_unserved`,
+      `writes._write_labelled`, `source_claims.heads_under_claim`,
+      `labels.with_capped_kept`, `document_effects.end_left_behind`,
+      `document_parses.left_behind`, `screening.held_rows`, `screening.retire_unserved`,
+      `WaveReads`, `request_work.withhold_store_parts`). N removes that document, under
+      the write's name or the other one, and re-reads the address after, as private
+      work, reads it whole under the claim as private work when it names a person, and
+      reads its label set by id as private work; right before the store it outdates that
+      document's open drafts, as its delete would, and stores its parse record as a
+      tombstone whose `doc_version` is 0 (`document_parses.LEFT_BEHIND`), both as
+      private work; it places none of that document's held rows again; and once its row
+      is in, it retires that document's held rows but those of the values its own screen
+      held, as private work. N reads a record stored so as none, so the write, a retry
+      that applies its links and the reconcile of a row still to publish anchor as over
+      no record, and a `marks.confirm` or a `knowledge.move` before that reconcile keys
+      the text or carries code state as from none: none carries that document's section
       keys or reads an anchor row or edge because of its record, and the record each
-      writes goes past that record's version. A restore sets the record's `doc_version`
-      again. A live document whose removal was refused (a hold, unreadable holds, a
-      moved head) keeps its anchors, marks and held rows at the address: only N's write
-      itself reads its record as none, and as counted work it answers that document's
-      open marks and stores its open drafts `outdated`. N answers every
-      `knowledge.upsert` and `knowledge.bulk_add` with no `ch` or `pg` part in its
-      `Server-Timing`. N-1 runs all of it as the request's counted work, places the
-      hidden document's held row of a placeholder the new text keeps again, answers both
-      parts, and its new document takes the section keys of the hidden document's
-      record, which later writes of the document carry on. N-1 reads a record N stored
-      as a tombstone like any other, so a write, a retry or a reconcile N-1 runs over it
-      carries its section keys too. Each build reads the rows the other writes, so a
-      rollback needs no step. `tests/unit/test_hidden_head_write_work.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      writes goes past that record's version. The record keeps its delete's instant, so
+      a restore within the revive window (`anchoring.revive`) finds what that delete
+      left and sets the record's `doc_version` again; past that window, or when that
+      revive fails, the record stays so, and the restored document's parse, as its
+      owner's next write over the deleted document, keys every section anew. A live
+      document whose removal was refused (a hold, unreadable holds, a moved head) keeps
+      its anchors, marks and held rows at the address: only N's write itself reads its
+      record as none, and as counted work it answers that document's open marks and
+      stores its open drafts `outdated`. N answers every `knowledge.upsert` and
+      `knowledge.bulk_add` with no `ch` or `pg` part in its `Server-Timing`. N-1 runs
+      all of it as the request's counted work, places the hidden document's held row of
+      a placeholder the new text keeps again, answers both parts, and its new document
+      takes the section keys of the hidden document's record, which later writes of the
+      document carry on. N-1 reads a record N stored as a tombstone like any other, so a
+      write, a retry or a reconcile N-1 runs over it carries its section keys too, and
+      its restore revives the record as N's does. Each build reads the rows the other
+      writes, so a rollback needs no step. `tests/unit/test_hidden_head_write_work.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

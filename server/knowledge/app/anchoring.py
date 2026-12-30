@@ -2010,15 +2010,30 @@ async def _held_record(
     return rec, rows
 
 
+async def _carried_record(
+    org: str, namespace: str, source_uri: str
+) -> tuple[ParseRow | None, list[AnchorRow]]:
+    """A document's parse record and its live anchor rows, read under its claim as
+    `_held_record` reads them, but for a record no parse carries on from
+    (`document_parses.left_behind`): that one is a deleted document's, written over by a
+    writer it was not served, so it reads as none and no anchor row is read for it. A
+    restore, which revives that document, reads it (`_held_record`)."""
+    with sequential_reads():
+        rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
+    if rec is None or not document_parses.carried_on(rec):
+        return None, []
+    return rec, await _anchor_rows(rec, with_tombstones=False) if _holds_anchors(rec) else []
+
+
 async def _held_state(
     org: str, namespace: str, source_uri: str
 ) -> tuple[ParseRow | None, list[AnchorRow], list[Mark]]:
-    """A document's parse record, its live anchor rows (`_held_record`) and its open
+    """A document's parse record and live anchor rows (`_carried_record`) and its open
     marks, read under its claim."""
     key = (namespace, source_uri)
     with sequential_reads():
         (rec, rows), held = await asyncio.gather(
-            _held_record(org, namespace, source_uri, with_tombstones=False),
+            _carried_record(org, namespace, source_uri),
             document_marks.open_of_documents(org, [key]),
         )
     return rec, rows, held.get(key, [])

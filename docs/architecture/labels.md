@@ -3988,10 +3988,17 @@ tombstoned one included.
   retires none, and they stay until that document's purge. The end stores that document's
   parse record as one no later parse carries on from (`document_parses.left_behind`), so
   whatever anchors the new document reads it as none: the write's effects, a retry that
-  applies its links, and the reconcile of a row still to publish once it is published.
-  None carries its section keys or reads an anchor row or edge because of it, and the
-  record each writes goes past that one's version. A restore of that document after a
-  write that stored nothing revives the record at the restored version. A live document
+  applies its links, and the reconcile of a row still to publish once it is published. So
+  do a `marks.confirm` and a `knowledge.move` before that reconcile: the confirm keys the
+  text as at an empty address, and the move carries no code state from the record. None
+  carries its section keys or reads an anchor row or edge because of it, and the record
+  each writes goes past that one's version. The record keeps the instant its delete
+  tombstoned it at, so a restore of that document after a write that stored nothing finds
+  what that delete left and revives the record at the restored version
+  (`anchoring.revive`), when it comes within the revive window, a day inside the tombstone
+  purge's. Past that window, or when that revive fails, the record stays so: the restored
+  document's parse, as its owner's next write over the deleted document, reads it as none
+  and keys every section anew. A live document
   whose removal was refused (a hold, unreadable holds, a moved head) is the exception: its
   anchors, marks and held rows stay at the address, the write's own anchoring alone reads
   its parse record as none (`WriteContext.unserved_record`), and the write, as counted
