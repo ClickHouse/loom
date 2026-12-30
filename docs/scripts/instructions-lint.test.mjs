@@ -17,6 +17,7 @@ import {
   lintText,
   parseRepoInput,
   reportMarkdown,
+  summaryLine,
   suggestPaths,
 } from "../lib/instructions-lint.mjs";
 
@@ -363,6 +364,11 @@ test("pasting one file checks length and repeated lines, not paths", () => {
   assert.equal(result.report.files[0].overGuidance, false);
   assert.equal(result.report.duplicates.length, 1);
   assert.equal(result.report.duplicates[0].count, 2);
+  assert.equal(summaryLine(result.report.summary, true), "1 file, 0 files over 200 lines, 1 duplicated line");
+  const markdown = reportMarkdown(result.report);
+  assert.equal(markdown.includes("no longer exists"), false);
+  assert.equal(markdown.includes("No path in this file is missing"), false);
+  assert.match(markdown, /Path checks need the repository tree/);
 
   const long = Array.from({ length: 201 }, () => "a line of notes").join("\n");
   const claude = checkPaste(long, "CLAUDE.md");

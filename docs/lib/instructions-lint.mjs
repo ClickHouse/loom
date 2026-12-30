@@ -258,13 +258,16 @@ function countPhrase(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-export function summaryLine(summary) {
-  return [
-    countPhrase(summary.files, "file", "files"),
-    countPhrase(summary.missingPaths, "path that no longer exists", "paths that no longer exist"),
+export function summaryLine(summary, pathsUnchecked = false) {
+  const parts = [countPhrase(summary.files, "file", "files")];
+  if (!pathsUnchecked) {
+    parts.push(countPhrase(summary.missingPaths, "path that no longer exists", "paths that no longer exist"));
+  }
+  parts.push(
     countPhrase(summary.overLines, "file over 200 lines", "files over 200 lines"),
     countPhrase(summary.duplicatedLines, "duplicated line", "duplicated lines"),
-  ].join(", ");
+  );
+  return parts.join(", ");
 }
 
 export function isClaudeFile(path) {
@@ -366,7 +369,7 @@ export function reportMarkdown(report) {
   const heading = report.paste
     ? `Instruction file check: ${report.files[0]?.path || "pasted file"}`
     : `Instruction file check: ${report.owner}/${report.repo} at ${report.branch}`;
-  const lines = [`# ${heading}`, "", summaryLine(report.summary), ""];
+  const lines = [`# ${heading}`, "", summaryLine(report.summary, report.pathsUnchecked), ""];
   if (report.pathsUnchecked) {
     lines.push("Path checks need the repository tree. This file was checked on its own.", "");
   }
@@ -386,7 +389,7 @@ export function reportMarkdown(report) {
       ? " Claude Code's docs say to target under 200 lines per CLAUDE.md (https://code.claude.com/docs/en/memory)."
       : "";
     lines.push(`${file.lines} ${file.lines === 1 ? "line" : "lines"}.${guidance}`, "");
-    if (file.missing.length === 0) lines.push("No path in this file is missing.", "");
+    if (!report.pathsUnchecked && file.missing.length === 0) lines.push("No path in this file is missing.", "");
     for (const finding of file.missing) {
       const block = finding.inCodeBlock ? " (in a code block)" : "";
       lines.push(`- Line ${finding.line}: \`${finding.value}\` no longer exists${block}`);

@@ -23,7 +23,7 @@ function fileSummary(file) {
   return parts.join(", ");
 }
 
-function fileBody(file) {
+function fileBody(file, pathsUnchecked) {
   const body = el("div", "file-body");
   if (file.skipped) {
     body.append(el("p", null, `Not read: ${file.skipped}.`));
@@ -40,6 +40,7 @@ function fileBody(file) {
     length.append(" The 200 line guidance is for CLAUDE.md.");
   }
   body.append(length);
+  if (pathsUnchecked) return body;
   if (file.missing.length === 0) {
     body.append(el("p", null, "No path in this file is missing."));
   } else {
@@ -89,7 +90,7 @@ function duplicateBody(report) {
 
 export function fillReport(container, report) {
   container.replaceChildren();
-  const summary = el("p", "summary", summaryLine(report.summary));
+  const summary = el("p", "summary", summaryLine(report.summary, report.pathsUnchecked));
   container.append(summary);
   if (report.pathsUnchecked) {
     container.append(
@@ -117,7 +118,7 @@ export function fillReport(container, report) {
     details.open = file.missing.length > 0 || file.overGuidance || file.symbols > 0 || Boolean(file.skipped);
     const summaryNode = el("summary");
     summaryNode.textContent = fileSummary(file);
-    details.append(summaryNode, fileBody(file));
+    details.append(summaryNode, fileBody(file, report.pathsUnchecked));
     container.append(details);
   }
   if (report.duplicates.length > 0) container.append(duplicateBody(report));
