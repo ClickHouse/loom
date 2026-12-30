@@ -110,7 +110,6 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.instructions:locate_repo_keys",
         # Reads still to convert: an argMax read among them also selects the newest
         # version's writer (`/*newest_writer*/`) when it names the table.
-        "server.memory.app.evidence_reads:_key_head",
         "server.memory.app.retrieval.derived:_live_operands",
         "server.memory.app.retrieval.derived:_resolve_operand_event_date",
         "server.memory.app.retrieval.derived:fetch_current_state_observation",

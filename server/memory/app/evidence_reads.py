@@ -32,7 +32,7 @@ from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
-from server.memory.store import operator_edges
+from server.memory.store import operator_edges, pg_memory
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -172,9 +172,29 @@ async def _key_head(
     memories carry the extraction's session_id, which a caller auditing a namespace does
     not know. Still inside the read scope and the namespace's label scope. Several
     identities may hold the key: the row a key read with an open axis serves answers
-    (`WILDCARD_KEY_ORDER`)."""
+    (`WILDCARD_KEY_ORDER`).
+
+    Under the Postgres authority the head is the authority's, read with the same axes open
+    (`pg_memory.heads_for_identity`), as the exact read takes it there: ClickHouse may not
+    hold a revision committed there yet, and the answer follows the links of the row's id,
+    which would then reach the turns a capture stored apart beside a revision under a label
+    that admits fewer readers, by an older version's label. A failed read fails the call,
+    as a failed exact read does."""
+    if pg.enabled():
+        heads = await pg_memory.heads_for_identity(
+            (input.org, input.namespace, input.agent, input.user_id, input.session_id),
+            [input.memory_key],
+            scope=scope,
+        )
+        head = heads.get(input.memory_key)
+        return None if head is None else {**head, "stored_in": head["namespace"]}
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    # On `loom.memory`'s rules, as the authority's read and the exact read take them, so both
+    # authorities serve the same rows: the request's own rows of a set read on those rows
+    # alone, and the version an open publication request lets in for its holder.
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory"
+    )
     axes = ""
     for column, value in (
         ("agent", input.agent),

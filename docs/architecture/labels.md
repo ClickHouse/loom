@@ -3663,8 +3663,15 @@ person's kept row, is not stored under; a call that stores no fact apart stores 
 its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
-links under the namespace the row is stored in and its target. Search's source passages
-and `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
+links under the namespace the row is stored in and its target. Under the Postgres authority
+it takes the row from the authority's head, the one a read under a concrete agent and a `*`
+user or session finds included (`evidence_reads._key_head`, `pg_memory.heads_for_identity`):
+ClickHouse may not hold a revision committed there yet, and its older version's label would
+let a reader whom the revision's label leaves out follow the row's id to the turns the
+revision's capture stored apart. That open-axis read takes the head on `loom.memory`'s rules
+on either authority, as the exact read does.
+Search's source passages and `memory.ask`'s deep pass read a hit's memory under the name it
+is stored in, under the
 caller's label condition, and its links under that name and, for a shadow, the target,
 whose links they follow by the memory's id alone: a fact revised under a label keeps its
 id in the shadow and the links and turns of its earlier versions in the target. A link

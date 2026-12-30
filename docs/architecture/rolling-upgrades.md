@@ -28971,6 +28971,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read skips the granules holding none of the ids; the mixed-version gate does not check
       this rule.
 
+1125. **`memory.evidence` takes a key's head under an open user or session axis from the
+      authority** (no migration, setting or wire field). Under a concrete agent and a `*`
+      user or session, N reads the key's head under the Postgres authority from the
+      authority (`pg_memory.heads_for_identity`), as its exact read does, and N-1 from
+      ClickHouse, which may not hold a revision committed there yet. Until every replica
+      runs N, a caller N-1 serves while ClickHouse lacks a revision stored under a label
+      that admits fewer readers follows the row's links by the older version's label, and
+      is served the turns the revision's capture stored apart. N reads that head on
+      `loom.memory`'s rules on both authorities, and N-1 reads it on ClickHouse with no
+      table: N serves a caller its own rows of a set read on those rows alone, and the
+      holder of an open publication request the version it lets in, where N-1 finds no
+      head. A rollback needs no step. `tests/unit/test_memory_evidence_op.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
