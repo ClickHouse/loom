@@ -147,13 +147,13 @@ class Selection:
 
     async def exclude(self, org: str, namespaces: Sequence[str], withheld: Term) -> Term:
         """The `exclude` of the list read: the withheld copies, and the documents with an
-        open mark, under every name the list reads documents under
-        (`label_scope.read_names`), those the caller is responsible for and those the
-        draft and protection filters keep, when asked."""
+        open mark the caller may read (`document_marks.open_documents_term`), those the
+        caller is responsible for and those the draft and protection filters keep, when
+        asked."""
         opened = None
         if self.stale:
-            names = label_scope.read_names(await label_scope.scope(org, namespaces))
-            opened = document_marks.open_documents_term(org, names, self.repo_id, self.cause)
+            scope = await label_scope.scope(org, namespaces)
+            opened = document_marks.open_documents_term(org, scope, self.repo_id, self.cause)
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
     async def documents_term(

@@ -2377,22 +2377,25 @@ of another text, which takes the label of the version that parse was taken from,
 that version's row or, once a merge took the row, from its chunks, and none when neither
 is stored (`mark_writes._episode_label`). An open row carries no label, so a shadow's open
 marks are read only where the row's episode is one the caller's condition admits on its
-newest version and not withheld, in the open marks' own statement
-(`document_marks.open_reads`): an open mark carried through or raised from another text's
-parse, one whose episode lost its stored versions, and one an earlier build opened, whose
-episode carries no label, are served to no reader. No reader reads such an episode again,
-open or closed, and a reach erasure of its label still finds it once its versions merge.
-The heads are read as a write reads its own, and the episodes' stored labels, the parses
-and the versions' labels at sequential consistency. A target's episodes carry neither
-label column and are never withheld, and its history reads them under the condition
-without the shadows. An edge row holds no label column, so a history reads a shadow's live
-edges alone, never its ended ones. A document's history takes the episodes the other name
-holds when a write moved it between the two, and the target's ended edges when it moved
-from there (`serving.in_history_of`), as its revisions do. It reads no open mark, parse
-record or live edge under the other name (`marks_read.marks_for`'s `lent`): the document
-there is deleted, so what is open there is what a failed, deferred or unpublished delete
-left, of a document of a label the reader may not read. The notes are worded from the row
-stored under that name when the condition admits it, by the target's review rules, and a
+newest version and not withheld, in each statement that reads them
+(`document_marks.served_open_rows`): a page's (`open_reads`), and a stale list's page,
+with each document's `since` and count, and its `stale` filter (`stale_page`,
+`open_documents_term`). An open mark carried through or raised from another text's parse,
+one whose episode lost its stored versions, and one an earlier build opened, whose episode
+carries no label, are served to no reader, and a document whose open marks are all such is
+stale to none. No reader reads such an episode again, open or closed, and a reach erasure
+of its label still finds it once its versions merge. The heads are read as a write reads
+its own, and the episodes' stored labels, the parses and the versions' labels at
+sequential consistency. A target's episodes carry neither label column and are never
+withheld, and its history reads them under the condition without the shadows. An edge row
+holds no label column, so a history reads a shadow's live edges alone, never its ended
+ones. A document's history takes the episodes the other name holds when a write moved it
+between the two, and the target's ended edges when it moved from there
+(`serving.in_history_of`), as its revisions do. It reads no open mark, parse record or
+live edge under the other name (`marks_read.marks_for`'s `lent`): the document there is
+deleted, so what is open there is what a failed, deferred or unpublished delete left, of a
+document of a label the reader may not read. The notes are worded from the row stored
+under that name when the condition admits it, by the target's review rules, and a
 code document's redraft command names the target, in every reader's notes
 (`text_owner.text_owner`). The live edges under the stored name are those every reader of
 the document's links reads (`knowledge.get` among them), including what the write path
@@ -4041,10 +4044,12 @@ tombstoned one included.
   or not, leaves that head and runs as for a deleted one. A list reads the parse records
   and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
-  matches protection rules, `protected_prefix` and the items under stewardship of a stale
-  or `mine` list by the document's target. `knowledge.outline`, `knowledge.citations.check`
-  and a proposal's document source read the address as `knowledge.get` serves it: the
-  outline through `source_claims.served_document`, the other two through
+  a shadow's open mark only when it also admits the mark's episode
+  (`document_marks.served_open_rows`); it matches protection rules, `protected_prefix` and
+  the items under stewardship of a stale or `mine` list by the document's target.
+  `knowledge.outline`, `knowledge.citations.check` and a proposal's document source read
+  the address as `knowledge.get` serves it: the outline through
+  `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
   set by its id. An outline holds the sections of the served document's chunks under the

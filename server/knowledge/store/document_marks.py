@@ -7,10 +7,11 @@ the one caller of the inserts, so every mark version lands in one wave under the
 of its documents. An episode version of a document stored in a derived shadow carries the
 label set and removals of the document version it describes, withheld from every reader
 when it holds another version's text (`DocRow`). A history reads the episodes under the
-reader's label condition (`history_reads`), and a read of a shadow's open marks reads an
-open row only when its episode is one that condition admits (`open_reads`): one shadow
-address holds in turn the documents of label sets a reader may not read. The erasure
-statements live in `server/erasure/store/steps_living_documents.py`.
+reader's label condition (`history_reads`), and every read of a shadow's open marks, a
+page's, a stale list's or its filter's, reads an open row only when its episode is one
+that condition admits (`served_open_rows`): one shadow address holds in turn the
+documents of label sets a reader may not read. The erasure statements live in
+`server/erasure/store/steps_living_documents.py`.
 """
 
 from __future__ import annotations
@@ -550,19 +551,56 @@ class OpenRead(NamedTuple):
     sorts_last: bool
 
 
+def served_open_rows(
+    scope: label_scope.LabelScope,
+    shadows: Sequence[str],
+    params: dict[str, Any],
+    *,
+    within: str,
+    prefix: str = "so",
+    org: str = "org",
+) -> str:
+    """' AND …' keeping an open row of one of the derived shadows `shadows` only when its
+    episode's newest version is one `scope` admits and not withheld, as `history_reads`
+    judges an episode; '' for no shadow, and a target's rows are kept. An open row carries
+    no label, and one shadow address holds in turn the documents of label sets a reader
+    may not read: an open mark a document its writer was not served left there, one
+    carried through or raised from another text's parse, and one whose episode lost its
+    stored versions hold the section and parts of a version the head's readers may not
+    read, and their episodes are withheld or carry that version's label. `within`, a term
+    over the episodes' key columns, bounds the episodes read; `org` names the parameter
+    of the org. The values are bound in `params` under `prefix`."""
+    if not shadows:
+        return ""
+    params[f"{prefix}_sh"] = sorted(shadows)
+    names = label_scope.namespaces_sql(scope, params, prefix=prefix, shadows_only=True)
+    return (
+        f" AND (namespace NOT IN {{{prefix}_sh:Array(String)}}"
+        " OR (namespace, source_uri, cause, mark_id) IN ("
+        f"SELECT namespace, source_uri, cause, mark_id FROM {EPISODES} FINAL"
+        f" WHERE org = {{{org}:String}} AND {within} AND {names} AND withheld = 0))"
+    )
+
+
+def _open_keys(prefix: str, org: str) -> str:
+    """The episodes of the open rows of the shadows `served_open_rows` bound under
+    `prefix`: point ranges of the episodes' key, so a term over a whole namespace reads
+    the episodes of its open set, however long its history."""
+    return (
+        "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
+        f" mark_id FROM {OPEN} FINAL WHERE org = {{{org}:String}}"
+        f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
+    )
+
+
 async def open_reads(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[OpenRead]]:
     """(namespace, source_uri) -> the open marks of each of `docs` the request may read, with
     their stored flags, over point ranges of the open table's key, a form field's worth of
-    documents a statement; no identity column is read. An open row carries no label, and one
-    shadow address holds in turn the documents of label sets a reader may not read: an open
-    mark a document its writer was not served left there, one carried through or raised from
-    another text's parse, and one whose episode lost its stored versions hold the section and
-    parts of a version the head's readers may not read, and their episodes are withheld or
-    carry that version's label. So a derived shadow's open row is read only when its
-    episode's newest version is one the request's label condition admits, not withheld (as
-    `history_reads` judges it), in the same statement; a target's are read whole."""
+    documents a statement; no identity column is read. A derived shadow's open row is read
+    only when the request's label condition admits its episode (`served_open_rows`, over
+    the episodes of the same documents); a target's are read whole."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
@@ -570,15 +608,8 @@ async def open_reads(
     admitted = ""
     if shadows := sorted({ns for ns, _ in wanted if naming.is_shadow(ns)}):
         scope = await label_scope.scope(org, [naming.target_of(ns) for ns in shadows])
-        names = label_scope.namespaces_sql(scope, params, shadows_only=True)
-        params["shadows"] = shadows
-        admitted = (
-            " AND (namespace NOT IN {shadows:Array(String)}"
-            " OR (namespace, source_uri, cause, mark_id) IN ("
-            f"SELECT namespace, source_uri, cause, mark_id FROM {EPISODES} FINAL"
-            " WHERE org = {org:String} AND (namespace, source_uri) IN"
-            f" {{docs:Array(Tuple(String, String))}} AND {names} AND withheld = 0))"
-        )
+        within = "(namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+        admitted = served_open_rows(scope, shadows, params, within=within)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -837,11 +868,12 @@ async def stale_page(
     values set in the parameters) narrow the documents. The marks are read under every
     name the request's label scope reads documents under, a readable shadow included
     (`label_scope.key_sql`), and, since a mark holds no label column, for a scope that
-    leaves rows out only those of the documents it admits: no page, cursor or count
-    depends on a document the caller cannot read. `documents_term` keeps only such
-    documents already; with none, the label condition is read over the documents that
-    hold an open mark the page keeps, past `after`, whose addresses bound its read of
-    `loom.documents`."""
+    leaves rows out only those of the documents it admits, and of a shadow only the open
+    rows whose episodes it admits (`served_open_rows`, over the episodes of the shadows'
+    open rows): no page, cursor, `since` or count depends on a document or mark the
+    caller cannot read. `documents_term` keeps only such documents already; with none,
+    the label condition is read over the documents that hold an open mark the page keeps,
+    past `after`, whose addresses bound its read of `loom.documents`."""
     scope = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -853,6 +885,8 @@ async def stale_page(
     }
     marked = _repo_term(params, repo_id) + _cause_term(params, cause)
     marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    shadows = label_scope.reads_shadows(scope, scope.targets or ())
+    marked += served_open_rows(scope, shadows, params, within=_open_keys("so", "org"))
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
     if not scope.plain and documents_term is None:
@@ -893,18 +927,25 @@ async def stale_page(
 
 
 def open_documents_term(
-    org: str, names: Sequence[str], repo_id: str, cause: str = ""
+    org: str, scope: label_scope.LabelScope, repo_id: str, cause: str = ""
 ) -> Callable[[dict[str, Any]], str]:
     """A term over `namespace` and `source_uri` (a list's `exclude`) that keeps the
-    documents of `names` with an open mark, in `repo_id` when set, of `cause` when set.
-    `names`: every name the list reads documents under, a readable shadow included
-    (`label_scope.read_names`), since a labelled document's marks are stored under the
-    shadow; the list's own condition decides which documents it serves."""
+    documents with an open mark the request may read under `scope`, in `repo_id` when set,
+    of `cause` when set. It reads every name the list reads documents under, a readable
+    shadow included (`label_scope.read_names`), since a labelled document's marks are
+    stored under the shadow, and a shadow's open row only when `scope` admits its episode
+    (`served_open_rows`); the list's own condition decides which documents it serves."""
+    names = label_scope.read_names(scope)
+    shadows = label_scope.reads_shadows(scope, scope.targets or ())
 
     def term(params: dict[str, Any]) -> str:
-        params["om_org"], params["om_ns"] = org, list(names)
+        params["om_org"], params["om_ns"] = org, names
         narrowed = _repo_term(params, repo_id, prefix="om_")
         narrowed += _cause_term(params, cause, prefix="om_")
+        within = _open_keys("om_so", "om_org")
+        narrowed += served_open_rows(
+            scope, shadows, params, within=within, prefix="om_so", org="om_org"
+        )
         return (
             f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM {OPEN} FINAL"
             " WHERE org = {om_org:String} AND namespace IN {om_ns:Array(String)}"

@@ -19,6 +19,7 @@ from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
 from server.core import naming
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.label_scope import every_row
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
@@ -506,7 +507,7 @@ def test_repo_term_keeps_a_repository_documents_decision_mark() -> None:
     """Fails when a repository's stale list leaves out its documents' decision marks,
     whose parts name no repository."""
     params: dict[str, Any] = {}
-    term = document_marks.open_documents_term("acme", [NS], "r1")(params)
+    term = document_marks.open_documents_term("acme", every_row(NS), "r1")(params)
     assert "has(repo_ids, {om_repo:String})" in term
     assert "cause = 'decision' AND startsWith(source_uri, {om_repo_doc:String})" in term
     assert params["om_repo_doc"] == repo_documents.address_prefix("r1")

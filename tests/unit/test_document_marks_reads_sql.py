@@ -13,7 +13,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.knowledge.app import copy_freshness, mark_writes, marks_read
+from server.knowledge.app import copy_freshness, list_living, mark_writes, marks_read
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -113,7 +113,7 @@ async def test_a_repository_filter_reads_each_keys_newest_version(ch: KeptCH) ->
         "acme", ["docs"], repo_id="r1", after=document_marks.STALE_START, limit=10, ch=ch
     )
     assert [k.source_uri for k in page] == ["doc://a.md"]
-    term = document_marks.open_documents_term("acme", ["docs"], "r2")
+    term = document_marks.open_documents_term("acme", label_scope.every_row("docs"), "r2")
     params: dict[str, Any] = {}
     sql = term(params)
     rows = await ch.query_all(
@@ -367,6 +367,7 @@ async def _episode(
     n: int,
     *,
     namespace: str = SHADOW,
+    uri: str = "doc://a.md",
     label: int = 0,
     removed: tuple[str, ...] = (),
     opened: timedelta = timedelta(0),
@@ -374,16 +375,16 @@ async def _episode(
     withheld: int = 0,
     open: bool = False,
 ) -> None:
-    """One version of a closed episode of `doc://a.md` (`open`: an open one, at section
-    `s<n>`) that carries the label `label` with the removals `removed`, withheld from every
-    reader when `withheld`."""
+    """One version of a closed episode of `uri` (`open`: an open one, at section `s<n>`)
+    that carries the label `label` with the removals `removed`, withheld from every reader
+    when `withheld`."""
     at = T0 + opened
     closed = "NULL, ''" if open else f"toDateTime64('{at}', 3), 'document_deleted'"
     await ch.execute(
         "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause,"
         " mark_id, open, worst_state, opened_at, changed_at, closed_at, closed_how, version,"
         " label_set_id, reach_removed, withheld) VALUES"
-        f" ('acme', '{namespace}', 'doc://a.md', 's{n}', 'code', '{MARK.format(n)}', {int(open)},"
+        f" ('acme', '{namespace}', '{uri}', 's{n}', 'code', '{MARK.format(n)}', {int(open)},"
         f" 'changed', toDateTime64('{at}', 3), toDateTime64('{at}', 3), {closed}, {version},"
         f" {label}, {list(removed)}, {withheld})"
     )
@@ -466,6 +467,60 @@ async def test_a_shadow_keys_open_mark_is_served_when_its_episode_is_on_a_page_a
     episodes = await document_marks.history_reads("acme", SHADOW, "doc://a.md", limit=10, ch=ch)
     history = marks_read.with_history(page[(SHADOW, "doc://a.md")], episodes)
     assert [(r.mark.mark_id, r.mark.open) for r in history] == [(MARK.format(1), True)]
+
+
+async def test_a_stale_list_counts_a_shadows_open_mark_only_with_its_episode(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of set 7 at a shadow address whose documents are each of set 7 now: a.md
+    holds mark 1, whose episode carries set 7, alarmed on day 3, and mark 2, alarmed on day
+    1, whose episode was carried while another text's parse was in force and so is
+    withheld; b.md holds mark 3, whose episode carries set 9; c.md holds mark 4, whose
+    episode lost its stored versions. The target's d.md holds mark 5, alarmed on day 2, with
+    no episode. The stale page keeps d.md, then a.md with `since` day 3 and one mark, and
+    the page past d.md keeps a.md alone; the `stale` filter keeps the same two documents.
+    Fails when the open row of a withheld, foreign or missing episode counts, so a listed
+    document's presence, position, `since` or count depends on a mark the reader cannot
+    read."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        f" label_set_id) VALUES ('acme', '{SHADOW}', 'doc://a.md', 'a', 1, 7),"
+        f" ('acme', '{SHADOW}', 'doc://b.md', 'b', 1, 7),"
+        f" ('acme', '{SHADOW}', 'doc://c.md', 'c', 1, 7), ('acme', 'docs', 'doc://d.md', 'd', 1, 0)"
+    )
+    await _mark(ch, 1, "doc://a.md", namespace=SHADOW, section="s1", alarm=timedelta(days=3))
+    await _mark(ch, 2, "doc://a.md", namespace=SHADOW, section="s2", alarm=timedelta(days=1))
+    await _mark(ch, 3, "doc://b.md", namespace=SHADOW, section="s3")
+    await _mark(ch, 4, "doc://c.md", namespace=SHADOW, section="s4")
+    await _mark(ch, 5, "doc://d.md", section="s5", alarm=timedelta(days=2))
+    await _episode(ch, 1, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True, version=2, withheld=1)
+    await _episode(ch, 3, uri="doc://b.md", label=9, open=True)
+
+    async def page(after: tuple[bool, datetime, str, str]) -> list[tuple[Any, ...]]:
+        keys = await document_marks.stale_page(
+            "acme", ["docs"], repo_id="", after=after, limit=10, ch=ch
+        )
+        return [(k.namespace, k.source_uri, k.since, k.marks) for k in keys]
+
+    a = (SHADOW, "doc://a.md", T0 + timedelta(days=3), 1)
+    d = ("docs", "doc://d.md", T0 + timedelta(days=2), 1)
+    assert await page(document_marks.STALE_START) == [d, a]
+    assert await page((False, d[2], d[0], d[1])) == [a]
+    term = await list_living.Selection(stale=True).exclude("acme", ["docs"], lambda params: "")
+    params: dict[str, Any] = {}
+    rows = await ch.query_all(
+        "SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = 'acme' AND {term(params)} ORDER BY source_uri",
+        params,
+    )
+    assert [(r["namespace"], r["source_uri"]) for r in rows] == [a[:2], d[:2]]
 
 
 def _open_mark(section: str, at: datetime) -> marks.Mark:

@@ -508,7 +508,8 @@ address, a document you read and earlier a document you cannot, so each episode 
 open or closed, is shown only to the readers of the document version it belongs to. An
 episode of a version of another label that a later write closed or carried, and one raised
 from the replaced version before the new version's sections were read, are shown to
-nobody, on a page or in the history. When a write moved the document between the
+nobody: not on a page, in the history or in a `stale` list, whose order, dates and counts
+take only the open marks you are shown. When a write moved the document between the
 namespace and its shadow, its history also lists the episodes it left under the other
 name, and none of the open marks left there.
 
