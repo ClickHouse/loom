@@ -9,6 +9,7 @@ the same, and starts none while a training mark is live."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 
 import numpy as np
@@ -57,6 +58,14 @@ def _small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
     monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+
+
+def _probed_in_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe table measured down to one list, so a slice of a few lists probes some of
+    them: below the default table's first count it probes every list."""
+    table = json.loads(settings.content_probe_table)
+    lists = [[1, 1], *table["lists"]]
+    monkeypatch.setattr(settings, "content_probe_table", json.dumps({**table, "lists": lists}))
 
 
 def _scope(
@@ -193,6 +202,7 @@ async def test_a_trained_slices_probed_lists_find_the_exact_top_ten(
     entry = await _namespace(shards, "vl-ivf")
     docs = await _docs(entry, 0, 64)
     monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
+    _probed_in_part(monkeypatch)
     await _train(entry)
     client = await content_directory.search_client(entry.shard_of_bucket(0))
     stats = await store.slice_stats(
