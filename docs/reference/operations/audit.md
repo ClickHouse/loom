@@ -28,7 +28,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
 | `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
-| `cursor` | `str \| None` | `None` | opaque token from prior page |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `since`, `until` and filters as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
 | `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |

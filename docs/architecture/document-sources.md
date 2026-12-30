@@ -2964,7 +2964,7 @@ unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
 source, so `system.query_log` gives the rows a turn read, per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
-private work, which sends every statement with an empty `log_comment`.
+private work, which sends each of its statements with an empty `log_comment`.
 
 A turn whose read holds an item's copy under another address (a full listing's copy of
 the same file id) writes the item at its new address and retires the old copy once the

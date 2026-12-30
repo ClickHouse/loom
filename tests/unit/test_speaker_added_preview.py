@@ -40,9 +40,10 @@ from server.auth import authz, fail_closed, org_view
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
-from server.core import label_scope
+from server.core import grant_cache, label_scope
 from server.core.datetimes import naive_utc_now
-from server.core.errors import HoldsUnreadableError, ValidationError
+from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core.field_classes import Declaration
 from server.core.read_envelope import NextCall
 from server.core.secrets_at_rest import seal_handle
 from server.erasure.api.models_speaker import (
@@ -56,7 +57,7 @@ from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store import ledger as erasure_ledger
-from server.knowledge.app import copy_freshness, legal_holds
+from server.knowledge.app import copy_freshness, field_masking, legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
@@ -66,6 +67,8 @@ from server.memory.store.rows import IdHead
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit import speaker_world as sw
+from tests.unit._field_class_world import parties_world
+from tests.unit.principals import acting_as, principal
 from tests.unit.speaker_world import EMAIL, NS, ORG, PREVIEW_ID, World
 
 FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
@@ -337,6 +340,73 @@ async def test_a_row_whose_namespace_the_caller_no_longer_reads_is_not_listed(
     assert out.added_rows == [] and read == []
     # The record still holds both rows: the hash covers what was recorded.
     assert out.added_rows_total == 2
+
+
+async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_added_rows_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a preview reads, records or lists an added document of a namespace it
+    did not search for a request a field class is hidden from there: an admin of the
+    searched namespace alone, who reads `b` under a grant that lists no class. Fails
+    also when it refuses that admin a page of the namespace it administers, or the page
+    of `b` once the grant lists the class; or when the refusal names a value."""
+    address = "doc://made-up/two"
+    monkeypatch.setitem(TEXTS, ("b", address), f"owner: {EMAIL} of ACME-7")
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    read: list[tuple[str, tuple[str, ...]]] = []
+    heads = docs.derived_heads
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append((ns, tuple(uris)))
+        return await heads(org, ns, uris)
+
+    async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return ns == NS or role == Role.VIEWER
+
+    async def administers(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        return ns == NS
+
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(authz, "row_reach", reads)
+    monkeypatch.setattr(authz, "row_in_scope", administers)
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    page = AddedRowsPage(namespace="b", documents=[address])
+
+    async def preview(*pages: AddedRowsPage) -> Any:
+        with acting_as(alone):
+            return await speaker_preview.speaker_preview(
+                _input(added_rows=list(pages)), caller=alone
+            )
+
+    async def refused(*pages: AddedRowsPage) -> None:
+        with pytest.raises(AuthInsufficientError) as found:
+            await preview(*pages)
+        assert found.value.status_code == 403
+        assert found.value.extra == {"reason": "field_class_not_granted"}
+        message = found.value.message
+        assert "erasure.speaker_preview" in message and "'customer_id'" in message
+        assert speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
+        assert "ACME-7" not in message
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    own = await preview(PAGES[0])
+    assert [(r.namespace, r.key) for r in own.added_rows] == [(NS, "drive://eng/sheet")]
+    read.clear()
+    await refused(page)
+    assert read == [] and not any(k[2] == "b" for k in world.item_store)
+    # A row of `b` recorded while the grant listed the class is not listed once it does not.
+    no_grants = grant_cache.grant_map
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    granted = await preview(page)
+    assert ("b", address) in [(r.namespace, r.key) for r in granted.added_rows]
+    monkeypatch.setattr(grant_cache, "grant_map", no_grants)
+    read.clear()
+    await refused()
+    assert read == []
 
 
 async def test_a_namespace_whose_grant_could_not_be_read_is_left_out_and_said(
