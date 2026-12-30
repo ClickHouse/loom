@@ -10,8 +10,8 @@ writer stated. Each live hypothesis row gets the status of its latest assessment
 when every reader of the row can read the experiment, by its user and session, the name and
 label set it is stored under and the removal entries it carries (`record_kinds.assesses`),
 so no tag names an experiment its reader cannot read, and the status is the same whoever
-asks. The caller's answer names only
-the rows its label scope keeps: a read answers the others as missing.
+asks. The caller's answer names only the rows its label scope keeps: a read answers the
+others as missing.
 
 An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
 outcome edges of a planned one stand and set nothing until it is recorded done.

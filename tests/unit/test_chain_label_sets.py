@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import label_scope, request_work
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_chain import MemoryChainInput, MemoryChainOutput
 from server.memory.api.models_decision import DecisionRow
@@ -32,7 +33,7 @@ from server.memory.domain.labels import token_run_key
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.record_kinds import KindHead, assesses
 from server.memory.domain.upstream import Edge, Version
-from server.memory.store import operator_edges, reads
+from server.memory.store import KindRecord, operator_edges, reads, records, upstream_reads
 from server.memory.store import run_reads as run_reads_store
 from server.memory.store.operator_edges import ChainEdgeRead
 from server.observability import degradations
@@ -152,6 +153,74 @@ def _head(namespace: str, key: str, kind: str) -> KindHead:
     )
 
 
+def _ladder_row(
+    namespace: str,
+    minutes: int,
+    actor: str,
+    sha: str,
+    *,
+    label_set_id: int = 0,
+    removed: Sequence[str] = (),
+    pinned: bool = False,
+) -> dict[str, Any]:
+    """A version of the row `id-note` at `NOTE` as the ladder's statement answers it, label
+    columns included."""
+    return {
+        "namespace": namespace,
+        "agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": NOTE,
+        "memory_id": "id-note",
+        "version": _ns(minutes),
+        "status": "active",
+        "sha256": sha,
+        "actor": actor,
+        "memory_type": "note",
+        **dict.fromkeys(("tombstoned_at", "invalid_at", "expires_at", "valid_to")),
+        **dict.fromkeys(("verified_at", "confirmed_at", "redacted_at", "lock_until")),
+        **dict.fromkeys(("on_expire", "superseded_by", "duplicate_of", "verified_by"), ""),
+        **dict.fromkeys(("verified_sha256", "redaction_reason", "lock_mode", "moved"), ""),
+        "pinned": pinned,
+        "correction": False,
+        "aside": False,
+        "event": False,
+        "label_set_id": label_set_id,
+        "reach_removed": list(removed),
+        "input_namespaces": [],
+    }
+
+
+class _LadderCH:
+    """`loom.memory_versions` holding `rows`: the ladder's statement answers those at the
+    keys it asks for, newest first by key."""
+
+    def __init__(self, rows: Iterable[dict[str, Any]]) -> None:
+        self.rows = list(rows)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        keys = set((params or {}).get("keys", ()))
+        held = [r for r in self.rows if r["memory_key"] in keys]
+        return sorted(held, key=lambda r: (r["memory_key"], -r["version"]))
+
+
+def _real_ladder(
+    monkeypatch: pytest.MonkeyPatch, rows: Iterable[dict[str, Any]], scope: LabelScope
+) -> None:
+    """The chain's real ladder over `rows`, judged under `scope`, the request's label scope
+    of every namespace it reads."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    client: Any = _LadderCH(rows)  # answers the ladder's statement
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(upstream_reads, "_default_client", lambda: client)
+    monkeypatch.setattr(chain, "ladder_versions_by_name", upstream_reads.ladder_versions_by_name)
+
+
 class _Chain:
     """A chain over `stored` rows: a request's kind heads read of a namespace answers its
     rows and its shadow's, as the label condition of a reader holding each set lets in;
@@ -241,7 +310,7 @@ def _real_facts(
         return []
 
     monkeypatch.setattr(chain, "_facts", FACTS)
-    monkeypatch.setattr(chain, "ladder_versions", ladder)
+    monkeypatch.setattr(chain, "ladder_versions_by_name", ladder)
     monkeypatch.setattr(chain, "version_states", states)
     monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
     monkeypatch.setattr(chain, "kind_record_history", history)
@@ -488,7 +557,7 @@ async def test_an_experiment_under_the_shadow_counts_for_no_hypothesis_of_the_ta
     _real_facts(monkeypatch, {TEAM: [Edge("exp:load", hyp, "supports", _AT, declared=_AT)]})
     with request_work.collect_served() as served:
         out = await chain.handle_memory_chain(_input(hyp))
-    assert [n.memory_key for n in out.nodes] == [hyp, "exp:load"] if walked else [hyp]
+    assert [n.memory_key for n in out.nodes] == ([hyp, "exp:load"] if walked else [hyp])
     assert [a for r in out.nodes[0].rows for a in r.assessments] == []
     assert served.label_sets == ({(SHADOW, 41)} if walked else set())
 
@@ -643,3 +712,122 @@ async def test_a_leg_that_fails_after_its_reads_notes_none_of_its_rows(
     assert served.namespaces == {TEAM}
     assert served.label_sets == set() and served.removals == set()
     assert served.fallback_targets == set() and served.fallback_shadows == set()
+
+
+async def test_a_kept_version_the_reader_cannot_read_changes_nothing_of_the_shared_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader holds a set of the shadow but not a person's kept set. That person's newer
+    kept version, stored under the shared row's identity, is hidden from the reader, who is
+    served the shared row. Fails when the hidden version cuts the identity's list under
+    both names, so the shared row shows no writer and loses its pin: a row the reader
+    cannot read changes their answer. The row reads as it does without the kept version."""
+    shared = {**_stored(TEAM, NOTE, "Shared text"), "memory_id": "id-note", "version": _ns(20)}
+    reader = LabelScope(targets=(TEAM,), shadows={SHADOW: (41,)})
+    history = [_ladder_row(TEAM, 0, "ana", "a"), _ladder_row(TEAM, 20, "carol", "c", pinned=True)]
+    kept = _ladder_row(SHADOW, 30, "bo", "k", label_set_id=9)
+    rows = []
+    for ladder in (history, [*history, kept]):
+        _Chain([shared], []).install(monkeypatch)
+        _real_facts(monkeypatch, {})
+        _real_ladder(monkeypatch, ladder, reader)
+        out = await chain.handle_memory_chain(_input(NOTE))
+        ((row,),) = [n.rows for n in out.nodes]
+        rows.append(row)
+    alone, beside = rows
+    assert (alone.written_by, alone.written_at) == ("carol", _AT + timedelta(minutes=20))
+    assert beside == alone
+
+
+async def test_a_hidden_version_in_a_row_s_own_history_cuts_it_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ladder ends a row's list above a version the reader cannot read, and the row
+    reads as cut there (`chain._cut_rows`). Fails when the row names the writer of its
+    newest version, which restated the hidden one's claim: that claim's writer is one the
+    reader may not be told."""
+    shared = {**_stored(TEAM, NOTE, "Shared text"), "memory_id": "id-note", "version": _ns(20)}
+    reader = LabelScope(targets=(TEAM,), unheld={TEAM: (E7,)})
+    ladder = [
+        _ladder_row(TEAM, 0, "ana", "a"),
+        _ladder_row(TEAM, 10, "bo", "b", removed=[E7]),
+        _ladder_row(TEAM, 20, "carol", "b"),
+    ]
+    _Chain([shared], []).install(monkeypatch)
+    _real_facts(monkeypatch, {})
+    _real_ladder(monkeypatch, ladder, reader)
+    out = await chain.handle_memory_chain(_input(NOTE))
+    ((row,),) = [n.rows for n in out.nodes]
+    assert (row.written_by, row.written_at) == ("", None)
+
+
+async def test_a_stated_status_notes_the_record_it_is_served_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A writer's record carries the removals its writer's row carried when it was written,
+    such as a kept version's then, which the row the reader is served may not. Fails when
+    the status it states is served on the row and the record is not noted with its label
+    columns: the record then misses a removal the answer drew on."""
+    hyp = "hyp:queue"
+    _Chain([_stored(TEAM, hyp, "Exports back up the queue", kind="hypothesis")], []).install(
+        monkeypatch
+    )
+    _real_facts(monkeypatch, {})
+    said = {"stated_status": "supported", "stated_at": _AT.isoformat(), "stated_by": "ana"}
+    record = KindRecord(
+        hyp,
+        ("writer", "-", "-"),
+        "r-1",
+        json.dumps(said),
+        _AT,
+        namespace=TEAM,
+        reach_removed=("e8#1:everyone",),
+    )
+
+    async def history(*_: Any) -> list[KindRecord]:
+        return [record]
+
+    monkeypatch.setattr(chain, "kind_record_history", history)
+    with request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(_input(hyp))
+    (node,) = out.nodes
+    assert [(a.source, a.outcome) for r in node.rows for a in r.assessments] == [
+        ("writer", "supported")
+    ]
+    assert served.removals == {"e8#1"} and served.namespaces == {TEAM}
+
+
+async def test_the_record_history_reads_each_record_s_label_columns() -> None:
+    """Fails when `kind_record_history` reads a record without the name, set and removals
+    it is stored with, which the chain notes when it serves what the record states."""
+    stored = {
+        "memory_key": "hyp:queue",
+        "identity_agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
+        "rid": "r-1",
+        "record_json": "{}",
+        "created_at": _AT,
+        "state": "active",
+        "valid_at": None,
+        "valid_to": None,
+        "version": 1,
+        "source_class": "asserted",
+        "namespace": SHADOW,
+        "label_set_id": 41,
+        "reach_removed": ["e8#1:everyone"],
+    }
+
+    class _RecordsCH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            return [_selected(sql, stored)]
+
+    client: Any = _RecordsCH()  # answers the history's statement
+    (record,) = await records.kind_record_history(
+        ORG, TEAM, "hypothesis", [("hyp:queue", "writer", "-", "-")], ch=client
+    )
+    assert (record.namespace, record.label_set_id, record.reach_removed) == (
+        SHADOW,
+        41,
+        ("e8#1:everyone",),
+    )

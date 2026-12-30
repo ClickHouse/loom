@@ -26,17 +26,21 @@ the leg's room on each side is what the walks left.
 
 Each row the answer serves goes to the run's record under the namespace it is stored in, a
 derived shadow's with its label set (`_note_rows`): a node's rows, a decision end's, the
-decision row a version is shown on, and each experiment an assessment counts. Each is noted
-once every node is built, so a leg that fails notes nothing. A key's rows are read under
-both names, and a person's kept version beside the shared one keeps its `memory_id`: a node
-shows the one of the two the reader is served (`_served_order`). A row's versions and kind
-states, read by the name it is stored under and its id, and its writer's stated statuses
-are facts of that row, under its label. What the chain reads without label columns is noted
-as a row of the namespace it is stored in (`request_work.note_served`), which records what
-any row stored there could carry: the seed's decision, read from its record and its
-writer's row, and a version's own statement and stamp, read from the decision's closed
-record. A decision's records and its writer's row are kept in the namespace itself, never
-in its derived shadow, and carry removals alone, so each records its target's removal
+decision row a version is shown on, and each writer record a stated status is served from,
+which carries the removals its writer's row had when it was written. An experiment an
+assessment counts is noted too, though the row's own label covers it
+(`record_kinds.assesses`). Each is noted once every node is built, so a leg that fails
+notes nothing. A key's rows are read under both names, and a person's kept version stored
+under the shared row's identity keeps that row's `memory_id`: a node shows the one of the
+two the reader is served (`_served_order`). A row's versions and kind states are read by
+the name it is stored under and its id, each name's list judged and cut apart
+(`upstream_reads.ladder_versions_by_name`), so a version the reader cannot read under one
+name changes nothing of a row under the other. What the chain reads without label columns
+is noted as a row of the namespace it is stored in (`request_work.note_served`), which
+records what any row stored there could carry: the seed's decision, read from its record
+and its writer's row, and a version's own statement and stamp, read from the decision's
+closed record. A decision's records and its writer's row are kept in the namespace itself,
+never in its derived shadow, and carry removals alone, so each records its target's removal
 summary and no label set. A suggestion's ends are noted once its answer is built
 (`link_suggestions`).
 """
@@ -89,7 +93,7 @@ from server.memory.store import KindRecord, kind_record_history, operator_edges
 from server.memory.store.operator_edges import ChainEdgeRead
 from server.memory.store.past_time import KeyId
 from server.memory.store.reads import kind_heads
-from server.memory.store.upstream_reads import ladder_versions, version_states
+from server.memory.store.upstream_reads import ladder_versions_by_name, version_states
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -210,9 +214,8 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
     heads: dict[str, dict[str, KindHead]] = {}
 
     async def shown(keys: list[str]) -> set[str]:
-        for h in await kind_heads(org, namespace, keys, scope=scope):
-            of_key = heads.setdefault(h.memory_key, {})
-            of_key[h.memory_id] = max(of_key.get(h.memory_id, h), h, key=_served_order)
+        for h in _served(await kind_heads(org, namespace, keys, scope=scope)):
+            heads.setdefault(h.memory_key, {})[h.memory_id] = h
         return {k for k in keys if k in heads}
 
     if not await shown([seed]):
@@ -277,7 +280,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
         )
         for k in keys
     ]
-    _note_rows([*(h for of_key in rows.values() for h in of_key), *facts.counted])
+    _note_rows([*(h for of_key in rows.values() for h in of_key), *facts.drawn])
     return MemoryChainOutput(
         seed=seed,
         seed_decision=decided,
@@ -365,7 +368,7 @@ async def _decision_leg(
     rows in its namespace, read and labelled as the walk's are; a version serves the
     decision's mined row with that version's outcome as its text (`_version_row`). An end
     with no such row is dropped. Each row an end serves is noted for the run's record
-    (`_note_rows`), with each experiment row an assessment of them counts, and a version's
+    (`_note_rows`), with what their assessments draw on (`_Facts.drawn`), and a version's
     statement or stamp, read without label columns from the closed record kept beside the
     decision's row, as a row of that row's namespace (`request_work.note_served`). Each is
     noted once every node is built, so a leg that fails notes nothing."""
@@ -404,8 +407,8 @@ async def _decision_leg(
     )
     nodes: dict[NodeId, ChainNode] = {}
     names: dict[NodeId, chain_text.NodeFacts] = {}
-    # Every node of `by_ns` is built below: their assessments' experiments are served.
-    noted: list[KindHead] = [x for of_ns in facts.values() for x in of_ns.counted]
+    # Every node of `by_ns` is built below, with what their assessments draw on.
+    noted: list[_Labelled] = [x for of_ns in facts.values() for x in of_ns.drawn]
     unlabelled: set[str] = set()
     for e in ends:
         shown = "" if e.namespace == namespace else e.namespace
@@ -442,10 +445,21 @@ async def _decision_leg(
     return _Leg(nodes, names, chain.links, chain.cut)
 
 
-def _note_rows(heads: Iterable[KindHead]) -> None:
-    """Note each of `heads`, rows the answer serves, for the run's record under the
-    namespace it is stored in with its label columns (`request_work.note_served_row`): a
-    derived shadow's row adds its label set, and every row its removal entries."""
+class _Labelled(Protocol):
+    """A row or record the answer serves, with the label columns it was read with."""
+
+    @property
+    def namespace(self) -> str: ...
+    @property
+    def label_set_id(self) -> int: ...
+    @property
+    def reach_removed(self) -> Sequence[str]: ...
+
+
+def _note_rows(heads: Iterable[_Labelled]) -> None:
+    """Note each of `heads`, rows or records the answer serves, for the run's record under
+    the namespace it is stored in with its label columns (`request_work.note_served_row`):
+    one under a derived shadow adds its label set, and each its removal entries."""
     for h in heads:
         request_work.note_served_row(
             h.namespace, label_set_id=h.label_set_id, reach_removed=h.reach_removed
@@ -463,7 +477,7 @@ def _served(rows: Iterable[KindHead]) -> list[KindHead]:
 
 def _served_order(h: KindHead) -> tuple[int, datetime, bool]:
     """How a read serves one of a key's rows that share a `memory_id`, a person's kept
-    version under the derived shadow and the shared one, which it keeps: the newer
+    version stored under the shared row's identity and that row, which it keeps: the newer
     version, as `labels.pair_of` serves it, then the newer row, and a tie to the target."""
     return (h.version, h.created_at, not naming.is_shadow(h.namespace))
 
@@ -577,14 +591,14 @@ RowId = tuple[str, str]
 class _Facts(NamedTuple):
     """What the answer reads beside the rows, each fact by the row it is of: each row's
     versions in version order with their event times and kind states; the rows whose list
-    of versions may miss an older one; each hypothesis row's assessments; and the
-    experiment rows those assessments count, which the answer serves with them and notes
-    once every node is built."""
+    of versions may miss an older one; each hypothesis row's assessments; and what those
+    assessments draw on, noted once every node is built: the writer records each stated
+    status is served from, and the experiment rows each counts."""
 
     versions: Mapping[RowId, list[Version]]
     cut: Collection[RowId]
     assessments: Mapping[RowId, list[KindAssessment]]
-    counted: Sequence[KindHead]
+    drawn: Sequence[_Labelled]
 
 
 async def _facts(
@@ -598,8 +612,8 @@ async def _facts(
     # only the keys of rows that hold one are read, beside the ladder rather than after it.
     held = sorted({h.memory_key for h in shown if record_kinds.state_value(h.memory_type, h.tags)})
     hypotheses = [h for h in shown if h.memory_type == "hypothesis"]
-    (ladder, cut), states, (assessed, counted) = await asyncio.gather(
-        ladder_versions(org, namespace, keys, scope=scope, states=False),
+    (ladder, cut), states, (assessed, drawn) = await asyncio.gather(
+        ladder_versions_by_name(org, namespace, keys, scope=scope, states=False),
         version_states(org, namespace, held, scope=scope),
         _assessments(org, namespace, hypotheses, scope),
     )
@@ -611,14 +625,16 @@ async def _facts(
         by_row.setdefault((v.namespace, v.memory_id), []).append(
             replace(v, state=kind_state.state) if kind_state else v
         )
-    return _Facts(by_row, _cut_rows(by_row, cut), assessed, counted)
+    return _Facts(by_row, _cut_rows(by_row, cut), assessed, drawn)
 
 
-def _cut_rows(by_row: Mapping[RowId, list[Version]], cut: Collection[KeyId]) -> set[RowId]:
+def _cut_rows(
+    by_row: Mapping[RowId, list[Version]], cut: Collection[tuple[str, KeyId]]
+) -> set[RowId]:
     """The rows of `by_row` whose list may miss an older version: the ladder cut their
-    identity's list short, or their id holds an older version under the other name, a
-    shared version a kept one revised or the row before it moved there, which is no
-    version of the row's own name and is not read as its history."""
+    identity's list under their name short, or their id holds an older version under the
+    other name, a shared version a kept one revised or the row before it moved there,
+    which is no version of the row's own name and is not read as its history."""
     first = {row: min(v.version for v in versions) for row, versions in by_row.items()}
     oldest: dict[str, int] = {}
     for (_, mid), version in first.items():
@@ -626,19 +642,19 @@ def _cut_rows(by_row: Mapping[RowId, list[Version]], cut: Collection[KeyId]) -> 
     return {
         row
         for row, versions in by_row.items()
-        if versions[0].identity in cut or first[row] > oldest[row[1]]
+        if (row[0], versions[0].identity) in cut or first[row] > oldest[row[1]]
     }
 
 
 async def _assessments(
     org: str, namespace: str, hypotheses: Sequence[KindHead], scope: ReadFilters
-) -> tuple[dict[RowId, list[KindAssessment]], list[KindHead]]:
+) -> tuple[dict[RowId, list[KindAssessment]], list[_Labelled]]:
     """Each hypothesis row's assessments, newest first, by row: the evidence edges into it
     from an experiment the caller can read that counts for it (`kind_status`: done, and
     readable by every reader of the row, `record_kinds.assesses`), and each status its
     writer stated, once a statement (a record restated without a status carries the last
-    one forward); with the experiment rows those assessments count, since an assessment
-    says what they are: done, and counting."""
+    one forward); with what they draw on: the record each stated status is read from and
+    each experiment row an assessment counts."""
     if not hypotheses:
         return {}, []
     keys = sorted({h.memory_key for h in hypotheses})
@@ -657,7 +673,7 @@ async def _assessments(
     for r in history:
         records.setdefault((*r.identity, r.memory_key), []).append(r)
     out: dict[RowId, list[KindAssessment]] = {}
-    counted: list[KindHead] = []
+    drawn: list[_Labelled] = []
     for h in hypotheses:
         found: list[Assessment] = []
         for e in evidence:
@@ -666,16 +682,21 @@ async def _assessments(
             counts = [x for x in experiments.get(e.from_key, ()) if assesses(x, h)]
             if counts:
                 found.append(edge_assessment(e))
-                counted += counts
+                # The row's own label covers theirs (`assesses`): noted in depth.
+                drawn += counts
+        # A record carries the removals its writer's row had when it was written, which
+        # the shown row may not: a kept version's, current then, or one declassified since.
         stated = {
-            a.at: a
+            a.at: (a, r)
             for r in records.get(h.identity, ())
             if (a := record_kinds.writer_assessment(r.record_json, r.created_at))
         }
+        drawn += [r for _, r in stated.values()]
+        said = [a for a, _ in stated.values()]
         out[(h.namespace, h.memory_id)] = [
-            _assessment(a) for a in sorted([*found, *stated.values()], key=_at, reverse=True)
+            _assessment(a) for a in sorted([*found, *said], key=_at, reverse=True)
         ]
-    return out, counted
+    return out, drawn
 
 
 def _at(a: Assessment) -> datetime:
