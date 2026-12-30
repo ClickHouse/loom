@@ -851,8 +851,13 @@ async def test_a_search_returns_its_time_and_whether_its_answer_lost_a_part(monk
     seen: dict[str, Any] = {}
 
     async def search(org, namespaces, text, caller, *, limit, whole_org, lexical_weight):
-        seen.update(org=org, text=text, whole_org=whole_org, tag=ch.current_query_tag())
-        seen.update(lexical_weight=lexical_weight)
+        seen.update(
+            org=org,
+            text=text,
+            whole_org=whole_org,
+            lexical_weight=lexical_weight,
+            tag=ch.current_query_tag(),
+        )
         return _content(("partial", "deadline"))
 
     monkeypatch.setattr(content_search, "search", search)
