@@ -44,7 +44,14 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import dedup, document_rules, legal_holds, source_claims, writes
+from server.knowledge.app import (
+    dedup,
+    document_rules,
+    legal_holds,
+    protection,
+    source_claims,
+    writes,
+)
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target
 from server.knowledge.domain.review_rules import review_rules_of
@@ -1498,6 +1505,83 @@ async def test_a_protection_or_visibility_edit_of_a_hidden_document_answers_as_a
         world.put(doc)
         assert await _answered(**sent) == missing
     assert edits.stored == []
+
+
+PROTECTOR = f"human:{ANOTHER}"  # set the protection: a person neither actor is
+
+
+def _remover(monkeypatch: pytest.MonkeyPatch, *, admin: bool) -> list[str]:
+    """A removal's checks: no spelling ties the caller to PROTECTOR, the server is not
+    a single user's, and the caller administers the target when `admin`, as the gate
+    answers, which refuses every caller a derived shadow. The namespaces asked, in order."""
+    reached: list[str] = []
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        reached.append(namespace)
+        return admin and not naming.is_reserved_name(namespace)
+
+    async def subject_aliases(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(protection.authz, "row_reach", row_reach)
+    monkeypatch.setattr(protection.aliases, "subject_aliases", subject_aliases)
+    monkeypatch.setattr(protection, "single_user_person", lambda: "")
+    return reached
+
+
+@pytest.mark.parametrize("actor", [AGENT, PERSON], ids=["agent", "person"])
+@pytest.mark.parametrize("protected", [True, False], ids=["set", "unset"])
+async def test_a_protection_edit_of_a_hidden_document_another_person_protected_is_missing(
+    world: World,
+    edits: Edits,
+    monkeypatch: pytest.MonkeyPatch,
+    actor: str,
+    protected: bool,
+) -> None:
+    """Another person protected the document, and the caller administers the target.
+    Fails when a document the caller's labels hide (a target row carrying a removal it
+    does not hold, a shadow row of a set it does not read) is answered other than as an
+    address with no document: an agent's 403, a person's unchanged answer or removal, or
+    any check of who may remove it, which would confirm it exists."""
+    _person_or_agent(monkeypatch, actor)
+    _scope(monkeypatch, served=False, unheld="r9")
+    reached = _remover(monkeypatch, admin=True)
+    missing = await _answered(protected=protected)
+    assert missing[:2] == ("HTTPException", 404)
+    for doc in (
+        _doc(NS, 2, removed="r9", protected_by=PROTECTOR),
+        _doc(SHADOW, 3, protected_by=PROTECTOR),
+    ):
+        world.live.clear()
+        world.put(doc)
+        assert await _answered(protected=protected) == missing
+    assert (edits.stored, reached) == ([], [])
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["admin", "not admin"])
+async def test_a_removal_of_a_served_shadow_documents_protection_is_judged_in_its_target(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """A labelled document is administered in its target, the namespace a grant names.
+    Fails when the removal asks whether the caller administers the derived shadow that
+    stores the document, which the gate refuses every caller, so no admin removes the
+    protection; or when the refusal names the shadow."""
+    world.put(_doc(SHADOW, 2, protected_by=PROTECTOR))
+    _scope(monkeypatch, served=True)
+    _person_or_agent(monkeypatch, PERSON)
+    reached = _remover(monkeypatch, admin=admin)
+    if admin:
+        out = await _edit(protected=False)
+        assert out.updated and edits.stored == [(SHADOW, SHADOW)]
+    else:
+        with pytest.raises(AuthInsufficientError) as refused:
+            await _edit(protected=False)
+        assert refused.value.extra == {
+            "reason": "protection_owner",
+            "can_remove": [PROTECTOR, f"admins of {NS}"],
+        }
+        assert SHADOW not in refused.value.message and edits.stored == []
+    assert reached == [NS]
 
 
 @pytest.mark.parametrize("protected", ["prefix", "document"])

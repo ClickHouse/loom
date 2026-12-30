@@ -1969,12 +1969,14 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   leaves out stored links, and the answer retains the proof of each mirrored copy a path
   rests on and notes each row a path draws on, as it does for the links it serves.
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
-  `relation_retired` (a relation of its path is no longer an accepted stored relation,
-  and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
-  stored form this build cannot read, which `namespace.list_ontology` lists as a rule
-  with an empty path) and `rule_too_long` (a path longer than
-  `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
-  `namespace.list_ontology` still lists it whole, with the limit in `derived_max_path`).
+  `relation_retired` (a relation of its path is no longer an accepted stored relation:
+  the rule is left out before any rule runs, so it reads nothing, takes no share of the
+  node budget and notes no row; `links_derived.rules_for`), `nodes`, `seeds`, `hub`,
+  `rules_capped`, `rule_unreadable` (a stored form this build cannot read, which
+  `namespace.list_ontology` lists as a rule with an empty path) and `rule_too_long` (a
+  path longer than `knowledge_derived_rule_max_path` allows now, stored before the limit
+  was lowered; `namespace.list_ontology` still lists it whole, with the limit in
+  `derived_max_path`).
   `nodes` and `seeds` also set `truncated`, and count the walk as `cut` in
   `loom.links.derived_evaluations`; a `hub` alone does neither.
 - **Under a rule's name.** A links read skips the rows stored under the rule names of
@@ -2102,8 +2104,12 @@ the call's arguments, so it compiles them again for the parked refs of the names
 own documents it reads, and compiles nothing when it holds none: `linked_to` as the
 search compiles it, and `not_linked` over the documents of those refs alone, in their
 namespaces whatever the source filter selects now, with no candidate read and no bound,
-since the page's first answer kept those documents under the bounds. A source gone since
-the first answer refuses no page. A later page of a `search.query` listing by date also
+since the page's first answer kept those documents under the bounds. A labelled
+document's ref names the derived shadow that stores it, and its links are judged under the
+reader's label scope of its target, as the search judged them: once the reader lost its
+set, it holds no link and its links count for nothing, and the page leaves out and reads
+what a page whose document is gone does. A source gone since the first answer refuses no
+page. A later page of a `search.query` listing by date also
 plans its knowledge section from the call's arguments (`_listed_on`), for the documents
 past its cursor, its facet counts and `set_changed`: that compiles both filters over the
 scope under their bounds, as the first page does, so a filter past a bound by then
