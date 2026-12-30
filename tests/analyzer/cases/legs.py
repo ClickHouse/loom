@@ -950,6 +950,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.canonical_refs(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
+    # A person's kept delete judges her own summaries by the sources she is served.
+    await M.served_source_keys(ORG, NS, ["k1"], await label_scope.scope(ORG, [NS]), ch=ch)
     # The user_id axis drives a rollback's two history reads with and without a retention
     # window in force.
     window = {"retention_days": 30, "now_s": 1_700_000_000} if c["user_id"] else {}

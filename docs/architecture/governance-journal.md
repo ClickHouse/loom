@@ -43,14 +43,14 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    (`memory.delete`, a version that reads for nobody, and `memory.delete_version`) have
    the write fence write it once the tombstone's head compare and refusal checks passed,
    right before the tombstone (`handlers._write_tombstone_row`), so the record still
-   comes before anything is removed. The check a `memory.delete_version` owes goes right after the record, in the
-   head's transaction or inside the fence, so no check is owed without its record
-   ([lifecycle](memory-architecture.md#lifecycle)). A block that writes before the head's
-   commit or the store's write, or makes none, writes the record on its own first
-   (`record_pending`): a `knowledge.delete` of a source with no live document, and a
-   `knowledge.bulk_delete` that retires chunks of already-deleted or orphaned sources
-   before its tombstones, or names no live document. When the block ends with no such
-   write, or raises, the record is written on the way out: a commit may have landed
+   comes before anything is removed. The check a `memory.delete_version` owes goes right
+   after the record, in the head's transaction or inside the fence, so no check is owed
+   without its record ([lifecycle](memory-architecture.md#lifecycle)). A block that writes
+   before the head's commit or the store's write, or makes none, writes the record on its
+   own first (`record_pending`): a `knowledge.delete` of a source with no live document,
+   and a `knowledge.bulk_delete` that retires chunks of already-deleted or orphaned
+   sources before its tombstones, or names no live document. When the block ends with no
+   such write, or raises, the record is written on the way out: a commit may have landed
    although its caller saw an error, and replaying a restrictive record only restricts. A
    block that knows it removed nothing drops the record instead (`removed_nothing`): a
    `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`

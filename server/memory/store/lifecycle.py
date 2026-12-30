@@ -24,7 +24,7 @@ from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import jobs, pg, pg_lease
+from server.core import jobs, label_scope, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
@@ -1213,6 +1213,52 @@ async def live_source_keys(
     return {str(r["memory_key"]) for r in rows}
 
 
+async def served_source_keys(
+    org: str,
+    namespace: str,
+    keys: list[str],
+    label: label_scope.LabelScope,
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Which of `keys` have a live head under `namespace`'s target or the target's derived
+    shadow that `label`, a request's label scope of that target, admits: the sources whose
+    versions that request is served (`live_source_keys` reads every version). The scope's
+    condition names the target and its shadow alone."""
+    if not keys:
+        return set()
+    if pg.enabled():
+        return await pg_memory.live_keys(org, key_names(namespace), keys, label=label)
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    served = label_scope.namespaces_sql(label, params)
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT memory_key FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {served}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        params=params,
+    )
+    return {str(r["memory_key"]) for r in rows}
+
+
+class ReaderSummaries(NamedTuple):
+    """The summaries a person's delete of her kept version judges by the versions she is
+    served: those whose label holds one of `entries`, her kept entries, which no one else
+    reads, so no other reader's evidence is at stake. `label` is her request's label scope
+    of the target. With `alone`, every other summary is left as it is."""
+
+    entries: frozenset[str]
+    label: label_scope.LabelScope
+    alone: bool
+
+    def holds(self, row: Mapping[str, Any]) -> bool:
+        """Whether the summary `row` carries one of the person's kept entries."""
+        return any(str(e) in self.entries for e in row.get("input_namespaces") or ())
+
+
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
     return frozenset(str(t)[4:] for t in (tags or []) if str(t).startswith("src:"))
 
@@ -1225,6 +1271,7 @@ async def downgrade_consolidated_dependents(
     ch: _CHClient | None = None,
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
+    reader: ReaderSummaries | None = None,
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1240,7 +1287,9 @@ async def downgrade_consolidated_dependents(
     request's label condition of one stored row (`label_scope.admits`), picks the
     summaries counted: those it keeps. With `leave_served` those are left as they are, so
     the removal of a version that reads for nobody (`handlers.delete_unread_row`) changes
-    no row its caller reads.
+    no row its caller reads. With `reader`, a person's delete of her kept version, the
+    summaries that carry her kept entry are judged by the versions of their sources she is
+    served instead, and with `reader.alone` no other summary is judged.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
     Best effort; the caller never fails on it."""
     ch = ch or _default_client()
@@ -1248,7 +1297,14 @@ async def downgrade_consolidated_dependents(
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
         gone, flagged, counted, moved = await _judge_dependents(
-            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
+            org,
+            namespace,
+            source_key,
+            written,
+            ch=ch,
+            served=served,
+            leave_served=leave_served,
+            reader=reader,
         )
         written |= gone | flagged
         tombstoned += len(gone & counted)
@@ -1269,6 +1325,7 @@ async def _judge_dependents(
     ch: _CHClient,
     served: Callable[[Any], bool] | None,
     leave_served: bool,
+    reader: ReaderSummaries | None = None,
 ) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
@@ -1276,16 +1333,28 @@ async def _judge_dependents(
     by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
     counted = {k for k, row in found.items() if served is None or served(row)}
+    theirs = set() if reader is None else {k for k, row in found.items() if reader.holds(row)}
     judged = {
         k: _sources(row["tags"])
         for k, row in found.items()
-        if k not in done and not (leave_served and k in counted)
+        if k not in done
+        and not (leave_served and k in counted)
+        and (reader is None or not reader.alone or k in theirs)
     }
     if not judged:
         return set(), set(), counted, False
-    live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
-    orphaned = [k for k, srcs in judged.items() if not srcs & live]
-    stale = [k for k, srcs in judged.items() if srcs & live]
+    every = set().union(*(s for k, s in judged.items() if k not in theirs))
+    live = await live_source_keys(org, namespace, sorted(every), ch=ch)
+    read: set[str] = set()
+    if reader is not None:
+        held = set().union(*(s for k, s in judged.items() if k in theirs))
+        read = await served_source_keys(org, namespace, sorted(held), reader.label, ch=ch)
+
+    def alive(k: IdentityKey) -> bool:
+        return bool(judged[k] & (read if k in theirs else live))
+
+    orphaned = [k for k in judged if not alive(k)]
+    stale = [k for k in judged if alive(k)]
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     kept: list[IdentityKey] = []

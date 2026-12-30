@@ -141,9 +141,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def refusal(*_: Any, **__: Any) -> None:
         s.sent.append(("refusal", None))
 
-    async def all_of(rows: list[Any], *_: Any) -> list[Any]:
-        return list(rows)
-
     async def head(*_: Any, **__: Any) -> MemoryRow:
         return _head()
 
@@ -167,7 +164,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(refusals, "check_clickhouse", nothing)
     monkeypatch.setattr(refusals, "record_clickhouse", refusal)
     monkeypatch.setattr(handlers.protection_gate, "refuse_early", nothing)
-    monkeypatch.setattr(handlers.protection_gate, "left_to", all_of)
     monkeypatch.setattr(handlers, "hear_new_rows", nothing)
     # memory.delete_version reads the head it deletes, and its reconciliation the history.
     monkeypatch.setattr(memory_repo, "get_by_key", head)

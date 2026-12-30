@@ -4679,8 +4679,8 @@ name of a target and its derived shadow: whatever its label for a keyed write, a
 caller is not served live. A key is one logical row across both names, and the op's own
 row records its change; a delete records each version's id in its governance removal's
 record. A row for a version a keyed write supersedes would name one the caller may not be
-served, as a webhook would. Under the Postgres authority the
-tombstone's commit writes the `memory.revision` row every committed version has
+served, as a webhook would. Under the Postgres authority the tombstone's commit writes the
+`memory.revision` row every committed version has
 ([labels](labels.md#one-current-version-per-key)).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage

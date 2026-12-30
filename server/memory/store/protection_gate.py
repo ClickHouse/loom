@@ -142,16 +142,6 @@ async def keys_held_apart(
     }
 
 
-async def left_to[R](heads: Sequence[R], action: Action) -> list[R]:
-    """`heads`, versions of one key, less those the rule keeps from this call, for a removal
-    whose record must name only what it may remove. Reads no rule when nobody stands behind
-    one."""
-    if not any(map(protection.is_protected, heads)):
-        return list(heads)
-    leaves = await skipper(*rule_scope(heads[0]), action)
-    return [head for head in heads if not leaves(head)]
-
-
 async def skipper(
     org: str, namespace: str, action: Action, *, counted: bool = True, ch: _CHClient | None = None
 ) -> Callable[[Any], bool]:

@@ -4099,14 +4099,21 @@ tombstoned one included.
   record names that version's id and goes with its tombstone (one removal when both
   names hold the same id); the key's run ledger and kind records go once. A version the
   caller is not served stays live, named in no record, webhook or audit row: its writer
-  did not ask for it gone. A key whose only live versions are such ones answers as a key
-  with none, under the identity named and through the `agent="*"` fallback alike, and
-  sends the statements of one. Every answer leaves its store figures out of its
-  `Server-Timing` and its ledger row (`request_work.withhold_store_parts`): the key's
-  read takes its versions under every label set, and a kept version's removal retires
-  the key's state only when no version, served or not, keeps the key live, so the
-  statements counted and the bytes read would tell a hidden version from none. The
-  response time and `cost.summary` can still tell them apart.
+  did not ask for it gone. The key's run ledger stays with it (`Pair.unserved`). Its kind
+  record is judged as on every delete, by its writer's row under the target, the only
+  name a record is written beside, on both authorities (`records._LIVE_KIND_ROWS`,
+  `pg_records._HEAD_WRITER_LIVE`): left under the target, that version keeps the record,
+  which is its own; left under the shadow, it keeps none, and the record goes, since it
+  holds the text of the deleted version or of a version that one replaced. A key whose
+  only live versions are such ones answers as a key with none, under the identity named
+  and through the `agent="*"` fallback alike, and sends the statements of one. Every
+  answer leaves its store figures out of its `Server-Timing` and its ledger row
+  (`request_work.withhold_store_parts`): the key's read takes its versions under every
+  label set, and what a removal retires (the run ledger, the record, the summaries
+  judged) depends on whether a version the caller is not served keeps the key live, so
+  the statements counted and the bytes read would tell a hidden version from none. The
+  answer counts no ledger or record row, and the response time and `cost.summary` can
+  still tell them apart.
   When the version under the other name cannot be tombstoned, or its record cannot be
   written, the summaries are judged all the same and the delete fails, since reads serve
   that version next. A record that could not be written, or a refusal of that version's
@@ -4119,13 +4126,17 @@ tombstoned one included.
   under either name, whoever deletes, so what a delete removes never depends on what its
   caller reads; the reply counts the ones the caller reads. The cost is one bit: a
   summary the caller reads whose source, the deleted key included, is live only in a
-  version the caller is not served is downgraded, not tombstoned, and one that cites a
-  kept version's key is left as it is while such a version keeps the key live, so its
-  state and the reply's counts tell the caller that such a version exists. A summary
-  `memory.consolidate` builds carries its sources' labels, so this needs a source
-  labelled after its summary was built. Judging on the served versions alone would
-  instead let a caller without the label tombstone a summary whose evidence its readers
-  still hold. `memory.unpin` answers a missing key when nothing is served.
+  version the caller is not served is downgraded, not tombstoned, so its state and the
+  reply's counts tell the caller that such a version exists. A summary carries the
+  labels of the versions it was built from, so a caller that reads it reads those, and
+  this needs a version of a source the summary was not built from: one written or
+  relabelled since it was built, or one that lived beside the version it was built from
+  under the other name (a proposal beside an accepted fact, a supersession that
+  failed). Judging on the served versions alone would instead let a caller without the
+  label tombstone a summary whose evidence its readers still hold. A person's delete of
+  her kept version judges the summaries that carry her kept entry by what she is served
+  instead ([kept versions and sharing](#kept-versions-and-sharing)). `memory.unpin`
+  answers a missing key when nothing is served.
 - **Version delete.** `memory.delete_version` removes the version its caller is served.
   Its check then reads the key's newest version from the key's history under the name
   that version is stored in, whatever the caller reads, so a write it did not see, of
@@ -4171,8 +4182,9 @@ tombstoned one included.
   caller's scope admits: the rest (a shadow row it may not read, and for an org pattern a
   mirror's or code store's row) are tombstoned unannounced, as a keyed write supersedes
   a version it does not serve: the pattern refuses the value whoever reads it. A failure
-  over those is logged and answered as if they had not matched. Under the Postgres authority the sweep's parked heads are read under the
-  namespace and its shadow too, with the label columns they are judged by.
+  over those is logged and answered as if they had not matched. Under the Postgres
+  authority the sweep's parked heads are read under the namespace and its shadow too, with
+  the label columns they are judged by.
 - **Documents.** A source address is one document across a target and its shadow
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when
@@ -4398,8 +4410,14 @@ test fails any function under `server/` that calls `pair_of` without either.
 - **Delete.** `memory.delete` and `knowledge.delete` served a kept version remove that
   version alone, and the shared one stays for every other reader. A memory's kept version
   deleted while a version of its key stays live, whoever reads it, takes only its own
-  vectors and chunks: the key's procedure run ledger, its record and the summaries built
-  from it rest on that version and stay as they are. Served the shared version, or none,
+  vectors and chunks: the key's procedure run ledger and its record rest on that version
+  and stay as they are, and so do the summaries built from the key while the person is
+  served such a version. When she is served none, the summaries that carry her kept
+  entry, which only she reads, are judged by the versions of their sources she is served
+  (`handlers._judge_kept_summaries`, `lifecycle.ReaderSummaries`), so their outcome and
+  the reply's counts are the same whether or not a version she cannot read keeps the key
+  live; the other summaries are judged on every live version once no version of the key
+  stays live, and left as they are while one does. Served the shared version, or none,
   they leave the kept version live.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row

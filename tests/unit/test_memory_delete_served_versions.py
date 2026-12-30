@@ -1,11 +1,12 @@
 """memory.delete removes only the versions of a key its caller is served. A version stored
-in the derived shadow under a label set the caller does not read stays live, and a key
-whose only version is such a one answers as a key with none. Each case runs the same
-delete in a world that holds the hidden version and in one that does not: the answers,
-the statements sent, the governance records, the audit rows and the labels noted for the
-call's audit rows are the same, and the answer's `Server-Timing` and ledger row name no
-statement count or bytes read in either. The rows live in loom.memory on
-clickhouse-local."""
+in the derived shadow under a label set the caller does not read, or under the namespace
+itself carrying a removal the caller does not hold, stays live, and a key whose only
+version is such a one answers as a key with none. Each case runs the same delete in a
+world that holds the hidden version and in one that does not: the answers, the
+governance records, the audit rows, the labels noted for the call's audit rows and the
+notes are the same, and the answer's `Server-Timing` and ledger row name no statement
+count or bytes read in either. The rows live in loom.memory on clickhouse-local, and
+every row a case reads back is compared whole."""
 
 from __future__ import annotations
 
@@ -25,11 +26,11 @@ from server.core import governance_journal, label_scope, naming, request_work
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
-from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import labels
 from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec, view
 
 pytestmark = [
@@ -41,6 +42,8 @@ ORG, NS, KEY = "o", "n", "plan"
 SHADOW = naming.shadow_of(NS)
 MEMORY_ID = "00000000-0000-0000-0000-00000000000a"
 OTHER_ID = "00000000-0000-0000-0000-00000000000b"
+SUMMARY_ID = "00000000-0000-0000-0000-00000000000c"
+RECORD_ID = "00000000-0000-0000-0000-0000000000d1"
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 # The label sets of the shadow: the caller reads SEEN and KEPT, and not UNSEEN.
 SEEN, UNSEEN, KEPT = 11, 22, 33
@@ -50,9 +53,18 @@ _ENTRIES = {
     UNSEEN: ["r2#0"],
     KEPT: ["r1#0", label_scope.kept_entry(PERSON)],
 }
+# A removal the caller does not hold: a row of the namespace itself that carries it is
+# hidden from the caller.
+GONE = "r9#0"
 CALLER = AuthInfo(subject="user:u1", org=ORG, namespaces=("*",), roles=(), is_service_account=False)
 _WRITTEN = datetime(2026, 1, 1)
 _OLD, _NEW = 1_900_000_000_000_000_000, 1_900_000_005_000_000_000
+# What a tombstone writes over the row it deletes; it carries every other column.
+_TOMBSTONE_WRITES = frozenset(
+    {"version", "updated_at", "tombstoned_at", "expires_at", "source_trace"}
+)
+# What the tombstone of a summary none of whose sources lives writes over it.
+_SUMMARY_TOMBSTONE_WRITES = frozenset({"version", "updated_at", "tombstoned_at", "invalid_at"})
 
 
 class _LoggedCH(KeptCH):
@@ -80,8 +92,8 @@ class _LoggedCH(KeptCH):
 
 
 def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
-    """loom.memory and its history on clickhouse-local, behind every client the delete
-    reads and writes through."""
+    """loom.memory and its history, the run ledger and the records on clickhouse-local,
+    behind every client the delete reads and writes through."""
     from server.core import ch as ch_mod
 
     path.mkdir()
@@ -93,11 +105,13 @@ def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
         ddl_less_vector_codec("memory_embeddings"),
         ddl_less_vector_codec("memory_chunks"),
         ddl("procedure_runs"),
+        ddl("memory_records"),
         ddl("publication_requests"),
         ddl("namespaces"),
     )
     monkeypatch.setattr(hm, "get_client", lambda: ch)
     monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.records._default_client", lambda: ch)
     for name in ("query_all", "query_one", "insert", "execute"):
         monkeypatch.setattr(ch_mod.get_client(), name, getattr(ch, name))
     return ch
@@ -109,10 +123,12 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         # The caller's scope of the target reads the SEEN and KEPT sets of its shadow, and
-        # knows every set the shadow holds, as a loader that read the shadow whole does.
+        # knows every set the shadow holds, as a loader that read the shadow whole does; it
+        # does not hold the removal GONE.
         shadows = {naming.shadow_of(t): (SEEN, KEPT) for t in targets or ()}
         return LabelScope(
             targets=targets,
+            unheld={t: (GONE,) for t in targets or ()},
             shadows=shadows,
             loaded={s: frozenset({SEEN, UNSEEN, KEPT}) for s in shadows},
             kept={s: frozenset({KEPT}) for s in shadows},
@@ -131,10 +147,14 @@ def _row(
     version: int,
     agent: str = "a",
     memory_id: str = MEMORY_ID,
-    actor: str = "process:writer",
+    memory_key: str = KEY,
+    memory_type: str = "procedural",
+    removed: tuple[str, ...] = (),
+    tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """A version of the key under the shadow, stored with label set `label`, or under the
-    namespace itself with none (`label` 0), under `agent`."""
+    namespace itself with none (`label` 0), carrying the removals `removed`, under
+    `agent`."""
     value = f"steps of {label}"
     return build_first_version_row(
         {
@@ -143,20 +163,39 @@ def _row(
             **WHO,
             "agent": agent,
             "memory_id": memory_id,
-            "memory_key": KEY,
-            "memory_type": "procedural",  # not embedded: no vector to retire
+            "memory_key": memory_key,
+            "memory_type": memory_type,
             "value": json.dumps(value),
             "value_json": "{}",
             "content_sha256": sha256_value(value),
-            "actor": actor,
+            "actor": "process:writer",
             "source_class": "imported",
             "confidence": 1.0,
             "version": version,
             "label_set_id": label,
             "input_namespaces": _ENTRIES.get(label, []),
+            "reach_removed": list(removed),
+            "tags": list(tags),
         },
         now=_WRITTEN,
     )
+
+
+# The key's procedure run ledger and the record its writer's row under the namespace
+# itself wrote, as each delete's world holds them.
+_RUN = {"org": ORG, "namespace": NS, "memory_key": KEY, "agent": "a", "ok": True}
+_RECORD = {
+    "record_id": RECORD_ID,
+    "org": ORG,
+    "namespace": NS,
+    "schema_id": RECORD_ID,
+    "schema_name": "requirement",
+    "memory_key": KEY,
+    "memory_id": MEMORY_ID,
+    "identity_agent": "a",
+    "record_json": json.dumps({"name": "plan"}),
+    "version": 1,
+}
 
 
 async def _as(caller: AuthInfo | None, call: Callable[[], Awaitable[Any]]) -> Any:
@@ -172,16 +211,21 @@ async def _as(caller: AuthInfo | None, call: Callable[[], Awaitable[Any]]) -> An
 
 class _Run:
     """What one delete answered and left: the answer, the statements it sent, the
-    governance records and audit rows it wrote, the request's work bag, and the key's live
-    rows after it, by (namespace, agent)."""
+    governance records and audit rows it wrote, its notes, the request's work bag, every
+    row of loom.memory by (namespace, agent, key) as it reads before and after the call,
+    the key's run ledger rows and its records' (status, tombstoned) after it."""
 
     def __init__(self) -> None:
         self.out: Any = None
         self.log: list[tuple[Any, ...]] = []
         self.records: list[tuple[str, str, dict[str, Any]]] = []
         self.audit: list[dict[str, Any]] = []
+        self.notes: list[str] = []
         self.work = request_work.RequestWork()
-        self.live: dict[tuple[str, str], int] = {}
+        self.before: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.after: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.runs = 0
+        self.kind_records: list[tuple[str, bool]] = []
 
     def answer(self) -> dict[str, Any]:
         """The answer less its version, a fresh stamp on every call."""
@@ -190,6 +234,35 @@ class _Run:
     def labels_noted(self) -> list[Any]:
         return sorted(json.dumps(v, sort_keys=True, default=str) for v in self.work.row_labels)
 
+    def live(self) -> dict[tuple[str, str, str], int]:
+        """The live rows after the call, by (namespace, agent, key), with their version."""
+        return {k: int(r["version"]) for k, r in self.after.items() if r["tombstoned_at"] is None}
+
+    def kept_whole(self, at: tuple[str, str, str]) -> None:
+        """The row at `at` reads back after the call exactly as it read before."""
+        assert self.after[at] == self.before[at]
+
+    def rewritten(self, at: tuple[str, str, str], writes: frozenset[str]) -> dict[str, Any]:
+        """The row at `at` after the call, drawn above the row it read before, with every
+        column as stored but `writes`."""
+        head, stored = self.after[at], self.before[at]
+        assert head["version"] > stored["version"]
+        carried = {c: v for c, v in head.items() if c not in writes}
+        assert carried == {c: v for c, v in stored.items() if c not in writes}
+        return head
+
+    def tombstoned(self, at: tuple[str, str, str], trace: str = "") -> None:
+        """The row at `at` is the tombstone of the row it read before, with `trace` as its
+        source_trace."""
+        head = self.rewritten(at, _TOMBSTONE_WRITES)
+        assert head["tombstoned_at"] is not None and head["expires_at"] is None
+        assert head["source_trace"] == trace
+
+
+async def _rows(ch: KeptCH) -> dict[tuple[str, str, str], dict[str, Any]]:
+    rows = await ch.query_all("SELECT * FROM loom.memory FINAL")
+    return {(r["namespace"], r["agent"], r["memory_key"]): r for r in rows}
+
 
 async def _deleted(
     monkeypatch: pytest.MonkeyPatch,
@@ -197,12 +270,17 @@ async def _deleted(
     rows: list[dict[str, Any]],
     *,
     agent: str = "a",
+    held: bool = False,
 ) -> _Run:
-    """memory.delete of the key under `agent` by the caller, over a world of `rows`."""
+    """memory.delete of the key under `agent` by the caller, over a world of `rows` and,
+    when `held`, the key's run ledger and record."""
     run = _Run()
     ch = _world(monkeypatch, path)
     if rows:
         await ch.insert("loom.memory", rows)
+    if held:
+        await ch.insert("loom.procedure_runs", [_RUN])
+        await ch.insert("loom.memory_records", [_RECORD])
 
     async def record(changes: Any, **_kw: Any) -> list[str]:
         batch = [changes] if isinstance(changes, governance_journal.Change) else list(changes)
@@ -217,17 +295,21 @@ async def _deleted(
     monkeypatch.setattr("server.observability.audit.emit", audited)
     monkeypatch.setattr("server.observability.audit.emit_strict", audited)
     body = MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **{**WHO, "agent": agent})
-    with request_work.bind(run.work):
+    run.before = await _rows(ch)
+    with request_work.bind(run.work), degradations.scoped() as notes:
         ch.logging = True
         run.out = await _as(CALLER, lambda: hm.handle_memory_delete(body))
         ch.logging = False
+    run.notes = [str(n) for n in notes]
     run.log = ch.log
+    run.after = await _rows(ch)
+    runs = await ch.query_all("SELECT count() AS n FROM loom.procedure_runs")
+    run.runs = int(runs[0]["n"])
     found = await ch.query_all(
-        "SELECT namespace, agent, version FROM loom.memory FINAL "
-        "WHERE memory_key = {k:String} AND tombstoned_at IS NULL",
-        {"k": KEY},
+        "SELECT toString(status) AS status, tombstoned_at IS NOT NULL AS gone "
+        "FROM loom.memory_records FINAL"
     )
-    run.live = {(r["namespace"], r["agent"]): int(r["version"]) for r in found}
+    run.kind_records = [(str(r["status"]), bool(r["gone"])) for r in found]
     return run
 
 
@@ -235,6 +317,18 @@ def _shapes(log: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """The statements of `log` without their parameters: a tombstone's version and time
     are drawn from the clock on each run."""
     return [entry[:2] if entry[0] == "query" else entry for entry in log]
+
+
+def _same_answers(hidden: _Run, none: _Run) -> None:
+    """What the caller can tell of either delete is the same: the answer, the records, the
+    audit rows, the labels noted for them and the notes, and neither names a store
+    figure."""
+    assert hidden.answer() == none.answer()
+    assert hidden.records == none.records
+    assert hidden.audit == none.audit
+    assert hidden.labels_noted() == none.labels_noted()
+    assert hidden.notes == none.notes
+    assert hidden.work.store_parts_withheld and none.work.store_parts_withheld
 
 
 @pytest.mark.parametrize("agent", ["a", "b"], ids=["its-identity", "another-agent"])
@@ -251,83 +345,124 @@ async def test_a_key_whose_only_version_is_hidden_is_left_and_answered_as_missin
         with monkeypatch.context() as m:
             runs[world] = await _deleted(m, tmp_path / world, rows)
     hidden, none = runs["hidden"], runs["none"]
-    assert hidden.answer() == none.answer()
+    _same_answers(hidden, none)
     assert hidden.out.tombstoned is False and hidden.out.found is False
     assert hidden.log == none.log
-    assert hidden.records == none.records == []
-    assert hidden.audit == none.audit
-    assert hidden.labels_noted() == none.labels_noted()
-    assert hidden.live == {(SHADOW, agent): _OLD}
-    assert hidden.work.store_parts_withheld and none.work.store_parts_withheld
+    assert hidden.records == []
+    hidden.kept_whole((SHADOW, agent, KEY))
+    assert hidden.live() == {(SHADOW, agent, KEY): _OLD} and none.live() == {}
 
 
-@pytest.mark.parametrize("newer", ["served", "hidden"])
-async def test_a_delete_beside_a_hidden_version_leaves_it_and_sends_what_one_without_does(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, newer: str
+# The two orders of a served version and a hidden one under the other name: the served one
+# under the namespace itself and the hidden one in the shadow under a label set the
+# caller does not read, or the served one in the shadow and the hidden one under the
+# namespace itself carrying a removal the caller does not hold.
+_ORDERS = {
+    "served-target": ({"label": 0}, {"label": UNSEEN}),
+    "served-shadow": ({"label": SEEN}, {"label": 0, "removed": (GONE,)}),
+}
+
+
+@pytest.mark.parametrize(
+    ("order", "kind", "newer"),
+    [
+        ("served-target", "procedural", "served"),
+        ("served-target", "procedural", "hidden"),
+        ("served-target", "requirement", "served"),
+        ("served-shadow", "procedural", "served"),
+        ("served-shadow", "requirement", "served"),
+    ],
+)
+async def test_a_delete_beside_a_hidden_version_leaves_it_and_its_keys_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str, kind: str, newer: str
 ) -> None:
     """Fails when a delete of the version the caller is served also tombstones the key's
     version under the other name that the caller is not served (a previous build's write
-    beside a labelled one, or a supersession that failed), or sends, records or notes
-    anything a delete of the same served version with no such version beside it does not.
-    The hidden version may be the newer of the two or the older."""
+    beside a labelled one, a proposal beside an accepted fact, a supersession that
+    failed), deletes the key's run ledger while that version stays live, or answers,
+    records or notes anything a delete of the same served version with no such version
+    beside it does not. The hidden version may be the newer of the two or the older, under
+    either name. The kind record is judged by its writer's row under the namespace
+    itself: the hidden version keeps it there, where the record is its own, and not in
+    the shadow, where the record holds the deleted version's text."""
     served_at, hidden_at = (_NEW, _OLD) if newer == "served" else (_OLD, _NEW)
-    served = _row(label=0, version=served_at)
-    beside = _row(label=UNSEEN, version=hidden_at)
+    served_cols, hidden_cols = _ORDERS[order]
+    served = _row(version=served_at, memory_type=kind, **served_cols)
+    beside = _row(version=hidden_at, memory_type=kind, **hidden_cols)
     runs = {}
     for world, rows in (("hidden", [served, beside]), ("none", [served])):
         with monkeypatch.context() as m:
-            runs[world] = await _deleted(m, tmp_path / world, rows)
+            runs[world] = await _deleted(m, tmp_path / world, rows, held=True)
     hidden, none = runs["hidden"], runs["none"]
-    assert hidden.answer() == none.answer()
+    _same_answers(hidden, none)
     assert hidden.out.tombstoned is True
-    assert _shapes(hidden.log) == _shapes(none.log)
-    assert hidden.records == none.records == [("memory.delete", NS, {"ids": [MEMORY_ID]})]
-    assert hidden.audit == none.audit
-    assert hidden.labels_noted() == none.labels_noted()
-    assert hidden.live == {(SHADOW, "a"): hidden_at} and none.live == {}
-    assert hidden.work.store_parts_withheld and none.work.store_parts_withheld
+    assert hidden.records == [("memory.delete", NS, {"ids": [MEMORY_ID]})]
+    at, left = (served["namespace"], "a", KEY), (beside["namespace"], "a", KEY)
+    hidden.tombstoned(at)
+    none.tombstoned(at)
+    hidden.kept_whole(left)
+    assert hidden.live() == {left: hidden_at} and none.live() == {}
+    # The run ledger stays while the hidden version does; only a procedure's goes.
+    assert (hidden.runs, none.runs) == ((1, 0) if kind == "procedural" else (1, 1))
+    active, retired = [("active", False)], [("tombstoned", True)]
+    if kind != "requirement":
+        assert hidden.kind_records == none.kind_records == active
+    elif order == "served-shadow":
+        assert (hidden.kind_records, none.kind_records) == (active, retired)
+    else:
+        assert hidden.kind_records == none.kind_records == retired
 
 
-async def test_a_kept_delete_beside_a_hidden_version_names_no_store_figures(
+async def test_a_kept_delete_beside_a_hidden_version_judges_the_persons_summary_alike(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails when a person's delete of their kept version, beside a version of the key
-    they are not served, removes that version, answers otherwise than with no such version
-    beside it, or names the statements it sent in its `Server-Timing` and ledger row: the
-    kept version's removal retires the key's run ledger only when no other version keeps
-    the key live, whoever reads that version, so its statements tell the two apart."""
+    """Fails when a person's delete of her kept version, beside a version of the key she is
+    not served, removes that version, answers otherwise than with no such version beside
+    it, judges the summary she built from her kept version otherwise, or names the
+    statements it sent in its `Server-Timing` and ledger row. The summary carries her kept
+    entry, so only she reads it, and it is judged by the versions she is served: in both
+    worlds none of its sources is, and it goes. The key's run ledger stays while the
+    version she cannot read keeps the key live."""
     monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
     kept = _row(label=KEPT, version=_NEW)
     beside = _row(label=UNSEEN, version=_OLD, agent="b", memory_id=OTHER_ID)
+    summary = _row(
+        label=KEPT,
+        version=_NEW,
+        memory_id=SUMMARY_ID,
+        memory_key="summary",
+        memory_type="semantic",
+        tags=("consolidated", f"src:{KEY}"),
+    )
     runs = {}
-    for world, rows in (("hidden", [kept, beside]), ("none", [kept])):
+    for world, rows in (("hidden", [kept, beside, summary]), ("none", [kept, summary])):
         with monkeypatch.context() as m:
-            runs[world] = await _deleted(m, tmp_path / world, rows)
+            runs[world] = await _deleted(m, tmp_path / world, rows, held=True)
     hidden, none = runs["hidden"], runs["none"]
-    assert hidden.answer() == none.answer()
-    assert hidden.out.tombstoned is True
-    assert hidden.records == none.records == [("memory.delete", NS, {"ids": [MEMORY_ID]})]
-    assert hidden.audit == none.audit
-    assert hidden.labels_noted() == none.labels_noted()
-    assert hidden.live == {(SHADOW, "b"): _OLD} and none.live == {}
-    assert hidden.work.store_parts_withheld and none.work.store_parts_withheld
+    _same_answers(hidden, none)
+    assert hidden.out.tombstoned is True and hidden.out.dependents_tombstoned == 1
+    assert hidden.records == [("memory.delete", NS, {"ids": [MEMORY_ID]})]
+    for run in (hidden, none):
+        run.tombstoned((SHADOW, "a", KEY))
+        gone = run.rewritten((SHADOW, "a", "summary"), _SUMMARY_TOMBSTONE_WRITES)
+        assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
+    hidden.kept_whole((SHADOW, "b", KEY))
+    assert hidden.live() == {(SHADOW, "b", KEY): _OLD} and none.live() == {}
+    assert (hidden.runs, none.runs) == (1, 0)
 
 
 async def test_the_versions_a_delete_is_served_go_together(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The control: a version under each name that the caller is served both go, in one
-    removal when they hold one memory id."""
+    removal when they hold one memory id, each tombstone carrying its row whole, and the
+    key's run ledger and record go once."""
     rows = [_row(label=0, version=_OLD), _row(label=SEEN, version=_NEW)]
-    run = await _deleted(monkeypatch, tmp_path / "run", rows)
+    run = await _deleted(monkeypatch, tmp_path / "run", rows, held=True)
     assert run.out.tombstoned is True
     assert run.records == [("memory.delete", NS, {"ids": [MEMORY_ID]})]
-    assert run.live == {}
-    got = await memory_repo.get_by_key_for_write(
-        memory_repo.Identity(org=ORG, namespace=SHADOW, **WHO),
-        KEY,
-        strong=True,
-        include_tombstoned=True,
-        ch=hm.get_client(),
-    )
-    assert got is not None and got.tombstoned_at is not None
+    run.tombstoned((SHADOW, "a", KEY))
+    run.tombstoned((NS, "a", KEY), trace=hm.DELETED_LABEL_TRACE)
+    assert run.live() == {}
+    assert run.runs == 0
+    assert run.work.store_parts_withheld

@@ -16,8 +16,9 @@ leaves the kept row of a key it deleted, takes the person's shared version of th
 the kept row, or what follows the key while that version lives, tombstones a row before
 every refusal, or, where the named user holds only versions the caller is not served,
 removes one of them or what follows the key while they live; an in-process delete, such as
-the forget step's under every agent and session, that reaches a kept row; a score list that hands its page's rows on under the
-target's name, or marks its answer for a row the authority no longer serves.
+the forget step's under every agent and session, that reaches a kept row; a score list that
+hands its page's rows on under the target's name, or marks its answer for a row the
+authority no longer serves.
 """
 
 from __future__ import annotations
@@ -845,9 +846,9 @@ def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tup
     the key's liveness and the summaries that cite a key. `own_kept_only` reads the
     shadow's rows of the identity's agent and session that Ana wrote and whose label holds
     her kept entry, under any user (`own_kept_sql`), where the request reads such a row
-    (`own_kept_read`); a key is live while a version of it is, and a summary cites it while
-    live and tagged with it. Returns the (agent, user) of each pair read, the key's
-    versions under both names."""
+    (`own_kept_read`); a key is live while a version of it is, served while a version the
+    label scope admits is, and a summary cites it while live and tagged with it. Returns
+    the (agent, user) of each pair read, the key's versions under both names."""
     plain = store.get_by_key
     pairs: list[tuple[str, str]] = []
 
@@ -881,6 +882,17 @@ def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tup
             if r["memory_key"] in keys and r["tombstoned_at"] is None
         }
 
+    async def served_source_keys(
+        org: str, namespace: str, keys: list[str], label: LabelScope, **_: Any
+    ) -> set[str]:
+        return {
+            r["memory_key"]
+            for r in store.final().values()
+            if r["memory_key"] in keys
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, label)
+        }
+
     async def summaries_of(org: str, namespace: str, key: str, **_: Any) -> dict[Any, Any]:
         return {
             identity_key(r): r
@@ -892,6 +904,8 @@ def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tup
     monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
     monkeypatch.setattr(memory_repo, "live_source_keys", live_source_keys)
     monkeypatch.setattr(lifecycle, "live_source_keys", live_source_keys)
+    monkeypatch.setattr(lifecycle, "served_source_keys", served_source_keys)
+    monkeypatch.setattr(memory_repo, "served_source_keys", served_source_keys)
     monkeypatch.setattr(lifecycle, "consolidated_dependents_of", summaries_of)
     return pairs
 
@@ -919,10 +933,13 @@ def _retired(monkeypatch: pytest.MonkeyPatch, *, summaries: bool = True) -> list
 
 
 async def _delete_as_ana(
-    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, rows: list[dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch,
+    store: MemoryStore,
+    rows: list[dict[str, Any]],
+    answers: list[Any] | None = None,
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Store `rows`, then delete key k through the op under the named user '-', as Ana:
-    the heads as stored, before the delete."""
+    the heads as stored, before the delete. The answer goes in `answers`."""
     from server.memory.api.models_crud import MemoryDeleteInput
 
     store.insert("loom.memory", rows)
@@ -930,7 +947,10 @@ async def _delete_as_ana(
     monkeypatch.setattr(handlers, "caller_own_kept", lambda auth, actor: ANA)
     monkeypatch.setattr(handlers, "writer_actor", lambda: ANA.actor)
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
-    assert (await handlers.handle_memory_delete_op(body)).tombstoned is True
+    out = await handlers.handle_memory_delete_op(body)
+    assert out.tombstoned is True
+    if answers is not None:
+        answers.append(out)
     return before
 
 
@@ -1018,6 +1038,38 @@ async def test_a_delete_where_the_user_serves_none_leaves_the_versions_it_is_not
         assert live == []
         assert heads[(NS, "-", "summary")]["tombstoned_at"] is not None
         assert retired == [("vectors", SHADOW), ("procedure_runs", NS)]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_delete_judges_the_persons_summary_by_what_she_is_served(
+    monkeypatch: pytest.MonkeyPatch, shadow_read: None
+) -> None:
+    """Fails when deleting Ana's kept row, where the named user holds only a version she
+    is not served, answers otherwise, or leaves the summary she built from her kept row
+    otherwise, than the same delete with no such version: the summary carries her kept
+    entry, so only she reads it, and it is judged by the versions of its sources she is
+    served. In both worlds none is, so it goes, whole but for what a tombstone writes,
+    and the answer counts it."""
+    answers: dict[str, Any] = {}
+    for world in ("hidden", "none"):
+        with monkeypatch.context() as m:
+            store = MemoryStore()
+            wire_memory_store(m, store)
+            _kept_reads(m, store)
+            _retired(m, summaries=False)
+            summary = _summary(SHADOW, input_namespaces=["user:ana#kept"])
+            hidden = [_stored_hidden()] if world == "hidden" else []
+            out: list[Any] = []
+            before = await _delete_as_ana(m, store, [_stored_kept(), *hidden, summary], out)
+            answers[world] = out[0].model_dump(exclude={"version"})
+            head, stored = _heads(store)[(SHADOW, "-", "summary")], before[(SHADOW, "-", "summary")]
+            assert head["tombstoned_at"] is not None and head["version"] > stored["version"]
+            written = {"version", "updated_at", "tombstoned_at", "invalid_at"}
+            assert {c: v for c, v in head.items() if c not in written} == {
+                c: v for c, v in stored.items() if c not in written
+            }
+    assert answers["hidden"] == answers["none"]
+    assert answers["hidden"]["dependents_tombstoned"] == 1
 
 
 @pytest.mark.asyncio

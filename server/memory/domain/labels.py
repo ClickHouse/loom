@@ -893,10 +893,12 @@ class Pair[R]:
 
     def others(self, namespace: str, *, kept: bool = False) -> tuple[R, ...]:
         """Every live version under another name than `namespace`, the name a keyed write
-        stored its row under or a delete removed its served version from: what goes with
-        that row (a version under the same name is the one the row replaces). None for a
-        `kept` write or delete, which leaves the shared version as it was, and never a
-        kept-side version, which stays its person's whatever is written beside it."""
+        stored its row under or a delete removed its served version from: what a keyed
+        write supersedes, whether or not its caller is served it, and what a delete
+        removes of those its caller is served (`admitted`). A version under the same name
+        is the one the row replaces. None for a `kept` write or delete, which leaves the
+        shared version as it was, and never a kept-side version, which stays its person's
+        whatever is written beside it."""
         if kept:
             return ()
         return tuple(

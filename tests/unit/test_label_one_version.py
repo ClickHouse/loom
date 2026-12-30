@@ -208,7 +208,14 @@ async def test_a_kept_delete_beside_the_shared_version_keeps_what_follows_the_ke
     async def live_keys(org: str, namespace: str, keys: list[str], **_kw: Any) -> set[str]:
         return {k for k in keys if _live(store, k)}
 
+    async def served_keys(
+        org: str, namespace: str, keys: list[str], label: Any, **_kw: Any
+    ) -> set[str]:
+        live = {k: _live(store, k).values() for k in keys}
+        return {k for k, rows in live.items() if any(label_scope.admits(r, label) for r in rows)}
+
     monkeypatch.setattr(mr, "live_source_keys", live_keys)
+    monkeypatch.setattr(mr, "served_source_keys", served_keys)
     out = await mem.handle_memory_delete(
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
     )
@@ -283,6 +290,149 @@ async def test_a_delete_beside_a_hidden_version_leaves_it_and_judges_the_summari
     # The summaries are counted by what the caller reads: the target's rows, and not
     # the shadow's label set it is not served.
     assert admits(served) and not admits(hidden)
+
+
+async def test_under_postgres_a_delete_beside_a_hidden_version_commits_the_served_one_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under the Postgres authority, a delete of the version its caller is
+    served commits, revises or publishes anything for the key's version under the other
+    name that the caller is not served, or otherwise than the same delete with no such
+    version: one commit of the served version's tombstone, its `memory.revision` row and
+    its publication, in both worlds. The hidden version stays live, and so does the key's
+    run ledger."""
+    from server.memory.store import pg_memory
+
+    seen = {}
+    for world in ("hidden", "none"):
+        with monkeypatch.context() as m:
+            seen[world] = await _deleted_under_postgres(m, hidden=world == "hidden")
+    hidden_world, none_world = seen["hidden"], seen["none"]
+    assert hidden_world["answer"] == none_world["answer"]
+    assert hidden_world["commits"] == none_world["commits"]
+    served_id = _served_beside({"version": 0})["memory_id"]
+    assert hidden_world["commits"] == [
+        (
+            [(NS, served_id, True)],
+            [("memory.revision", NS, (KEY, served_id, True))],
+            [pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW],
+        )
+    ]
+    assert hidden_world["published"] == none_world["published"] == [1]
+    assert (hidden_world["live"], none_world["live"]) == ([SHADOW], [])
+    assert hidden_world["retired"] == [("summaries", NS), ("vectors", NS)]
+    assert none_world["retired"] == [("procedure_runs", NS), ("summaries", NS), ("vectors", NS)]
+
+
+async def _deleted_under_postgres(m: pytest.MonkeyPatch, *, hidden: bool) -> dict[str, Any]:
+    """memory.delete under the Postgres authority of a procedure's version under the
+    namespace itself that every reader is served, beside a labelled version under the
+    shadow that the caller is not served when `hidden`. The commit is recorded in place of
+    Postgres (`pg_memory.commit_versions`) and lands in the in-process table, and so is
+    its publication. What the call answered, committed, published, left live and
+    retired."""
+    from server.core import pg
+    from server.memory.store import pg_memory, pg_publish, review_gate
+
+    store = MemoryStore()
+    wire_memory_store(m, store)
+    m.setattr(write.labels, "record_write", _nothing)
+    m.setattr(write.labels, "items_of_set", _no_items)
+    _scope(m, served=True)
+    await mem.handle_memory_set(_procedure("check the logs", label=LABELLED))
+    # Both versions are a procedure's, whose run ledger is the key's.
+    labelled = _live(store)[SHADOW]
+    beside = {**labelled, "memory_type": "procedural", "version": labelled["version"] + 1}
+    store.versions.clear()
+    store.embeddings.clear()
+    store.insert("loom.memory", [beside] if hidden else [])
+    store.insert("loom.memory", [_served_beside(beside)])
+    before = {k: dict(r) for k, r in _live(store).items()}
+
+    async def unserved(org: str, targets: tuple[str, ...] | None) -> Any:
+        # The shadow's label set is known and not read: no set is read by its id.
+        known = {SHADOW: frozenset({LABELLED.label_set_id})}
+        return label_scope.LabelScope(targets=targets, loaded=known)
+
+    commits: list[tuple[list[dict[str, Any]], list[dict[str, Any]], list[int]]] = []
+    published: list[list[tuple[str, str, int]]] = []
+
+    async def commit_versions(
+        rows: Any, audits: Any, *, targets: Any, **_kw: Any
+    ) -> pg_memory.Committed:
+        commits.append((list(rows), list(audits), list(targets)))
+        store.insert("loom.memory", [dict(r) for r in rows])
+        seqs = [(str(r["org"]), str(r["namespace"]), i) for i, r in enumerate(rows)]
+        return pg_memory.Committed(list(rows), list(audits), seqs, list(targets))
+
+    async def publish(committed: pg_memory.Committed, **_kw: Any) -> None:
+        published.append(list(committed.seqs))
+
+    async def no_rules(*_a: Any, **_kw: Any) -> Any:
+        return review_gate.CommitRules(review=None, protection=None)  # type: ignore[arg-type]
+
+    m.setattr(label_scope, "_loader", unserved)
+    retired = _retired(m)
+    m.setattr(pg, "enabled", lambda: True)
+    m.setattr(pg_memory, "commit_versions", commit_versions)
+    m.setattr(pg_publish, "publish", publish)
+    m.setattr(pg_publish, "_writer", lambda: "human:test")
+    m.setattr(review_gate, "orgs_asked", lambda rows: [])
+    m.setattr(review_gate, "rules_for", no_rules)
+    out = await mem.handle_memory_delete(
+        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
+    )
+    if hidden:
+        assert _live(store)[SHADOW] == before[SHADOW]
+    return {
+        "answer": out.model_dump(exclude={"version"}),
+        "commits": [
+            (
+                [
+                    (r["namespace"], str(r["memory_id"]), r["tombstoned_at"] is not None)
+                    for r in rows
+                ],
+                [(a["event_type"], a["namespace"], _revision(a)) for a in audits],
+                targets,
+            )
+            for rows, audits, targets in commits
+        ],
+        "published": [len(seqs) for seqs in published],
+        "live": sorted(_live(store)),
+        "retired": sorted(retired),
+    }
+
+
+async def _nothing(*_a: Any, **_kw: Any) -> None:
+    return None
+
+
+async def _no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+    return 0, ()
+
+
+def _served_beside(hidden: dict[str, Any]) -> dict[str, Any]:
+    """A version of the key under the namespace itself, newer than `hidden`, that every
+    reader is served."""
+    return {
+        **hidden,
+        "memory_type": "procedural",
+        "memory_id": "22222222-2222-2222-2222-222222222222",
+        "namespace": NS,
+        "version": int(hidden["version"]) + 1,
+        "label_set_id": 0,
+        "reach_removed": [],
+        "input_namespaces": [],
+    }
+
+
+def _revision(audit: dict[str, Any]) -> tuple[str, str, bool]:
+    """What a `memory.revision` row names: the key, the memory id and whether the
+    revision is a tombstone."""
+    import json
+
+    subject = json.loads(audit["subject"])
+    return subject["memory_key"], subject["memory_id"], subject["tombstoned"]
 
 
 async def test_a_kind_record_goes_under_the_target_with_a_row_deleted_in_the_shadow(
