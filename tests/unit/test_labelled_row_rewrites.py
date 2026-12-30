@@ -882,10 +882,13 @@ async def test_a_move_reads_no_shadow_its_request_reads_no_set_of(
     assert written == [(NS, NEW, True), *([] if hidden_at_old else [(NS, OLD, False)])]
 
 
-async def _revised_into_shadow(store: MemoryStore) -> tuple[str, dict[str, Any], dict[str, Any]]:
+async def _revised_into_shadow(
+    store: MemoryStore, trace: str = ""
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A row a labelled revision moved to the shadow: its memory id, its deleted version
-    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow."""
-    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    under the target (`labels.SUPERSEDED_TRACE`) and its live one under the shadow. Its
+    first version, under the target, carries `trace` when given (a move's marker)."""
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, trace=trace)
     source_id = await _set("Deploys freeze on Friday at noon.", key=OLD, label=LABELLED)
     heads = {r["namespace"]: r for r in store.final().values() if r["memory_key"] == OLD}
     deleted, moved = heads[NS], heads[SHADOW]
@@ -946,6 +949,46 @@ async def test_under_postgres_a_moved_across_rows_deleted_target_version_keeps_n
     assert edges.old_edges_kept is False
     assert [(r["from_key"], r["tombstoned_at"] is None) for r in edges.removals] == [(OLD, False)]
     assert pairs == [((ORG, NS, "a", "-", "-", OLD), True)]
+
+
+async def test_an_experiments_evidence_move_decides_its_rows_other_name_once(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move of an experiment whose only edges out of the old key are
+    evidence edges decides twice whether its row's version under the other name is its
+    own (`move._moved_across`): for the edges, where the deleted target version still
+    reads live from a replica whose history lacks the deletion, and again for the marker,
+    which an earlier move left on the row's first version under the target."""
+    source_id, deleted, moved = await _revised_into_shadow(
+        store, trace=move_trace("", "m-0", "deploy/older")
+    )
+
+    async def edge_rows(org: str, namespace: str, key: str, **_: Any) -> list[dict[str, Any]]:
+        evidence = {**EDGE_OUT, "relation": "supports"}
+        return [evidence] if (namespace, key) == (NS, OLD) else []
+
+    async def no_edges_into(*_a: Any, **_kw: Any) -> list[Edge]:
+        return []
+
+    decided: list[str] = []
+    moved_across = mv._moved_across
+
+    async def deciding(source: mr.MemoryRow, ch: Any) -> bool:
+        decided.append(source.memory_id)
+        return await moved_across(source, ch)
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", edge_rows)
+    monkeypatch.setattr(operator_edges, "edges_into", no_edges_into)
+    monkeypatch.setattr(
+        upstream_reads, "ladder_versions", _ladder(store, keep=lambda r: r is not deleted)
+    )
+    monkeypatch.setattr(mv, "_moved_across", deciding)
+    source = store._hydrate(moved).model_copy(update={"memory_type": "experiment"})
+    edges = await mv._edge_move(source, NEW, None)
+    assert (edges.marked, edges.old_edges_kept) == (True, False)
+    removed = [(r["relation"], r["from_key"], r["tombstoned_at"] is None) for r in edges.removals]
+    assert removed == [("supports", OLD, False)]
+    assert decided == [source_id]
 
 
 def _chain_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore, into: list[Edge]) -> None:

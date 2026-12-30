@@ -40,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -272,8 +272,9 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     evidence = [
         r for r in rows if r["relation"] in EVIDENCE_RELATIONS and r["tombstoned_at"] is None
     ]
+    own = _OwnRows(source, ch)
     if not out and not evidence:
-        return _EdgeMove(marked=await _keeps_chain(source, ch))
+        return _EdgeMove(marked=await _keeps_chain(own))
     now = datetime.now(UTC)
     # The rows of both keys the request reads, each name under its part of the scope: the
     # shadow only where the request reads a set of it.
@@ -293,7 +294,6 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     # An edge belongs to the key pair, so every other live row at the old key keeps it, the
     # writer's own other version and a row the caller cannot read too; the answer names
     # only the rows the caller reads.
-    own = _OwnRows(source, ch)
     mine = await own.among(live)
     kept = any(i[3] == from_key and (name, i) not in mine for name, i in read)
     held = kept or await _old_key_held(source, namespace, now, own)
@@ -306,7 +306,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
         else [{**r, "created_at": removed, "tombstoned_at": removed} for r in (*out, *evidence)]
     )
     return _EdgeMove(
-        marked=bool(out) or await _keeps_chain(source, ch),
+        marked=bool(out) or await _keeps_chain(own),
         copies=copies,
         removals=tuple(removals),
         edges_carried=carried,
@@ -346,25 +346,29 @@ def _row(source: MemoryRow) -> _Row:
 class _OwnRows:
     """The source's own rows at the old key: the source, and its identity under the other
     name of its target when the write that stored the source under its name deleted the
-    version there (`_moved_across`, read at most once a move). A read of that name can
-    still take that version for live, from a replica whose history lacks the deletion or,
-    under the Postgres authority, from a head the history lacks yet; it rests on nothing
-    beside the source."""
+    version there (`moved`, which reads `_moved_across` at most once a move for the edge
+    check and the marker alike). A read of that name can still take that version for live,
+    from a replica whose history lacks the deletion or, under the Postgres authority, from
+    a head the history lacks yet; it rests on nothing beside the source."""
 
     source: MemoryRow
     ch: Any
-    moved: bool | None = None
+    _moved: bool | None = field(default=None, init=False)
+
+    async def moved(self) -> bool:
+        """`_moved_across` of the source, read on the first call."""
+        if self._moved is None:
+            self._moved = await _moved_across(self.source, self.ch)
+        return self._moved
 
     async def among(self, rows: set[_Row]) -> set[_Row]:
         """The source's own rows among `rows`."""
         own = _row(self.source)
         target, shadow = naming.key_names(self.source.namespace)
         other = (shadow if self.source.namespace == target else target, own[1])
-        if other not in rows:
-            return {own}
-        if self.moved is None:
-            self.moved = await _moved_across(self.source, self.ch)
-        return {own, other} if self.moved else {own}
+        if other in rows and await self.moved():
+            return {own, other}
+        return {own}
 
 
 async def _live_rows(
@@ -429,13 +433,14 @@ async def _moved_across(source: MemoryRow, ch: Any) -> bool:
     )
 
 
-async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
+async def _keeps_chain(own: _OwnRows) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
     alone (a verify or a pin since drops it), so the source's history is read for it,
     every version of it, one a reader may not see too, under either name of its target: a
     labelled revision moves a row across. The versions under the other name are read only
-    when that revision left them (`_moved_across`)."""
+    when that revision left them (`_OwnRows.moved`, which the edge check shares)."""
+    source, ch = own.source, own.ch
     if moved_from(source.source_trace) is not None:
         return True
     org, key = source.org, source.memory_key
@@ -459,7 +464,7 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     marked = {v.namespace for v in versions.get(key, []) if v.memory_id == mine and v.moved_from}
     if source.namespace in marked:
         return True
-    return bool(marked) and await _moved_across(source, ch)
+    return bool(marked) and await own.moved()
 
 
 def _copies(
