@@ -368,8 +368,8 @@ async def dependents_total(org: str, namespace: str, key: str, *, scope: ReadFil
     edges = [e for e in await operator_edges.edges_into(org, namespace, [key]) if counted(e)]
     if not edges:
         return 0
-    versions, _ = await upstream_reads.ladder_versions(
+    ladder = await upstream_reads.ladder_versions(
         org, namespace, sorted({e.from_key for e in edges}), scope=scope
     )
-    held = upstream.held_keys(versions, datetime.now(UTC))
+    held = upstream.held_keys(ladder.versions, datetime.now(UTC))
     return sum(e.from_key in held for e in edges)

@@ -3332,12 +3332,12 @@ async def head_versions_at_keys(
     (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
     (`upstream_reads.pg_head_versions`). For a request that may read a row of the shadow, a
     head of the shadow carries in `undelivered` the revisions of its row key the history
-    lacks (`_undelivered`), which stand for another person's kept head; any other head
-    carries none. The gate is the shadows the request may read a row of on `loom.memory`,
-    which names its writer, so a request that reads a set of the shadow on its own rows
-    alone (`LabelScope.own_only`) sends the statement with the deliveries' read too, and
-    has no kept head to use it on: its statements do not depend on the sets the shadow
-    holds."""
+    lacks (`_undelivered`), weighed against the history's newest version in place of another
+    person's kept head (`upstream_reads.heads_beside`); any other head carries none. The
+    gate is the shadows the request may read a row of on `loom.memory`, which names its
+    writer, so a request that reads a set of the shadow on its own rows alone
+    (`LabelScope.own_only`) sends the statement with the deliveries' read too, and has no
+    kept head to use it on: its statements do not depend on the sets the shadow holds."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []

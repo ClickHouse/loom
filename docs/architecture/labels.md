@@ -1148,17 +1148,17 @@ The other labelled tables follow the same placement:
   (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads as cut with
   no version, never as lagging, even while the history holds only an older, readable
   version. A head under a kept set of the shadow the request does not read is no head
-  there: the newest revision of its row key that the history lacks and the request does
-  not leave out, which the same statement reads from their deliveries, stands in its
-  place, as the head a namespace that never held the kept version holds, so the identity
-  reads as lagging where the request may read that revision and as cut where it may not,
-  and with no such revision the identity's shared versions stand, whether the kept head's
-  own delivery is owed or not. A request that may read a row of the shadow reads these
-  heads before the ladder, so a revision delivered between the two reads is in the ladder.
-  That revision is not compared with the history's newest version of its row key: one
-  parked below a newer one the history holds reads as lagging, where that namespace's head
-  is the newer one. A statement that only names keys or versions, or reads a fact of a
-  key's whole history (its newest version, whether any version is `high`), reads the names
+  there: the newer of the newest revision of its row key that the history lacks and the
+  request does not leave out, which the same statement reads from their deliveries, and
+  the history's newest version of the row key that the request does not leave out, which
+  the ladder's statement reads (`upstream_reads.heads_beside`), stands in its place, as
+  the head a namespace that never held the kept version holds, so the identity reads as
+  lagging where the request may read it and the history lacks it, and as cut where it may
+  not, and with neither the identity's shared versions stand, whether the kept head's own
+  delivery is owed or not. A request that may read a row of the shadow reads these heads
+  before the ladder, so a revision delivered between the two reads is in the ladder. A
+  statement that only names keys or versions, or reads a fact of a key's whole history
+  (its newest version, whether any version is `high`), reads the names
   alone, and the text of a version is read again under the whole condition. The upstream
   notes and the marks of a replaced decision read a served shadow row under the shadow's
   target (`upstream.RowRef.under_target`): a condition whose target is the shadow holds

@@ -286,29 +286,33 @@ async def read_ladder(
     revisions the history lacks (`pg_memory.head_versions_at_keys`, on the same gate), the
     Postgres heads are read before the ladder: those revisions stand for another person's
     kept head (`upstream_reads.pg_head_versions`), and one delivered between the two reads
-    is then in the ladder, where read the other way round it would be in neither."""
+    is then in the ladder, where read the other way round it would be in neither. Such a
+    revision is weighed against the history's newest version of its row key that the
+    ladder read (`upstream_reads.heads_beside`)."""
     shadow_first = False
     if pg.enabled():
         if label is None:
             label = await label_scope.scope(org, [namespace])
         shadow_first = bool(label_scope.reads_shadows(label, [namespace], table="loom.memory"))
 
-    def ladder() -> Awaitable[tuple[dict[str, list[Version]], set[KeyId]]]:
+    def ladder() -> Awaitable[upstream_reads.Ladder]:
         return upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         )
 
-    def pg_heads() -> Awaitable[tuple[dict[KeyId, tuple[str, int]], set[KeyId]]]:
+    def pg_heads() -> Awaitable[upstream_reads.PgHeads]:
         return upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label)
 
     if shadow_first:
-        heads, hidden = await pg_heads()
-        versions, cut = await ladder()
+        found = await pg_heads()
+        read = await ladder()
     else:
-        (versions, cut), (heads, hidden) = await asyncio.gather(ladder(), pg_heads())
+        read, found = await asyncio.gather(ladder(), pg_heads())
+    heads, hidden = upstream_reads.heads_beside(found, read)
+    versions = read.versions
     for key in {key_id[3] for key_id in hidden} & versions.keys():
         versions[key] = [v for v in versions[key] if v.identity not in hidden]
-    return KeysRead(versions, cut | hidden, heads)
+    return KeysRead(versions, read.cut | hidden, heads)
 
 
 async def _namespace_notes(

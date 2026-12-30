@@ -32,7 +32,7 @@ from server.memory.app import chain
 from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
-from server.memory.store.upstream_reads import OldestVersion
+from server.memory.store.upstream_reads import OldestVersion, StandIn
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -392,11 +392,16 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
         held("b", SHADOW, SHADOW_SET, V2, "B"),
         held("c", SHADOW, SHADOW_SET + 1, V3, "C"),
     )
-    versions, cut = await upstream_reads.ladder_versions(
+    read = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=_shadowed(rows, rows)
     )
-    assert sorted((v.agent, v.version) for v in versions[KEY]) == [("a", V1), ("b", V2)]
-    assert cut == {("c", "-", "-", KEY)}
+    assert sorted((v.agent, v.version) for v in read.versions[KEY]) == [("a", V1), ("b", V2)]
+    assert read.cut == {("c", "-", "-", KEY)}
+    # Each identity's newest shadow version, judged as the list judges it.
+    assert read.shadow_newest == {
+        (agent, "-", "-", KEY): StandIn(f"00000000-0000-0000-0000-00000000000{agent}", v, seen)
+        for agent, v, seen in (("b", V2, True), ("c", V3, False))
+    }
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
@@ -406,16 +411,16 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     head leaves the identity no version. A write's plain filter lists every version."""
     ch = _middle_hidden()
     key = ("a", "-", "-", KEY)
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3] and cut == {key}
     head = _history(_version(V1, "A"), _version(V2, "B", hidden=True))
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=head
     )
     assert versions[KEY] == [] and cut == {key}
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()
@@ -523,7 +528,7 @@ async def test_the_upstream_ladder_merges_both_names_past_the_limit(
         _held(SHADOW, newest, "D"),
     )
     ch: Any = _shadowed(rows, rows)  # answers as the read's client does
-    versions, cut = await upstream_reads.ladder_versions(
+    versions, cut, _ = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [(v.namespace, v.version) for v in versions[KEY]] == [(SHADOW, newest), (NS, V3)]

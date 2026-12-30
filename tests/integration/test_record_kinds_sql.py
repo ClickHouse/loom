@@ -119,8 +119,8 @@ async def _ladder(ns: KindsNamespace, keys: list[str], **kw: Any) -> tuple[dict[
 
     run = f"it.kind_states.{uuid.uuid4().hex[:8]}"
     with query_tag(run):
-        versions, _ = await ladder_versions(ns.org, ns.namespace, keys, scope=WHOLE_NAMESPACE, **kw)
-    return versions, len(await _logged(run))
+        read = await ladder_versions(ns.org, ns.namespace, keys, scope=WHOLE_NAMESPACE, **kw)
+    return read.versions, len(await _logged(run))
 
 
 async def _logged(run: str) -> list[dict[str, Any]]:

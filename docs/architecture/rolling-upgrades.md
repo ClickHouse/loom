@@ -28225,9 +28225,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row key's head where it is newer, and none where the request may not read it. N's
       upstream ladder of one list an identity leaves the kept version out, and under the
       Postgres authority it reads the heads first and a kept head is no head of it: the
-      newest revision below it that the history lacks and the request does not leave out
-      stands in its place, which reports the identity as lagging, or cuts it where the
-      request may not read it. N-1 reads the stored head under the whole label
+      newer of the newest revision below it that the history lacks and the history's
+      newest version below it, each one the request does not leave out, stands in its
+      place, which reports the identity as lagging where the history lacks it, or cuts it
+      where the request may not read it. N-1 reads the stored head under the whole label
       condition, finds none, and drops the key at every bound; its ladder cuts the
       identity. While both serve, one request can get either answer: N serves the shared
       version or its delete where N-1 answers the key as missing, and N's ladder lists the

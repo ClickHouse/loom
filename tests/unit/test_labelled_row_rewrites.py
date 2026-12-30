@@ -335,11 +335,12 @@ def _ladder(
     versions `keep` keeps: under the names the label it is passed reads, each identity's
     versions newest first, cut above the newest one the label hides, as the statement reads
     them. Each label it is passed goes on `reads`, with whether it was read as private
-    work."""
+    work. No newest shadow version comes beside them: no Postgres head these tests read is
+    another person's kept version."""
 
     async def ladder_versions(
         org: str, namespace: str, keys: list[str], *, label: Any, **_: Any
-    ) -> tuple[dict[str, list[Version]], set[Any]]:
+    ) -> upstream_reads.Ladder:
         assert namespace == NS
         if reads is not None:
             reads.append((label, diagnostics.codes_only()))
@@ -363,7 +364,7 @@ def _ladder(
                 cut.add(key_id)
                 continue
             versions[r["memory_key"]].append(_version(r))
-        return versions, cut
+        return upstream_reads.Ladder(versions, cut, {})
 
     return ladder_versions
 
@@ -866,9 +867,9 @@ async def test_a_move_reads_no_shadow_its_request_reads_no_set_of(
     monkeypatch.setattr(label_scope, "_loader", loader)
     heads: list[Any] = []
 
-    async def pg_head_versions(*_a: Any, label: Any, **_kw: Any) -> tuple[dict[Any, Any], set[Any]]:
+    async def pg_head_versions(*_a: Any, label: Any, **_kw: Any) -> upstream_reads.PgHeads:
         heads.append(label)
-        return {}, set()
+        return upstream_reads.PgHeads({}, set(), {})
 
     reads: list[tuple[Any, bool]] = []
     links = _edge_reads(monkeypatch, store, reads)
@@ -1212,20 +1213,22 @@ async def test_postgres_heads_read_by_the_plain_filter_hide_none(
     pg_heads.heads.extend([seen, hidden])
     _postgres(monkeypatch)
     every = label_scope.every_row(NS, SHADOW)
-    heads, hid = await upstream_reads.pg_head_versions(
+    found = await upstream_reads.pg_head_versions(
         ORG, NS, [OLD], scope=WHOLE_NAMESPACE, label=every
     )
-    assert (heads, hid) == (
+    assert found == (
         {
             _key_id(seen): (seen["memory_id"], seen["version"]),
             _key_id(hidden): (hidden["memory_id"], hidden["version"]),
         },
         set(),
+        {},
     )
-    heads, hid = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
-    assert (heads, hid) == (
+    found = await upstream_reads.pg_head_versions(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
+    assert found == (
         {_key_id(seen): (seen["memory_id"], seen["version"])},
         {_key_id(hidden)},
+        {},
     )
     assert pg_heads.labels[0] == every
 
@@ -1246,8 +1249,8 @@ async def test_under_postgres_a_hidden_head_the_history_lacks_keeps_the_old_keys
     source = await store.get_by_id(source_id, org=ORG, namespace=NS)
     assert source is not None
 
-    async def no_history(*_a: Any, **_kw: Any) -> tuple[dict[str, list[Version]], set[Any]]:
-        return {OLD: []}, set()
+    async def no_history(*_a: Any, **_kw: Any) -> upstream_reads.Ladder:
+        return upstream_reads.Ladder({OLD: []}, set(), {})
 
     monkeypatch.setattr(upstream_reads, "ladder_versions", no_history)
     _postgres(monkeypatch)

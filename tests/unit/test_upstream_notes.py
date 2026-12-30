@@ -65,10 +65,10 @@ class Store:
     async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
         self.ladder_reads += 1
         found = {k: [v for v in self.versions if v.memory_key == k] for k in keys}
-        return found, set()
+        return upstream_reads.Ladder(found, set(), {})
 
     async def pg_head_versions(self, *_: Any, **__: Any):
-        return self.heads, self.hidden
+        return upstream_reads.PgHeads(self.heads, self.hidden, {})
 
     async def version_rows(self, org: str, namespace: str, refs: list[Any], **_: Any):
         class Row:
