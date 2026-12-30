@@ -666,8 +666,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=PUBLICATION_DECLINED,
         reason=(
-            "A request to publish a memory kept for you was declined. Ask again, to the same "
-            "namespace or another, from the memory's drawer."
+            "A request to publish a memory kept for you was declined. Asking the same "
+            "namespace again, from the memory's drawer, settles the entry; a request to "
+            "another namespace leaves it listed."
         ),
         settle_op="memory.publish_request",
         settle_role="viewer",

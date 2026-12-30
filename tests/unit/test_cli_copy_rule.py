@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -987,7 +987,7 @@ SUBJECT: dict[str, Any] = {
     "failed": 0,
     "pending": 1,
 }
-_MORE = "More: repeat the command with cursor=older for the next, older page."
+_MORE = f"More: repeat the command with since={SINCE} cursor=older for the next, older page."
 
 
 def _record(ts: str, actor: str, subject: object) -> dict[str, Any]:
@@ -1135,6 +1135,26 @@ def test_runs_filters_by_rule_and_takes_the_ops_fields(
     with pytest.raises(SystemExit) as exit_:
         _copy_rule(capsys, "runs", "curser=x")
     assert exit_.value.code == 2 and wire.sent == []
+
+
+def test_runs_names_the_window_its_next_page_is_read_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`audit.list` binds its cursor to the `since` its page was read with, and `runs`
+    with no `since=` reads the 90 days before the time it runs. Fails when the line of the
+    next page names the cursor without that `since`: the same command a moment later
+    sends another window, which the server refuses 422 `CURSOR_INVALID`."""
+    rows = [_record("2030-01-03T03:00:00.000", "alice", SUBJECT)]
+    wire = _past(monkeypatch, tmp_path, rows, cursor="older")
+    code, out, err = _copy_rule(capsys, "runs")
+    assert (code, err) == (0, "") and out.split("\n")[-2] == _MORE
+    named = _MORE.removeprefix("More: repeat the command with ")
+    tokens = named.removesuffix(" for the next, older page.").split()
+    monkeypatch.setattr("loom.cli_copy_rule._now", lambda: NOW + timedelta(hours=1))
+    code, out, err = _copy_rule(capsys, "runs", *tokens)
+    assert (code, err) == (0, "")
+    sent = wire.sent[-1][1]
+    assert (sent["since"], sent["cursor"]) == (SINCE, "older")
 
 
 def test_runs_says_what_a_refusal_means(

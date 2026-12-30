@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -550,11 +551,11 @@ async def test_audit_list_serves_only_the_rows_the_scope_admits_without_labels(
     ]
 
 
-async def test_an_audit_list_page_the_caller_is_served_none_of_still_pages_on(
+async def test_an_audit_list_page_reads_past_the_rows_the_caller_is_not_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cursor follows the rows read, so a page of rows the caller is not served does
-    not end the listing before the rows it is."""
+    """A page reads on past the rows the caller is not served until it holds its rows or
+    the rows end, so a run of them answers no page and no cursor of its own."""
     import server.auth.authz as authz
     import server.auth.context as ctx
     from server.auth import sharing
@@ -571,11 +572,17 @@ async def test_an_audit_list_page_the_caller_is_served_none_of_still_pages_on(
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
     monkeypatch.setattr(authz, "row_in_scope", AsyncMock(return_value=True))
     monkeypatch.setattr(handler, "gate_row", AsyncMock())
-    page = _page(LABELLED_SUBJECT, LABELLED_SUBJECT)
-    monkeypatch.setattr(handler.audit_repo, "list_page", AsyncMock(return_value=page))
+    # Newest first: the request ids sort as the rows' order.
+    stored = _page(LABELLED_SUBJECT, PLAIN_SUBJECT, LABELLED_SUBJECT, LABELLED_SUBJECT)[::-1]
+
+    async def list_page(org: str, *, limit: int, before: Any = None, **_: Any) -> list[AuditRow]:
+        rows = [r for r in stored if before is None or (r.ts, r.request_id) < before]
+        return rows[:limit]
+
+    monkeypatch.setattr(handler.audit_repo, "list_page", list_page)
     _scope(monkeypatch, NO_SHADOW)
     out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=TARGET, limit=1))
-    assert out.rows == [] and out.next_cursor is not None
+    assert [r.request_id for r in out.rows] == ["r1"] and out.next_cursor is None
 
 
 async def test_the_snapshot_tail_serves_only_the_rows_the_scope_admits_without_labels(
@@ -593,8 +600,16 @@ async def test_the_snapshot_tail_serves_only_the_rows_the_scope_admits_without_l
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": "memory.set", "actor": "a", "subject_json": s}
-                for s in (LABELLED_SUBJECT, PLAIN_SUBJECT)
+                {
+                    "ts": now,
+                    "event_type": "memory.set",
+                    "org": ORG,
+                    "namespace": TARGET,
+                    "actor": "a",
+                    "subject": s,
+                    "request_id": f"r{n}",
+                }
+                for n, s in enumerate((LABELLED_SUBJECT, PLAIN_SUBJECT))
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -638,7 +653,9 @@ async def test_an_export_serves_and_counts_only_the_audit_rows_the_scope_admits(
         (READS_SET, [{"memory_key": "plan", "content_sha256": "h"}, {"memory_key": "plain"}]),
     ):
         _scope(monkeypatch, scope)
-        _, audit_rows = await handlers._as_the_caller_reads(ORG, [], rows)
+        _, audit_rows = await handlers._as_answered(
+            ORG, [], await handlers._label_served(ORG, rows)
+        )
         assert [json.loads(str(r["subject"])) for r in audit_rows] == served
 
 
@@ -960,6 +977,39 @@ async def test_audit_list_names_a_per_item_read_only_to_a_caller_the_decision_ad
     assert calls == []
 
 
+async def test_a_page_marks_a_mirror_read_only_for_the_rows_it_answers(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """A page reads past its own rows (here the row after it), and the item check admits
+    a per-item read there too. Fails when the answer is marked as one that read a mirror
+    for a row it does not answer, which drops its `Server-Timing` store parts on account
+    of a row past the page, or when the page that answers the per-item read is not
+    marked."""
+    from server.insights.app import audit_pages
+
+    _scope(monkeypatch, READS_EVERY_SET)
+    _decisions(monkeypatch, {DECISION_KEY: ITEM})
+    # Newest first: the ordinary read (`r1`), then the per-item one (`r0`).
+    log = _reads_page(PER_ITEM_READ, ORDINARY_READ)[::-1]
+
+    async def read(*, limit: int, before: Any = None, write: Any = None) -> list[AuditRow]:
+        return [
+            r
+            for r in log
+            if (before is None or (r.ts, r.request_id) < before)
+            and (write is None or (r.ts, r.request_id) == write)
+        ][:limit]
+
+    keep = partial(audit_pages.served, ORG)
+    cut = audit_pages.first_writes(1)
+    page, after = await audit_pages.filled(ORG, read, keep, cut, None, size=1)
+    assert [r.subject for r in page] == [ORDINARY_READ] and after is not None
+    assert not request_work.mirror_marked()
+    page, after = await audit_pages.filled(ORG, read, keep, cut, after, size=1)
+    assert [r.subject for r in page] == [PER_ITEM_READ] and after is None
+    assert request_work.mirror_marked()
+
+
 async def test_a_per_item_read_is_served_only_where_every_item_it_names_is_admitted(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
@@ -1008,8 +1058,8 @@ async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_
 ) -> None:
     """Fails when a request whose scope serves no per-item row of other writers (a
     snapshot's default, `include_per_item: false` or `"own"`), or one with no request bag,
-    whose answer cannot be marked, is served the audit row of a per-item read; the first
-    asks no check."""
+    whose answer cannot be marked, is served the audit row of a per-item read, or when
+    either asks the check."""
     from server.core import per_item_scope
     from server.core.per_item_scope import CensusClass, RequestFacts
 
@@ -1024,7 +1074,7 @@ async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_
     every = per_item_scope.resolve(None, None, RequestFacts(op="audit.list", transport="http"))
     with per_item_scope.bound(every):
         assert await audit_label.served(ORG, [PER_ITEM_READ]) == [False]
-    assert len(calls) == 1
+    assert calls == []
 
 
 async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
@@ -1110,7 +1160,9 @@ async def test_an_export_names_a_per_item_read_only_as_audit_list_does(
     decision = {"memory_key": DECISION_KEY, "memory_id": DECISION_ID}
     for governs, served in (({}, [ordinary]), ({DECISION_KEY: ITEM}, [decision, ordinary])):
         _decisions(monkeypatch, governs)
-        _, audit_rows = await handlers._as_the_caller_reads(ORG, [], rows)
+        _, audit_rows = await handlers._as_answered(
+            ORG, [], await handlers._label_served(ORG, rows)
+        )
         assert [json.loads(str(r["subject"])) for r in audit_rows] == served
 
 

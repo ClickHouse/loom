@@ -447,7 +447,7 @@ async def test_a_patch_binds_its_head_rows_a_form_field_at_a_time(
     assert len(keys) > 1 and pg_mirrors.PATCH_PARAM not in params
     assert [r for k in keys for r in params[k]] == rows
     assert all(len(format_bind_value(params[k]).encode()) <= ch_params.FIELD_BYTES for k in keys)
-    assert sql.count("arrayJoin(") == len(keys)
+    assert all(sql.count(f"{{{k}:") == 1 for k in keys) and sql.count("arrayJoin(") == 1
 
 
 def test_a_writer_row_keeps_each_time_at_its_column_precision() -> None:

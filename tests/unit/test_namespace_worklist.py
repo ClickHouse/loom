@@ -35,6 +35,7 @@ from server.auth import agents, namespace_labels
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.field_classes import Declaration, Held
 from server.core.label_scope import LabelScope
 from server.core.naming import SENTINEL
 from server.identity.api import models_worklist
@@ -54,7 +55,7 @@ from server.identity.app import skills as skills_app
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.identity.store import skills as skills_store
-from server.knowledge.app import link_audits, suite_stores
+from server.knowledge.app import field_masking, link_audits, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
 from server.knowledge.domain.link_audits import serving_of
@@ -138,6 +139,7 @@ from server.tasks.app import questions as questions_app
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.tasks.store import questions as questions_store
 from server.transport import mcp_op
+from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
     _classed_record,
@@ -2033,6 +2035,152 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
 
 async def _no_index(org: str, keys: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
     return {}
+
+
+def test_a_stale_sections_label_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
+) -> None:
+    """Fails when the label of a stale section, which spells its document's headings,
+    or the change note or a cleared section of one of its open drafts, holds a value of
+    a field class the request does not read; when a request that reads the class is
+    served them masked; when the label of a mark on the whole document is changed; or
+    when field classes that cannot be read serve a heading or fail the call: each text
+    then reads `masked` whole and `degraded` says so."""
+
+    def mark(n: int, key: str, *path: str) -> dict[str, Any]:
+        return {
+            "source_uri": f"guides/{n}.md",
+            "mark_id": f"m-{n}",
+            "worst_state": "changed",
+            "section_key": key,
+            "section_path": list(path),
+            "since": AT,
+        }
+
+    stale_marks.rows = [mark(1, "k", "Plans", "ACME-7 renewal"), mark(2, "")]
+    monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
+    world = classed_world(
+        monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("guides/1.md", "ACME-7", ns="n")
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "viewer")
+
+    def labels() -> list[str]:
+        return [e.label for e in _run().entries if e.kind == "stale_section"]
+
+    assert labels() == ["Plans > masked renewal", knowledge_worklist.WHOLE_DOCUMENT]
+    assert world.counted == [("customer_id", "outline", 1)]
+    world.held["n"] = Held(False, frozenset({"customer_id"}))
+    assert labels() == ["Plans > ACME-7 renewal", knowledge_worklist.WHOLE_DOCUMENT]
+
+    # A writer is served the document's open drafts, masked the same way.
+    waiting_drafts.open_drafts = {
+        ("n", "guides/1.md"): [
+            OpenDraft(
+                namespace="n",
+                source_uri="guides/1.md",
+                draft_id=str(uuid.UUID(int=1)),
+                author="process:ci-bot",
+                drafted_from="",
+                session_id="s-1",
+                age_s=7200,
+                base_revision=6,
+                change_note="Renames the ACME-7 plan",
+                bytes_delta=312,
+                clears=(("m-1", "Plans > ACME-7 renewal"),),
+            )
+        ]
+    }
+    _as(monkeypatch, "writer")
+
+    def drafts() -> list[tuple[str, list[str]]]:
+        (stale, _whole) = [e for e in _run().entries if e.kind == "stale_section"]
+        return [(d.change_note, d.clears_marks) for d in stale.open_drafts or []]
+
+    assert drafts() == [("Renames the ACME-7 plan", ["Plans > ACME-7 renewal"])]
+    del world.held["n"]
+    assert drafts() == [("Renames the masked plan", ["Plans > masked renewal"])]
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    with degradations.scoped():
+        found, noted = (labels(), drafts()), degradations.current()
+    assert found == (["masked", knowledge_worklist.WHOLE_DOCUMENT], [("masked", ["masked"])])
+    assert noted == ["namespace.worklist: field_classes_unread (field_classes_unavailable)"]
+
+
+def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
+    monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
+) -> None:
+    """Fails when a text of a stale section that is served whole (a label shorter than
+    `LABEL_CHARS`, an open draft's change note or cleared section) reads `masked` where
+    it ends with the first word of a value of a field class the request does not read,
+    which the document's outline serves in a heading; when a label that fills
+    `LABEL_CHARS`, which may end inside a value, serves the fragment it ends with; or
+    when a call that lists no such label reads its documents' values twice."""
+
+    def mark(n: int, *path: str) -> dict[str, Any]:
+        return {
+            "source_uri": f"guides/{n}.md",
+            "mark_id": f"m-{n}",
+            "worst_state": "changed",
+            "section_key": "k",
+            "section_path": list(path),
+            "since": AT,
+        }
+
+    # The second address is cut after `ACME`, inside the value.
+    filler = "a" * (knowledge_worklist.LABEL_CHARS - len("Plans >  ACME"))
+    stale_marks.rows = [mark(1, "Plans", "ACME"), mark(2, "Plans", f"{filler} ACME-7 renewal")]
+    monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
+    world = classed_world(
+        monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+    )
+    for n in (1, 2):
+        world.value(f"guides/{n}.md", "ACME-7", ns="n")
+    waiting_drafts.open_drafts = {
+        ("n", "guides/1.md"): [
+            OpenDraft(
+                namespace="n",
+                source_uri="guides/1.md",
+                draft_id=str(uuid.UUID(int=1)),
+                author="process:ci-bot",
+                drafted_from="",
+                session_id="s-1",
+                age_s=7200,
+                base_revision=6,
+                change_note="Renames the plan for ACME",
+                bytes_delta=312,
+                clears=(("m-1", "Plans > ACME"),),
+            )
+        ]
+    }
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+
+    def served() -> list[tuple[str, list[tuple[str, list[str]]]]]:
+        return [
+            (e.label, [(d.change_note, d.clears_marks) for d in e.open_drafts or []])
+            for e in _run().entries
+            if e.kind == "stale_section"
+        ]
+
+    assert served() == [
+        ("Plans > ACME", [("Renames the plan for ACME", ["Plans > ACME"])]),
+        (f"Plans > {filler} masked", []),
+    ]
+    # The label cut at its end takes a read of its own.
+    assert [items for items, _pairs, _limit in world.reads] == [
+        [("n", "guides/2.md")],
+        [("n", "guides/1.md")],
+    ]
+    stale_marks.rows.pop()
+    world.reads.clear()
+    assert served() == [("Plans > ACME", [("Renames the plan for ACME", ["Plans > ACME"])])]
+    assert [items for items, _pairs, _limit in world.reads] == [[("n", "guides/1.md")]]
 
 
 def test_skill_drafts_are_listed_oldest_first_then_by_name(

@@ -53,7 +53,9 @@ class AuditListInput(ReplyResume):
     until: datetime | None = None  # only rows ts < until
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
-    cursor: str | None = None  # opaque token from prior page
+    # The `next_cursor` of the previous page, sent with the same `since`, `until` and filters
+    # as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
+    cursor: str | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.

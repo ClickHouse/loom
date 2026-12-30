@@ -33,7 +33,9 @@ from server.insights.domain.compliance import (
     check_window,
 )
 from server.operations.base import Role
+from tests.unit import clickhouse_local
 from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit.clickhouse_local import ddl
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -84,6 +86,42 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
     with pytest.raises(ValidationError) as refused:
         check_window(since, until, now=NOW, max_days=366)
     assert refused.value.to_detail()["reason"] == "window_invalid"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> None:
+    """The audit file's estimate counts only the rows whose subject carries no labels, each
+    of which every reader of its namespace is served, so labelled rows the caller may not be
+    served, however many or large, move it by nothing. An estimate that counted them would
+    tell an org admin who polls it how many such rows a window holds and how large they
+    are."""
+    import json
+
+    from server.insights.domain.compliance import Window
+    from server.insights.store.compliance import audit_estimate
+
+    ch = clickhouse_local.KeptCH(tmp_path, ddl("audit_log"))
+    day = datetime(2026, 3, 2)
+    window = Window(day.replace(tzinfo=UTC), (day + timedelta(days=1)).replace(tzinfo=UTC))
+
+    def row(minute: int, subject: dict) -> dict:
+        return {
+            "ts": (day + timedelta(minutes=minute)).isoformat(sep=" "),
+            "event_type": "memory.set",
+            "org": "acme",
+            "namespace": "team",
+            "actor": "sa:writer",
+            "subject": json.dumps(subject, sort_keys=True),
+            "request_id": f"r{minute}",
+        }
+
+    await ch.insert("loom.audit_log", [row(m, {"memory_key": f"k{m}"}) for m in (1, 5, 9)])
+    plain = await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch)
+    assert plain == 3 * (235 + len(json.dumps({"memory_key": "k1"}, sort_keys=True)))
+    label = {"namespace": "team~derived", "input_namespaces": ["r1#0"], "label_set_id": 7}
+    labelled = {"memory_key": "hidden", "pad": "x" * 900, "row_labels": [label]}
+    await ch.insert("loom.audit_log", [row(m, labelled) for m in (2, 3, 7)])
+    assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
 def _auth(role: Role) -> AuthInfo:
