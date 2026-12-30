@@ -712,6 +712,16 @@ def render(
     if tests[6:]:
         lines.append("More related tests by import or name")
         lines.extend(f"- {_label(row['path'])}" for row in tests[6:])
+    lines.extend(
+        [
+            "## Using this tour",
+            "For orientation, answer directly from one representative path above. "
+            "Cite the file and line at each handoff and point to a related test. "
+            "The numbered source is already included. No further lookup is needed "
+            "to confirm those lines. The ranking can omit relevant paths. "
+            "Identify any inferred links and inspect further only for missing evidence.",
+        ]
+    )
     if leads and estimate_tokens("\n".join(lines)) > token_budget:
         # A large entry can fill a short map with exports alone. Move a
         # few paths ahead of the modules, keeping each citation on one line.

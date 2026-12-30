@@ -2266,9 +2266,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Repository tour with {}. In JavaScript read `result.structuredContent.context` "
-        "for indexed sources, calls and tests. Use `task` for a specific change or "
-        "`pr_number` for a merged PR."
+        "For repository orientation use {} once. Answer from the returned tour of "
+        "entry points, call paths, numbered source and tests. In JavaScript read "
+        "`result.structuredContent.context`. Follow up only for a missing requirement. "
+        "Use `task` for a specific change or `pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "

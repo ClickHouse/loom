@@ -622,8 +622,7 @@ def _bound_coding_connection(toolset: str | None) -> bool:
 
 
 _LINKED_LESSON_REUSE = (
-    "For a repeat source lookup, set `include_lessons: false` when you already have "
-    "the linked lessons for that scope. "
+    "For a repeat source lookup, set `include_lessons: false` if you have this scope's lessons. "
 )
 
 
@@ -1136,7 +1135,7 @@ def _coding_instructions(
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
         if tool["code.context_pack"]:
-            lead += f"For tours use {tool['code.context_pack']}({{}}) once. "
+            lead += f"For tours call {tool['code.context_pack']}({{}}) once and answer from it. "
         follow = (
             "Reuse `structuredContent`. Batch only missing lines "
             "and omit `token_budget` for ranges. "
