@@ -51,6 +51,7 @@ import uvicorn
 from server.core.errors import DerivationPendingError
 from server.memory.app import observe, run_reads
 from server.memory.store import label_item_sets
+from tests.integration._eventually import eventually
 from tests.integration._mcp_revisions import in_session, opened, stateless
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
@@ -250,15 +251,16 @@ async def test_a_capture_held_for_an_unreadable_record_lands_unchanged_under_its
     if not shutil.which("node"):
         pytest.skip("the hooks need node on PATH")
     w = writes.w
-    store = observe.insert_memory_versions
+    store = observe._write_durably
     holding = True
 
-    async def insert(*args: Any, **kwargs: Any) -> Any:
+    # The capture's one write, queued or stored before the answer.
+    async def write(*args: Any, **kwargs: Any) -> Any:
         if holding:
             raise DerivationPendingError("the record of the session's reads cannot be read")
         return await store(*args, **kwargs)
 
-    monkeypatch.setattr(observe, "insert_memory_versions", insert)
+    monkeypatch.setattr(observe, "_write_durably", write)
     session = f"s{uuid.uuid4().hex[:8]}"
     call = {
         "hook_event_name": "PostToolUse",
@@ -291,13 +293,19 @@ async def test_a_capture_held_for_an_unreadable_record_lands_unchanged_under_its
     assert _held(tmp_path) == []
     [_, again] = _requests(seen, "observe.record")
     assert again["body"] == sent["body"], again
-    rows = await w.store.query_all(
-        "SELECT session_id FROM loom.memory FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND startsWith(memory_key, {key:String}) AND tombstoned_at IS NULL"
-        " SETTINGS select_sequential_consistency = 1",
-        {"org": w.org, "ns": ENG, "key": f"obs:{session}:"},
-    )
+
+    async def landed() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = await w.store.query_all(
+            "SELECT session_id FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND startsWith(memory_key, {key:String}) AND tombstoned_at IS NULL"
+            " SETTINGS select_sequential_consistency = 1",
+            {"org": w.org, "ns": ENG, "key": f"obs:{session}:"},
+        )
+        return rows
+
+    # A queued capture lands after its answer.
+    rows = await eventually(landed, description="the capture's row")
     assert [r["session_id"] for r in rows] == [session], rows
 
 
@@ -461,8 +469,9 @@ async def test_a_headless_codex_sessions_writes_naming_its_run_over_mcp_are_kept
     decision = {"namespace": ENG, "agent": AGENT, "run_id": run, **DECISION}
 
     async def kept(key: str, **call: str) -> None:
-        note = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": TEXT, "run_id": run}
-        wrote = await _codex_tool(w.http, token, "loom_memory_set", note, **call)
+        # A text of its own: one an earlier key holds is merged into it, and stores no row.
+        note = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": f"{key}: {TEXT}"}
+        wrote = await _codex_tool(w.http, token, "loom_memory_set", {**note, "run_id": run}, **call)
         assert wrote["isError"] is False, (key, wrote)
         (head,) = await writes.heads(key)
         assert (head["namespace"], head["user_id"]) == (SHADOW, "x"), (key, head)

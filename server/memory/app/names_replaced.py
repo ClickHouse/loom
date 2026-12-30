@@ -79,6 +79,7 @@ from server.memory.domain.upstream import (
     counted,
     standing,
     state_run_start,
+    version_ref,
 )
 from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
@@ -402,7 +403,7 @@ async def _replacements(
     """The texts of `pairs` read and compared: the replacements that dropped a name, by the
     row of the decision, newest first."""
     olds = await past_time.read_versions(
-        org, namespace, [(p.old.identity, p.old.version) for p in pairs], started_s=started_s
+        org, namespace, [version_ref(p.old) for p in pairs], started_s=started_s
     )
     today = await past_time.rows_today(
         org, namespace, list({_key_id(pair.stands) for pair in pairs})
@@ -410,7 +411,7 @@ async def _replacements(
     texts = [
         (pair, old, new)
         for pair in pairs
-        if (answer := olds.answers.get((pair.old.identity, pair.old.version)))
+        if (answer := olds.answers.get(version_ref(pair.old)))
         and answer.serves_value
         and (old := answer.row)
         and answer.sensitivity != "high"
@@ -523,7 +524,7 @@ def _replacement(
     return Replacement(
         decision=RowRef(namespace, *pair.old.identity),
         memory_id=pair.old.memory_id,
-        version=pair.old.version,
+        version=version_ref(pair.old)[1],
         stood=pair.old.at,
         at=pair.at,
         change=pair.change,

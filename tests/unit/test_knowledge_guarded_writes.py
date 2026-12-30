@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.store import governance_outbox
@@ -435,6 +436,154 @@ def test_bulk_delete_postgres_head_moved(
         asyncio.run(kh.handle_knowledge_bulk_delete(body))
     assert store.documents[URI].superseded_at is None
     assert recorded == (["knowledge.bulk_delete"] if leftovers else [])
+
+
+# A removal entry of the namespace that a head carries and the caller does not hold.
+REMOVAL = "fin#0:default_label"
+
+
+def _caller_lacks_the_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller's label scope of `n` leaves out a row carrying REMOVAL."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        names = tuple(targets or ())
+        unheld = {"n": (REMOVAL,)} if "n" in names else {}
+        return label_scope.LabelScope(targets=names, unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _moved_to(store: _Claimed, how: str) -> None:
+    """An unclaimed writer's head at URI, revision 2: one carrying REMOVAL (`hidden`), or a
+    tombstone (`deleted`), as for a document that is gone."""
+    held = store.documents[URI]
+    update: dict[str, Any] = {"version": held.version + 100, "revision": 2}
+    if how == "hidden":
+        update["reach_removed"] = [REMOVAL]
+    else:
+        update["superseded_at"] = datetime(2030, 1, 1)
+    store.documents[URI] = held.model_copy(update=update)
+
+
+def _moves_at(
+    store: _Claimed, monkeypatch: pytest.MonkeyPatch, module: Any, name: str, how: str
+) -> None:
+    """Under the Postgres authority, the unclaimed write of `_moved_to` lands as the call
+    runs `module.name`, between the claim's read and the commit."""
+    store.postgres = True
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    step = getattr(module, name)
+
+    async def lands(*a: Any, **kw: Any) -> Any:
+        if store.documents[URI].revision == 1:
+            _moved_to(store, how)
+        return await step(*a, **kw)
+
+    monkeypatch.setattr(module, name, lands)
+
+
+@pytest.mark.parametrize("how", ["hidden", "deleted"])
+def test_a_guarded_delete_conflict_names_no_head_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str
+) -> None:
+    """A tombstone commit refused over a head an unclaimed writer stored since answers the
+    head read now: fails when it names the revision of a head under a removal the caller
+    does not hold, where a head that writer deleted is named as none."""
+    _caller_lacks_the_removal(monkeypatch)
+    _moves_at(store, monkeypatch, documents_repo, "insert_many", how)
+    out = _delete(expected=1)
+    assert (out.outcome, out.revision, out.deleted, out.conflict) == ("conflict", 0, False, True)
+    assert out.current is not None
+    assert (out.current.revision, out.current.content_sha256) == (0, "")
+    assert store.documents[URI].revision == 2
+
+
+@pytest.mark.parametrize("how", ["hidden", "deleted"])
+def test_a_bulk_entry_conflict_names_no_head_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str
+) -> None:
+    """A guarded entry whose commit an unclaimed writer's head refused answers the head
+    read now: fails when it names the revision of a head under a removal the caller does
+    not hold, where a head that writer deleted is named as none."""
+    _caller_lacks_the_removal(monkeypatch)
+    _moves_at(store, monkeypatch, knowledge_repo, "insert_chunks", how)
+    out = _bulk([_entry(URI, "new", 1), _entry("b", "b text")])
+    assert [(o.source_uri, o.outcome, o.revision) for o in out.outcomes] == [
+        (URI, "conflict", 0),
+        ("b", "published", 1),
+    ]
+    current = out.outcomes[0].current
+    assert current is not None and (current.revision, current.content_sha256) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("how", "expected", "answer"),
+    [
+        ("hidden", None, ("unchanged", 0, False, False)),
+        ("hidden", 1, ("unchanged", 0, False, False)),
+        ("served", None, ("deleted", 0, True, False)),
+        ("served", 1, ("conflict", 2, False, True)),
+    ],
+)
+def test_a_delete_answers_a_head_stored_since_its_pair_read_the_caller_does_not_read_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+    store: _Claimed,
+    how: str,
+    expected: int | None,
+    answer: tuple[str, int, bool, bool],
+) -> None:
+    """Under the ClickHouse authority a writer that takes no claim (an older build's) can
+    store a head between the delete's read of the address under both names and its read
+    of the head it deletes. Fails when the delete deletes such a head under a removal the
+    caller does not hold, or names it in a conflict: guarded or not, it answers as for a
+    hidden document there. A head the caller reads is deleted, or named in the guard's
+    conflict."""
+    _caller_lacks_the_removal(monkeypatch)
+    count = knowledge_repo.count_active_for_doc
+
+    async def lands_first(org: str, namespace: str, uri: str) -> int:
+        if store.documents[URI].revision == 1:
+            if how == "hidden":
+                _moved_to(store, how)
+            else:
+                _moves_the_head(store)
+        return await count(org, namespace, uri)
+
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
+    out = _delete(expected=expected)
+    assert (out.outcome, out.revision, out.deleted, out.conflict) == answer
+    assert (out.current.revision if out.current else None) == (2 if out.conflict else None)
+    if how == "hidden":
+        assert store.documents[URI].superseded_at is None
+
+
+@pytest.mark.parametrize(("how", "named"), [("hidden", 0), ("served", 2)])
+def test_a_redelete_written_again_meanwhile_names_no_head_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, how: str, named: int
+) -> None:
+    """A delete of a deleted document whose chunks stayed retires them, unless a writer
+    that takes no claim (an older build's) wrote the address again meanwhile: then it
+    answers the head read now. Fails when that head carries a removal the caller does not
+    hold and the answer names its revision, where a head the caller reads is named."""
+    _delete()
+    store.retired = {pair for pair in store.retired if pair[0] != URI}  # its chunks stayed
+    _caller_lacks_the_removal(monkeypatch)
+
+    async def written_again(org: str, namespace: str, uri: str, **_: Any) -> None:
+        held = store.documents[uri]
+        again: dict[str, Any] = {"version": held.version + 100, "revision": 2}
+        again |= {"superseded_at": None, "reach_removed": [REMOVAL] if how == "hidden" else []}
+        store.documents[uri] = held.model_copy(update=again)
+
+    monkeypatch.setattr(kh, "_retire_leftovers", written_again)
+    out = _delete()
+    assert (out.outcome, out.revision, out.deleted, out.conflict) == (
+        "unchanged",
+        named,
+        False,
+        False,
+    )
+    assert store.documents[URI].revision == 2
 
 
 @pytest.mark.parametrize("bulk", [False, True])

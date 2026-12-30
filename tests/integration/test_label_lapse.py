@@ -180,10 +180,12 @@ def _world(
         ok(base, owner, "collection.create", {"org": org, "namespace": granted})
     create = {"org": org, "namespace": n, "parent": granted if parent else ""}
     ok(base, owner, "collection.create", create)
+    if collection:
+        ok(base, owner, "collection.create", {"org": org, "namespace": t})
+    acl_change_adopted()  # the owner's own grants, on every process of the server
     grant = {"org": org, "namespace": granted, "subject": "everyone", "role": "viewer"}
     ok(base, owner, "grants.create", grant)
     if collection:
-        ok(base, owner, "collection.create", {"org": org, "namespace": t})
         ok(base, owner, "grants.create", {**grant, "namespace": t, "role": "writer"})
     acl_change_adopted()
     return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, warm=warm)

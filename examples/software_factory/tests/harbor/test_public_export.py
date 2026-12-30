@@ -60,6 +60,7 @@ class NativePublicExport(TestCase):
             "schedule": [slot],
             "schedule_sha256": digest([slot]),
             "solver": {"name": "claude-code", "version": "pinned"},
+            "attempt_budget_usd": "0.6",
             "files": {str(marker): hashlib.sha256(marker.read_bytes()).hexdigest()},
             "suite": {"adapter": "examples.software_factory.evals.flask.profile"},
             "public_reproduction": {
@@ -120,11 +121,13 @@ class NativePublicExport(TestCase):
         self.assertTrue(result["complete"])
         path = self.root / "public/results.json"
         public = json.loads(path.read_text())
+        self.assertEqual(public["attempt_budget_usd"], "0.6")
         row = public["attempts"][0]
         self.assertFalse(row["resolved"])
         self.assertEqual(row["generation_cost_usd"], 0.02)
         self.assertEqual(row["model_total_tokens"], 12)
         self.assertEqual(row["solver_token_source"], "anthropic-reported")
+        self.assertIs(row["budget_stopped"], False)
         self.assertEqual(row["tool_total_requests"], 0)
         self.assertNotIn("PRIVATE_SENTINEL", path.read_text())
         self.assertNotIn(str(self.root), path.read_text())
@@ -137,6 +140,17 @@ class NativePublicExport(TestCase):
             public["native_artifact_sha256"]["0/agent/claude-code.txt"],
             hashlib.sha256((self.trial / "agent/claude-code.txt").read_bytes()).hexdigest(),
         )
+
+    def test_budget_stopped_attempt_is_marked_and_its_session_totals_stay_unknown(self):
+        stop = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"
+        (self.trial / "agent/claude-code.txt").write_text(stop.read_text())
+        export_public(self.protocol, self.root / "public", require_complete=True)
+        row = json.loads((self.root / "public/results.json").read_text())["attempts"][0]
+        self.assertIs(row["budget_stopped"], True)
+        self.assertIsNone(row["solver_token_source"])
+        self.assertIsNone(row["model_total_tokens"])
+        self.assertEqual(row["first_cache_read_tokens"], 0)
+        self.assertEqual(row["first_cache_write_tokens"], 17610)
 
     def test_symlink_or_foreign_native_result_is_refused(self):
         native = self.trial / "result.json"

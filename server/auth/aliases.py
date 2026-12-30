@@ -706,6 +706,18 @@ async def account_handle(org: str, name: str) -> str | None:
     return next(iter((await account_handles(org, name))[0]), None)
 
 
+async def verified_handles(org: str, subject: str, *, ch: object | None = None) -> list[str]:
+    """The login handles, as the accounts store them, of the people `subject` names: the
+    person holding it as a verified alias that ties them, as `canonical_subject` reads it
+    first, else each active account it is by its handle or its verified email, sorted. Two
+    handles mean two accounts verified the address. Read past a link or release another
+    process just made; raises when the directory cannot be read."""
+    rows, held = await _verified_rows(org, subject, ch)
+    if (holder := _alias_holder(subject, held)) is not None:
+        return [holder]
+    return sorted({str(r["owner_email"]) for r in rows if r.get("owner_email")})
+
+
 async def verified_tie(
     org: str,
     subject: str,
@@ -1119,6 +1131,7 @@ __all__ = [
     "spellings",
     "subject_aliases",
     "tie_key",
+    "verified_handles",
     "verified_owner",
     "verified_spellings",
     "verified_tie",

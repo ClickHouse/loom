@@ -95,16 +95,18 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # writes the others flagged against the row.
     conflict_with_hidden: bool = False
     content_sha256: str = ""  # "" for a high row
-    # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
+    # Sensitivity tier ('' | low | medium | high); a high row comes without its value, and
+    # a high decision without its people and check flags.
     sensitivity: str = ""
     # Server-stamped capture provenance; blank means caller-written or legacy/unknown.
     capture_origin: str = ""
     # The class the row's text is read by when its memory was copied from outside Loom
     # (`imported`, `external`), as a `memory.list` entry names it: `imported` for a memory
     # that stores no class or one this build does not know (`provenance.copied_of`),
-    # joined on a decision's row with its record's (`decision_trust.class_with_people`).
-    # Left out for a row written in Loom. The prompt fence tells the row's value and type
-    # by it, under every projection.
+    # joined on a decision's row with its record's (`decision_trust.class_with_people`)
+    # unless the row is high, which carries no people of its record. Left out for a row
+    # written in Loom. The prompt fence tells the row's value and type by it, under every
+    # projection.
     source_class: str = Field(default="", exclude_if=operator.not_)
 
 

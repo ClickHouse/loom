@@ -1,5 +1,9 @@
-"""The curator writes review candidates and correction records, and changes no fact.
-Its modules reach the write path of facts only to ask what a write would do: they name
+"""The curator writes review candidates and correction records, and changes no fact but
+where a namespace's administrators set a maintenance rule: the module of that rule
+(`curator_maintenance.py`) expires a memory, rejects a proposal, pins a verified memory
+and unpins an automatic pin it rotates out, and names the functions of `MAINTENANCE` alone.
+
+The other modules reach the write path of facts only to ask what a write would do: they name
 no handler of an operation but those of two reports, and define those of the two
 operations they serve, `curator.status` and `curator.opinions_request`. Of the
 functions a handler named `<function>_op` hands its call to they name only
@@ -56,6 +60,16 @@ OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert", "handle_memory_b
 # The reports of a pass that run through their operation's handler, by the module that
 # runs them. Each is a read: its operation declares that it changes nothing.
 REPORTS = {"memory/app/finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
+# The module that runs a namespace's own maintenance rule, and what it names: `memory.apply`,
+# which it calls to expire, `decide`, which it calls to reject a proposal, and three reads.
+RULES = "memory/app/curator_maintenance.py"
+MAINTENANCE = {
+    "handle_memory_apply",
+    "handle_memory_history",
+    "handle_memory_list",
+    "handle_run_list",
+    "decide",
+}
 # The operations whose handler a curator module defines: the two the curator serves.
 OWN = {"curator.status", "curator.opinions_request"}
 # The module of the correction functions as a curator module imports it, and the module
@@ -154,11 +168,13 @@ def _named(tree: ast.AST) -> dict[str, int]:
 
 def _refused(name: str, tree: ast.AST, handlers: set[str]) -> dict[str, int]:
     """The names the curator module at `name` may not hold, each with its line: the
-    handler of an operation, but for the reports `REPORTS` allows that module and for
-    `ALLOWED`, which `_write_uses` reads; the word `handler`, by which an operation
-    taken from the registry gives its handler, and so a module of that name, which
-    holds one; and the module that accepts a plan."""
-    refused = (handlers | {"handler", ACCEPTING}) - {ALLOWED} - REPORTS.get(name, set())
+    handler of an operation, but for the reports `REPORTS` allows that module, for what
+    `MAINTENANCE` allows the module of a namespace's rule and for `ALLOWED`, which
+    `_write_uses` reads; the word `handler`, by which an operation taken from the registry
+    gives its handler, and so a module of that name, which holds one; and the module that
+    accepts a plan."""
+    allowed = REPORTS.get(name, set()) | (MAINTENANCE if name == RULES else set())
+    refused = (handlers | {"handler", ACCEPTING}) - {ALLOWED} - allowed
     return {n: line for n, line in _named(tree).items() if n in refused}
 
 
@@ -295,7 +311,7 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     assert set().union(*REPORTS.values()) <= reads
     assert ACCEPTING in {p.stem for p in SERVER.glob("knowledge/app/*.py")}
     names = {path.relative_to(SERVER).as_posix(): path for path in MODULES}
-    assert set(REPORTS) <= set(names)
+    assert {*REPORTS, RULES} <= set(names)
     modules = {f"server.{name.removesuffix('.py').replace('/', '.')}" for name in names}
     own = {op.name for op in ALL_OPERATIONS if inspect.unwrap(op.handler).__module__ in modules}
     assert own == OWN
@@ -322,6 +338,29 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     assert calls == 1
     # The correction step's calls, so the check of them is over calls that exist.
     assert corrected == CORRECTION_CALLS
+
+
+def test_a_maintenance_rule_only_expires_rejects_and_pins() -> None:
+    """Fails when the module of a namespace's rule sends `memory.apply` another action than
+    `expire`, decides a proposal otherwise than by rejecting it, or writes a version that
+    changes more of a stored memory than its pin: only a person's review makes a proposal
+    a fact."""
+    tree = ast.parse((SERVER / RULES).read_text(encoding="utf-8"))
+    dicts = [n for n in ast.walk(tree) if isinstance(n, ast.Dict)]
+    actions = [
+        ast.unparse(value)
+        for node in dicts
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "action"
+    ]
+    assert actions and set(actions) == {"'expire'"}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    decided = [ast.unparse(call.args[3]) for call in calls if _name_of(call.func) == "decide"]
+    assert decided == ["'reject'"]
+    built = [call for call in calls if _name_of(call.func) == "build_memory_version_row"]
+    assert [{k.arg for k in call.keywords} for call in built] == [
+        {"version", "updated_at", "pinned", "pinned_by"}
+    ]
 
 
 # What `_write_uses` answers for a call on a source's second line that is no dry run,

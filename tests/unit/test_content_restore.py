@@ -437,7 +437,25 @@ async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
     assert len(inserted) == 1
 
 
-# -- step 1: the leases and the state check -----------------------------------------------
+# -- step 1: restoring, the leases and the state check ------------------------------------
+
+
+async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    async def start_restore(_w: Any, e: Entry) -> Entry | None:
+        # Its org was deleted after the run read the shard's namespaces.
+        return None if e.namespace == "gone" else e
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "start_restore", start_restore)
+    assert await restore._start([kept, gone], _run()) == [kept]
 
 
 async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
@@ -930,24 +948,6 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     # A database the service no longer holds leaves nothing.
     lost_database["uuids"] = {}
     assert await restore.leftover(LOST) is None
-
-
-async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
-
-    @contextlib.asynccontextmanager
-    async def writing() -> AsyncIterator[object]:
-        yield object()
-
-    async def start_restore(_w: Any, e: Entry) -> Entry | None:
-        # Its org was deleted after the run read the shard's namespaces.
-        return None if e.namespace == "gone" else e
-
-    monkeypatch.setattr(content_directory, "writing", writing)
-    monkeypatch.setattr(content_directory, "start_restore", start_restore)
-    assert await restore._start([kept, gone], _run()) == [kept]
 
 
 # -- one org ------------------------------------------------------------------------------

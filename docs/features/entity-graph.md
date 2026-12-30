@@ -155,8 +155,9 @@ caller's row alone: its answer's `other_authors` counts the authors whose rows s
 is above 0 the edge is still served. A re-point that moves the dependency off the old key writes each author's live
 row of the old edge, under that author, at every key that replaced the upstream except the dependent's own, unless
 the author holds a live row of the edge there or removed it there after writing its row at the old key, and removes
-every author's row from the old key. A changed `experiment.record` outcome removes every author's row of the outcome
-it replaces. A self link stored before the refusal can still be retracted with a tombstone.
+every author's row from the old key. A changed `experiment.record` outcome removes the caller's own row of the
+outcome it replaces, leaving every other author's row. A self link stored before the refusal can still be retracted
+with a tombstone.
 
 ### Entities on a revision
 

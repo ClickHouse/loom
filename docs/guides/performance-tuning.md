@@ -23,8 +23,8 @@ meaning. Where a trade-off is measured, the page names the command that measures
 For a single slow request, read its `Server-Timing` header (`app` against `handler`, `ch`
 and `pg`; the last two are sent to a request that reads the whole namespace and is not
 [marked](../architecture/live-broker.md#marked-requests), and the ledger row has them for
-every request) and its `system.query_log` rows before touching a setting
-([debugging](debugging.md)).
+every request but a [held one](debugging.md#1-capture-the-requests-ids)) and its
+`system.query_log` rows, by request id, before touching a setting.
 Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql
