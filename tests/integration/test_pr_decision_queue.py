@@ -119,7 +119,13 @@ async def test_enqueue_is_idempotent(trunk: RepoConfig) -> None:
     )
     assert _stored(first) == asdict(expected)
     held = await pr_decision_reads.heads(get_client(), trunk.org, trunk.namespace, [42, 43])
-    assert held == {42: [pr_decision_reads.Head(sha256_text(body), 0, expected.queued_at, 0)]}
+    assert held == {
+        42: [
+            pr_decision_reads.Head(
+                sha256_text(body), 0, expected.queued_at, 0, expected.repo_id, False
+            )
+        ]
+    }
 
     # B is a new body; the return to A is a new row, and A's first row stays as it was.
     assert await pr_decision_queue.enqueue_reads(trunk, [_pr(B)]) == pr_decision_queue.Queued(1, 0)

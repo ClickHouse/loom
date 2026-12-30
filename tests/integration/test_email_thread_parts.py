@@ -100,6 +100,11 @@ def test_each_part_continues_the_one_before_and_is_found_by_the_subject(
     org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mp")
     shared = _box("help")
     _assigned(base, host, org, shared)
+    # An assigned source's records link once an admin sets its profile.
+    trust = [{"id": "rows", "rule": "entry", "field": "links"}]
+    at = {"org": org, "namespace": HOME, "name": NAME}
+    linked = _post(base, host, "knowledge.source.update", {**at, "profile": {"trust": trust}})
+    assert linked.status_code == 200, linked.text[:400]
     _end(base, worker, org, _claimed(base, worker, org), mailbox_evidence=[_evidence(shared)])
     turn = _next(base, worker, writer, org)
     source_id = turn["source"]["source_id"]

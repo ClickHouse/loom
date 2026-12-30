@@ -278,10 +278,17 @@ def test_discover_lists_served_versions_capabilities_identity_and_instructions(
     assert again["result"]["supportedVersions"] == ["2025-06-18"]
 
 
-def test_discover_is_answered_whatever_version_the_probe_names(
+def test_discover_refuses_an_unserved_version_and_names_the_served_ones(_client: Any) -> None:
+    resp = _modern(_client, "server/discover", version="2099-01-01")
+    assert resp.status_code == 400
+    error = resp.json()["error"]
+    assert error["code"] == -32022 and error["data"]["requested"] == "2099-01-01"
+    assert error["data"]["supported"][0] == MODERN
+
+
+def test_discover_answers_without_instructions_when_their_read_fails(
     _client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The probe exists to be answered before the client has picked a version."""
 
     async def _boom(
         auth: Any,
@@ -295,7 +302,7 @@ def test_discover_is_answered_whatever_version_the_probe_names(
         raise RuntimeError("CH down")
 
     monkeypatch.setattr(mcp, "_initialize_instructions", _boom)
-    resp = _modern(_client, "server/discover", version="2099-01-01")
+    resp = _modern(_client, "server/discover")
     assert resp.status_code == 200 and "error" not in resp.json()
     assert "instructions" not in resp.json()["result"]  # render failure is non-fatal
     assert resp.json()["result"]["supportedVersions"][0] == MODERN

@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { tmpStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
@@ -36,7 +37,7 @@ function git(dir, ...args) {
 }
 
 const temp = (t, prefix) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
