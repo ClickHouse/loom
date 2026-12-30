@@ -324,9 +324,9 @@ def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     """The items an add's or an update's dumped `answer` names under `key`, as its audit
     row names them. Any viewer of the namespace reads the row (`audit.list`), and the
     patterns of a follow item of a source of private channels go to a namespace admin
-    alone (`Seen.view`), so the row names that item by its type; so does the row of an
-    answer that states no `kind_options`. Every other item is named as the answer names
-    it."""
+    alone (`Seen.view`), so the row names that item by its type, and a propose item with
+    it; so does the row of an answer that states no `kind_options`. Every other item is
+    named as the answer names it."""
     options = answer.get("kind_options")
     private = options is None or bool(private_access(CHAT_KIND, options))
     return [
