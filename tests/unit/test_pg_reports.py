@@ -2,9 +2,10 @@
 and its row codec (server/knowledge/store/pg_reports.py): the table holds the ClickHouse
 columns with `person_keys` and `copied_at`, its constraints and partial indexes are the
 domain's lists, no trigger is created, and a row written and read back is the row
-ClickHouse answers, words with a NUL included. The troubleshooting entry an operator sets
-a row's keys from lists, for this table and for the corrections', the names the keys hold.
-What the statements do to rows is in tests/integration/test_pg_reports_erasure.py."""
+ClickHouse answers, words with a NUL included. The troubleshooting entry for a user
+erasure that fails on `person_keys` lists the names a row's keys hold, for this table and
+for the corrections'. What the statements do to rows is in
+tests/integration/test_pg_reports_erasure.py."""
 
 from __future__ import annotations
 
