@@ -20,7 +20,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Literal
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -57,6 +57,7 @@ from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.provenance import copied_of
 from server.memory.store import pg_memory, protection_gate
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
@@ -73,7 +74,10 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     in_label = await label_scope.where(
         params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
     )
-    # A kept row in the shadow shares its key with the target's row: the target's comes first.
+    # The row a key read with an open axis serves (`WILDCARD_KEY_ORDER`): a served row before
+    # one that is not, then the newest, the shadow's kept version among them. The target and
+    # its shadow can hold the key under one identity, so the name and the identity end the
+    # order and one row answers.
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
@@ -83,7 +87,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
           AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
-        ORDER BY {naming.shadow_name_sql()}, version DESC
+        ORDER BY {WILDCARD_KEY_ORDER}, namespace, agent, user_id, session_id
         LIMIT 1
         """,
         params=params,

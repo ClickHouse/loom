@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,20 +38,23 @@ def _install(monkeypatch: pytest.MonkeyPatch, reader: LabelScope) -> None:
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-async def _write(
-    kept: KeptCH,
+def _row(
     memory_id: str,
     *,
     actor: str,
     agent: str,
     version: int = 1,
     label_set: int = LABEL_SET,
-    **columns: str,
-) -> None:
-    """One version of the key `k` in the target's shadow, under the identity `agent`."""
-    row = {
+    namespace: str = SHADOW,
+    status: str = "active",
+    source: str = "",
+) -> dict[str, str]:
+    """One version of the key `k`, in the target's shadow unless `namespace` says
+    otherwise, under the identity `agent`, as SQL literals; `source` is its
+    `source_resource_id`, which a lineage names."""
+    return {
         "org": f"'{ORG}'",
-        "namespace": f"'{SHADOW}'",
+        "namespace": f"'{namespace}'",
         "agent": f"'{agent}'",
         "user_id": "'-'",
         "session_id": "'-'",
@@ -58,16 +62,23 @@ async def _write(
         "memory_id": f"'{memory_id}'",
         "memory_type": "'fact'",
         "value": "'v'",
-        "status": "'active'",
+        "status": f"'{status}'",
         "content_sha256": f"'{TEXT}'",
         "version": str(version),
         "actor": f"'{actor}'",
         "label_set_id": str(label_set),
-        **columns,
+        "source_resource_id": f"'{source}'",
     }
-    await kept.execute(
-        f"INSERT INTO loom.memory ({', '.join(row)}) SELECT {', '.join(row.values())}"
-    )
+
+
+async def _insert(kept: KeptCH, *rows: dict[str, str]) -> None:
+    """`rows` in one insert, so one part holds them in the table's sort order."""
+    values = ", ".join(f"({', '.join(r.values())})" for r in rows)
+    await kept.execute(f"INSERT INTO loom.memory ({', '.join(rows[0])}) VALUES {values}")
+
+
+async def _write(kept: KeptCH, memory_id: str, *, actor: str, agent: str, **kw: Any) -> None:
+    await _insert(kept, _row(memory_id, actor=actor, agent=agent, **kw))
 
 
 async def _mine_and_theirs(kept: KeptCH) -> None:
@@ -164,3 +175,59 @@ async def test_a_lineage_reads_no_requested_version(
     _install(monkeypatch, _requesting())
     lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
     assert not lineage.found
+
+
+def _target_row(memory_id: str, *, agent: str, version: int, **kw: Any) -> dict[str, str]:
+    """A row of the key in the target, by another writer, under no label set."""
+    return _row(
+        memory_id, actor="other", agent=agent, version=version, label_set=0, namespace=TARGET, **kw
+    )
+
+
+async def test_a_lineage_names_the_newest_of_the_keys_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two identities hold the key in the target, the second written later: the lineage
+    names the newer row, as a key read with an open axis serves it. Fails when the read
+    takes the first row in the table's order."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _insert(
+        kept,
+        _target_row(MINE, agent="a", version=1, source="older"),
+        _target_row(THEIRS, agent="b", version=2, source="newer"),
+    )
+    lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
+    assert lineage.source_resource_id == "newer"
+
+
+async def test_a_lineage_names_a_served_row_before_a_newer_superseded_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newer of two rows of the key is superseded: the lineage names the served one,
+    as a key read serves it. Fails when the newest row answers whatever its status."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _insert(
+        kept,
+        _target_row(MINE, agent="a", version=2, status="superseded"),
+        _target_row(THEIRS, agent="b", version=1, source="served"),
+    )
+    lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
+    assert lineage.source_resource_id == "served"
+
+
+async def test_a_lineage_names_the_readers_newer_kept_row_over_the_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader's own kept row in the shadow is newer than the target's row of the key:
+    the lineage names the kept row, as `memory.get` serves the newer of the two. Fails
+    when the target's row answers first."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _insert(
+        kept,
+        _target_row(THEIRS, agent="a", version=1, source="target"),
+        _row(MINE, actor=WRITER, agent="a", version=2, source="kept"),
+    )
+    reader, _ = own_reader("own_only")
+    _install(monkeypatch, reader)
+    lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
+    assert lineage.source_resource_id == "kept"
