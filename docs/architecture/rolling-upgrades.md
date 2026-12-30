@@ -29022,6 +29022,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_import_evidence_refuses_blacklisted.py`,
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
+1124. **A read of memory at a past time judges a key's history by the versions its caller
+      may read** (no migration, no setting, no wire field; `past_time.bounds_and_heads`,
+      `past_time.scope_reduction`, `past_time.heads_behind`, `past_time.judge`,
+      `domain.past_time.decide`). N takes a key's newest version, newest delete, next
+      version above the record time and the newest version's content and status from the
+      versions the caller's labels admit. N-1 takes them from every version. Where the
+      history holds a version the caller may not read above the newest one it may, under
+      the key's other name, the builds answer differently. A head the caller reads whose
+      history row is missing answers `pending` on N; on N-1 it can answer with the version
+      at the record time, or as a key that never existed. `since` and `superseded_at` can
+      differ as well. N dates a status by the version below among the versions the caller
+      may read, so `status_dated` can be true on N where N-1 answers false. Of rows that
+      share a version, N walks one the caller may read first, so a key whose version at the
+      record time holds a readable row and a hidden one answers with the readable one on N.
+      N-1 can answer as a key that never existed. On `memory.list` N judges the head the
+      naming statement tests, and the rows it compares for `below_precision`, over those
+      rows alone. A key is listed, or left out, as in a namespace without the hidden row,
+      and `below_precision` no longer counts it. N's statement that reads the heads the
+      history lacks also counts, as `pending` or `retention_window`, a key the naming
+      statement leaves out for a hidden version that decides at the record time, where a
+      namespace without the hidden versions lists the key. A read by key answers the same
+      for that key on both builds. N-1 counts no gap for it, so `complete`, the gap counts
+      and the coverage sentence of a list page can differ between builds. The statements
+      keep their names and parameters, and a cursor holds the same key position on both
+      builds. The heads statement on N aggregates, for a caller whose labels read label
+      columns, the versions in the page's range by key, as the naming statement does. It
+      reads the same rows as on N-1, with more bytes, memory and time (measured in the
+      change). The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

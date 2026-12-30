@@ -143,24 +143,30 @@ _VERSION_ROWS_SQL = (
 )
 
 # One row per key over its whole range, with no value column, read by the namespace's
-# names: a fact of the key's whole history, so a hidden version still counts as
-# `high`. `first_write` is the first write of the key's earliest retained life: a key
-# deleted and written again carries a later `created_at` on its later versions. The
-# two NULL columns are the head leg's, under names of their own: a select alias
-# shadows the column of its name, and `tombstoned_at` here would make `last_delete`
-# count nothing.
+# names. The newest version, the newest delete, the next version above the bound and
+# the newest version's content and status are those of the versions the label
+# condition admits: the head check judges the history behind a head the reader reads
+# by them, and `since` and `superseded_at` say what became of a served version, so a
+# version the reader may not read changes none of them. Whether any version is `high`,
+# the newest version an expiry anonymized and the first write are facts of the key's
+# whole history, so a hidden version still counts for them. `first_write` is the first
+# write of the key's earliest retained life: a key deleted and written again carries a
+# later `created_at` on its later versions. The two NULL columns are the head leg's,
+# under names of their own: a select alias shadows the column of its name, and
+# `tombstoned_at` here would make `last_delete` count nothing.
 _BOUNDS_SQL = """
         SELECT 0 AS head, agent, user_id, session_id, memory_key,
-               max(version) AS newest,
-               maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
-               minIf(version, version > {k:UInt64}) AS next_above,
+               maxIf(version, /*label*/) AS newest,
+               maxIf(version, tombstoned_at IS NOT NULL AND /*label*/) AS last_delete,
+               minIf(version, version > {k:UInt64} AND /*label*/) AS next_above,
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
                         startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
                min(created_at) AS first_write,
-               argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
+               argMaxIf((toStringCutToZero(content_sha256), status), version, /*label*/)
+                   AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.memory_versions
         WHERE org = {org:String} AND /*key*/
@@ -224,16 +230,18 @@ class Registration:
 class KeyBounds:
     """What the history holds for one key over its whole range."""
 
+    # The newest version the request may read; 0 when it may read none.
     newest: int
-    # The newest delete of the key, the newest version an expiry anonymized, and the
-    # first version above the record bound; None when there is none.
+    # The newest delete of the key and the first version above the record bound, of the
+    # versions the request may read, and the newest version an expiry anonymized; None
+    # when there is none.
     last_delete: int | None
     next_above: int | None
     anonymized_through: int | None
     # Any version of the key is labelled `high`.
     high: bool
     first_write: datetime
-    # The content hash and status of the key's newest version.
+    # The content hash and status of the newest version the request may read.
     newest_sha256: str
     newest_status: str
     # When the expiry anonymized `anonymized_through`; None when there is none.
@@ -689,10 +697,11 @@ def _state(tested: Iterable[str]) -> str:
     )
 
 
-def _head_of(column: str, order: str) -> str:
-    """`column` of the key's newest counted version. Where rows share that version, the
-    one with the highest `order`, so every column is read from one row."""
-    return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+def _head_of(column: str, order: str, among: str = "") -> str:
+    """`column` of the key's newest counted version of the rows `among` keeps (an `AND`
+    clause, or '' for every row). Where rows share that version, the one with the
+    highest `order`, so every column is read from one row."""
+    return f"argMaxIf({column}, (version, {order}), {_COUNTED}{among})"
 
 
 # Whether the label condition admits a row of the key's newest counted version, its head
@@ -753,6 +762,90 @@ def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) 
     return where + scope_and(scope, params)
 
 
+@dataclass(frozen=True, slots=True)
+class _Reduced:
+    """How the naming statement reduces a key's versions to its head at the record bound
+    (`_reduced`)."""
+
+    # The select list after the key columns: the head's columns, `head_differs` and
+    # `counted_rows`.
+    columns: str
+    # The test that names a key, over those columns, as it is in a namespace without the
+    # versions the request may not read.
+    named: str
+    # The test that a version the request may read decides at the bound; '' under a
+    # scope with nothing to leave out.
+    admitted: str
+
+
+# The clause `_reduced` keeps the versions the label condition admits by.
+_READABLE = " AND /*label*/"
+
+
+def _reduced(
+    query: ScopeQuery, world: datetime | None, params: dict[str, Any], *, among: str
+) -> _Reduced:
+    """The aggregates `scope_reduction` names a key by, with their parameters set in
+    `params`: the key's newest counted version is not a delete and passes `query.head`,
+    or its rows differ (`head_differs`). `among` is `_READABLE` under a scope that reads
+    label columns, and '' under one with nothing to leave out. With it the head and its
+    rows are those of the versions the condition admits, so a hidden row that shares the
+    head's version neither turns a head the reader reads down nor flags it as differing,
+    and the key is named as in a namespace without that row; whether the condition
+    admits the version that decides (`admitted`) is judged over every version, hidden
+    ones too (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`)."""
+    heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
+    having = ["NOT head_deleted"]
+    # The columns a head filter tests, beside the status and the delete stamp.
+    tested: dict[str, str] = {}
+    head = query.head
+    if head is not None:
+        heads["head_status"] = "toString(status)"
+        having.append("head_status IN {served:Array(String)}")
+        params["served"] = list(head.served)
+        if head.conflicted_only:
+            having.append("head_status = 'conflicted'")
+        if head.memory_type is not None:
+            tested["head_type"] = "toString(memory_type)"
+            having.append("head_type = {mt:String}")
+            params["mt"] = head.memory_type
+        if head.source_trace is not None:
+            # A moved row matches its trace as written, without the move marker.
+            tested["head_trace"] = TRACE_BODY_SQL
+            having.append("head_trace = {st:String}")
+            params["st"] = head.source_trace
+        if head.pinned_only:
+            tested["head_pinned"] = "pinned"
+            having.append("head_pinned = 1")
+        if head.tag_filter is not None:
+            tested["head_tags"] = "tags"
+            having.append(tag_where(head.tag_filter, params, "head_tags"))
+    if not among:
+        admitted = ""
+    elif world is None:
+        admitted = _ADMITTED_HEAD
+    else:
+        world_s = math.floor(as_aware_utc(world).timestamp())
+        if fits_datetime_column(world):
+            params["w_s"] = world_s
+            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+        else:
+            # Before 1970 the live test, past the end of a DateTime column the head test.
+            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    state = _state(tested.values())
+    columns = [f"{_head_of(c, state, among)} AS {name}" for name, c in (heads | tested).items()]
+    columns += [
+        f"{_head_of(state, state, among)} != {_head_of(state, f'bitNot({state})', among)}"
+        " AS head_differs",
+        f"countIf({_COUNTED}{among}) AS counted_rows",
+    ]
+    return _Reduced(
+        columns=",\n               ".join(columns),
+        named=f"counted_rows > 0 AND (head_differs OR ({' AND '.join(having)}))",
+        admitted=admitted,
+    )
+
+
 def scope_reduction(
     query: ScopeQuery,
     record_ns: int,
@@ -802,13 +895,11 @@ def scope_reduction(
     its first write but not that of a readable version below it, the read serves the
     version below while the statement judges the restored head and leaves the key out.
 
-    A key whose hidden head at the bound sits above a readable version counts in no gap
-    of the page's, where a namespace without that head names the key by the version
-    below and counts it: when the key's readable head today is missing from the history
-    (`pending`), or is in the history and past the retention window (`retention_window`).
-    The statement leaves the key out and `heads_behind` finds a readable history row of
-    it. When the missing head was written at or before the bound, the page leaves out,
-    with no gap, a key a read by key answers `pending` for."""
+    The head, its rows and `head_differs` are those of the versions `label` admits
+    (`_reduced`), so a hidden row that shares the head's version changes neither which
+    keys the statement names nor whether their heads differ. A key it leaves out because
+    the version that decides is hidden, whose head today the head check answers for
+    before the label check, counts in the page's gaps through `heads_behind`."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -816,61 +907,17 @@ def scope_reduction(
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
     where += _UNFENCED
-    heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
-    having = ["counted_rows > 0", "NOT head_deleted"]
-    # The columns a head filter tests, beside the status and the delete stamp.
-    tested: dict[str, str] = {}
-    head = query.head
-    if head is not None:
-        heads["head_status"] = "toString(status)"
-        having.append("head_status IN {served:Array(String)}")
-        params["served"] = list(head.served)
-        if head.conflicted_only:
-            having.append("head_status = 'conflicted'")
-        if head.memory_type is not None:
-            tested["head_type"] = "toString(memory_type)"
-            having.append("head_type = {mt:String}")
-            params["mt"] = head.memory_type
-        if head.source_trace is not None:
-            # A moved row matches its trace as written, without the move marker.
-            tested["head_trace"] = TRACE_BODY_SQL
-            having.append("head_trace = {st:String}")
-            params["st"] = head.source_trace
-        if head.pinned_only:
-            tested["head_pinned"] = "pinned"
-            having.append("head_pinned = 1")
-        if head.tag_filter is not None:
-            tested["head_tags"] = "tags"
-            having.append(tag_where(head.tag_filter, params, "head_tags"))
-    if not label.reads_labels:
-        admitted = ""
-    elif world is None:
-        admitted = _ADMITTED_HEAD
-    else:
-        world_s = math.floor(as_aware_utc(world).timestamp())
-        if fits_datetime_column(world):
-            params["w_s"] = world_s
-            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
-        else:
-            # Before 1970 the live test, past the end of a DateTime column the head test.
-            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
-    selected = f",\n               {admitted} AS admitted" if admitted else ""
-    kept = " AND admitted" if admitted else ""
-    state = _state(tested.values())
-    columns = ",\n               ".join(
-        f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
-    )
-    passes = " AND ".join(having[1:])
+    heads = _reduced(query, world, params, among=_READABLE if label.reads_labels else "")
+    selected = f",\n               {heads.admitted} AS admitted" if heads.admitted else ""
+    kept = " AND admitted" if heads.admitted else ""
     sql = f"""
         SELECT {_KEY_COLS},
-               {columns},
-               {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows{selected}
+               {heads.columns}{selected}
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
         GROUP BY {_KEY_COLS}
-        HAVING counted_rows > 0{kept} AND (head_differs OR ({passes}))
+        HAVING {heads.named}{kept}
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         """
@@ -925,6 +972,27 @@ async def keys_at(
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
+# The head check's test of a head the retention window removes
+# (`app.past_time.window_due`), over a head of `heads_behind`: its life's first write
+# plus the window has passed, or its own expiry has. Both columns hold whole seconds, so
+# against the second `now_s` it answers as that test does at any instant of that second.
+_WINDOW_DUE = (
+    "toUInt64(toUnixTimestamp(first_write)) + {w_days:UInt64} * 86400 <= {now_s:UInt64}"
+    " OR ifNull(toUnixTimestamp(head_expires_at) <= {now_s:UInt64}, 0)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Listed:
+    """What a list asks `heads_behind` beside its scope: the world time it names its keys
+    about, and the retention window in force with the instant the head check judges it
+    at (`app.past_time.window_due`)."""
+
+    world: datetime | None
+    # The window's days; None when no window is in force.
+    window_days: int | None
+    now: datetime
+
 
 async def heads_behind(
     query: ScopeQuery,
@@ -936,6 +1004,7 @@ async def heads_behind(
     since_s: int,
     margin_s: int,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
+    listed: Listed | None = None,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, Head]:
     """The heads of `query`'s scope whose key the history holds no row of that the
@@ -946,6 +1015,14 @@ async def heads_behind(
     here as in a scope without those rows. With `keeps`, only the heads whose row it
     keeps, by the row's namespace, label set and writer.
 
+    With `listed` (a list) under a scope that reads label columns, also the heads of
+    the keys `scope_reduction` leaves out because the version that decides at the bound
+    is hidden, where a namespace without the versions the request may not read names
+    the key (`_reduced`), and whose head the head check answers for before the label
+    check: one above every history row the request may read (`pending`), or one the
+    retention window removes (`_WINDOW_DUE`). The page counts each of those as a read
+    by key answers it and as that namespace counts it, and no such key is on the page.
+
     A deleted head is left out, and so are a head first written later than the settle
     window after the bound, as the reduction leaves its partition out, and the keys of
     a user under an unfinished erasure (`_UNFENCED`). One statement, over the scope's
@@ -955,8 +1032,11 @@ async def heads_behind(
     The key columns are the sort key's, so ClickHouse would build the set of the
     history's keys as a key condition, which `NOT IN` cannot narrow a read by: on a
     scope of 150,000 keys that costs thirty times the statement's time and seventeen
-    times its memory. The setting leaves the set a plain hash set. A head the request
-    may not read is left out."""
+    times its memory. The setting leaves the set a plain hash set. The list's form
+    joins one row a key of the history's range, aggregated as the naming statement
+    aggregates it, with the newest version the request may read: it reads the range
+    once, as the plain form does, and holds no more than the naming statement of the
+    same range does. A head the request may not read is left out."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = HEADS_BEHIND_MAX
@@ -967,24 +1047,56 @@ async def heads_behind(
     if up_to is not None:
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
-    sql = f"""
-        SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
-               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
+    heads = f"""
+            SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
+                   tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
+                   namespace, label_set_id, actor
+            FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND /*key*/
+            WHERE tombstoned_at IS NULL AND /*label*/{where}{_UNFENCED}
+              AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')"""
+    label = await label_scope.scope(query.org, [query.namespace])
+    if listed is None or not label.reads_labels:
+        sql = f"""{heads}
+              AND ({_KEY_COLS}) NOT IN (
+                  SELECT {_KEY_COLS}
+                  FROM loom.memory_versions
+                  WHERE org = {{org:String}} AND /*key*/ AND /*label*/{where})
+            ORDER BY {_KEY_COLS}
+            LIMIT {{page:UInt32}}
+            SETTINGS use_index_for_in_with_subqueries = 0
+            """
+    else:
+        reduced = _reduced(query, listed.world, params, among=_READABLE)
+        due = ""
+        if listed.window_days is not None:
+            params["w_days"] = int(listed.window_days)
+            params["now_s"] = math.floor(as_aware_utc(listed.now).timestamp())
+            due = f" OR {_WINDOW_DUE}"
+        # One row a key the history holds a row of the request may read (`held`, its
+        # newest such version), so a head the join finds none for has none.
+        sql = f"""
+        SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor
-        FROM loom.memory FINAL
-        PREWHERE org = {{org:String}} AND /*key*/
-        WHERE tombstoned_at IS NULL AND /*label*/{where}{_UNFENCED}
-          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
-          AND ({_KEY_COLS}) NOT IN (
-              SELECT {_KEY_COLS}
-              FROM loom.memory_versions
-              WHERE org = {{org:String}} AND /*key*/ AND /*label*/{where})
+        FROM ({heads})
+        LEFT ANY JOIN (
+            SELECT {_KEY_COLS}, held, NOT admitted AND {reduced.named} AS hidden
+            FROM (
+                SELECT {_KEY_COLS},
+                       {reduced.columns},
+                       {reduced.admitted} AS admitted,
+                       maxIf(version, /*label*/) AS held
+                FROM loom.memory_versions
+                WHERE org = {{org:String}} AND /*key*/{where}
+                GROUP BY {_KEY_COLS}
+                HAVING held > 0)
+        ) USING ({_KEY_COLS})
+        WHERE held = 0 OR (hidden AND (newest > held{due}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
-        SETTINGS use_index_for_in_with_subqueries = 0
+        SETTINGS join_use_nulls = 0
         """
-    sql = await label_scope.filled(sql, params, org=query.org, targets=[query.namespace])
-    rows = await ch.query_all(sql, params)
+    rows = await ch.query_all(label_scope.fill(sql, label, params), params)
     return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
 
 

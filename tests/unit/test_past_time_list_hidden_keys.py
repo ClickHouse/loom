@@ -542,6 +542,35 @@ async def test_a_key_whose_head_then_is_hidden_counts_the_gap_of_its_head_today(
 
 
 @pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("shape", ["below_the_head", "above_a_delete"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_that_decides_nothing_moves_no_gap(
+    clickhouse: Any, way: str, shape: str, world_time: bool
+) -> None:
+    """A key whose head today the reader reads and the history lacks, with a hidden
+    version below the head at the time asked (`below_the_head`), or above a delete the
+    reader reads that the namespace without the hidden version takes as the head then
+    (`above_a_delete`), counts as in that namespace: once as `pending` where the readable
+    head then is named and judged, and in no gap where that head is a delete, which the
+    namespace without the hidden version names no key for. Fails when the statement that
+    reads the heads the history lacks counts a key the naming statement names, or one a
+    namespace without the hidden version would not name."""
+    if shape == "below_the_head":
+        readable: tuple[str, ...] = (_hidden(way), _values(NS, "m", _SHARED, at=_BETWEEN))
+        kept: tuple[str, ...] = (_values(NS, "m", _SHARED, at=_BETWEEN),)
+        expected = [("pending", 1)]
+    else:
+        delete = _values(NS, "m", _SHARED, deleted=True)
+        readable, kept, expected = (delete, _hidden(way, at=_BETWEEN)), (delete,), []
+    heads = (_values(NS, "m", _SHARED, at=_LATER),)
+    (pages, _), (pages_without, _) = await _runs(
+        clickhouse, readable, world_time=world_time, limit=10, heads=heads, kept=kept
+    )
+    assert _behind(pages_without) == expected
+    assert pages == pages_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("readable_status", ["active", "superseded"])
 @pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_hidden_row_of_the_head_version_changes_no_page(

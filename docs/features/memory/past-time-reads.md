@@ -193,9 +193,9 @@ when none of the 256 decides it.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
-or content hash. A list with `known_as_of` and no `as_of` also counts a key whose two
-rows differ in what a filter of the request tests: `memory_type`, `tags`,
-`source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
+or content hash, of the rows the caller's labels let it read. A list with `known_as_of`
+and no `as_of` also counts a key whose two rows differ in what a filter of the request
+tests: `memory_type`, `tags`, `source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
 either row alone.
 
 `retained_from` is the time of the oldest version of the namespace the caller may read.
@@ -252,6 +252,14 @@ marker. A key can hold a row today in the namespace and one in its derived shado
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
 row a read with no time field serves, a served row before a newer one, under either
 memory authority.
+
+A version the caller's labels leave out sets none of `since`, `superseded_at` and
+`status_dated`: they are read from the versions the caller may read. Nor does such a
+version above them make the history current for a row the caller reads today whose
+version has not reached the history: the key answers `pending`, as where the hidden
+version was never written. Of two rows of one version, the read judges one the caller
+may read. A hidden version that decides the time asked still answers as a key that
+never existed.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
@@ -333,7 +341,12 @@ key's last delete counts. A key it leaves out costs a page no statement, as in a
 namespace that never held it, though the statement's rows and bytes read still include
 its versions. A key whose versions are all hidden from the caller, with a readable
 newest version the history lacks, adds a `pending` gap, as it does where those versions
-were never written. The statement also leaves out the keys of a user whose erasure is
+were never written. So does a key the statement leaves out for a hidden version that
+decides then, which its readable versions alone would have named, when the caller reads
+its row today and that row's version is above every version of it the caller may read;
+a `retention_window` gap counts it instead when the retention window removes that row.
+A read of the key by its key answers the same, and so does a namespace without the
+hidden versions. The statement also leaves out the keys of a user whose erasure is
 unfinished. It matches the user id as the erasure spells it: a key of that user under
 another spelling of the id, and a key with a version a consolidation wrote, are named
 and then dropped after their versions are read. A key whose row an erasure removed or
@@ -353,7 +366,14 @@ The statement reads the rows and the version rows between the page's cursor and 
 key, and from the cursor to the end of the scope on the page that ends the list. Its
 rows and its version rows count together against the limit on a caller-shaped read, so
 the page that ends a list is refused with the same 422 when the two together pass the
-limit. Its cost is measured below.
+limit. For a caller whose labels read label columns, it also groups the version rows by
+key, as the statement that names the keys does, to find the keys left out for a hidden
+version: it reads the same rows, with more bytes and memory. On clickhouse-local, over
+the whole scope of 500,000 keys with four versions each, one key in ten hidden, it read
+266 MB, held 820 MB and took 0.45 s, where the statement without that grouping read
+102 MB, held 52 MB and took 0.29 s; the statement that names the keys held 990 MB over
+the same scope. Its cost without labels
+is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key

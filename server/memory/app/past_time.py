@@ -364,8 +364,19 @@ def judge(
     `label`, the request's label scope of the namespace, judges the version that
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
-    newest = max(rows, key=lambda r: r.version, default=None)
+    so a hidden version never gives its place to the version below it. Of rows that share
+    a version, those `label` admits are walked first, so a hidden row of the version that
+    decides gives its place to a readable one, as it would were it never written. The
+    fields of the answer, and the version a list judges a key the rule served nothing of
+    by (`newest`), are read from the versions `label` admits alone."""
+    judged = sorted(
+        ((r, label_scope.admits(r, label)) for r in rows),
+        key=lambda pair: (pair[0].version, pair[1]),
+        reverse=True,
+    )
+    rows = [r for r, _ in judged]
+    readable = [r for r, admitted in judged if admitted]
+    newest = readable[0] if readable else None
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
@@ -393,6 +404,7 @@ def judge(
     if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
         truncated = False
     rows = [r for r in rows if not aged_out(r.created_at, window, now)]
+    readable = [r for r in readable if not aged_out(r.created_at, window, now)]
     decision = decide(
         rows,
         instants.record_ns,
@@ -406,6 +418,7 @@ def judge(
         settled=instants.settled,
         exact_version=instants.version,
         truncated=truncated,
+        readable=readable,
     )
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
@@ -417,7 +430,7 @@ def judge(
     return KeyAnswer(
         decision,
         recorded_at=version_time(row.version),
-        superseded_at=_superseded_at(row, rows, bounds),
+        superseded_at=_superseded_at(row, readable, bounds),
         since=_since(row, bounds),
         high=bounds.high,
         gaps=frozenset(gaps),
@@ -1524,12 +1537,17 @@ async def heads_behind(
     after: KeyId | None = None,
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
+    listed: bool = False,
 ) -> tuple[KeyAnswer, ...]:
     """What the keys of `query`'s scope whose history holds no row the request may read
     answer, each with a head it may read and without a row: `pending`, as a read of that
     key answers (`head_verdict`), or `not_retained` under a window that has passed.
     `after` and `up_to` bound the keys to those one page covers, and `keeps` the heads
-    to those whose label columns it keeps (`store.heads_behind`).
+    to those whose label columns it keeps (`store.heads_behind`). With `listed` (a list)
+    the keys also include those the page leaves out for a hidden version that decides at
+    the bound, where a namespace without the hidden versions lists the key, and whose
+    head the history is behind or the window removes: the head check answers for them
+    before the label check, as for the rest.
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
@@ -1538,6 +1556,11 @@ async def heads_behind(
     passes a ceiling of one request."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
+    # The statement judges the window at the instant the answers do.
+    now = utc_now()
+    asked = None
+    if listed:
+        asked = store.Listed(instants.world, None if window is None else window.days, now)
     with sequential_reads(), caller_shaped(narrow=narrow):
         heads = await store.heads_behind(
             query,
@@ -1548,12 +1571,12 @@ async def heads_behind(
             since_s=started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
             keeps=keeps,
+            listed=asked,
         )
     if not heads:
         return ()
     fence = await _fence(query.org, query.namespace, started_s)
     label = await label_scope.scope(query.org, [query.namespace])
-    now = utc_now()
     answers = (
         judge(
             key,
@@ -1613,9 +1636,12 @@ async def read_scope(
     erasures keep landing in the org.
 
     The keys are named from the history rows the request may read, so a key whose
-    history holds none of those is on no page. One more statement reads those heads over
-    the keys the page covers (`heads_behind`), of those `keeps` keeps, and the page
-    counts each as `pending`.
+    history holds none of those is on no page, nor is a key whose version that decides
+    at the bound is hidden. One more statement reads the heads of those keys over the
+    keys the page covers (`heads_behind`), of those `keeps` keeps: those with no
+    readable history row, and those of the others the head check answers for before
+    the label check. The page counts each as that check answers it, `pending` or
+    `not_retained`.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
@@ -1635,6 +1661,7 @@ async def read_scope(
                 after=after,
                 up_to=answer.position,
                 keeps=keeps,
+                listed=True,
             )
             return replace(answer, behind=behind)
     raise BackendUnavailableError(

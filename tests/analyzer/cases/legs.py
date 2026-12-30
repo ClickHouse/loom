@@ -865,6 +865,32 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+        # the heads of the page's keys the list names none of, those a hidden deciding
+        # version leaves out among them; narrowed, between two keys under a window
+        await past_time.heads_behind(
+            listed,
+            record_ns,
+            scope=scope,
+            after=ids[0] if c["narrowed"] else None,
+            up_to=ids[1] if c["narrowed"] else None,
+            since_s=1_700_000_000,
+            margin_s=60,
+            listed=past_time.Listed(
+                world, 30 if c["narrowed"] else None, datetime(2023, 11, 14, tzinfo=UTC)
+            ),
+            ch=ch,
+        )
+    # a search's heads the history holds no readable row of
+    await past_time.heads_behind(
+        listed,
+        record_ns,
+        scope=scope,
+        after=None,
+        up_to=None,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:

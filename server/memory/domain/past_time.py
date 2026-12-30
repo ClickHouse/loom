@@ -163,10 +163,10 @@ def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
 
 
 def _status_dated(row: HeldVersion, newest_first: Sequence[HeldVersion], truncated: bool) -> bool:
-    """False for a version stamped one above the version below it with no `invalid_at`:
-    it was stamped from the version it marks, not from the clock (a judged conflict
-    mark), so when its status took effect is not recorded. False too when the caller's
-    bound left the version below it unread: it may be such a mark."""
+    """False for a version stamped one above the version below it in `newest_first` with
+    no `invalid_at`: it was stamped from the version it marks, not from the clock (a
+    judged conflict mark), so when its status took effect is not recorded. False too
+    when the caller's bound left the version below it unread: it may be such a mark."""
     if row.invalid_at is not None:
         return True
     below = next((r.version for r in newest_first if r.version < row.version), None)
@@ -189,8 +189,10 @@ def decide[R: HeldVersion](
     settled: bool = True,
     exact_version: int | None = None,
     truncated: bool = False,
+    readable: Iterable[R] | None = None,
 ) -> Decision[R]:
-    """What the key whose held versions are `rows` (any order) answers at K about V.
+    """What the key whose held versions are `rows` answers at K about V. `rows` may come
+    in any order; rows that share a version are walked in the order given.
 
     `served` is the set of statuses the calling op serves, or None for every status;
     `ends_apply` and `expiry_applies` say whether its read with no time field hides a
@@ -199,12 +201,20 @@ def decide[R: HeldVersion](
     version at or below it is redacted. `first_write` is the key's first write, when the
     caller knows it. `settled` is false while a write may still land at or below K.
     `exact_version` asks for that one revision whatever came after it. `truncated`
-    says `rows` holds only the newest versions up to the caller's bound."""
+    says `rows` holds only the newest versions up to the caller's bound. `readable` holds
+    the rows of `rows` the caller may read, every one when None: a status is dated by the
+    version below among those alone (`_status_dated`), so one the caller may not read
+    dates none."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
+    dated_by = (
+        newest_first
+        if readable is None
+        else sorted(readable, key=lambda r: r.version, reverse=True)
+    )
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:
         start, basis = world_start(row)
-        dated = _status_dated(row, newest_first, truncated)
+        dated = _status_dated(row, dated_by, truncated)
         return Decision(verdict, row, start, basis, status_dated=dated, last_delete=last_delete)
 
     def state(row: R, last_delete: R | None) -> Decision[R]:
