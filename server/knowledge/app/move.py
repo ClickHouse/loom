@@ -81,7 +81,7 @@ from server.knowledge.domain.sources import (
     json_object,
     require_live_card_writer,
 )
-from server.knowledge.store import blobs, discussion_turns, erasure_hold, held_items
+from server.knowledge.store import blobs, discussion_turns, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -112,6 +112,9 @@ class _SuppressionUnread(Exception):
 
 
 _BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack, _SuppressionUnread)
+# A source whose move raised one of these answers erased: an erasure removed it meanwhile
+# (Postgres), or its hold refused the copy or the source's delete.
+_ERASED = (DocumentErased, ErasureUnfinished)
 _CLAIM_WAIT_S = 0.0  # not a setting: a held source answers busy at once, never waited for
 
 _AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
@@ -414,12 +417,11 @@ async def _move(
         reason = "busy"
     except _ServesMore:
         reason = "exists"
-    except (DocumentErased, ErasureUnfinished):
-        # An erasure removed it meanwhile (Postgres), or the hold refused the copy or the
-        # source's delete: the copy is taken back, and its vectors may be in the index where
-        # it went.
+    except _ERASED:
+        # A copy this call wrote is taken back already, with the index where it went reset
+        # (`_copy`, `_delete_and_record`); an earlier move's copy stays where it went, for an
+        # erasure that reaches it there.
         reason = "erased"
-        await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
@@ -795,8 +797,9 @@ async def _copy(
             raise _TakenBack
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if not writes.published_anyway(e):
-            # An erasure that held it back resets the index there (`_move`).
             await _take_back_held(copy)
+            if isinstance(e, _ERASED):  # its vectors may be in the index there
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     return copy
 
@@ -853,12 +856,10 @@ async def _delete_source(doc: DocumentRow) -> bool:
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
-    the row a restore lacks. An unfinished erasure that may reach the source's namespace
-    refuses before the removal begins (`ErasureUnfinished`), as `knowledge.delete`'s
-    does (`writes._removal`); the store's own read refuses one recorded since, before the
-    record."""
+    the row a restore lacks. The store reads the erasure ledger before it writes the
+    removal's record, so a tombstone an unfinished erasure holds back (`ErasureUnfinished`)
+    leaves none."""
     try:
-        await erasure_hold.hold(doc.org, doc.namespace, what="A move")
         async with governance_journal.removal(
             "knowledge.move.source",
             org=doc.org,
@@ -912,11 +913,13 @@ async def _delete_and_record(
         deleted = await _delete_source(doc)
     # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
     # an unfinished erasure of the source's namespace, since the call's check (the store
-    # refuses its tombstone): not deleted, and its copy is taken back. The call's other
-    # documents still move (`_raise_first`).
-    except writes.STORE_REFUSALS:
+    # refuses its tombstone): not deleted, and the move takes back a copy it wrote. The
+    # call's other documents still move (`_raise_first`).
+    except writes.STORE_REFUSALS as e:
         if copy is not None:
             await _remove_copy(copy)
+            if isinstance(e, _ERASED):  # the copy's vectors may be in the index where it went
+                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     moved.add(doc.source_uri)
     # Under the claims, within a moment of the tombstone it counts for

@@ -90,6 +90,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { RetryNamespaceAccess } from "../../components/RetryNamespaceAccess";
 import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -1193,6 +1194,7 @@ export function ReviewQueue() {
           </p>
         </div>
       )}
+      <RetryNamespaceAccess key={`access/${scopeKey}`} read={queueRole} namespace={identity.namespace} />
       {notice && (
         <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
           {notice}

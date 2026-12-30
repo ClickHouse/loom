@@ -26,7 +26,10 @@ from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from server.observability import degradations
 from tests.unit._search_plan import plan_of, turns_found
+from tests.unit.conftest import _REPO
 from tests.unit.principals import acting_as, principal
+
+pytest_plugins = ["pytester"]
 
 
 @asynccontextmanager
@@ -1147,14 +1150,21 @@ async def test_a_failed_shared_read_answers_every_source_unavailable(
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def idle_clock(monkeypatch):
+async def idle_clock(request, monkeypatch):
     """Loop time and `time.monotonic` move only while every task waits, so a deadline
     passes exactly when a source never answers, whatever the host's load. A name bound to
     the host's `monotonic` at import keeps the host's clock. Every case that reaches
     `live_search.search` takes this fixture, by name or through `budget_clock`: on the
-    host's clock a stalled process cuts a source that answers."""
+    host's clock a stalled process cuts a source that answers.
+
+    It drives the case's own loop, so a case that takes it runs on a function loop
+    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
+    never move, and a wait for a timer there would never end."""
     from tests.unit.clock_fake import ManualClock, idle_time
 
+    marker = request.node.get_closest_marker("asyncio")
+    if marker is None or marker.kwargs.get("loop_scope") != "function":
+        pytest.fail("idle_clock needs pytest.mark.asyncio(loop_scope='function')")
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock, monkeypatch.context() as patch:
         patch.setattr(live_search.time, "monotonic", clock.monotonic)
@@ -1174,6 +1184,56 @@ def budget_clock(idle_clock, indexed, monkeypatch):
     monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
     monkeypatch.setattr(indexed, "BudgetDeadline", lambda: real(made=idle_clock.monotonic()))
     return idle_clock
+
+
+# `idle_clock` in a fresh process, under this suite's loop scopes: an unmarked case there runs
+# on the session loop, as an unmarked case of this file does.
+_IDLE_CLOCK_INI = """
+[pytest]
+asyncio_mode = auto
+asyncio_default_fixture_loop_scope = session
+asyncio_default_test_loop_scope = session
+"""
+_IDLE_CLOCK_TESTS = """
+import asyncio
+import time
+
+import pytest
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_waiting_one_second_moves_the_clock_one_second(idle_clock):
+    start = idle_clock()
+    await asyncio.sleep(1)
+    now = start + 1
+    assert start > 0 and asyncio.get_running_loop().time() == idle_clock() == now
+    assert time.monotonic() == now
+
+
+async def test_on_the_session_loop(idle_clock):
+    pass
+"""
+
+
+def test_idle_clock_drives_the_loop_and_refuses_a_case_off_the_function_loop(pytester, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeini(_IDLE_CLOCK_INI)
+    pytester.makeconftest(
+        "from tests.unit.test_live_source_search import idle_clock  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_IDLE_CLOCK_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*ERROR at setup of test_on_the_session_loop*",
+            "*idle_clock needs pytest.mark.asyncio(loop_scope='function')*",
+        ]
+    )
 
 
 @pytest.mark.asyncio(loop_scope="function")
