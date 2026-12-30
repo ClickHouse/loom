@@ -2605,7 +2605,9 @@ relabel writes with the same text). So each record names the version it was made
 (`reviewed_version`), and a row stored in a shadow folds only the records made on the
 version it was served or on one of its versions the request's label scope admits, tested in
 the statement that reads them, so the per-decision cap counts no other
-(`decision_reviews.records_of` with `apart`). A request holder, who reads no history, folds
+(`decision_reviews.records_of` with `apart`). Each is matched on the record's row key too:
+a person's kept version keeps the shared row's id at its own row key, so a version number
+one key holds admits no record of the other. A request holder, who reads no history, folds
 those of the version it is served alone, and a record an older build stored names no version
 and folds for no such row. A review's own answer folds the same records
 (`decision_review._reread` with `served`), and `decision.review`, `memory.verify` and
@@ -2616,15 +2618,19 @@ explains those columns (an older build's, or one on a kept version a share or re
 carried them from), the answer adopts a confirmation its read holds no record of, and its
 actor's confirm records anew (`decision_review._Answered.held`, the folded records the read
 holds, over which a confirm is both offered and judged a repeat), while their withdraw takes
-back the record behind it. The review queue folds the same records: it reads them once its
-heads name the version of each row it serves (`review_queue._stored_records`), and its page
+back the record behind it. The review queue folds the same records: where the request reads
+a shadow, it reads them once its heads name the version of each row it serves
+(`review_queue._stored_records`), and otherwise beside its heads
+(`review_queue._heads_and_records`); its page
 statements count a record of a row stored in a shadow toward a filter, the marked view or a
-count only where made on a version of that row the request reads
+count only where made at that row's key on a version the request reads
 (`store.review_queue._counted`). The projection a review writes into the row's attestation
 columns, and the reads behind a review's own writes other than its repeats, read every
 record of the id: the upgrade record a review stores for an attestation no record explains,
 the record a withdraw takes back (`own_standing`), which can be the caller's own on a
-version they no longer read, the next record's `at`, whether a confirmation stands to clear
+version they no longer read, or else, where a withdraw no answer folds already took that
+record back, the record of theirs the answer folds (`decision_review._own_to_withdraw`), the
+next record's `at`, whether a confirmation stands to clear
 (`review_state.stands_at`, which decides the `cleared` record and `memory.verify`'s answer
 to a revoke), and the count of the decision's records a review is refused
 `review_history_full` past. The trust read answers by id, so `conflicts.list` reads a page

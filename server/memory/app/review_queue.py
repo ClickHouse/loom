@@ -10,12 +10,12 @@ newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
 A narrow key page orders, filters, counts and pages one row per decision
 (`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the attestation
 `verified_by` projects, S-Q2 lists the decisions with a reject record. Then one round of
-keyed reads fetches what the page's rows show, the review records read once the heads name
-the version of each row the request is served (`_stored_records`), and the review records,
-decision records, proposals and owners decide again: a row they find waiting for none of the
-kinds the page listed it for, or whose head moved, is dropped, and so is one whose speaking
-edge, which it is served by, falls outside the filters the page applied to the edge it lists
-it by, so a page can be short and `total` is an upper bound. A row's kinds are every one its
+keyed reads fetches what the page's rows show (the review records after the heads where the
+request reads a derived shadow, `_heads_and_records`), and the review records, decision
+records, proposals and owners decide again: a row they find waiting for none of the kinds
+the page listed it for, or whose head moved, is dropped, and so is one whose speaking edge,
+which it is served by, falls outside the filters the page applied to the edge it lists it
+by, so a page can be short and `total` is an upper bound. A row's kinds are every one its
 reads find, whatever the filter. The records and the heads are what a row's state and
 actions are judged on, so a failed read of either fails the request; a failed read of the
 items' facts, of the caller's roles, of the turns around a quote or of the memory versions
@@ -808,17 +808,17 @@ async def _waiting_rows(
     per_item: _PerItem | None = None,
 ) -> list[QueueRow]:
     """The served rows of a waiting page of `namespace`: one round of keyed reads (the review
-    records after the heads, `_heads_and_records`), the rows whose reads still find a kind the
-    page listed them for, each with every kind they find whatever kind the page listed it for
-    (`returned` from the narrowings' rows that stated their active records again), then the
-    turns around their quotes and the documents of their proposed revisions. The page selected
-    and counted its rows by the edge it lists them by; a row is served by the edge that speaks
-    for it, so `origin`, `has_check_flags` and `participant_mine` are judged again on that edge,
-    and a row that edge leaves out is dropped, as a settled one is. With `per_item`, `namespace`
-    is the collection's mirror: the grants are read on the collection, an owner its item's list
-    no longer admits is served as a name alone, the kinds that name an owner are found only for
-    a row the caller reviews, and a row serves the words of the item it governs from alone
-    (`_Kept.words_of`)."""
+    records after the heads where a derived shadow is read, `_heads_and_records`), the rows
+    whose reads still find a kind the page listed them for, each with every kind they find
+    whatever kind the page listed it for (`returned` from the narrowings' rows that stated their
+    active records again), then the turns around their quotes and the documents of their
+    proposed revisions. The page selected and counted its rows by the edge it lists them by; a
+    row is served by the edge that speaks for it, so `origin`, `has_check_flags` and
+    `participant_mine` are judged again on that edge, and a row that edge leaves out is dropped,
+    as a settled one is. With `per_item`, `namespace` is the collection's mirror: the grants are
+    read on the collection, an owner its item's list no longer admits is served as a name alone,
+    the kinds that name an owner are found only for a row the caller reviews, and a row serves
+    the words of the item it governs from alone (`_Kept.words_of`)."""
     org, ns = input.org, namespace
     cited = _cited(keys)
     mids = [k.memory_id for k in keys]
@@ -1143,8 +1143,18 @@ async def _marked_rows(
 async def _heads_and_records(
     org: str, namespace: str, mids: Sequence[str]
 ) -> tuple[dict[str, MemoryRow], decision_reviews.RecordsRead]:
-    """The heads of `mids` the request reads of `namespace`, and then their review records
-    (`_stored_records`)."""
+    """The heads of `mids` the request reads of `namespace`, and their review records
+    (`_stored_records`): read beside the heads when the request reads no derived shadow of
+    the namespace (`label_scope.read_names`, the names the heads read takes), where every
+    head is the namespace's own and folds every record of its id, and after them otherwise,
+    since a head stored in a shadow folds the records of its version alone."""
+    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    if not any(map(is_shadow, names)):
+        pairs = [(namespace, mid) for mid in mids]
+        return await asyncio.gather(
+            heads_by_ids(org, namespace, mids, shared=True),
+            decision_reviews.records_of(org, pairs),
+        )
     heads = await heads_by_ids(org, namespace, mids, shared=True)
     return heads, await _stored_records(org, heads)
 

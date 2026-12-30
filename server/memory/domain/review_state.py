@@ -817,7 +817,9 @@ def allowed_actions(
             actions.append(action)
     if not person:
         refused["withdraw"] = PERSON_REQUIRED
-    elif mine is not None:
+    elif mine is not None or own_reject(records, caller) is not None:
+        # Their own mark too: one standing on an active decision, as where the withdraw that
+        # reopened it folds for no reader of the version served.
         actions.append("withdraw")
     for action in PROPOSAL_ACTIONS if proposed else ():
         if why := _proposal_refusal(action, person=person, can_write=can_write, stale=stale):

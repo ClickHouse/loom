@@ -210,7 +210,7 @@ async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_version_
     assert call.params["ids"] == [good]
     assert call.params["keys"] == [("n~derived", "bot", "-", "-", "k1")]
     assert call.params["apart_pairs"] == [("n~derived", good)]
-    assert call.params["served"] == [("n~derived", good, 7)]
+    assert call.params["served"] == [("n~derived", "bot", "-", "-", "k1", good, 7)]
     assert [r.review_id for r in read.get(good)] == [f"{good}-0000"]
 
 
@@ -301,3 +301,49 @@ async def test_a_record_on_a_version_an_open_request_names_folds_only_where_it_w
     apart = [store.Apart("n~derived", "bot", "-", "-", "k", mid, 10)]
     read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
     assert [r.review_id for r in read.get(mid)] == ["r10"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_record_of_another_row_key_of_the_id_folds_for_no_row_at_its_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision stored in a derived shadow, its shared row key served version 5 and
+    holding version 4 under a set the caller reads, beside a person's own row key of the
+    same id (their kept version), whose records were made on versions 4 and 5 too: only the
+    shared row key's records fold, on clickhouse-local. Fails when a record is matched on
+    its name, id and version alone, which folds the person's records for the shared row
+    wherever the two row keys hold the same version number."""
+    (mid,) = _ids(1)
+    kept = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_reviews"))
+    await kept.execute(
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, memory_type, value, version, label_set_id, input_namespaces) "
+        f"VALUES ('o', 'n~derived', 'bot', '-', '-', 'k', '{mid}', 'decision', '\"v\"', 4, 7,"
+        " ['r1#0'])"
+    )
+
+    def made_on(user_id: str, version: int) -> dict[str, Any]:
+        ident = {"namespace": "n~derived", "agent": "bot", "user_id": user_id, "memory_key": "k"}
+        return store.record_row(
+            "o",
+            ident,
+            mid,
+            at=AT + timedelta(milliseconds=version),
+            review_id=f"{user_id}-{version}",
+            action="confirm",
+            via="decision.review",
+            actor="human:ana@x",
+            sha_before="s" * 64,
+            sha_after="s" * 64,
+            reviewed_version=version,
+        )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    rows = [made_on(user, version) for user in ("-", "ana@x") for version in (4, 5)]
+    await store.insert_records(rows, ch=kept)
+    apart = [store.Apart("n~derived", "bot", "-", "-", "k", mid, 5)]
+    read = await store.records_of("o", [("n~derived", mid)], ch=kept, apart=apart)
+    assert sorted(r.review_id for r in read.get(mid)) == ["--4", "--5"]

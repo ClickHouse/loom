@@ -715,18 +715,34 @@ async def test_a_row_the_records_read_confirmed_is_dropped(queue: _Queue) -> Non
     assert out.total == 2  # the statement's count: an upper bound
 
 
-async def test_the_wide_reads_go_in_one_round_before_the_turns(queue: _Queue) -> None:
-    """The budget rests on it: the five keyed reads of a page side by side, the review
-    records once the heads name the version of each row the request is served, then the
-    turns around its quotes."""
+def _reads_shadow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's label scope reads set READ_SET of the namespace's derived shadow."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (READ_SET,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.parametrize("shadow", [False, True], ids=["namespace", "shadow"])
+async def test_the_wide_reads_go_in_one_round_before_the_turns(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, shadow: bool
+) -> None:
+    """The budget rests on it: the six keyed reads of a page side by side, then the turns
+    around its quotes. Where the request reads a derived shadow of the namespace, the
+    review records wait for the heads, which name the version of each row it is served
+    (`_heads_and_records`); the other five still go in one round."""
     wide = ("edges", "heads", "decision_records", f"facts {NS}", "writer")
+    if shadow:
+        _reads_shadow(monkeypatch)
     queue.add(1)
-    queue.round = set(wide)
+    queue.round = {*wide, *(() if shadow else ("records",))}
     await _list()
     ev = queue.events
     first_end = next(i for i, e in enumerate(ev) if e.startswith("end "))
-    assert {f"start {r}" for r in wide} <= set(ev[:first_end]), ev
-    assert ev.index("start records") > ev.index("end heads"), ev
+    assert queue.round <= {e.removeprefix("start ") for e in ev[:first_end]}, ev
+    assert (ev.index("start records") > ev.index("end heads")) == shadow, ev
     ends = {f"end {r}" for r in (*wide, "records")}
     last_wide_end = max(i for i, e in enumerate(ev) if e in ends)
     turns = [i for i, e in enumerate(ev) if e.startswith(("start turn_maps", "start turn_texts"))]
@@ -1296,10 +1312,13 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
 HIDDEN = [pytest.param(100, id="unread_version"), pytest.param(0, id="older_build")]
 
 
-def _stored_apart(queue: _Queue, version: int, **over: Any) -> tuple[str, MemoryRow, str]:
+def _stored_apart(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, **over: Any
+) -> tuple[str, MemoryRow, str]:
     """A waiting decision whose row a labelled write stored in the derived shadow, served
-    at version 200, which Ana writes in: its id, head and served hash. The records added
-    after are made on `version` of its row (`_Queue.made_on`)."""
+    at version 200, which Ana, whose label scope reads that shadow, writes in: its id, head
+    and served hash."""
+    _reads_shadow(monkeypatch)
     row = queue.add(1)
     mid = str(row.memory_id)
     head = row.model_copy(update={"namespace": SHADOW, "version": 200, **over})
@@ -1315,7 +1334,7 @@ def _made_on(queue: _Queue, version: int, *records: ReviewRecord) -> None:
 
 @pytest.mark.parametrize("version", HIDDEN)
 async def test_a_shadow_decision_folds_no_record_of_a_version_its_caller_does_not_read(
-    queue: _Queue, version: int
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
     """Ana's confirm of a waiting decision stored in the derived shadow, and a steward's
     request for evidence, made on a version of its row she does not read, or stored by an
@@ -1323,7 +1342,7 @@ async def test_a_shadow_decision_folds_no_record_of_a_version_its_caller_does_no
     `apart`, which folds every record of the row's name and id: the row is dropped as
     confirmed, or served confirmed with a withdraw offered to Ana, and the needs_evidence
     filter keeps it. Records made on the version served fold."""
-    mid, head, sha = _stored_apart(queue, version)
+    mid, head, sha = _stored_apart(queue, monkeypatch)
     _made_on(
         queue,
         version,
@@ -1345,14 +1364,14 @@ async def test_a_shadow_decision_folds_no_record_of_a_version_its_caller_does_no
 
 @pytest.mark.parametrize("version", HIDDEN)
 async def test_a_mark_of_a_version_its_caller_does_not_read_serves_no_marked_row(
-    queue: _Queue, version: int
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
     """Ana's mark of a decision stored in the derived shadow, made on a version of its row
     she does not read, or stored by an older build with no version. Fails when the marked
     view folds every record of the row's name and id: the row is served marked wrong, with
     a withdraw of a mark no read of hers holds offered to her. A mark made on the version
     served is served, with its withdraw."""
-    mid, _head, sha = _stored_apart(queue, version, status="rejected")
+    mid, _head, sha = _stored_apart(queue, monkeypatch, status="rejected")
     queue.marks.append(store.MarkedKey(mid, NOW - timedelta(hours=1)))
     _made_on(queue, version, _record(mid, "reject", f"human:{ANA}", 1, sha))
     assert (await _list(marked_wrong=True)).rows == []

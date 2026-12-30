@@ -314,6 +314,30 @@ def test_a_withdraw_of_a_version_the_request_does_not_read_takes_back_no_confirm
     assert _shadow_page("returned", READS, [*setup, _withdraw(1)], **mine) == []
 
 
+def test_a_record_is_counted_by_the_versions_of_its_own_row_key() -> None:
+    """The caller's confirm of the shadow's decision 9, made on version 5 of its row, which
+    the request does not read, while another row key of the same id (a person's own kept
+    version) holds a version 5 the request reads, on which the caller left a request for
+    evidence. Fails when a record is matched on its name, id and version alone: the
+    confirm counts by the other row key's version, and the caller's filter lists the
+    decision by a record no read of its row folds."""
+    other = (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_id, memory_type, value, version, label_set_id, input_namespaces)"
+        f" VALUES ('{ORG}', '{SHADOW}', 'writer', 'ana', '-', 'decision:9', '{_id(9)}',"
+        f" 'decision', 'Decided.', {UNREAD_VERSION}, {READ_SET}, ['r1#0'])"
+    )
+    asked = (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " user_id, memory_key, action, via, actor, reviewed_version) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-asked', 'writer', 'ana',"
+        f" 'decision:9', 'needs_evidence', 'decision.review', '{CY}', {UNREAD_VERSION})"
+    )
+    setup = [*SHADOW_SETUP, HIDDEN_VERSION, other, ddl("decision_reviews"), asked]
+    hidden = [*setup, _review("confirm", version=UNREAD_VERSION)]
+    assert _shadow_page("returned", READS, hidden, caller=CY, participant_mine=True) == []
+
+
 def _rejected(n: int, namespace: str, label_set: int = 0, removed: tuple[str, ...] = ()) -> str:
     """Decision `n`'s row, which a person marked wrong."""
     return (

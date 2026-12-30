@@ -41,7 +41,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from server.transport.arg_check import ignored_block
-from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 from tests.unit.test_decision_review import (
     MID,
     SHA,
@@ -719,15 +719,77 @@ async def test_a_withdraw_after_a_withdraw_takes_back_an_older_build_s_later_con
     op.world.heads[MID] = head
     out = await _review(BEN, "withdraw")
     assert out.changed
-    rows = await kept.query_all(
-        "SELECT action, reviewed_version, withdraws FROM loom.decision_reviews ORDER BY at"
-    )
-    assert [(r["action"], int(r["reviewed_version"]), r["withdraws"]) for r in rows] == [
+    assert await _withdraw_records(kept) == [
         ("confirm", 200, ""),
         ("withdraw", 200, "confirm-200"),
         ("confirm", 0, ""),
         ("withdraw", 200, "confirm-0"),
     ]
+
+
+async def _withdraw_records(kept: KeptCH) -> list[tuple[str, int, str]]:
+    rows = await kept.query_all(
+        "SELECT action, reviewed_version, withdraws FROM loom.decision_reviews ORDER BY at"
+    )
+    return [(r["action"], int(r["reviewed_version"]), r["withdraws"]) for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_confirm_a_hidden_withdraw_left_standing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """Ben confirmed version 200 of a shadow-stored decision, and withdrew that confirm
+    through an older build, which stored no version, or on a version he no longer reads.
+    His confirm stands in every read of version 200, which offers his withdraw. Fails when
+    the withdraw's target is taken from every record alone, where his earlier withdraw
+    already took the confirm back: the new withdraw names nothing, and the answer still
+    names him confirming, as every retry would."""
+    later = T0 + timedelta(hours=1)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "confirm", T0),
+        (earlier, BEN, "withdraw", later, {"withdraws": "confirm-200"}),
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed and [c.actor for c in out.confirmation.by] == []
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "confirm-200")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("status", ["active", "rejected"])
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_mark_a_hidden_withdraw_left_standing(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int, status: str
+) -> None:
+    """Ben marked version 200 of a shadow-stored decision wrong, and withdrew that mark
+    through an older build, which stored no version and reopened the decision, or on a
+    version he no longer reads. His mark stands in every read of version 200. Fails when
+    his withdraw is offered on a rejected decision alone, which leaves the mark on the
+    reopened one standing with no way to take it back, or when its target is taken from
+    every record alone, where the earlier withdraw already took the mark back."""
+    later = T0 + timedelta(hours=1)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, BEN, "reject", T0),
+        (earlier, BEN, "withdraw", later, {"withdraws": "reject-200"}),
+    )
+    head = head.model_copy(update={"status": status})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    out = await _review(BEN, "withdraw")
+    assert out.changed and out.confirmation.marked_wrong is None
+    assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
 
 
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:

@@ -199,16 +199,19 @@ LIMIT {{read_plus_one:UInt32}}
 """
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
-# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`).
+# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
+# each matched on the record's own row key too, so a record of another row key of the id
+# (a person's kept version) folds for no other row holding the same version number.
 # That term names no table, so it lets in no version an open publication request names,
 # which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
 # read admits one. Version 0, which a build before migration 533 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
-       OR (namespace, memory_id, reviewed_version)
-          IN {served:Array(Tuple(String, UUID, UInt64))}
-       OR (namespace, memory_id, reviewed_version) IN (
-           SELECT namespace, memory_id, version FROM loom.memory_versions FINAL
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)
+          IN {served:Array(Tuple(String, String, String, String, String, UUID, UInt64))}
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version) IN (
+           SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version
+           FROM loom.memory_versions FINAL
            WHERE org = {org:String} AND {in_label}
              AND (namespace, agent, user_id, session_id, memory_key)
                  IN {keys:Array(Tuple(String, String, String, String, String))}
@@ -254,7 +257,7 @@ async def records_of(
     if apart:
         extra = {
             "apart_pairs": sorted({(a.namespace, a.memory_id) for a in apart}),
-            "served": sorted({(a.namespace, a.memory_id, a.served) for a in apart if a.served}),
+            "served": sorted({(*a[:5], a.memory_id, a.served) for a in apart if a.served}),
             "keys": sorted({a[:5] for a in apart}),
             "ids": sorted({a.memory_id for a in apart}),
         }

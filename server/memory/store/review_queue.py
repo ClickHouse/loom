@@ -148,17 +148,17 @@ _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 # An edge whose outcome quote the caller said.
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
-# as a confirmation of an earlier text still counts here. A withdraw is counted as the
-# confirmation it takes back is.
-_CALLER: Final = "actor = {caller:String}"
-_CONFIRMED: Final = _recorded(
-    f"""{_CALLER} AND action IN ('confirm', 'correct')
-          AND review_id NOT IN (
-              SELECT withdraws FROM loom.decision_reviews
-              WHERE {_counted(f"{_CALLER} AND action = 'withdraw'", _CALLER)}
-          )""",
-    _CALLER,
-)
+# as a confirmation of an earlier text still counts here. The caller's records are counted
+# once (`_counted`), each decision's confirmations against its withdraws.
+_MINE: Final = "actor = {caller:String} AND action IN ('confirm', 'correct', 'withdraw')"
+_CONFIRMED: Final = f"""(row_namespace, mid) IN (
+              SELECT namespace, toString(memory_id) FROM (
+                  SELECT namespace, memory_id,
+                         groupArrayIf(review_id, action IN ('confirm', 'correct')) AS confirms,
+                         groupArrayIf(withdraws, action = 'withdraw') AS taken
+                  FROM loom.decision_reviews WHERE {_counted(_MINE, _MINE)}
+                  GROUP BY namespace, memory_id)
+              WHERE arrayExists(c -> NOT has(taken, c), confirms))"""
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
     " OR (item_time = {ct:DateTime64(3, 'UTC')} AND (memory_key > {ck:String}"

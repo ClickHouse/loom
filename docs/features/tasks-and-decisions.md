@@ -789,9 +789,12 @@ version's confirmer. On such a decision a review record that names no version fo
 one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
 where the attestation columns still name them too: the confirmation readers fold from those columns stands on no
 record their read holds, at most a confirm or an upgrade record stored on a version they do not read, so it is no
-repeat, and their withdraw takes back the record behind it. A mark that
-folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected`
-with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a namespace admin can reopen it.
+repeat, and their withdraw takes back the record behind it. A withdraw that folds for no reader (one an older build
+recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
+their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
+back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:
+the decision reads `rejected` with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a
+namespace admin can reopen it.
 When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
 serve it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it
 cannot read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its

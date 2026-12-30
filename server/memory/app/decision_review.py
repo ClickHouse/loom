@@ -930,7 +930,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     # A new decision can change the owner without changing the statement. Keep the
     # record steady from the version check through a confirm or its repeated restamp.
     guard = (
-        decision_record_lock(row.org, target_of(row.namespace), row.memory_key)
+        decision_record_lock(row.org, row.namespace, row.memory_key)
         if _versioned(input) and not input.dry_run
         else nullcontext()
     )
@@ -1097,9 +1097,10 @@ async def _review(
     # not close its actor's confirm; their withdraw takes back the record behind it.
     basis = answered.held if action == "confirm" else answered.folded
     offer = offer_over(basis)
-    reason = offer.refusals.get(action)
-    if reason == PERSON_REQUIRED:
-        raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
+    if offer.refusals.get(action) == PERSON_REQUIRED:
+        raise AuthInsufficientError(
+            refusal_text(action, PERSON_REQUIRED, origin=origin), reason=PERSON_REQUIRED
+        )
     mark = await hold_mark()
     if named:
         if revision is None:
@@ -1139,7 +1140,15 @@ async def _review(
             dry = await _dry_correct(input, head, before, actor, sha, offer.participant, active)
             return dry, rule
         record, after, pending = await _dispatch(
-            input, head, records, actor, sha, offer.participant, active=active, mark=mark
+            input,
+            head,
+            records,
+            actor,
+            sha,
+            offer.participant,
+            active=active,
+            mark=mark,
+            folded=answered.folded,
         )
         stored = [*stored, record]
     if after is not None:
@@ -1387,11 +1396,13 @@ async def _dispatch(
     *,
     active: ActiveRecord | None,
     mark: str,
+    folded: Sequence[ReviewRecord],
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
-    an agent acts for the person (`provenance.hold_mark`)."""
+    an agent acts for the person (`provenance.hold_mark`); `folded`, the records the answer
+    folds (`_answered`), which a withdraw's offer was made on."""
     await _refuse_drawn_text(input, head)
     if input.action == "correct":
         return await _correct(
@@ -1419,7 +1430,15 @@ async def _dispatch(
     if input.action == "confirm" and actor.startswith(HUMAN_PREFIX):
         active, leads = await _people_leads(head)
     record = _review_record(
-        input, head, records, actor, sha, participant=participant, mark=mark, confirmed=leads
+        input,
+        head,
+        records,
+        actor,
+        sha,
+        participant=participant,
+        mark=mark,
+        confirmed=leads,
+        folded=folded,
     )
     await _insert_records(head, records, [record], sha)
     # After the record that names them: a restamp left undone is its repeat's to finish.
@@ -1441,23 +1460,29 @@ def _review_record(
     participant: bool,
     mark: str,
     confirmed: tuple[str, ...] = (),
+    folded: Sequence[ReviewRecord] = (),
 ) -> ReviewRecord:
     """The record of a confirm (a process's check), naming the people fields it confirms
     (`confirmed`), which are turned `reviewed` after it, or of a withdraw: of the caller's
-    standing confirmation, or on a rejected decision of the standing mark, the caller's
-    own or, as a namespace admin, another person's or one no record explains."""
+    standing confirmation or else their own standing mark (`_own_to_withdraw`), or on a
+    rejected decision of the standing mark, the caller's own or, as a namespace admin,
+    another person's or one no record explains. A withdraw's target is read in every
+    record of the decision, or else in those its answer folds (`folded`), which its offer
+    was made on: a withdraw that folds for no reader of the version served (an older
+    build's, or one made on a version the caller no longer reads) may have taken it back
+    in the first and leaves it standing in the second."""
     withdraws = ""
     fields: tuple[str, ...] = ()
     if input.action == "confirm":
         action, marked = _confirming(actor, mark)
         fields = (*confirmed, *marked)
     elif head.status == "rejected":
-        action, target = "withdraw", standing_reject(records)
+        action, target = "withdraw", standing_reject(records) or standing_reject(folded)
         withdraws = target.review_id if target is not None else ""
         if target is None or target.actor != actor:
             fields = (AS_ADMIN,)
     else:
-        action, mine = "withdraw", own_standing(records, actor)
+        action, mine = "withdraw", _own_to_withdraw(records, folded, actor)
         withdraws = mine.review_id if mine is not None else ""
     return _new_record(
         head,
@@ -1470,6 +1495,21 @@ def _review_record(
         note=input.note,
         withdraws=withdraws,
         fields=fields,
+    )
+
+
+def _own_to_withdraw(
+    records: Sequence[ReviewRecord], folded: Sequence[ReviewRecord], actor: str
+) -> ReviewRecord | None:
+    """What `actor`'s withdraw of an active decision takes back: their standing confirmation,
+    or else their standing mark, which `review_state.allowed_actions` offers to withdraw too,
+    each in `records`, every record of the decision, or else in `folded`, those its answer
+    folds."""
+    return (
+        own_standing(records, actor)
+        or own_standing(folded, actor)
+        or own_reject(records, actor)
+        or own_reject(folded, actor)
     )
 
 
