@@ -45,6 +45,17 @@ describe("fleetView", () => {
     expect(fleetView(null, false, "team")).toEqual({ kind: "pending" });
   });
 
+  it("keeps a readable selection while an unrelated namespace is restricted", () => {
+    const unknown = Object.assign([], { listUnread: true, denied: new Set(["secret"]), token_roles_read: false });
+    expect(fleetView(unknown, true, "open")).toEqual({
+      kind: "ready",
+      fleet: { namespaces: ["open"], total: 1 },
+      fallback: true,
+    });
+    expect(fleetView(unknown, true, "secret")).toEqual({ kind: "empty" });
+    expect(fleetView(unknown, false, "open")).toEqual({ kind: "pending" });
+  });
+
   it("falls back to the selected memory namespace once a failed read settled", () => {
     expect(fleetView(null, true, "team")).toEqual({
       kind: "ready",

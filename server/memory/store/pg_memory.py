@@ -4027,6 +4027,27 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def head_keys_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, set[str]]:
+    """Every key at which the authority holds a head of each of `memory_ids` in
+    `namespace`, a tombstoned or expired one too, keyed by the id: what a delete by
+    (namespace, id) takes (`delete_pg_memory_keys`). One statement."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await pg.fetch(
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3",
+        org,
+        [UUID(mid) for mid in memory_ids],
+        namespace,
+    )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["memory_id"]), set()).add(str(r["memory_key"]))
+    return out
+
+
 async def live_versions_by_ids(
     org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
 ) -> dict[str, int]:
@@ -6070,11 +6091,15 @@ async def _redact_shared(
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:
-    """The journal's versions of `key` under `memory_ids`, each with its content hash:
-    `redaction.key_versions` for the revisions ClickHouse may not hold yet."""
+    """The journal's versions of `key` under `memory_ids`, each with its content hash,
+    whether it deletes the key and whether a redaction scrubbed it (the redaction stamps
+    each revision's payload row): `redaction.key_versions` for the revisions ClickHouse may
+    not hold yet."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await pg.fetch(
-        "SELECT DISTINCT version, content_sha256 FROM loom.memory_journal "
+        "SELECT DISTINCT version, content_sha256, "
+        f"{_PAYLOAD_ROW}->>'tombstoned_at' IS NOT NULL AS tomb, "
+        f"{_PAYLOAD_ROW}->>'redacted_at' IS NOT NULL AS red FROM loom.memory_journal "
         "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 AND user_id = $4 "
         "AND agent = $5 AND session_id = $6 AND memory_key = $7",
         org,
@@ -6085,7 +6110,15 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
         session_id,
         memory_key,
     )
-    return [Version(int(r["version"]), r["content_sha256"]) for r in rows]
+    return [
+        Version(
+            int(r["version"]),
+            r["content_sha256"],
+            tombstoned=bool(r["tomb"]),
+            redacted=bool(r["red"]),
+        )
+        for r in rows
+    ]
 
 
 async def held_revisions(

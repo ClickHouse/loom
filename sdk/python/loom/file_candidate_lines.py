@@ -31,11 +31,14 @@ def verified_pair(
     docs: tuple[terms.Document, ...],
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
+    *,
+    package: str = "",
 ) -> dict[str, str]:
-    """Keep a two-file parse inside one source budget and one line numbering scheme."""
-    checked = _verified(paths, docs, texts, openings)
+    """Keep both endpoints and any package export inside one parse budget."""
+    files = (*paths, package) if package else paths
+    checked = _verified(files, docs, texts, openings)
     if (
-        len(checked) != 2
+        len(checked) != len(files)
         or sum(len(s.encode()) for s in checked.values()) > _FILE_BYTES
         or any("\r" in s.replace("\r\n", "") for s in checked.values())
     ):

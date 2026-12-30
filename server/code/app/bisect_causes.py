@@ -170,7 +170,9 @@ async def _cause_ends(
     scope = await item_links_read.scope_for(org, tracker_ns)
     skip = (await load_relations(org, tracker_ns)).derived_names
     at = item_links_read.SeedRef(tracker_ns, address, address, tracker_ns, ())
-    [keyed] = await item_links_read.with_keys(org, [at])
+    # No check admitted the issue, so its alias read, which reads the aliases of whatever
+    # item is stored at its address, runs uncounted.
+    [keyed] = await item_links_read.uncounted(item_links_read.with_keys(org, [at]))
     if not keyed.keys:
         return []
     # The issue is the tracker's row, not a document the caller was served: the seed
