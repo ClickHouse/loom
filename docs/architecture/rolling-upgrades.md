@@ -27852,6 +27852,54 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_deep_evidence.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1093. **`knowledge.synthesize` cites a document only when no other address of the call
+      equals its own once normalized, removes a range that holds a chunk the call did not
+      serve, serves a bracket that reads as a citation only as a citation of chunks the
+      call read, and reads an address named twice once** (no migration, setting or wire
+      field; the values of `answer`, `citations`, `cited_chunks`, `unsupported_citations`,
+      `documents`, `chunks_read`, `windows`, `hidden_omitted`, `truncated` and
+      `reduce_rounds` differ by build). On N two documents of one call whose addresses, as
+      stored or as the model reads them, are equal once text is normalized (NFKC) are
+      cited by neither: a citation of either is removed from `answer` and listed in
+      `unsupported_citations`, where N-1 does so only for two addresses the model reads
+      alike as written, and keeps a citation of each of any other pair by its stored
+      address. N removes a citation of an address that holds a mark that only asks for two
+      signs to be drawn as one (U+2D7F or U+1107F), where N-1 keeps it. N removes and
+      lists a range that holds an index the call did not serve, such as a chunk hidden
+      from the caller between two it read, and names a window's part in its prompt by one
+      range for each run of indexes that follow one another; N-1 keeps a range whose two
+      ends were read and names such a part by its first and last index. N judges as the
+      citation it reads as a bracket that is no citation as written and reads as one with
+      its compatibility forms folded (such as full-width or vertical brackets, or a
+      full-width `#`, `-`, digit, comma or semicolon; a superscript or subscript character
+      stays as written), without the characters a reader does not see, or, where an item
+      names a document of the call or the calculation, without the blanks between the
+      item's parts: an item that names chunks the call read is written as their citation,
+      so the bracket is served as one and counts in `citations` and `cited_chunks`, and
+      every other item is removed from `answer` and listed as the model wrote it. N-1
+      leaves such a bracket in the answer as prose, and any other bracket is prose on
+      both. N judges the same way an item of a citation as written that names no chunk
+      read by the label the model was shown: one that names its document by the address as
+      stored, or holds a character a reader does not see, is kept as that document's
+      citation where its chunks were read, where N-1 removes it. So on N a served answer
+      holds no bracket that reads as a citation other than a citation of chunks the call
+      read: a citation as written keeps its padding, and a bracket that only reads as one
+      is written in the canonical form, `[`, its items joined by `, `, and `]`. N refuses
+      a call that names an address longer than 2,048 characters in `source_uris` (422),
+      where N-1 reads the document; an ask that `memory.ask` would route to a synthesis
+      over such a document is answered from memory on N, with `synthesize_route_dropped`
+      noted. N reads an address named more than once in `source_uris` once, where it is
+      first named, and `documents`, `chunks_read`, `windows` and `hidden_omitted` count it
+      once; N-1 reads its chunks once for each time it is named and counts them, and the
+      chunks it left out as hidden, each time, so `truncated`, `reduce_rounds` and the
+      documents a `max_windows` cut reaches can differ too. With `datasets`, N refuses a
+      call that names a document whose address is `knowledge.query` in its compatibility
+      form, where N-1 refuses that exact address alone. No stored row changes, so an
+      answer depends on the replica that served the call, and a rollback needs no step.
+      `tests/unit/test_corpus_synthesis.py` and
+      `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

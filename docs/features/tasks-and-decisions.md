@@ -2553,11 +2553,12 @@ to the agent, user and session of the judged call's input, to the user a token i
 a user, and for a call judged in its handler to the ones the call is recorded under, but for a declared conversation: no
 exposure row carries it, so the session is then `-`. For user and session it is bound to the label without the white
 space around it, `-` when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-`
-too. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
-([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
-holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
-one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
-included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+too. A call that reads a per-reader mirror of a connected source is marked in the trace, and its exposure rows name none
+of what it read in a mirror: they hold the other keys it served, and a call that served no other key files none
+([the mirror](../architecture/document-sources.md#the-mirror)). Such a leaf is therefore unknown while the namespace's
+trace holds a marked call in its window, among its `operation` where it names any, under either label of the judged
+call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a
+read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
