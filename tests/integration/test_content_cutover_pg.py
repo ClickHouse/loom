@@ -134,12 +134,14 @@ async def _main_chunks(
     hidden: str = "",
     ns: str = NS,
     model: str = "",
+    embedded: bool = True,
     **who: str,
 ) -> None:
     """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
     served model for ''), written by importer/ana unless `who` names other columns: each
     chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
-    (`vector_copy.drops_vector`); a chunk holding `hidden` is marked hidden."""
+    (`vector_copy.drops_vector`), or no vector at all if not `embedded`; a chunk holding
+    `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     rows = []
@@ -169,8 +171,9 @@ async def _main_chunks(
             }
         )
     cell = ch.get_client()
-    await cell.insert("chunk_ivf", copy_rows(rows))
-    if not is_mirror_name(ns):
+    if embedded:
+        await cell.insert("chunk_ivf", copy_rows(rows))
+    if not (embedded and is_mirror_name(ns)):
         rows = [{**r, "embedding": []} for r in rows]
     await cell.insert("chunks", rows)
 
@@ -511,9 +514,9 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     """Fails when a live head main keeps the text of is copied without it, when a row built
     for such a head lands, or when the first such head ends the copy: heads with no chunks,
     with chunks under another model only (an embedder changed since), or with chunks of
-    other text, for which the copy builds vectors and postings, on pages either side of a
-    document it copies. The rest is copied, and one refusal after the last page counts them
-    all and names the first."""
+    other text, for which the copy builds postings and vectors or, for chunks main never
+    embedded, queue rows, on pages either side of a document it copies. The rest is copied,
+    and one refusal after the last page counts them all and names the first."""
     monkeypatch.setattr(settings, "content_cutover_page_documents", 1)
     monkeypatch.setattr(content_cutover, "_NAMED", 1)
     org = unique_org("cutover-unchunked")
@@ -526,7 +529,11 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
         if chunked == "other model":
             await _main_chunks(org, uri, v, text, revision=1, model="other-model")
         elif chunked == "other text":
-            await _main_chunks(org, uri, v, "chunked once\nlong ago\n", revision=1)
+            # doc://c-refused was never embedded, so the copy builds queue rows for it.
+            embedded = uri == "doc://a-refused"
+            await _main_chunks(
+                org, uri, v, "chunked once\nlong ago\n", revision=1, embedded=embedded
+            )
         await _main_head(org, uri, v, text, revision=1, chunks=v)
     refusal = (
         "heads whose chunks under the served model do not hold their text, "
