@@ -1886,8 +1886,119 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
     "setup,guard,expected",
     [
         ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
+        ("enabled = order.active\n    if not enabled: enabled = True", "enabled", ()),
+        (
+            "enabled = 999\n    if order.reversed: enabled = order.active\n    else: enabled = 999",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "if order.reversed: enabled = 'in transit'\n    else: enabled = 'in transit'",
+            "not enabled",
+            _PAIR,
+        ),
         ("enabled = not order.active\n    if enabled: enabled = not enabled", "enabled", _PAIR),
         ("enabled = not order.active\n    if enabled: enabled = order.other", "enabled", _PAIR),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not order.other",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if order.active: enabled = not enabled",
+            "enabled",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not not order.active",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "if order.reversed:\n        enabled = True\n        other = False\n    "
+            "else:\n        enabled = False\n        other = True\n    "
+            "if other: enabled = not enabled",
+            "enabled is True",
+            (),
+        ),
+        (
+            "if order.reversed:\n        enabled = not order.active\n        other = enabled\n    "
+            "else:\n        enabled = not not order.active\n        other = enabled\n    "
+            "if not other: enabled = True",
+            "enabled",
+            (),
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active\n    "
+            "if order.shipped: enabled = enabled is None",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active\n    "
+            "if not enabled: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
+        (
+            "enabled = None\n    alias = not order.shipped\n    if order.shipped: alias = not alias\n    "
+            "if order.reversed: enabled = alias",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = enabled is not None\n    "
+            "if not enabled: enabled = not order.shipped",
+            "enabled == 0",
+            _PAIR,
+        ),
+        (
+            "if order.reversed:\n        enabled = not order.active\n        other = not enabled\n    "
+            "else:\n        enabled = not not order.active\n        other = not enabled\n    "
+            "if other: enabled = True",
+            "enabled is True",
+            (),
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active\n    "
+            "if enabled: enabled = enabled is None",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if order.reversed: enabled = enabled is None",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not enabled\n    "
+            "if order.reversed: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if enabled is None: enabled = False\n    "
+            "if enabled is True: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    if enabled is None: enabled = False\n    "
+            "alias = enabled\n    if alias: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    alias = enabled\n    if alias: enabled = not enabled",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    reverse = not order.reversed\n    "
+            "if reverse: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
         (
             "enabled = not order.active\n    if enabled: enabled = not enabled",
             "enabled is False",
@@ -2066,6 +2177,8 @@ def test_a_global_cannot_supply_a_forwarded_parameter_used_for_an_exit(alias: st
     "second,expected",
     [
         ("item = prepare(raw)\n    if not item.valid()", _PAIR),
+        ("item = classify(raw)[0] or DEFAULT_ITEM\n    if item is None", _PAIR),
+        ("item = DEFAULT_ITEM\n    if item is None", ()),
         ("item = raw\n    if not item.valid()", ()),
         ("if not raw.valid()", ()),
         ("item = prepare(OTHER)\n    if not item.valid()", ()),

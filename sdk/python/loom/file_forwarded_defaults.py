@@ -29,10 +29,17 @@ class _Runtime(NamedTuple):
     # An empty tuple means unrestricted input. A boolean can also retain
     # one entry literal on a path that skips its assignment.
     choices: tuple[object, ...]
+    # Aliases use the same position for the same input. Without a source,
+    # the choices can rule out a value but cannot prove a path is open.
+    source: object | None = None
+
+    @property
+    def live(self) -> bool:
+        return not self.choices or self.source is not None
 
 
 _RUNTIME_INPUT = _Runtime(())
-_RUNTIME_BOOLEAN = _Runtime((False, True))
+_BOOLEANS = (False, True)
 
 
 class Site(NamedTuple):
@@ -190,7 +197,10 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
             return results.pop() if len(results) == 1 else None
         return _compare(left, operator, right)
     value = _literal(test, known)
-    return None if isinstance(value, (ast.expr, _Runtime)) else bool(value)
+    if isinstance(value, _Runtime):
+        outcomes = {bool(choice) for choice in value.choices}
+        return outcomes.pop() if len(outcomes) == 1 else None
+    return None if isinstance(value, ast.expr) else bool(value)
 
 
 class _ExitReads(NamedTuple):
@@ -295,7 +305,7 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         return False
     match value:
         case ast.Name(name):
-            return isinstance(known.get(name), _Runtime)
+            return isinstance(runtime := known.get(name), _Runtime) and runtime.live
         case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
             return known.get(name) is _RUNTIME_INPUT
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
@@ -303,6 +313,19 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         case ast.Subscript(ast.Call() as call, ast.Constant()):
             return _runtime_read(call, known, depth + 1)
     return False
+
+
+def _condition(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> _Runtime | None:
+    """Preserve the order of outcomes when an alias reverses a test."""
+    kind = _runtime_expression(value, known, depth)
+    if kind is not _RUNTIME_INPUT:
+        return kind
+    match value:
+        case ast.Attribute(ast.Name(name), field):
+            return _Runtime(_BOOLEANS, (name, field))
+        case ast.Name(name):
+            return _Runtime(_BOOLEANS, name)
+    return _Runtime(_BOOLEANS, value)
 
 
 def _runtime_expression(
@@ -313,17 +336,24 @@ def _runtime_expression(
         return None
     match value:
         case ast.Name(name) if isinstance(runtime := known.get(name), _Runtime):
-            return runtime
+            return runtime if runtime.live else None
         case ast.UnaryOp(ast.Not(), operand):
-            return _RUNTIME_BOOLEAN if _runtime_expression(operand, known, depth + 1) else None
+            if test := _condition(operand, known, depth + 1):
+                return _Runtime(tuple(not item for item in test.choices), test.source)
+            return None
         case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op], [right]):
             if isinstance(left, ast.Constant):
                 left, right = right, left
             if not isinstance(right, ast.Constant) or not _runtime_read(left, known):
                 return None
             # User-defined equality can return an arbitrary value.
-            if isinstance(op, (ast.Is, ast.IsNot)) or isinstance(_literal(left, known), _Runtime):
-                return _RUNTIME_BOOLEAN
+            source = _literal(left, known)
+            if isinstance(source, _Runtime):
+                choices = tuple(_compare(item, op, right.value) for item in source.choices)
+                if None not in choices:
+                    return _Runtime(choices, source.source)
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                return _Runtime(_BOOLEANS, value)
             return _RUNTIME_INPUT
         case ast.BoolOp(op, parts):
             decisive = isinstance(op, ast.Or)
@@ -346,49 +376,67 @@ def _runtime_expression(
     return _RUNTIME_INPUT if _runtime_read(value, known) else None
 
 
-def _fixed_boolean(step: ast.If, name: str) -> bool | None:
-    """A single assignment to the tested boolean can force both paths to agree."""
-    test, positive = step.test, True
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        test, positive = test.operand, False
-    if _name(test) != name:
-        return None
-
-    def result(body: list[ast.stmt], initial: bool) -> bool | None:
-        if not body:
-            return initial
-        key, value = _assigned(body[0])
-        if len(body) != 1 or key != name or value is None:
-            return None
-        return _truth(value, {name: initial})
-
-    left = result(step.body, positive)
-    return left if left is result(step.orelse, not positive) else None
+def _same_value(left: object, right: object) -> bool:
+    return left is right or (
+        not isinstance(left, _Runtime) and type(left) is type(right) and left == right
+    )
 
 
-def _branch_value(left: object, right: object, entry: object, test: ast.expr) -> object:
-    """A runtime choice needs a usable value on both branches."""
-    if type(left) is type(right) and left == right:
+def _branch_value(
+    left: object,
+    right: object,
+    entry: object,
+    test: ast.expr,
+    selector: _Runtime | None,
+    joined: dict[tuple[object, object], object],
+) -> object:
+    """Keep boolean outcomes and at most one unchanged entry literal."""
+    if _same_value(left, right):
         return left
-    if isinstance(left, _Runtime) and isinstance(right, _Runtime):
-        if left is _RUNTIME_BOOLEAN:
-            return right
-        if right is _RUNTIME_BOOLEAN:
-            return left
+    for value in (left, right):
+        if not isinstance(value, (_Runtime, bool)) and (
+            not _same_value(value, entry) or isinstance(value, ast.expr)
+        ):
+            return test
+    if left is _RUNTIME_INPUT or right is _RUNTIME_INPUT:
+        other = right if left is _RUNTIME_INPUT else left
+        return _RUNTIME_INPUT if isinstance(other, _Runtime) or _same_value(other, entry) else test
+
+    # A test and its aliases choose the same input in the same position.
+    if selector and all(
+        not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
+    ):
+        choices = []
+        for index, truth in enumerate(selector.choices):
+            value = left if truth else right
+            choices.append(value.choices[index] if isinstance(value, _Runtime) else value)
+        if all(_same_value(item, choices[0]) for item in choices):
+            return choices[0]
+        return _Runtime(tuple(choices), selector.source)
+
+    # Number outcomes in first-use order. Complementary assignments share
+    # the same choice positions with opposite values.
+    outcomes: dict[tuple[type, object], int] = {}
+
+    def positions(value: object, branch: bool) -> object:
+        if not isinstance(value, _Runtime):
+            return outcomes.setdefault((type(value), value), len(outcomes))
+        indexes = tuple(
+            outcomes.setdefault((type(item), item), len(outcomes))
+            for i, item in enumerate(value.choices)
+            if not selector
+            or value.source != selector.source
+            or bool(selector.choices[i]) is branch
+        )
+        return value.source, indexes
+
+    key = positions(left, True), positions(right, False)
+    if len(outcomes) > 3:
         return _RUNTIME_INPUT
-    # Keep a conditional update to an entry value. Two different assignments
-    # can tie a literal to the branch that selects it.
-    if isinstance(right, _Runtime):
-        left, right = right, left
-    if isinstance(right, ast.expr) or type(right) is not type(entry) or right != entry:
-        return test
-    if not isinstance(left, _Runtime):
-        return test
-    if isinstance(right, bool):
-        return left
-    if left is _RUNTIME_BOOLEAN:
-        return _Runtime((*left.choices, right))
-    return _RUNTIME_INPUT
+    values = tuple(item for _, item in outcomes)
+    if len(values) == 1:
+        return values[0]
+    return _Runtime(values, joined.setdefault(key, object()) if selector else None)
 
 
 def _blocked(
@@ -417,7 +465,8 @@ def _blocked(
                 and len(value.values) == 2
                 and isinstance(value.values[0], (ast.Call, ast.Subscript))
                 and isinstance(value.values[1], ast.Name)
-                and all(_runtime_read(part, known) for part in value.values)
+                and _runtime_read(value.values[0], known)
+                and (value.values[1].id not in known or _runtime_read(value.values[1], known))
             ):
                 known[name] = kind or _RUNTIME_INPUT
             else:
@@ -443,15 +492,16 @@ def _blocked(
             known.clear()
             known.update(no if left else yes)
             continue
-        # A missing binding on either branch can leave the local unbound.
+        selector = _condition(step.test, known)
+        joined: dict[tuple[object, object], object] = {}
         for key in yes.keys() | no.keys():
-            if key not in yes or key not in no:
-                known[key] = step.test
-            elif known.get(key) is yes[key] is no[key] is _RUNTIME_BOOLEAN:
-                if (fixed := _fixed_boolean(step, key)) is not None:
-                    known[key] = fixed
-            else:
-                known[key] = _branch_value(yes[key], no[key], known.get(key, step.test), step.test)
+            known[key] = (
+                _branch_value(
+                    yes[key], no[key], known.get(key, step.test), step.test, selector, joined
+                )
+                if key in yes and key in no
+                else step.test
+            )
     return False
 
 
