@@ -28871,7 +28871,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1121. **A usage credit is recorded under the name its row is stored in** (no migration,
+1122. **A usage credit is recorded under the name its row is stored in** (no migration,
       setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
       another namespace by build). N records each credit of `memory.outcome`,
       `run.complete`, a batch's merge and restatement and a capture's dropped restatement
