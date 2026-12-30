@@ -2754,23 +2754,24 @@ other sets, as for any hit judged by its name. Since a `memory_key IN` list narr
 `loom.memory`'s primary key past `(org, namespace)` only where agent, user and session
 repeat across granules, the first takes up to every row the namespace and its shadow hold,
 as private work. The work on the event loop between its awaits grows with the keys (their
-encoding, the rows they answer, each row's label test), and no deadline cuts it, so a page
-of more than 10,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads nothing:
-every list the fields serve answers empty and `degraded` names `stored_keys_unread`. A
+encoding, the rows they answer, each row's label test), and no deadline cuts it: on a loaded
+machine its longest stall of the loop was about 45 ms at 5,000 keys and 100 ms at 10,000.
+So a page of more than 5,000 distinct keys (`STORED_KEYS_JUDGED_MAX`) judges none and reads
+nothing: every list the fields serve answers empty and `degraded` names
+`stored_keys_unread`, and a smaller `limit` keeps a page under the bound. A
 request whose filter, order or fields read the lists waits for Postgres once, as private
 work, within what is left of `run.list`'s judged latency budget (`budgets.judged_budget_ms`,
 the budget with the gates' waits it does not price added back), at least 100 ms. The wait
-for ClickHouse stops 75 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`) and is given at
-least 50 ms (`_STORED_KEYS_WAIT_MIN_S`), so a wait past it ends on its own and
-`loom.pg.search_wait_ms` records it; the deadline stays the backstop, chiefly for the
-barrier's read before the wait. The reserve's cost is lag the deadline alone would have
-waited out, which answers unread: at the default 200 ms budget the wait gets about 115 ms
-where the deadline allowed about 190. The floor's is that with the budget spent the wait's
-last pause can carry it past the deadline, which then cuts it unrecorded. Its fold's check
-and its page's judgment both read after that one wait, and the judgment runs within what is
-left of the budget once the page is read, at least 100 ms too. When the wait fails or runs
-past its time, the judgment runs past its own, or the key read answers more rows than its
-keys' ceiling, every list the fields serve answers empty and `degraded` names
+for ClickHouse stops 25 ms short of that (`_STORED_KEYS_WAIT_RESERVE_S`): room for the
+barrier's read before it and the two backlog reads after its last pause, which ends at its
+cap (`wait_searchable`), so a wait past it ends on its own and `loom.pg.search_wait_ms`
+records it. The deadline stays the backstop, chiefly for the barrier's read. The reserve's
+cost is lag the deadline alone would have waited out, which answers unread: at the default
+200 ms budget the wait gets about 165 ms where the deadline allowed about 190. Its fold's
+check and its page's judgment both read after that one wait, and the judgment runs within
+what is left of the budget once the page is read, at least 100 ms too. When the wait fails
+or runs past its time, the judgment runs past its own, or the key read answers more rows
+than its keys' ceiling, every list the fields serve answers empty and `degraded` names
 `stored_keys_unread`: no key is served unjudged, and the page still answers. Postgres down
 or this process's pool busy at the wait fails it as ClickHouse's lag does, and so answers
 200 with the lists unread. A failure of any other read fails the op, a Postgres pool's or
@@ -2782,7 +2783,7 @@ of every list the fields serve, those the judgment leaves out for a caller serve
 keys among them: a key whose rows are no longer stored, and a per-item decision's key whose
 live row is in the mirror. The relied-on orders already read the count of a run's
 `memories_used` keys, but not of the other lists, so by varying `limit` and `fields` near
-10,000 keys such a caller can roughly count a page's keys of those two kinds. A caller whose
+5,000 keys such a caller can roughly count a page's keys of those two kinds. A caller whose
 labels may hide a row is handed no key, and the bound gives it no such signal. Its
 memory-activity fold (`memory_activity`), its `total` and its relied-on orders read the
 lists in the statement that pages the runs. Before it, the part of the rule that holds for
@@ -2812,20 +2813,22 @@ The per-item decision check these reads add for a decision's key (`keys_held`, t
 for a hit the scope may serve: a scope that may hide a row runs none for a key that names no
 row.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace hits, each a
-key with the row the trace names for it, in key order, 10,000 a page
+key with the row the trace names for it, in key order, 5,000 a page
 (`key_holders.run_keys_served`), judge each page and read the next until the hits run out
 or the keys of the served hits fill the cut and the page ends past the last of them, so a
 key left out takes no place in the cut, and the last key's hits from other rows on the next
-page are judged too. The label scope is read first, on the request, then the wait for
-Postgres, once for the run before its first page, which each page's judgment finds taken:
-it runs for every run, and its refusal does not tell a run of one page from one whose hits
-left out took more. Each page and its judgment are private work: a page past the first is
-read only because hits left out made the cut short or the last key's hits ran past the
-page, and the first reads the bytes of hidden hits. The log is sorted by namespace and
-time, with no index on the run: `run.get` and `run.complete` read it from a minute before
-the run's start, which skips the rows logged earlier, so a search labelled with the run's
-id more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no
-run row, so each page it reads scans every row the namespace's log keeps.
+page are judged too. A page's judgment is one stretch of the event loop's work, which grows
+with its hits as `run.list`'s does with its keys; the page's size sets how many pages a run
+takes, never which keys are served. The label scope is read first, on the request, then the
+wait for Postgres, once for the run before its first page, which each page's judgment finds
+taken: it runs for every run, and its refusal does not tell a run of one page from one whose
+hits left out took more. Each page and its judgment are private work: a page past the first
+is read only because hits left out made the cut short or the last key's hits ran past the
+page, and the first reads the bytes of hidden hits. The log is sorted by namespace and time,
+with no index on the run: `run.get` and `run.complete` read it from a minute before the
+run's start, which skips the rows logged earlier, so a search labelled with the run's id
+more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run
+row, so each page it reads scans every row the namespace's log keeps.
 `memory.outcome_run` judges only the hits that can take credit: a hit whose trace names
 its row, a row of the namespace itself, at a key that can name a memory row
 (`ops._creditable_hits`). A key none of whose such hits is served is neither credited nor

@@ -183,22 +183,20 @@ _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
 # not a setting: the op's latency budget sets the rest
 _STORED_KEYS_MIN_S: Final = 0.1
 # What run.list's wait for Postgres leaves of its time for the barrier's read before the
-# wait and, past the wait's cap, its last pause (`wait_searchable`, at most 50 ms) and the
-# read after it, so a wait past its cap ends on its own, recorded in
-# `loom.pg.search_wait_ms`, before the request's deadline cuts it. The cost: lag the
-# deadline alone would have waited out answers unread, the wait getting about 115 ms of
-# the default 200 ms budget where the deadline allowed about 190.
-_STORED_KEYS_WAIT_RESERVE_S: Final = 0.075  # not a setting: the wait's pause and reads
-# The least the wait is capped at, once the reserve leaves less: enough to publish a
-# delivery and read the backlog again. The cost: at `_STORED_KEYS_MIN_S` its last pause
-# can carry it past the deadline, which cuts it unrecorded.
-_STORED_KEYS_WAIT_MIN_S: Final = 0.05  # not a setting: one delivery attempt
+# wait and, past the wait's cap, the reads after it (`wait_searchable` ends its last pause
+# at the cap, then reads the backlog twice), so a wait past its cap ends on its own,
+# recorded in `loom.pg.search_wait_ms`, before the request's deadline cuts it. The three
+# statements took 1.3 ms (p99 1.7 ms) on a local Postgres; the rest is room for a
+# network's round trips. The cost: the wait gets about 165 ms of the default 200 ms budget
+# where the deadline alone allowed about 190, and lag between the two answers unread.
+_STORED_KEYS_WAIT_RESERVE_S: Final = 0.025  # not a setting: three statements' round trips
 # The most distinct keys a run.list page's stored lists are judged by; past it they answer
 # unread. The judgment's work on the event loop grows with the keys (their encoding, the
 # rows they answer, each row's label test, each key's verdict) and runs between awaits,
-# where no deadline cuts it: a page judges at most what one page of a run's trace hits
-# does (`key_holders.TRACE_KEYS_PAGE`).
-STORED_KEYS_JUDGED_MAX: Final = 10_000  # not a setting: a scale bound
+# where no deadline cuts it: its longest stall of the loop was about 45 ms at 5,000 keys on
+# a loaded machine, and 100 ms at 10,000. A page judges at most what one page of a run's
+# trace hits does (`key_holders.TRACE_KEYS_PAGE`).
+STORED_KEYS_JUDGED_MAX: Final = 5_000  # not a setting: a scale bound
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
 # not a setting: only a store that is down takes longer
@@ -569,21 +567,18 @@ async def _stored_keys_published(input: RunListInput, held: AsyncExitStack) -> b
     after it run sequentially where the wait says so). It runs as private work, within
     what is left of the op's judged budget (`_judged_left`), for every such request,
     whatever the caller's labels or the page's keys: the wait is capped short of that
-    (`_STORED_KEYS_WAIT_RESERVE_S`, at least `_STORED_KEYS_WAIT_MIN_S`), and the deadline
-    is the backstop, chiefly for the barrier's read. When it fails, with Postgres down or
-    its pool busy too, or runs past that, `degraded` names `stored_keys_unread`: the fold
-    then reads every run's lists as empty and the page serves none of them."""
+    (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the backstop, chiefly for the
+    barrier's read. When it fails, with Postgres down or its pool busy too, or runs past
+    that, `degraded` names `stored_keys_unread`: the fold then reads every run's lists as
+    empty and the page serves none of them."""
     every = [input.namespace, shadow_of(input.namespace)]
     left = _judged_left()
+    cap = left - _STORED_KEYS_WAIT_RESERVE_S
     try:
         with private_work(logs_after=True), op_named():
             async with asyncio.timeout(left):
                 await held.enter_async_context(
-                    pg_validation.published_reads(
-                        input.org,
-                        every,
-                        cap_s=max(left - _STORED_KEYS_WAIT_RESERVE_S, _STORED_KEYS_WAIT_MIN_S),
-                    )
+                    pg_validation.published_reads(input.org, every, cap_s=cap)
                 )
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
         degradations.partial("run.list", "stored_keys_unread", e)

@@ -644,16 +644,14 @@ def test_run_list_answers_its_lists_unread_when_its_wait_for_postgres_fails(
     assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
 
 
-@pytest.mark.parametrize("spent", [False, True], ids=["left", "floor"])
+@pytest.mark.parametrize("spent", [False, True], ids=["left", "spent"])
 def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget(
     ledger, monkeypatch, spent
 ) -> None:
     """Fails when run.list's wait for Postgres is not capped at what is left of the op's
-    judged budget less `_STORED_KEYS_WAIT_RESERVE_S`, or at `_STORED_KEYS_WAIT_MIN_S` once
-    that leaves less (the budget spent, what is left `_STORED_KEYS_MIN_S`): the request's
-    deadline would cut a wait that runs past it, and `loom.pg.search_wait_ms` records only
-    a wait that ends on its own; a cap the reserve took to nothing would only check what is
-    owed."""
+    judged budget less `_STORED_KEYS_WAIT_RESERVE_S`, with the budget left or spent (what
+    is left then `_STORED_KEYS_MIN_S`): the request's deadline would cut a wait that runs
+    past it, and `loom.pg.search_wait_ms` records only a wait that ends on its own."""
     from server.core import request_work
     from server.memory.app.search import pg_validation
 
@@ -670,9 +668,7 @@ def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget
     _page(fake, _listed_rows(False))
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
     left = h._STORED_KEYS_MIN_S if spent else 0.6
-    assert (left - h._STORED_KEYS_WAIT_RESERVE_S < h._STORED_KEYS_WAIT_MIN_S) is spent
-    cap = h._STORED_KEYS_WAIT_MIN_S if spent else left - h._STORED_KEYS_WAIT_RESERVE_S
-    assert caps == [pytest.approx(cap)]
+    assert caps == [pytest.approx(left - h._STORED_KEYS_WAIT_RESERVE_S)]
 
 
 def test_run_list_records_a_wait_for_postgres_that_ends_at_its_cap(ledger, monkeypatch) -> None:
