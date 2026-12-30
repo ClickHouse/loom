@@ -9,8 +9,9 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { reviewDecided, useIdentity, useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
+import { CHANGES_ASKED } from "../../lib/worklistWords";
 
-export const HEADING = "Changes agents ask for";
+export const HEADING = CHANGES_ASKED;
 export const LOADING = "Loading the changes agents ask for";
 export const THINGS = "the changes agents ask for";
 

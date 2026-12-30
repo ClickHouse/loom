@@ -169,6 +169,7 @@ def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeyp
         projection="memory_chunks",
         memory_keys=["k1"],
         source_resource_id="memory.set_from_messages:s1:-",
+        payload={},
     )
     asyncio.run(projection_failures._retry_memory_chunks(failure, ch=ch))
     assert [m["content"] for m in written["msgs"]] == ["first", "second"]

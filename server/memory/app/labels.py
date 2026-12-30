@@ -133,6 +133,7 @@ from server.memory.api.models_labels import (
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
+    SUPERSEDED_TRACE,
     Evidence,
     LabelSet,
     Outcome,
@@ -2814,11 +2815,6 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
-
-
-# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
-# under the other name (`supersede_other_name`).
-SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
