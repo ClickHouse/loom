@@ -574,7 +574,9 @@ UPDATES = {
     "server/erasure/workers/retention_restamp.py:_submit": "the retention stamps",
     "server/erasure/store/retention_restamp.py:lightweight_update": "the retention stamps",
     # Other tables.
-    "server/erasure/store/mutations.py:tombstone_scoped": "loom.memory",
+    "server/erasure/store/mutations.py:tombstone_scoped": (
+        "loom.memory, and the chunk, digest, entity summary, record and shared copy tables"
+    ),
     "server/erasure/store/steps_ledgers.py:scrub_kept_lines": "the task and run line tables",
     "server/erasure/store/steps_ledgers.py:blank_kept_answers": "loom.tasks",
     "server/erasure/store/steps_ledgers.py:scrub_usage_labels_by_user": (

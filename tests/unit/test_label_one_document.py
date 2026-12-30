@@ -50,6 +50,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     dedup,
+    document_effects,
     document_rules,
     legal_holds,
     protection,
@@ -812,6 +813,48 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     stored = store.documents[URI]
     assert stored.superseded_at is None and stored.doc_id == over_hidden.doc_id
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("deleted", "served", "ends"),
+    [(False, False, True), (True, False, True), (False, True, False), (True, True, False)],
+)
+async def test_a_write_ends_what_a_document_left_only_when_its_caller_is_not_served_it(
+    monkeypatch: pytest.MonkeyPatch, deleted: bool, served: bool, ends: bool
+) -> None:
+    """Fails when a write decided over as none leaves what the deleted document then at
+    its address left there for its row to take, the one it removed or one deleted before
+    (`document_effects.end_left_behind`, right before the row is stored), or when a
+    write served the head pays for that end: over a deleted document it is served, its own
+    effects end the edges that document left (`LinkItem.new_over_deleted`)."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    store = DocumentWrites(monkeypatch)
+    head = _doc(SHADOW, 1)
+    store.documents[URI] = head.model_copy(update={"superseded_at": SET_AT}) if deleted else head
+    ended: list[tuple[int, bool, int]] = []  # each end: version, deleted, rows stored by then
+
+    async def remove_unserved(org: str, doc: DocumentRow, **_: Any) -> None:
+        gone = {"version": doc.version + 1, "superseded_at": SET_AT}
+        store.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+    async def end_left_behind(prior: DocumentRow, *, actor: str) -> document_effects.EndedLineage:
+        ended.append((prior.version, prior.superseded_at is not None, store.document_inserts))
+        return document_effects.NOTHING_ENDED
+
+    monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
+    monkeypatch.setattr(document_effects, "end_left_behind", end_left_behind)
+    scope = label_scope.LabelScope(
+        targets=(NS,),
+        shadows={SHADOW: (LABELLED,)} if served else {},
+        loaded={SHADOW: frozenset({LABELLED})},
+    )
+    out = await writes.handle_knowledge_upsert(
+        KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text"),
+        scope=scope,
+    )
+    assert out.outcome == "published"
+    assert ended == ([(1 if deleted else 2, True, 0)] if ends else [])
 
 
 @pytest.mark.parametrize("loaded", [True, False], ids=["set loaded", "set read by id"])

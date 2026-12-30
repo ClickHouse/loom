@@ -2979,7 +2979,7 @@ async def _placement_target(client: _SettingsRecorder) -> None:
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
     ) -> dict[str, Any]:
         await one(sql, params, settings, **kw)
-        return stored if "FROM loom.memory_records" in sql else head
+        return record if "FROM loom.memory_records" in sql else head
 
     hit = decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD)
     with pytest.MonkeyPatch.context() as patch:
@@ -3085,17 +3085,27 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
     read = client.query_all
 
-    async def rows(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+    async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
         assert ch.sequential_reads_active()
-        await read(sql, **kwargs)
+        await read(sql, params, **kwargs)
         if "AS dup_count" in sql:
             return [{"canonical_id": "00000000-0000-0000-0000-000000000001", "dup_count": 1}]
+        if "AS head_status" in sql:
+            return [
+                {
+                    "namespace": "ns",
+                    "id": "00000000-0000-0000-0000-000000000001",
+                    "deleted_at": None,
+                    "head_status": "active",
+                    "redacted": False,
+                }
+            ]
         return []
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", rows)
         await handle_memory_dedup_list(MemoryDedupListInput(org="acme", namespace="ns"))
-    assert len(client.sent) == 2
+    assert len(client.sent) == 3  # groups, original labels and all live holders of the IDs
     assert not ch.sequential_reads_active()
 
 

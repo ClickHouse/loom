@@ -1671,7 +1671,7 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await conversation_search.vector_search(query, ch=ch)  # type: ignore[arg-type]
         summary: dict[str, Any] = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": None}
         summary.update(query_vec=SMALL_VEC, embedding_model=MODEL)
-        await fetch_session_summaries(ch, **summary)
+        await fetch_session_summaries(ch, **summary, session_id=None, session_ids=[])
         await fetch_entity_summaries(ch, **summary, entity_filter=["nate"])
         await _ann_entity_boosts(
             org=ORG,
@@ -1989,6 +1989,34 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflicts as C
 
     await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
+async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The repair's read of the rows a failed evidence link names: a capture's, under its
+    user and session or adopted by id, or those stored apart, by id (the case answers the
+    read, so the retry goes on to link them)."""
+    from server.memory.app import projection_failures as PF
+
+    failure = PF.ProjectionFailureRow(
+        failure_id=_UUID,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        projection=PF.BELIEF_SOURCES_APART if c["apart"] else "memory_belief_sources",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": [_UUID],
+            "user_id": "alice",
+            "session_id": "s1",
+            "memory_ids": [_UUID],
+            "adopted": [["k2", _UUID]],
+        },
+    )
+    await PF._retry_belief_sources(failure, ch=ch)
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -6290,6 +6318,19 @@ def cases() -> list[Case]:
             {},
             rows=lambda sql, _p: (
                 [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
+        ),
+        Case(
+            "belief_source_retry",
+            "server.memory.app.projection_failures",
+            _belief_source_retry,
+            {"apart": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.memory FINAL": [
+                        {"memory_key": "k1", "memory_id": _UUID, "session_id": "s1"}
+                    ]
+                }
             ),
         ),
         Case(

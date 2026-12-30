@@ -273,7 +273,6 @@ async def _read(
                 input.org,
                 input.namespace,
                 query.since_ns,
-                held=False,
                 fenced_users=fenced.fenced_users,
             )
             page = await store.changed_keys(

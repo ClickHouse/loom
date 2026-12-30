@@ -2554,8 +2554,10 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
     `document_parses.page_parses`), a list row or a get of a deleted address its
     replacer (`links_read.replacers`), and a search's head the replaces links naming
-    its documents (`links_read.replaces_naming`). Unit fakes of the document store hold
-    none of them, so writes record nothing and reads find none unless a test is marked
+    its documents (`links_read.replaces_naming`); a write over a deleted document its
+    caller is not served first ends what that document left
+    (`document_effects.end_left_behind`). Unit fakes of the document store hold none of
+    them, so writes record nothing and reads find none unless a test is marked
     `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
@@ -2591,8 +2593,12 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unnamed(*_a: object, **_k: object) -> list[object]:
         return []
 
+    async def _ended(*_a: object, **_k: object) -> document_effects.EndedLineage:
+        return document_effects.NOTHING_ENDED
+
     original = (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,
@@ -2602,6 +2608,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         links_read.replaces_naming,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
+    document_effects.end_left_behind = _ended  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
     document_reads._outline_marks = _unmarked  # type: ignore[assignment]
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
@@ -2612,6 +2619,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,
