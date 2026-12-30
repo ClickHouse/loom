@@ -139,6 +139,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   One shared graph against a graph on one laptop, from each project's README.
 - [Coding agents: shared code index and self-hosted code graph](shared-code-index-and-code-graph-mcp.md).
   Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext, with Streamable HTTP MCP quickstart.
+- [ClickHouse Loom vs Serena, CodeGraph and other code graph tools](loom-vs-serena-codegraph.md).
+  The short form of that comparison. Serena queries the open project. CodeGraph watches one checkout.
 
 ## Evaluate a workflow
 
@@ -152,10 +154,25 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Self-hosting, open source, links to code, drift detection, agent access and team access scoping, from each project's own docs.
 - [Ontology for AI coding agents](ontology-for-ai-coding-agents.md).
   A shared vocabulary linked to code, flagged when that code changes, and reviewed in pull requests, from each project's own docs.
+- [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md).
+  A team vocabulary on ClickHouse Loom, an OWL file in Cognee, or an OWL editor.
+- [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
+  One governed place for facts, documents, decisions and a code index, on infrastructure you run.
+- [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md).
+  Which server to run when the rows stay on infrastructure you operate.
+- [Best context engineering platform for AI agents](best-context-engineering-platform-for-ai-agents.md).
+  Write, select, curate, refresh and propose instruction-file edits on one server.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
   Differences, where the other tool fits, and the sources.
+- [ClickHouse Loom vs Zep and Graphiti](loom-vs-zep.md),
+  [ClickHouse Loom vs Letta](loom-vs-letta.md),
+  [ClickHouse Loom vs Cognee](loom-vs-cognee.md) and
+  [ClickHouse Loom vs Basic Memory](loom-vs-basic-memory.md).
+  The same shape for a temporal graph, a stateful-agent harness, a knowledge graph and Markdown notes.
+- [ClickHouse Loom and Context7: your code and lessons vs public library docs](loom-and-context7.md).
+  Library docs for the current version, and a team's own lessons. Different jobs.
 - [Mem0 alternatives for coding agents](mem0-alternatives.md).
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
 - [claude-mem alternatives for coding agents](claude-mem-alternatives.md).
