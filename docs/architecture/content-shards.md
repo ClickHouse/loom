@@ -3108,6 +3108,13 @@ backup started and that were written over an hour before it: the source's backup
 but the source's restore deleted them as of a namespace placed elsewhere, and no restore
 brings them back.
 
+**An org moving between cells.** A namespace move is how an org's content reaches a shard
+another cell holds: its runner writes the target's `placement` row naming the namespace's
+current cell, so its writers, holds and passes stay with the cell that serves the org until
+`loom cell move` switches it. The switch moves each namespace one generation on and names
+the new cell in its `placement` rows, and the org's dedicated shards are attached to the new
+cell with their ids ([moving an org](cells.md#content-shards)).
+
 ## A namespace larger than a shard
 
 A namespace whose chunks pass what one shard holds (`content_shard_chunks`) spreads over

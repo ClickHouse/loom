@@ -28,7 +28,7 @@ TABLE: Final = "loom.content_batch_logs"
 BATCH: Final = "batch"
 CLOSING: Final = "closing"
 
-_COLUMNS = "org_id, ns_id, writer_bucket, head_version, kind, prev_landed, payload, written_at"
+_COLUMNS = "org_id, ns_id, org, writer_bucket, head_version, kind, prev_landed, payload, written_at"
 _KEY = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16}"
 
 
@@ -74,7 +74,8 @@ _ENGINE = (
 
 @dataclass(frozen=True)
 class Log:
-    """One row of the table. `written_at` is UTC, aware in a row read back."""
+    """One row of the table. `written_at` is UTC, aware in a row read back. `org` names the
+    org, which a move between cells finds the org's rows by."""
 
     org_id: int
     ns_id: int
@@ -84,11 +85,13 @@ class Log:
     prev_landed: bool
     payload: str
     written_at: datetime
+    org: str = ""
 
     def row(self) -> dict[str, Any]:
         return {
             "org_id": self.org_id,
             "ns_id": self.ns_id,
+            "org": self.org,
             "writer_bucket": self.writer_bucket,
             "head_version": self.head_version,
             "kind": self.kind,
@@ -115,6 +118,7 @@ def _log(row: dict[str, Any]) -> Log:
         bool(row["prev_landed"]),
         str(row["payload"]),
         as_aware_utc(row["written_at"]),
+        str(row["org"]),
     )
 
 

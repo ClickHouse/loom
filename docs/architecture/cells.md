@@ -2066,6 +2066,8 @@ the move does with the org's rows there and how it finds them.
   wherever a move opens.
 - `registry`: `loom.orgs`, never copied: C2 writes the org's row under its own
   `change_seq` after the flip begins, and a copy would land C1's there.
+- `attached`: the org's dedicated content shards and their warehouses, which C2's switch
+  registers and removal takes from C1 ([content shards](#content-shards)).
 - `refused`: tables whose rows stop a move at `plan`.
 
 A table's rule names how its copy differs from a plain one: `staged` (below), and the rules
@@ -2160,7 +2162,8 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
    sets reads the `org` column alone, and only the org's granules where the table's sorting
    key starts with `org`.
 2. **The Postgres fence.** `draining -> moving`, then the wait. The write pause starts.
-3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out.
+3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out, and no C1
+   content writer holds a lease of the org ([content shards](#content-shards)).
 4. **The ClickHouse fence.** A constraint `loom_out_<move>_<owner>`, `CHECK org != '<org>'`,
    added with `alter_sync = 2` to every C1 table the inventory classes `fenced`
    (`server/cli/cell_move_fence.py`) and proved by name in `create_table_query` on every
@@ -2379,6 +2382,55 @@ its backup (`server/cli/cell_restore_moves.py`).
 - In both cases it drops every move constraint (`loom_out_*`) and deletes every move record,
   except the stopped move's constraints and records; with no move stopped it also drops the
   move's fence, which a backup taken during a move brings back.
+
+### Content shards
+
+An org's documents live in [content shards](content-shards.md), databases of warehouses that
+neither cell's ClickHouse holds, so a move copies none of them. Both cells reach every row
+by the same ids instead: org and namespace ids carry the number of the cell that issued
+them, and so does a shard's id, and `loom content shard add --shard <id>` registers at
+another cell a pooled shard under the id its first cell gave it
+([content directory](content-directory.md#ids)). Before `plan`, the operator moves each of
+the org's namespaces on a pooled shard only C1 holds to a pooled shard both cells hold
+(`loom content move`), while C1 stays the org's authority: the target's `placement` row
+names C1. The move then carries the content directory's rows of the org
+(`content_namespaces`, `content_orgs`, its key, restore and permission feed rows) as
+`fenced` tables, and the cell's batch logs, term statistics and org lists, which name shards
+and namespaces by those ids, as `fenced` ClickHouse tables
+(`server/cli/cell_move_content.py`):
+
+- **Blockers.** `plan` and the check before the seal refuse while a namespace of the org is
+  not `active`, a namespace move or a restore of the org's has not ended, a namespace sits
+  on a pooled shard C2 does not hold under the same id, kind, warehouse and database, or C2
+  holds the id or the warehouse of one of the org's dedicated shards for another shard.
+- **Writers.** From the Postgres fence on, each C1 content writer releases the org's buckets
+  once their queues are empty, after the batch's closing record, as an idle bucket is
+  released; `apply` waits until every writer lease row of the org at C1 is released, or
+  expired by more than the send bound, before the ClickHouse fence, which would refuse their
+  batch log rows. The last pass copies those rows, and a take at C2 closes C1's last epoch
+  from them.
+- **The switch.** C2's 9c transaction registers the org's dedicated shards and their
+  warehouses under their ids, with those shards' whole-shard restore records, moves each of
+  the org's namespaces one generation on and writes a released lease row for each writer
+  bucket. Once it commits, each shard's `placement` row of each namespace names C2 at the
+  new generation: a C1 holder that is still running, at the old one, fails the head-insert
+  guard, and a C2 writer fails it until that row lands. A re-run, and `recover`, write what
+  is missing.
+- **Removal.** Before C1's deletes, each namespace on the org's dedicated shards leaves an
+  id-only `dropped` `placement` row, names cleared and `cell` naming C2, on each of C1's
+  pooled shards, as a namespace move's drop leaves one on its source: a restore that rewinds
+  C1's Postgres issues those ids again, and the next placement there refuses them. Then C1's
+  rows of the org's dedicated shards, the warehouses no other shard of C1 names, those
+  shards' restore records and C1's writer lease rows of the org go.
+- **The passes.** Between the fences a pooled shard both cells hold has two masking passes,
+  compactions and org list checks walking it; each leaves out an org its cell's registry
+  lists in a state that refuses work, so only the cell that serves the org works on its
+  rows.
+
+The content keys of the org move under the `reseal` rule, which this build does not carry,
+so `plan` still refuses an org with content keys. Content shards replace the org split for
+content: an org outgrows its cell's pooled shards onto dedicated ones, and a split of the
+control cell moves no document.
 
 ## The org directory
 
@@ -2889,9 +2941,9 @@ another org.
   the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
   org's partition instead, one statement an org
   ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
-  logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
-  ids the deletions recorded at the content key step. While a `loom authority migrate`
-  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
+  recorded at the content key step. While a `loom authority migrate` pre-copy exists, each
+  org is then deleted from its Postgres too, refusals included
   ([authority migration](authority-migration.md)), in transactions of at most
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
   the pass's time, never less than one Postgres statement's bound

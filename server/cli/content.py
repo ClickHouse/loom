@@ -209,6 +209,13 @@ def _add_content_parser(sub: Any) -> None:
         help="the ClickHouse Cloud service id of the warehouse --writer registers, whose "
         "backups then hold it",
     )
+    add.add_argument(
+        "--shard",
+        type=int,
+        default=0,
+        help="register a shard another cell registered, under the id it gave it: an org "
+        "moves between two cells only over shards both hold under one id",
+    )
     add_apply_flags(add, writes="make the shard's tables and register it")
     add.set_defaults(func=_cmd_shard_add)
 
@@ -384,6 +391,8 @@ def _add_refusal(args: argparse.Namespace) -> str:
         return "--search and --cloud-service describe the warehouse --writer registers"
     if args.target_bytes < 0:
         return "--target-bytes is a size in bytes"
+    if args.shard < 0:
+        return "--shard is the id another cell gave the shard"
     return ""
 
 
@@ -409,6 +418,7 @@ def _cmd_shard_add(args: argparse.Namespace) -> int:
                 writer=args.writer,
                 search=args.search,
                 cloud_service=args.cloud_service,
+                shard_id=args.shard,
             )
             if not args.dry_run:
                 run = await content_shard_add.add(run)

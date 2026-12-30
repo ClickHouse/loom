@@ -371,9 +371,10 @@ insert (`prev_landed`). A holder that ends an epoch writes a `closing` row with 
 batch's outcome. A replay reads one (namespace, writer bucket) since a time in one statement
 (`batch_logs.since`).
 
-The table carries `(org_id, ns_id)` and no identity strings, the one exception to the
-identity tuple on every row: a batch holds many documents' rows, each with its own identity
-tuple in the payload, as the shard row it replays carries it.
+The table carries `(org_id, ns_id)` and the org's name, and no other identity strings, the
+one exception to the identity tuple on every row: a batch holds many documents' rows, each
+with its own identity tuple in the payload, as the shard row it replays carries it. A move
+of the org between cells finds its rows by `org` ([moving an org](cells.md#content-shards)).
 
 The insert is a waited async insert (`quorum_async_insert_settings`): it returns once the
 part holding the row is written, by a majority of the replicas on a replicated service, and

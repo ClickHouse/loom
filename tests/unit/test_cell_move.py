@@ -14,11 +14,32 @@ from typing import Any
 import pytest
 
 from server.auth import tenancy
-from server.cli import cell_move, cell_move_copy
-from server.core import org_move
+from server.cli import cell_move, cell_move_content, cell_move_copy
+from server.core import content_directory, org_move
 from server.core.errors import OrgMovingError, PreconditionFailedError
 from server.core.schema.staging_tables import SOURCE_SQL
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
+
+
+@pytest.fixture(autouse=True)
+def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move's content leg, which `test_cell_move_content.py` tests, finds no content."""
+
+    async def _none(*args: Any) -> list[Any]:
+        return []
+
+    async def _nothing_attached(*args: Any) -> tuple[content_directory.Attached, list[Any]]:
+        return content_directory.Attached([], []), []
+
+    async def _no_rows(*args: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cell_move_content, "blockers", _none)
+    monkeypatch.setattr(cell_move_content, "writers", _none)
+    monkeypatch.setattr(cell_move_content, "attached", _nothing_attached)
+    monkeypatch.setattr(cell_move_content, "take_over", _no_rows)
+    monkeypatch.setattr(cell_move_content, "leave", _no_rows)
+
 
 MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
 TABLE = cell_move_copy.ChTable(

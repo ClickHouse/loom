@@ -35,6 +35,7 @@ from server.core import (
     embed_controls,
     leases,
     org_quota,
+    org_registry,
     pg,
     rmt_carry,
 )
@@ -2234,6 +2235,32 @@ async def test_an_idle_bucket_is_released_off_the_renewals(
     assert released == [b.name]
 
 
+@pytest.mark.parametrize("queued", [False, True])
+async def test_a_bucket_of_an_org_a_move_fences_is_released_once_its_queue_is_empty(
+    monkeypatch: pytest.MonkeyPatch, queued: bool
+) -> None:
+    # A move of the org between cells waits for these releases before its ClickHouse fence.
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release(b: cw.Bucket, **_k: Any) -> None:
+        released.append(b.name)
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(org_registry, "fenced", lambda org: org == DIRECTORY.org)
+    b = _bucket()
+    other = _bucket(replace(DIRECTORY, org="other"), bucket=1)
+    if queued:
+        b.queue.append(object())  # type: ignore[arg-type]
+    await cw.renew_once()
+    await cw.asyncio.gather(*cw._writers.releasing)
+    assert released == ([] if queued else [b.name])
+    assert other.key in cw._writers.buckets
+
+
 async def test_shutdown_releases_every_lease_at_once_within_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2282,6 +2309,13 @@ async def test_the_log_insert_is_waited_on_the_cells_table_under_its_token(
     assert table == "loom.content_batch_logs"
     assert used["async_insert"] == 1 and used["wait_for_async_insert"] == 1
     assert used["insert_deduplication_token"] == _log().token()
+
+
+def test_a_batch_log_row_names_its_org() -> None:
+    """A move between cells finds an org's batch log rows by its name (cells.md)."""
+    b = _bucket()
+    row = cw._log_row(b, cb.head_version(2, 1), "batch", True, "{}")
+    assert row.org == DIRECTORY.org and row.row()["org"] == DIRECTORY.org
 
 
 def test_the_batch_log_section_states_which_rows_a_replay_skips() -> None:

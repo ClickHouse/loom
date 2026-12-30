@@ -26,6 +26,19 @@ that exits 4 had an unknown outcome: run the same command again.
   claims) and `orgs` that match the org: its tokens go by their `org` claim to the org's
   cell, so from the flip C2 verifies them. `plan` names an issuer C2 lacks, and `apply`
   checks again before its drain.
+- Every content namespace of the org is `active` and on a shard C2 holds under the same id:
+  one of the org's dedicated shards, which the flip attaches to C2, or a pooled shard both
+  cells hold. Register a pooled shard of C1 at C2 under its id, or move each namespace off a
+  pooled shard only C1 holds, before `plan`:
+
+  ```bash
+  loom content shard add --shard 281474976710657 --warehouse pool-1 --database pool_1 \
+    --writer pool-1-writer:9440 --search pool-1-search:9440 --apply   # at C2
+  loom content move --namespace acme/docs --to 281474976710657       # at C1
+  ```
+
+  `plan` names each namespace that is not ready
+  ([content shards](../architecture/cells.md#content-shards)).
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).
 - Plan the backups: removal waits for a backup of each of C2's stores that started an hour
