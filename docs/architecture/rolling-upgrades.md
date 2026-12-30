@@ -28092,7 +28092,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_record_query_per_writer.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1098. **A read of memory at a past time dates the namespace's history from the oldest
+1099. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read** (no migration, no setting, no wire field;
       `past_time.oldest_version`, `before_retained_history`). A read of memory at a past
       time, `memory.changes` and `namespace.history_coverage` report
