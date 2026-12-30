@@ -750,3 +750,34 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
   });
 });
+
+it("pausing keeps changes a second administrator saved since the dialog opened", async () => {
+  const user = userEvent.setup();
+  const schedule = {
+    mode: "apply" as const,
+    key_prefix: "tips/",
+    actions: ["pin" as const],
+    max_changes: 2,
+    expiry_days: 20,
+    pin_cap: 3,
+    pin_sessions: 5,
+    pin_days: 4,
+    convert_days: 31,
+  };
+  const policy: ProposalPolicy = {
+    mode: "manual",
+    min_passes: 3,
+    max_fails: 0,
+    reject_after_fails: 0,
+    maintenance: schedule,
+  };
+  await open({ kind: "memory", curator_mode: "findings", proposal_policy: policy });
+  await user.click(screen.getByText(/Scheduled maintenance/));
+  const current = { ...schedule, key_prefix: "lessons/", max_changes: 7 };
+  stored = { ...stored, proposal_policy: { ...policy, maintenance: current } };
+  await user.click(screen.getByRole("button", { name: "Pause maintenance" }));
+  await waitFor(
+    () => expect(registered().at(-1)?.proposal_policy?.maintenance).toEqual({ ...current, mode: "paused" }),
+    WAIT,
+  );
+});

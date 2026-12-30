@@ -1205,7 +1205,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `readable` means the caller can read every id of `refs`: a conversation with a live
 message in the caller's [session reach](../../architecture/security.md#session-reach), a
 review candidate, a run, both sessions of a contrast, a document of the
-namespace, or a memory's key live in the namespace the trace names
+namespace as `knowledge.get` serves it (one a labelled write stored in the namespace's
+derived shadow included), or a memory's key live in the namespace the trace names
 (`memory:<namespace>/<key>`), which the caller reads. `unavailable` means at least one
 cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
@@ -2152,6 +2153,8 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A `memory.record.write` that a field's type, enum or constraint refuses stores no record
+  and supersedes none.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
   `valid_to`) stores `valid_to` as the write time plus that many seconds.
