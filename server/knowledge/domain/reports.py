@@ -141,6 +141,7 @@ PG_COLUMNS: tuple[str, ...] = tuple(c for c in COLUMNS if c not in label_scope.H
 
 # The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
 # the user id it was filed under, its assignee, who gave its reason and who wrote its version.
+# Adding one needs a rolling-upgrade rule (docs/architecture/knowledge-reports.md, Person keys).
 PERSON_COLUMNS: tuple[str, ...] = ("reporter", "user_id", "assignee", "reason_by", "written_by")
 
 
