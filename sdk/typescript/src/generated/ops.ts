@@ -5268,6 +5268,7 @@ export interface ConflictRow {
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
+  source_class?: string;
 }
 
 export interface ClaimOrder {
@@ -6758,6 +6759,7 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  decided_unavailable?: string;
   overridden_30d?: number;
   overridden_since?: string | null;
   overridden_unavailable?: string;

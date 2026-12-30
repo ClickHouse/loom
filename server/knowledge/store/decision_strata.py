@@ -140,11 +140,24 @@ _TASK_SETS: Final = f"SELECT {', '.join(COLUMNS)}, ts{_FROM_TASK_SETS}"
 # task's rows and their label bodies.
 _SET_ROWS: Final = f"{_TASK_SETS} AND item_id IN (SELECT item_id {_TASK_ITEMS} AND set_id IN %s)"
 _SETS: Final = "{sets:Array(String)}"
-# The columns of the task's rows that its progress counts: no label's body.
-_PROGRESS: Final = (
-    "SELECT row_kind, item_id, set_id, origin, item_kind, item_namespace, source_uri,"
-    f" memory_id, labeller, state, ts{_FROM_TASK_SETS}"
+# The columns of the task's rows that its progress counts and the reviews it reads need:
+# no label's body.
+PROGRESS_COLUMNS: Final = (
+    "row_kind",
+    "item_id",
+    "set_id",
+    "origin",
+    "item_kind",
+    "item_namespace",
+    "source_uri",
+    "per_item",
+    "memory_id",
+    "memory_key",
+    "labeller",
+    "state",
+    "ts",
 )
+_PROGRESS: Final = f"SELECT {', '.join(PROGRESS_COLUMNS)}{_FROM_TASK_SETS}"
 # The task's latest report: its body and when it was written.
 _REPORT: Final = (
     f"SELECT body, ts FROM {TABLE} FINAL WHERE {_SCOPE} AND task_id = {{task:String}}"
@@ -272,10 +285,9 @@ async def items_page(
 
 
 async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
-    """The task's item, claim, label and adjudication rows without their bodies:
-    `row_kind`, `item_id`, `set_id`, `origin`, `item_kind`, `item_namespace`, `source_uri`,
-    `memory_id`, `labeller`, `state` and `ts`. A draw answers by it right after its
-    insert, so it reads with sequential consistency."""
+    """The task's item, claim, label and adjudication rows without their bodies, each with
+    the columns of `PROGRESS_COLUMNS`. A caller reads it right after its own draw or
+    label, so it reads with sequential consistency."""
     with ch.own_write_reads():
         return await ch.get_client().query_all(
             _PROGRESS,
