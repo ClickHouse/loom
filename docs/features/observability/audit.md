@@ -344,8 +344,8 @@ id such as a sign-in, has an empty `request_id`.
 `erasure.abandoned` row's subject with its failure reason (`error`, `last_error`) cut to
 the forms the saga writes, and every subject without the labels of the rows it names
 (`row_labels`), so a hash recomputed from those rows can differ from the stored one. So
-does one from a `mirror` row of `audit.list`, whose stored namespace is the mirror's
-name. `loom compliance verify-chain` checks the stored rows.
+does one from a `mirror` row of `audit.mirror_purges`, whose stored namespace is the
+mirror's name. `loom compliance verify-chain` checks the stored rows.
 
 `shown_reason` in `server/erasure/domain/failure_reason.py` makes the cut. A step's
 failure reads as the step, then a Loom error's code and message, a residue failure's
