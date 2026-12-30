@@ -231,6 +231,23 @@ async def _carried_label(source: MemoryRow) -> LabelSet | None:
     return await labels.with_revised_items(source.org, label, source, ctx=None)
 
 
+async def _destination_label(
+    input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
+) -> tuple[LabelSet | None, bool]:
+    """The label the destination's write starts from, and whether it is the source's
+    carried as it is. A rename keeps who reads the row: without a `value` the text is the
+    source's, written with its label, never without it, and with its outcome over a
+    version at the new key that carries items (`_carried_label`). A `value` is the mover's
+    text, which can hold what the mover's runs read: its label is the mover's, computed as
+    memory.set computes a write's, with the source's joined as a revision of the source
+    joins it (`write.rewritten_label`), so the text reaches no reader of the source's
+    label that what the mover read excludes. Refused as memory.set refuses that label."""
+    if input.value is None:
+        label = await _carried_label(source)
+        return label, label is not None
+    return await write_mod.rewritten_label(set_input, source), False
+
+
 @dataclass(frozen=True, slots=True)
 class _EdgeMove:
     """What a move does with the watched edges of its keys: whether the destination
@@ -627,10 +644,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
-    # A rename keeps who reads the row: written with the source's label, never without it,
-    # and with its outcome over a version at the new key that carries items.
-    set_input._label = await _carried_label(source)
-    set_input._label_carried = set_input._label is not None
+    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
+    set_input._renamed_label = label_rules.row_label(source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

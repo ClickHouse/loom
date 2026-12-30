@@ -83,7 +83,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import UNLABELLED, LabelSet, RowLabel
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
@@ -914,6 +914,10 @@ class MemorySetInput(
     # (memory.move's source's), whose outcome over a version that carries items is kept
     # as it was, or the write refused (`labels.with_revised_items`).
     _label_carried: bool = PrivateAttr(default=False)
+    # Not on the wire: the stored label of the row a rename writes again under another key
+    # (memory.move's source's), which `_label` is built over: the row is held to its width
+    # as to that of the version it is served (`write._label_over`).
+    _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)

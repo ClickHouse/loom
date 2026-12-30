@@ -701,9 +701,9 @@ async def _label_over(
     them (`labels.with_revised_items`; a stored label the write carries as it is keeps its
     own outcome, `_label_carried`), then for a disclosure without the items or a kept
     entry (`disclosure.settled`), refused `label_too_wide` where that widens it past the
-    limit and past the labels it was built over, that version's, `over` and a carried
-    label's own (`labels.held_to_width`): a rename stored under a higher limit adds no
-    namespace, so it keeps its row's width."""
+    limit and past the labels it was built over, that version's, `over` and that of the
+    row a rename writes again (`_renamed_label`, `labels.held_to_width`): a rename stored
+    under a higher limit that adds no namespace keeps its row's width."""
     replaced = _row_label(served)
     stored = label_rules.stored_label(replaced, label)
     carried = input._label if input._label_carried else None
@@ -711,8 +711,22 @@ async def _label_over(
     if input._disclosed is not None and stored is not None:
         stored = disclosure.settled(input._disclosed, stored)
     if stored is not None:
-        held = [(carried.entries, carried.reach_removed)] if carried is not None else []
-        labels.held_to_width(stored, replaced, *over, *held)
+        labels.held_to_width(stored, replaced, *over, input._renamed_label)
+    return stored
+
+
+async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
+    """The label of `input`, new text written in place of `row`, a stored row its request
+    is served, under another key (memory.move with a `value`): the write's own label as
+    memory.set computes it (`_write_label`, which files a row whose label names a person
+    under that person), with `row`'s joined and settled again over both labels' items, as
+    memory.set stores a revision of a version of its key it is served (`_label_over`):
+    refused 422 `label_too_wide` where the join widens past the limit and past `row`'s
+    label, and as memory.set refuses its label. The write then stores it over the version
+    of its own key it is served, as any labelled memory.set does."""
+    label = await _write_label(input, MEMORY_SET)
+    stored = await _label_over(input, _write_context(input, MEMORY_SET), label, row)
+    assert stored is not None  # a computed label is joined, never dropped
     return stored
 
 

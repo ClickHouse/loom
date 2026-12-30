@@ -20,6 +20,7 @@ each call, under a label scope that serves every label set of the shadow named h
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,7 +33,7 @@ from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, naming, pg, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LabelTooWideError, PerItemLabelOverLimitError, ValidationError
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, TargetGrants
 from server.core.per_item_scope import Rows
 from server.identity.app import readers
 from server.identity.app import request_scope as request_scope_mod
@@ -44,15 +45,24 @@ from server.memory.api.models_crud import (
     MemoryUpdateByIdInput,
 )
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
-from server.memory.app import handlers, labels, ops, restates, user_corrections_ops, write
+from server.memory.app import (
+    handlers,
+    labels,
+    ops,
+    restates,
+    run_reads,
+    user_corrections_ops,
+    write,
+)
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, Version
 from server.memory.store import operator_edges, pg_memory, upstream_reads
-from server.observability import audit, metrics
+from server.observability import audit, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.memory_store import MemoryStore, wire_memory_store
@@ -1031,6 +1041,184 @@ async def test_a_rename_keeps_its_rows_width_under_a_lower_limit(
     assert list(dest) == [SHADOW]
     assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
     assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
+
+
+# The entry a row's label set names its namespace `s` by, which a run that read the row
+# records (`run_reads.label_entries`), and the text a move writes in place of its row's.
+READ_S = "s#0"
+REWRITTEN = "Freezes start Friday at noon."
+# What a move that rewrites the value changes of its source row beside what any move does.
+REWRITE_CHANGES = MOVE_CHANGES | {"value", "content_sha256"}
+
+
+def _run_read(monkeypatch: pytest.MonkeyPatch, *entries: str) -> list[str]:
+    """The writer's runs read rows whose labels name `entries`, as their records hold
+    them, and nothing more: no item, and no grant or default label that removes an entry.
+    Each record key a write's label reads goes on the list returned."""
+    asked: list[str] = []
+
+    async def reads(org: str, key: str, **_: Any) -> RunReads:
+        asked.append(key)
+        held = frozenset(entries)
+        return RunReads(key, None, held, frozenset({""}), (key,), bool(held), False, False)
+
+    async def grants(org: str, target: str, names: Any) -> TargetGrants:
+        return TargetGrants(target=target)
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(run_reads, "label_reads", reads)
+    monkeypatch.setattr(run_reads, "marked_reads", reads)
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "")
+    monkeypatch.setattr(namespace_labels, "target_grants", grants)
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", ready)
+    return asked
+
+
+@pytest.mark.parametrize("label", [LABELLED, None], ids=["labelled", "unlabelled"])
+async def test_a_moves_value_takes_the_label_of_what_its_run_read(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Recorded,
+    label: LabelSet | None,
+) -> None:
+    """Fails when a move that rewrites the value stores the mover's text under its source's
+    label alone: the bot's run read a row whose label set names `s`, so the text may hold
+    what only readers of `s` read, and every reader of the source's label would be served
+    it. The new key stores the source's label with the bot's joined, as memory.set stores
+    a revision of the source, in the shadow, and differs from the source only in the
+    value, that label and what any move changes."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=label)
+    (source,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    entries = sorted({*source["input_namespaces"], READ_S})
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {
+        "input_namespaces": entries,
+        "label_set_id": label_scope.label_identity(entries, 0),
+        "reach_removed": source["reach_removed"],
+        "derived_from_run": "",
+    }
+    assert (dest[SHADOW]["memory_id"], dest[SHADOW]["value"]) == (
+        out.memory_id,
+        json.dumps(REWRITTEN),
+    )
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.writer_rule) == (tuple(entries), "bot")
+    relabelled = {"input_namespaces", "label_set_id"} | ({"namespace"} if label is None else set())
+    assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES | relabelled
+
+
+async def test_a_move_without_a_value_keeps_its_rows_label_whatever_its_run_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move that keeps its row's text reads the mover's runs or joins what
+    they read to the label: the text is the source's, read by the source's readers alone."""
+    _signed_in(monkeypatch, BOT)
+    asked = _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
+    await mv.handle_memory_move(_move())
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
+    assert _changed(source, dest[SHADOW]) == MOVE_CHANGES
+    assert asked == []
+
+
+async def test_a_moves_value_that_widens_its_row_past_the_limit_is_refused_as_memory_set(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move whose run read `s` stores its value over a row of three
+    namespaces under a limit of three, rather than refusing it 422 `label_too_wide` with
+    nothing stored, as memory.set of the same text over the source's key refuses it."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=WIDE)
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 3)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as moved:
+        await mv.handle_memory_move(_move(value=REWRITTEN))
+    assert store.versions == before
+    body = MemorySetInput(org=ORG, namespace=NS, agent="a", memory_key=OLD, value=REWRITTEN)
+    with pytest.raises(LabelTooWideError) as written:
+        await write.handle_memory_set_op(body)
+    assert moved.value.to_detail() == written.value.to_detail()
+    assert moved.value.to_detail()["namespaces"] == ["r1", "r2", "r3", "s"]
+
+
+async def test_a_moves_value_that_adds_no_namespace_keeps_its_rows_width(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move whose run read only a namespace its row names is refused
+    `label_too_wide` for a row stored while the limit allowed its three namespaces, now
+    two: a revision that adds no namespace keeps its row's width, at the new key too."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, WIDE.entries[0])
+    await _set("Deploys freeze on Friday.", key=OLD, label=WIDE)
+    (source,) = _live(store, OLD).values()
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 2)
+    await mv.handle_memory_move(_move(value=REWRITTEN))
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
+    assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES
+
+
+async def test_a_persons_move_with_a_value_over_an_item_is_kept_as_memory_set_keeps_it(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when a person's move that rewrites a labelled row whose label carries an
+    item, into a target whose readers the item's list does not all admit, stores the
+    person's text labelled for every reader that list admits, as the row was: memory.set
+    of that text over the row keeps it for its person, filed under their user, with the
+    row's item and the person's kept entry, until the person publishes it. The shared row
+    stays at the old key as the redirect, and the outcome is counted as a write's own."""
+    _signed_in(monkeypatch, MOVER)
+    _run_read(monkeypatch)
+
+    async def handle(org: str, subject: str, **_: Any) -> str:
+        return subject.lower()
+
+    monkeypatch.setattr(aliases, "canonical_subject", handle)
+    await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(LABELLED, ITEM))
+    (source,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    person = MOVER.subject
+    dest = next(
+        r for r in store.final().values() if r["memory_key"] == NEW and r["tombstoned_at"] is None
+    )
+    kept = _with_items(LabelSet(("r1#0", label_scope.kept_entry(person)), (), "", ""), ITEM)
+    assert (dest["memory_id"], dest["namespace"], dest["user_id"]) == (
+        out.memory_id,
+        SHADOW,
+        person,
+    )
+    assert (dest["input_namespaces"], dest["label_set_id"]) == (
+        list(kept.entries),
+        kept.label_set_id,
+    )
+    assert dest["reach_removed"] == source["reach_removed"]
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.items, stored.resolved.outcome) == (
+        kept.entries,
+        kept.items,
+        "kept",
+    )
+    assert recorded.counted == [("kept", "person")]
+    redirect = _live(store, OLD)[SHADOW]
+    assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+    relabelled = {"user_id", "input_namespaces", "label_set_id"}
+    assert _changed(source, dest) == REWRITE_CHANGES | relabelled
 
 
 async def test_a_moves_marker_reads_no_lineage_of_a_deleted_other_version(
