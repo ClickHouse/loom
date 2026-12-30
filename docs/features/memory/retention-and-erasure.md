@@ -682,7 +682,7 @@ deletes every cached model response of the org that lists no key (an empty `wind
 [which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
 row names no user, so the step that deletes the cached answers by key deletes them after
 those, and the step that deletes the user's memory rows does so again. The census counts
-the ones stored up to the second the erasure was recorded in.
+the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
