@@ -656,7 +656,10 @@ observation of either (`observation:<key>`). Each step that deletes a row an ans
 under the row's own key deletes those answers with it: a verbatim chunk
 (`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
 (`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
-and a namespace-wide copy (its key). The match is by key within the org.
+and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
+(`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
+then reads their keys, deletes the answers that list one, deletes the rows, and deletes
+those answers once more. The match is by key within the org.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
