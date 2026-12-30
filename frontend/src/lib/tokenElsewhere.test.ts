@@ -396,6 +396,82 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
+  it.each([
+    ["missing", "standard", "admin", "none"],
+    ["refused", "standard", "admin", "none"],
+    ["standard", "restricted", "viewer", "admin"],
+    ["restricted", "standard", "admin", "viewer"],
+    ["timeout", "standard", "admin", "none"],
+    ["standard", "refused", "none", "admin"],
+  ] as const)(
+    "checks the current grant after leaving a refused link (%s, %s)",
+    async (old, current, teamRole, oldRole) => {
+      const saved = useStore.getState();
+      const token = {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        roles: ["VIEWER"],
+        namespaces: ["*", "team", "old"],
+        reads_org: true,
+      };
+      const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
+      const get = vi
+        .mocked(getNamespace)
+        .mockReset()
+        .mockImplementation(async ({ namespace }) => {
+          const classification = namespace === "old" ? old : current;
+          if (classification === "timeout") throw new Error("offline");
+          if (classification === "refused" || classification === "missing") return null;
+          return { active: true, kind: "memory", classification } as NonNullable<
+            Awaited<ReturnType<typeof getNamespace>>
+          >;
+        });
+      const mine = vi
+        .mocked(listMine)
+        .mockReset()
+        .mockImplementation(async () =>
+          Object.assign([row("team", "admin"), ...(old === "missing" ? [] : [row("old", "admin")])], {
+            token_roles_read: true,
+          }),
+        );
+      try {
+        invalidateShared();
+        useStore.setState({
+          identity,
+          whoami: token,
+          sessionExpired: false,
+          deniedNamespace: "old",
+          reachRefused: "old",
+          reachedNamespaces: [],
+          orgNamespaces: [],
+          myNamespaces: [{ ...row("team", "jwt"), token_role: "viewer" }],
+        });
+        useStore.getState().setIdentity(identity);
+        expect(useStore.getState().deniedNamespace).toBeNull();
+        const both = await Promise.all([recoverMemberships("dev"), recoverMemberships("dev")]);
+        expect(heldRole(token, useStore.getState().myNamespaces, "team")).toBe(teamRole);
+        for (const answer of both) {
+          expect(heldRole(token, answer, "team")).toBe(teamRole);
+          expect(heldRole(token, answer, "old")).toBe(oldRole);
+        }
+        expect(get.mock.calls.map(([arg]) => arg.namespace).sort()).toEqual(
+          old === "missing" ? ["team"] : ["old", "team"],
+        );
+        expect(mine).toHaveBeenCalledTimes(1);
+        invalidateShared();
+        await recoverMemberships("dev");
+        expect(heldRole(token, useStore.getState().myNamespaces, "team")).toBe(teamRole);
+        expect(heldRole(token, useStore.getState().myNamespaces, "old")).toBe(oldRole);
+      } finally {
+        invalidateShared();
+        get.mockReset();
+        mine.mockReset();
+        useStore.setState(saved);
+      }
+    },
+  );
+
   it.each(["named", "linked"] as const)(
     "uses the confirmed standard namespace and its current list (%s)",
     async (mode) => {

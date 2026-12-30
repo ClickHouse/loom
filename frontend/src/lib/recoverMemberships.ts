@@ -6,22 +6,26 @@ import { reachRow, standardMemoryAccess } from "./ownReach";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
 import { pageNamespace, useStore } from "./state";
 
-// Picker and retry calls that share one membership read must also agree
-// on the linked namespace. A later check gets a new reach decision.
-const checking = new WeakMap<
-  Promise<MyNamespaceEntry[]>,
-  { namespace: string; result: Promise<MyNamespaceEntry | null | undefined> }
->();
+// The picker and a retry may share a membership read. Share the checks
+// until both the current page and any earlier refusal have answers.
+type ReachChecks = Map<string, MyNamespaceEntry | null | undefined>;
+const checking = new WeakMap<Promise<MyNamespaceEntry[]>, { key: string; result: Promise<ReachChecks> }>();
 
-function recheck(request: Promise<MyNamespaceEntry[]>, org: string, namespace: string) {
+function recheck(request: Promise<MyNamespaceEntry[]>, org: string, names: string[]) {
+  const key = JSON.stringify(names);
   const pending = checking.get(request);
-  if (pending?.namespace === namespace) return pending.result;
-  const result = reachRow(org, namespace)
-    .catch(() => undefined)
+  if (pending?.key === key) return pending.result;
+  const result = Promise.all(
+    names.map(async (name) => {
+      const row = await reachRow(org, name).catch(() => undefined);
+      return [name, row] as const;
+    }),
+  )
+    .then((answers) => new Map(answers))
     .finally(() => {
       if (checking.get(request)?.result === result) checking.delete(request);
     });
-  checking.set(request, { namespace, result });
+  checking.set(request, { key, result });
   return result;
 }
 
@@ -33,30 +37,32 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
   const rows: MineRows = await request;
   const { reachRefused, myNamespaces } = useStore.getState();
   const linked = pageNamespace();
-  const check = reachRefused ?? linked;
-  // A direct grant describes the person. A wildcard token can still be
-  // refused on the same restricted namespace even with that grant.
-  const grant = check && rows.find((r) => r.namespace === check);
-  const shouldCheck =
+  const names: string[] = [];
+  if (
     whoami &&
     identity?.org === org &&
-    grant &&
-    grant.status === "active" &&
-    !grant.added &&
-    grant.role !== "jwt" &&
-    !grant.token_role &&
     !rolePerRow(whoami) &&
     currentMine(org, request) &&
-    useStore.getState().whoami === whoami &&
-    // A fresh grant can also lift a prior limit on the current page.
-    // A partial list cannot settle it, so check once a complete one arrives.
-    (reachRefused ||
-      (whoami.org === org &&
-        !hasOwnReach(whoami) &&
-        rows !== myNamespaces &&
-        rows.token_roles_read !== false &&
-        roleLimits(org, whoami, myNamespaces).has(linked)));
-  const confirmed = shouldCheck ? await recheck(request, org, check) : null;
+    useStore.getState().whoami === whoami
+  ) {
+    // A live grant alone cannot reopen a link refused by namespace.get.
+    const hasGrant = (name: string) =>
+      rows.some((r) => r.namespace === name && r.status === "active" && !r.added && r.role !== "jwt" && !r.token_role);
+    if (reachRefused && hasGrant(reachRefused)) names.push(reachRefused);
+    // Leaving a refused link can reveal a different namespace with a new grant.
+    if (
+      linked &&
+      linked !== reachRefused &&
+      whoami.org === org &&
+      !hasOwnReach(whoami) &&
+      rows !== myNamespaces &&
+      rows.token_roles_read !== false &&
+      hasGrant(linked) &&
+      roleLimits(org, whoami, myNamespaces).has(linked)
+    )
+      names.push(linked);
+  }
+  const checks: ReachChecks = names.length ? await recheck(request, org, names) : new Map();
   const now = useStore.getState();
   const current = currentMine(org, request);
   if (
@@ -81,11 +87,13 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
         if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
       }
     }
-    if (confirmed && standardMemoryAccess(org, whoami, confirmed)) standard.add(confirmed.namespace);
-    keepRoleLimits(org, whoami, checked, confirmed?.namespace, standard);
-    // A missing or refused row returns null. A failed check can be retried.
-    if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
-    if (shouldCheck && confirmed === null) checked.denied = new Set(checked.denied).add(check);
+    for (const [name, row] of checks) {
+      if (row && standardMemoryAccess(org, whoami, row)) standard.add(name);
+      if (row === undefined && name === reachRefused) checked.reachUnread = name;
+    }
+    const confirmed = reachRefused ? checks.get(reachRefused)?.namespace : undefined;
+    keepRoleLimits(org, whoami, checked, confirmed, standard);
+    if (checks.get(linked) === null) checked.denied = new Set(checked.denied).add(linked);
     now.setMyNamespaces(checked, rows);
     return checked;
   }
