@@ -590,7 +590,8 @@ Loom omits the database details from `Server-Timing` if the request:
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
-  document, at all, a write's read of a key's head or versions included
+  document, at all, a write's read of a key's head or versions included, or makes a
+  knowledge write by address
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
