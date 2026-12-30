@@ -356,13 +356,20 @@ async def test_a_condition_marker_can_also_be_the_verb_of_the_action() -> None:
     assert action_text("Which value is provided when I retry") == "Which value is provided"
 
 
-@pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
+@pytest.mark.parametrize(
+    "actor", ["Ledger", "Carrier", "'Carrier'", "our Carrier", "‘Carrier’", "my “Carrier”"]
+)
 async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str) -> None:
     index = _catalog(text=_LOCAL, linked=False)
     question = _REPORT.replace(
         "How is the account credit limit applied?",
         f"How does {actor} apply the account credit limit?",
     )
+    deferred = index.catalog.defer_sources(
+        lambda *_: pytest.fail("a named actor triggered a read"), expected_commit=_HEAD
+    )
+    assert deferred
+    assert not deferred.shortlist(question, expected_commit=_HEAD)
     assert not index.shortlist(question, expected_commit=_HEAD)
     assert not await _compare(
         _QUERY.replace(

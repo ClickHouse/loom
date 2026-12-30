@@ -323,15 +323,19 @@ def action_text(part: str) -> str:
     )[0]
 
 
+_REPORT_ACTOR = re.compile(
+    rf"(?:{AUXILIARY}|\b(?:by|is|are|was|were))\s+"
+    r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)",
+    re.I,
+)
+
+
 def _named_actor(part: str) -> bool:
-    # A passive agent can name a required owner just like an active subject.
-    if re.search(r"""(?i:\bby\s+(?:(?:an?|the|our|my)\s+)?)['"‘“]?[A-Z]""", part):
+    # Active subjects and passive agents can both specify a required owner.
+    if any(name[0].isupper() and not name.isupper() for name in _REPORT_ACTOR.findall(part)):
         return True
-    action = action_text(part)
-    if role := class_subject(action):
-        return not role.name.isupper()
-    actor = SUBJECT.search(action)
-    return bool(actor and actor[1][0].isupper() and not actor[1].isupper())
+    role = class_subject(action_text(part))
+    return bool(role and not role.name.isupper())
 
 
 def _ask(part: str) -> bool:
