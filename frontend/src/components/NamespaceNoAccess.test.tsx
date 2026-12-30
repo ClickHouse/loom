@@ -83,6 +83,46 @@ describe("NamespaceNoAccess", () => {
     expect(history.length).toBe(before);
   });
 
+  it.each(["partial", "pending"])("retries a previously limited link when its list is %s", (kind) => {
+    const namespace = pending.namespace;
+    const rows =
+      kind === "partial"
+        ? Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {
+            token_roles_read: false,
+            denied: new Set([namespace]),
+          })
+        : Object.assign([], { listUnread: true, denied: new Set(["other"]), token_roles_read: false });
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: rows,
+    });
+    render(<NamespaceNoAccess namespace={namespace} />);
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
+  it("keeps a confirmed refusal when a claim row has no token role", () => {
+    const namespace = pending.namespace;
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        namespaces: [namespace],
+      },
+      reachRefused: namespace,
+      myNamespaces: Object.assign([{ ...pending, status: "active" as const, role: "jwt" as const }], {
+        token_roles_read: false,
+        denied: new Set([namespace]),
+      }),
+    });
+    render(<NamespaceNoAccess namespace={namespace} />);
+    expect(screen.getByRole("heading", { level: 1, name: "No access to " + namespace })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("offers Retry when the linked namespace could not be rechecked", () => {
     const namespace = pending.namespace;
     const mine = Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {

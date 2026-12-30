@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
+import type { Identity, MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import {
   getSavedNamespace,
   hasToken,
@@ -20,7 +20,7 @@ import {
   NAMESPACE_NAME,
   canReadNamespace,
   isCollectionName,
-  keepReferenceKinds,
+  referenceKinds,
   sameAnswer,
   withReached,
 } from "./namespace";
@@ -908,7 +908,7 @@ export const useStore = create<AppState>((set, get) => ({
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
   setMyNamespaces: (rows, source = rows) =>
     set((s) => {
-      keepReferenceKinds(rows ? [] : s.myNamespaces);
+      if (rows && !(rows as MineRows).listUnread) referenceKinds.clear();
       invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, source);
       return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
     }),

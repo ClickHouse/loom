@@ -20,6 +20,7 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
     button.current = node;
   }, []);
   const unreadRole = (rows: MineRows) =>
+    rows.listUnread ||
     rows.reachUnread === namespace ||
     (!rows.token_roles_read &&
       (rows.denied?.has(namespace) ||

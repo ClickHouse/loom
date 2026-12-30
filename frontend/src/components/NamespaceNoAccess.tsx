@@ -21,8 +21,13 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const platform = useStore((s) => canAdministerOrgs(s.whoami));
   const unchecked = useStore((s) => {
     if (orgFree) return false;
-    if (!s.myNamespaces || (s.myNamespaces as MineRows).reachUnread === namespace) return true;
-    const row = s.myNamespaces.find((m) => m.namespace === namespace);
+    const rows: MineRows | null = s.myNamespaces;
+    if (!rows || rows.listUnread || rows.reachUnread === namespace) return true;
+    const row = rows.find((m) => m.namespace === namespace);
+    // An unread claim cannot override the refusal from namespace.get.
+    if (s.reachRefused === namespace && row?.role === "jwt") return false;
+    if (rows.token_roles_read === false && rows.denied?.has(namespace) && row?.status === "active" && !row.added)
+      return true;
     return (
       !!s.whoami &&
       rolePerRow(s.whoami) &&
@@ -65,8 +70,12 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
       arriveAt();
       return;
     }
-    const uncheckedLink = (useStore.getState().myNamespaces as MineRows | null)?.reachUnread === namespace;
-    if (!identity || (!refused && !uncheckedLink)) return window.location.reload();
+    const rows: MineRows | null = useStore.getState().myNamespaces;
+    if (
+      !identity ||
+      (!refused && !rows?.listUnread && rows?.reachUnread !== namespace && !rows?.denied?.has(namespace))
+    )
+      return window.location.reload();
     setChecking(true);
     try {
       forgetUnreadRoles(identity.org);

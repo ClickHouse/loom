@@ -79,13 +79,7 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
 
 // A tab verifies a replacement sign-in in the same org with no grants.
 // Keep only the reference kinds so it asks no memory questions of a repository or tracker.
-const referenceKinds = new Map<string, MyNamespaceEntry["kind"]>();
-
-export function keepReferenceKinds(rows: readonly MyNamespaceEntry[] | null) {
-  if (!rows) return;
-  referenceKinds.clear();
-  for (const row of rows) if (isReferenceKind(row.kind)) referenceKinds.set(row.namespace, row.kind);
-}
+export const referenceKinds = new Map<string, MyNamespaceEntry["kind"]>();
 
 /** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
  *  plus the rows reach added: `reachedNamespaces`); undefined when the rows do not name it (or were
@@ -94,7 +88,7 @@ export function kindOf(
   namespace: string,
   mine: readonly MyNamespaceEntry[] | null,
 ): MyNamespaceEntry["kind"] | undefined {
-  return mine ? mine.find((m) => m.namespace === namespace)?.kind : referenceKinds.get(namespace);
+  return mine?.find((m) => m.namespace === namespace)?.kind ?? referenceKinds.get(namespace);
 }
 
 /** True when `namespace` is a name a memory view may read from: non-empty
@@ -170,7 +164,14 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
  *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
  *  `token_roles_read` would read a role the server answered as none as unknown (`rowRole`). */
 export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
-  for (const key of ["completes_registration", "token_roles_read", "denied", "grantOnly", "reachUnread"] as const) {
+  for (const key of [
+    "completes_registration",
+    "token_roles_read",
+    "denied",
+    "grantOnly",
+    "reachUnread",
+    "listUnread",
+  ] as const) {
     Object.assign(copy, { [key]: (rows as MineRows)[key] });
   }
   return copy;

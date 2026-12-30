@@ -1,7 +1,8 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
-import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
+import { type MineRows, type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
 import { openedOrg } from "./openedOrg";
+import { isReferenceKind, referenceKinds } from "./namespace";
 import { keepRoleLimits, roleLimits } from "./namespaceRole";
 import { checkingRoles, hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
@@ -54,9 +55,16 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   const limited = earlier
     ? new Set(earlier)
     : roleLimits(s().identity?.org ?? before.org ?? "dev", before, s().myNamespaces);
+  if (refused) limited.add(refused);
   checkingLimits.set(checking, limited);
   const pending = () => s().whoami === checking;
   pauseMemberships(pending);
+  // A second sign-in can arrive before the first list has loaded.
+  const previous: MineRows | null = s().myNamespaces;
+  if (previous && !previous.listUnread) {
+    referenceKinds.clear();
+    for (const row of previous) if (isReferenceKind(row.kind)) referenceKinds.set(row.namespace, row.kind);
+  }
   s().setMyNamespaces(null);
   s().setWhoami(checking);
   const run = async () => {
@@ -91,7 +99,6 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // Even a named claim may have no access to a restricted namespace.
   // A refused URL can name a different namespace than the saved landing page.
   const linked = pageNamespace();
-  if (refused && readsOrg(now)) limited.add(refused);
   let reached: MyNamespaceEntry | null = null;
   let denied = false;
   if (linked && readsOrg(now)) {
@@ -117,16 +124,19 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // A successful read of a restricted namespace confirms access, not an
   // org-wide admin role. Keep actions unavailable until its own grant arrives.
   if (reached?.restricted) limited.add(linked);
+  // A standard memory namespace is covered by the new org admin's own reach.
+  else if (reached?.restricted === false && (reached.kind ?? "memory") === "memory" && hasOwnReach(now))
+    limited.delete(linked);
   if (limited.size) {
     s().setMyNamespaces(
       Object.assign([], {
         denied: limited,
+        listUnread: !denied,
         token_roles_read: false,
         reachUnread: reached?.restricted ? linked : undefined,
       }),
     );
   }
-  const pendingRows = s().myNamespaces;
   s().setWhoami(now);
   if (denied) s().setReachRefused(linked);
   if (
@@ -135,6 +145,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     (s().deniedNamespace === linked || !now.namespaces?.includes(reached.namespace))
   )
     s().addReachedNamespace(reached);
+  const pendingRows = s().myNamespaces;
   s().setSessionExpired(false);
   sessionEndedNote();
   const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;

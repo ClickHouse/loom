@@ -1,6 +1,7 @@
 // Loaded when a page offers membership requests or a sign-in has a request to check.
 import { cancelNamespaceRequest, joinNamespace, leaveNamespace, type MyNamespaceEntry } from "../api";
 import { forgetShared } from "./sharedReads";
+import { sameAnswer } from "./namespace";
 import { useStore } from "./state";
 import { pendingKey, readWaiting } from "./waitingRequests";
 
@@ -114,9 +115,36 @@ export async function joinMembership(
  *  the waiting list when the server withdrew one. With none withdrawn the entry stays, so a
  *  request approved meanwhile is still announced. */
 export async function withdrawRequest(org: string, ns: string): ReturnType<typeof cancelNamespaceRequest> {
+  const before = useStore.getState();
+  const pending = before.myNamespaces?.find((row) => row.namespace === ns);
   const out = await cancelNamespaceRequest(org, ns);
+  const now = useStore.getState();
+  if (now.whoami !== before.whoami) return out;
   forgetShared(`mine:${org}`);
-  if (out.cancelled) editWaiting(org, (entries) => without(entries, ns));
+  if (out.cancelled) {
+    editWaiting(org, (entries) => without(entries, ns));
+    // Browse can have a newer request than the stored list. Drop its older
+    // copy too, but leave a request filed during the withdrawal alone.
+    const rows = now.myNamespaces;
+    if (now.identity?.org === org && pending && rows?.includes(pending)) {
+      if (pending.status === "pending")
+        now.setMyNamespaces(
+          sameAnswer(
+            rows,
+            rows.filter((r) => r !== pending),
+          ),
+        );
+      else if (pending.pending_role)
+        now.setMyNamespaces(
+          sameAnswer(
+            rows,
+            rows.map((r) =>
+              r === pending ? { ...r, pending_role: null, pending_since: null, pending_admins: [] } : r,
+            ),
+          ),
+        );
+    }
+  }
   return out;
 }
 
