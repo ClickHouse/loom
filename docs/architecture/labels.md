@@ -5100,8 +5100,8 @@ leaves out every request the plain read showed moved on and says so in `degraded
 (`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
 later list. The worklist leaves out a declined request whose row `memory.publish_request`
 answers `found: false`, which no new request can settle: the row's live head in its shadow
-is not kept for its person, is one that person's label scope leaves out, or is gone, a read
-by id answers the live head of its id in the row's target, which is not older, or the row's
+is not kept for its person, is one that person's label scope leaves out, or is gone; a read
+by id answers the live head of its id in the row's target, which is not older; or the row's
 namespace is soft-deleted, where an op addressed by an id finds no id. A share leaves a head
 that is not kept, and so does a disclosure's copy that replaced the kept row. The person's
 own disclosure of a kept row whose label names no namespace keeps the row and stores its
