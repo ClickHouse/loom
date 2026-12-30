@@ -1111,6 +1111,22 @@ carries the titles and match context of the items it lists, so the dry run is re
 as a read of each listed item at the revision it read ([read
 receipts](read-receipts.md#what-gets-a-receipt)).
 
+Of a source that is not mirrored, the sample, its withheld-copies read, the head read and
+the visibility check read items the caller may not read before the check drops them. So
+the dry run takes the caller's link scope first, whether or not the source holds an
+item, and runs the rest as private work (`source_profile._sampled`, through
+`item_links_read.uncounted`), as an extractor audit's walk does
+([extractor audits](#extractor-audits)). Their statements count in no `ch` or `pg` part
+of `Server-Timing` and in none of the ledger row's statement figures, and carry no
+request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out; the
+request's time still includes them. The link scope and the text and head reads of the
+items kept stay counted, so no `ch` or `pg` part of a dry run's `Server-Timing` and none
+of its ledger row's statement figures move whether or not an item the caller may not read
+is sampled. A check inside that could not verify still marks the answer the server's, and
+what the visibility check notes reaches the request only for an item it keeps
+(`link_targets.readable_rows`). A mirrored source's selection runs as private work
+already (`source_profile._listed`).
+
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
 from, under the item's new address, skipping any that already resolves to it. The

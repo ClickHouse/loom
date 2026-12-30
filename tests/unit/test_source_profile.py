@@ -20,7 +20,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import diagnostics, hashing, request_tail
+from server.auth import fail_closed
+from server.core import diagnostics, hashing, request_tail, request_work
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active, set_query_tag
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
@@ -76,6 +77,8 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
@@ -908,6 +911,143 @@ async def test_preview_leaves_out_an_item_the_visibility_check_admits_as_a_mirro
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
     assert copy not in got.model_dump_json()
     assert retained == []
+
+
+# ---- what an item the caller may not read leaves on a preview's request ----
+
+
+def _statement(rows: int) -> None:
+    """One statement of the request that read `rows` rows (`request_work.note_ch_summary`)."""
+    request_work.note_ch_summary({"read_rows": rows, "read_bytes": 64 * rows, "elapsed_ns": 10**6})
+
+
+def _counted(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: int,
+    withheld: frozenset[str] = frozenset(),
+    unreached: frozenset[str] = frozenset(),
+) -> None:
+    """Over `_sampling`'s stand-ins, each read a preview sends notes one statement of the
+    request, of as many rows as the store's summary would: the sample the `stored` rows of
+    the source it reads past, the link scope a fixed number, each other read the addresses
+    it is asked about. A read of the namespace leaves out the addresses in `withheld`
+    (`copy_freshness.served`), and the caller's reach those in `unreached`."""
+    sample = source_profile.sources_store.sample_source_uris
+    scope = item_links_read.scope_for
+    heads = item_links_read.documents.head_columns
+    reach = item_links_read.link_targets.readable_rows
+    texts = source_profile.documents_store.get_many_by_uris
+
+    async def counted_sample(*args: Any, **kw: Any) -> list[str]:
+        _statement(stored)
+        return await sample(*args, **kw)
+
+    async def counted_scope(org: str, namespace: str, **kw: Any) -> LinkScope:
+        _statement(3)  # the read plan's registrations and the label scope's sets
+        return await scope(org, namespace, **kw)
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        asked = list(uris)
+        if asked:  # no address reads nothing
+            _statement(len(asked))
+        return [u for u in asked if u not in withheld]
+
+    async def counted_heads(
+        org: str, ns: str, uris: list[str], columns: Any, **kw: Any
+    ) -> dict[str, Any]:
+        _statement(len(uris))
+        return await heads(org, ns, uris, columns, **kw)
+
+    async def counted_reach(org: str, targets: Any, **kw: Any) -> set[tuple[str, str]]:
+        wanted = set(targets)
+        _statement(len(wanted))  # the gate's check and the withheld copies' read
+        return {t for t in await reach(org, wanted, **kw) if t[1] not in unreached}
+
+    async def counted_texts(org: str, ns: str, uris: list[str], **kw: Any) -> list[DocumentRow]:
+        _statement(len(uris))
+        return await texts(org, ns, uris, **kw)
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", counted_sample)
+    monkeypatch.setattr(item_links_read, "scope_for", counted_scope)
+    monkeypatch.setattr(source_profile.copy_freshness, "served", served)
+    monkeypatch.setattr(item_links_read.documents, "head_columns", counted_heads)
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", counted_reach)
+    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", counted_texts)
+
+
+async def _previewed() -> tuple[ProfilePreview, str, dict[str, str], bool]:
+    """A preview of a `parent` rule as an HTTP request of its own: its answer, the
+    request's `Server-Timing` and ledger row figures, and whether the answer is marked
+    the server's."""
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+        timing = server_timing_header(9, 8, narrowed=False)
+        return got, timing, request_work_columns(bag), bag.answered_unverified
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["beside", "alone"])
+@pytest.mark.parametrize("how", ["removal", "withheld", "unreached"])
+async def test_an_item_the_caller_may_not_read_moves_no_figure_of_a_preview(
+    profile_world: ProfileWorld,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    beside: bool,
+) -> None:
+    """Fails when the reads that draw a preview's sample and check it
+    (`source_profile._readable`) count in its request: an item of the source the caller
+    may not read, whose head carries a removal its label scope leaves out (`removal`),
+    which a read of the namespace withholds (`withheld`) or which the caller's reach leaves
+    out (`unreached`), would add the rows the sample reads past it, and its address in the
+    withheld-copies, head and reach reads, to the request's `Server-Timing` and ledger row,
+    which a world without that item leaves alone. Where it is the only item sampled
+    (`alone`), the link scope and every check would run beside it and not without it. The
+    answer is the same in both, and the link scope and the text and head reads of the
+    items the preview plans still count."""
+    readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2)] if beside else []
+    hidden = "https://tracker.example.com/acme/secret"
+
+    async def previewed(present: bool) -> tuple[ProfilePreview, str, dict[str, str], bool]:
+        uris = [*readable[:1], *[hidden] * present, *readable[1:]]
+        rows = [_ticket(u, f"see {u}/fix", parent="40") for u in uris]
+        removed = frozenset({hidden}) if how == "removal" else frozenset()
+        _sampling(monkeypatch, rows, removed, unread=frozenset({hidden}))
+        _counted(
+            monkeypatch,
+            len(rows),
+            withheld=frozenset({hidden}) if how == "withheld" else frozenset(),
+            unreached=frozenset({hidden}) if how == "unreached" else frozenset(),
+        )
+        return await _previewed()
+
+    without = await previewed(False)
+    got = await previewed(True)
+
+    assert [i.source_uri for i in got[0].items] == readable
+    assert got[0].sampled == len(readable)
+    assert got[0] == without[0]
+    assert got[1:] == without[1:]
+    # The link scope, and the text read and the head read of the items the preview plans.
+    assert got[2]["out_ch_statements"] == ("3" if beside else "1")
+
+
+async def test_a_check_of_a_preview_s_sample_that_could_not_verify_marks_the_answer(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check of the preview's sample that could not verify, run as private
+    work, leaves the answer unmarked: the reach check fails closed, keeps no item, and the
+    answer that lists none is the server's."""
+    uri = "https://tracker.example.com/acme/1"
+    _sampling(monkeypatch, [_ticket(uri, f"see {uri}/fix", parent="40")], unread=frozenset({uri}))
+
+    async def unverified(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
+        fail_closed.note_answered_unverified()
+        return set()
+
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", unverified)
+    got, _, _, marked = await _previewed()
+    assert got.sampled == 0 and got.items == [] and marked
 
 
 # A mirrored source and the mirror its copies are stored in.
