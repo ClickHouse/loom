@@ -28360,7 +28360,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1103. **A labelled write meets the pinned rows and the conflict peers of the label set its
+1106. **A labelled write meets the pinned rows and the conflict peers of the label set its
       row stores** (no migration, no setting, no wire field;
       `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
       `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among the
