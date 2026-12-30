@@ -811,20 +811,28 @@ async def test_a_row_moved_onto_its_authors_older_removal_at_the_successor_stays
 
 
 @pytest.mark.parametrize(
-    ("named", "removed", "revised_since", "listed"),
+    ("named", "removed", "refuted", "revised_since", "listed"),
     [
-        (True, timedelta(days=1), False, True),
-        (False, timedelta(days=1), False, True),
-        (True, timedelta(days=1), True, False),
-        (True, timedelta(days=2, seconds=1), False, False),
+        (True, timedelta(days=1), False, False, True),
+        (False, timedelta(days=1), False, False, True),
+        (True, timedelta(days=1), False, True, False),
+        (True, timedelta(days=2, seconds=1), False, False, False),
+        (True, timedelta(days=2, seconds=1), True, False, True),
     ],
-    ids=["named_successor", "other_replacement", "revised_since", "same_second"],
+    ids=[
+        "named_successor",
+        "other_replacement",
+        "revised_since",
+        "same_second",
+        "same_second_refuted",
+    ],
 )
 async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_notes_it_clears(
     store: Store,
     monkeypatch: pytest.MonkeyPatch,
     named: bool,
     removed: timedelta,
+    refuted: bool,
     revised_since: bool,
     listed: bool,
 ) -> None:
@@ -832,9 +840,13 @@ async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_no
     # edge's newest row there, so its date clears the dependent's note on that key's
     # revision before it: fails when the answer leaves that note out of notes_settled. A
     # replacement the call does not name is read once more for it. A note still open on
-    # the moved row, the key revised again since, is not listed; nor is one on a moved row
-    # that takes the edge in the same second as the row it outranks, by the author
-    # tie-break, which moves no write time.
+    # the moved row, the key revised again since, is not listed. A moved row that takes
+    # the edge in the same second, by the author tie-break, moves no write time and clears
+    # no revision, but the edge's author and declaration change with it: ana's edge, first
+    # declared and not by the dependent's writer, leaves a refutation of the row there open
+    # whenever it began, and bo's, re-linked after its declaration, reads it from its write
+    # time on, so the refutation before that clears and is listed. Times are whole seconds,
+    # as the table stores them.
     from server.memory.api.models_graph import MemoryLinkOutput
     from server.memory.domain.upstream import Successor
 
@@ -843,10 +855,20 @@ async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_no
     for mid, sha, to in [("up", "u2", "s2"), ("up2", "w1", "s3")][: 1 if named else 2]:
         head = ver("assumption/pg", mid, 6, sha, agent="b" if mid == "up2" else "a")
         store.versions.append(replace(head, status="superseded", superseded_by=to))
-    revised = ver("assumption/pg-v2", "s2", -4.5 * day, "p2")
-    store.versions += [ver("assumption/pg-v2", "s2", -5.5 * day, "p1"), revised]
+    first = ver("assumption/pg-v2", "s2", -5.5 * day, "p1", memory_type="hypothesis")
+    if refuted:
+        change = replace(
+            ver("assumption/pg-v2", "s2", -5.25 * day, "p1", memory_type="hypothesis"),
+            state="refuted",
+            actor="human:eli",
+        )
+    else:
+        change = ver("assumption/pg-v2", "s2", -4.5 * day, "p2", memory_type="hypothesis")
+    store.versions += [first, change]
     if revised_since:
-        store.versions.append(ver("assumption/pg-v2", "s2", -3.5 * day, "p3"))
+        store.versions.append(
+            ver("assumption/pg-v2", "s2", -3.5 * day, "p3", memory_type="hypothesis")
+        )
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
         return {
@@ -855,9 +877,9 @@ async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_no
         }
 
     monkeypatch.setattr(upstream, "successor_chains", successor_chains)
-    rested = DECLARED - timedelta(days=2)
-    gone_at = DECLARED - removed
-    assert rested < revised.stamped_at.replace(tzinfo=None)
+    at = DECLARED.replace(microsecond=0)
+    rested = at - timedelta(days=2)
+    gone_at = at - removed
     there = _edge_row("assumption/pg-v2", author="ana", created_at=rested, declared_at=rested)
     gone = there | {"author": "bo", "created_at": gone_at, "tombstoned_at": gone_at}
     bo = _edge_row(
@@ -865,8 +887,8 @@ async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_no
         author="bo",
         explanation="the replica order rests on it",
         confidence=0.5,
-        created_at=DECLARED,
-        declared_at=DECLARED,
+        created_at=at,
+        declared_at=rested - timedelta(days=1),
     )
     stored = [there, gone, bo]
     if not named:
@@ -886,7 +908,7 @@ async def test_a_moved_row_that_becomes_the_edge_at_a_replacement_answers_the_no
     cleared = [n for n in plan.notes_settled if n.upstream_key == "assumption/pg-v2"]
     assert [
         (n.relation, n.change, n.changed_at, [r.memory_id for r in n.rows]) for n in cleared
-    ] == ([("depends_on", "revised", revised.stamped_at, ["dep"])] if listed else [])
+    ] == ([("depends_on", change.state or "revised", change.stamped_at, ["dep"])] if listed else [])
     assert {n.upstream_key for n in plan.notes_settled} == {
         "assumption/pg",
         *(["assumption/pg-v2"] if listed else []),

@@ -4632,8 +4632,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   without writing it at a replacement that holds the author's removal dated after that
   row but not after the author's last link of the edge (the newest live row of it the
   author wrote, rather than a re-point moved, at any key), or an earlier re-point's
-  tombstone of the author's row dated after that row; with no other replacement, that
-  author's link stands at no key (the authored-link invariant below).
+  tombstone of the author's row dated after that row; when no replacement takes the row
+  (each holds the author, or is the dependent's own key), that author's link stands at no
+  key (the authored-link invariant below).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
@@ -4646,32 +4647,35 @@ both tables (`server/memory/app/webhook_boot.py`).
   row at the old key. A moved row is dated one second before the edge's newest live row at
   the replacement, or, when later, one second after its author's older removal there,
   which it then outranks. A moved row that also outranks the edge's newest live row there,
-  by a later date or by the author tie-break in the same second, becomes the edge's: the
-  edge's write time moves to its date, at most one second past the author's row at the old
-  key, and clears the notes on the changes there before it, which the call lists in
-  `notes_settled`, as `memory.move` lists the edges it refreshes. Otherwise that newest
-  row stays the edge's and keeps its notes open. Each tombstone at the old key is dated
-  one second after the row it removes, so a later re-point back to that key moves back
-  each author's row dated after it. A later re-point judges an author's position at the
-  key it moves to against the author's row it leaves, not against the author's last link
-  of the edge (the newest live row of it the author wrote, rather than a re-point moved,
-  at any key), and reads a re-point's tombstone as the author's removal. A removal there
-  dated after that row but not after that link, or an earlier re-point's tombstone there
-  dated after that row, therefore holds the author, so the re-point writes its row at no
-  such key, and with no other replacement the author's link stands at no key (the sixth
-  exception above); a removal dated after that link but not after a moved row dated later
-  is overridden. A moved row's date comes from the rows at its new key, not from its
-  author's last link, so it can fall on either side of that link; each later move dates it
-  again, and an author's own older row at a replacement keeps its date. Judging by the
-  last link needs its time stored beside every moved row, a migration; dating every moved
-  row at it instead would make the row the edge's newest at each replacement rested on
-  through older rows and clear the notes there on every such move, not only past an
-  author's own removal. So the re-point judges by the row it reads. During a rolling
-  upgrade a re-point the previous build serves still removes the other authors' rows
-  without moving them, and dates its tombstones at the call, which then hold their authors
-  as before ([rule 1099](rolling-upgrades.md#the-rules)). A changed experiment outcome
-  removes every author's row of the outcome it replaces, as its writer asked for that
-  outcome to go.
+  by a later date or by the author tie-break in the same second, becomes the edge's, and
+  the notes there are judged on its date, at most one second past the author's row at the
+  old key, and on its author and declaration, which a refutation or set-aside note reads
+  (`edge_term` in `server/memory/domain/upstream.py`). That can clear a note there, which
+  the call lists in `notes_settled` as `memory.move` lists the edges it refreshes, and
+  through the author and declaration it can also open a refutation or set-aside note.
+  Otherwise that newest row stays the edge's and its notes stay as they were. Each
+  tombstone at the old key is dated one second after the row it removes, so a later
+  re-point back to that key moves back each author's row dated after it. A later re-point
+  judges an author's position at the key it moves to against the author's row it leaves,
+  not against the author's last link of the edge (the newest live row of it the author
+  wrote, rather than a re-point moved, at any key), and reads a re-point's tombstone as
+  the author's removal. A removal there dated after that row but not after that link, or
+  an earlier re-point's tombstone there dated after that row, therefore holds the author,
+  so the re-point writes its row at no such key, and when no replacement takes the row
+  (each holds the author, or is the dependent's own key), the author's link stands at no
+  key (the sixth exception above); a removal dated after that link but not after a moved
+  row dated later is overridden. A moved row's date comes from the rows at its new key,
+  not from its author's last link, so it can fall on either side of that link; each later
+  move dates it again, and an author's own older row at a replacement keeps its date.
+  Judging by the last link needs its time stored beside every moved row, a migration;
+  dating every moved row at it instead would make the row the edge's newest at each
+  replacement rested on through older rows and clear the notes there on every such move,
+  not only past an author's own removal. So the re-point judges by the row it reads.
+  During a rolling upgrade a re-point the previous build serves still removes the other
+  authors' rows without moving them, and dates its tombstones at the call, which then hold
+  their authors as before ([rule 1099](rolling-upgrades.md#the-rules)). A changed
+  experiment outcome removes every author's row of the outcome it replaces, as its writer
+  asked for that outcome to go.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

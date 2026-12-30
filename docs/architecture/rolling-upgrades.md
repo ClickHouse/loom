@@ -28153,9 +28153,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row at each replacement, whose write time the notes read, is the same on both unless
       a moved row N writes there, dated past its author's older removal, outranks it, by a
       later date or by the author tie-break in the same second: N's moved row is then the
-      edge's, its date settles the notes on the changes there before it, and N's
-      `notes_settled` lists them, where N-1, moving no such row, leaves them open and
-      unlisted. The rest of the answer does not change with the build that served the
+      edge's, the notes there are judged on its date, author and declaration, and N's
+      `notes_settled` lists those that clears, where N-1, moving no such row, leaves them
+      as they were. The rest of the answer does not change with the build that served the
       re-point. A rollback needs no step. `tests/unit/test_upstream_notes.py` and
       `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
       gate does not check this rule.

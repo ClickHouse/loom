@@ -1496,7 +1496,8 @@ A note is settled per edge or per row:
   newest live row at the replacement, or one second after its author's own removal there
   when that is later. Where it then outranks that newest row, by a later date or by the
   author tie-break in the same second, it becomes the edge's newest row there, and the
-  notes on that key's changes before its date settle; `notes_settled` lists them too.
+  notes there are judged on its date, author and declaration; `notes_settled` lists those
+  that clears too.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.

@@ -343,9 +343,9 @@ async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
 ) -> None:
     """Two tokens link the decision to a policy a later decision supersedes, and the first
     already rests on the later one. Its re-point moves the second author's row there under
-    that author, and the edge there keeps its write time, so the move settles nothing.
-    Fails when the re-point drops the second author's row, or dates it as the edge's
-    newest row."""
+    that author with every field it had, and the edge there keeps its write time, so the
+    move settles nothing. Fails when the re-point drops the second author's row, changes a
+    field of it, or dates it as the edge's newest row."""
     org, ns = unique_org("repoint-authors"), f"repoint-{uuid.uuid4().hex[:8]}"
     tokens = {
         who: mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=who)
@@ -379,17 +379,33 @@ async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
             out = await op("alice", "memory.backlinks", agent=AGENT, memory_key=DECISION)
             return {e["memory_key"]: e["created_at"] for e in out["links_out"]}
 
-        async def held() -> list[tuple[str, str, str]]:
-            out = await op("alice", "memory.provenance", agent=AGENT, memory_key=DECISION)
-            return sorted(
-                (x["memory_key"], x["author"], x["explanation"])
-                for x in out["links"]
-                if x["direction"] == "out"
-            )
+        # Every field memory.provenance serves for a link but its direction.
+        fields = (
+            "memory_key",
+            "author",
+            "relation",
+            "label",
+            "explanation",
+            "evidence",
+            "confidence",
+            "run_id",
+        )
 
+        async def held() -> list[dict[str, Any]]:
+            out = await op("alice", "memory.provenance", agent=AGENT, memory_key=DECISION)
+            links = [{f: x[f] for f in fields} for x in out["links"] if x["direction"] == "out"]
+            return sorted(links, key=lambda x: (x["memory_key"], x["author"]))
+
+        # bo's row has fields of its own, which the move carries.
+        bo_own = {
+            "label": "retry",
+            "evidence": ["three retries recover most failed charges"],
+            "confidence": 0.5,
+            "run_id": "run-bo",
+        }
         old = await record("How often is a failed charge retried?")
         await op("alice", "memory.set", agent=AGENT, memory_key=DECISION, value="Retry first.")
-        for who in ("alice", "bo"):
+        for who, own in (("alice", {}), ("bo", bo_own)):
             await op(
                 who,
                 "memory.link",
@@ -397,6 +413,7 @@ async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
                 to_key=old,
                 relation="depends_on",
                 explanation=f"{who} rests on the retry policy",
+                **own,
             )
         new = await record("How is a failed charge recovered?", supersedes=[old])
         await op(
@@ -424,9 +441,18 @@ async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
             successor_key=new,
         )
         assert out["repointed_to"] == new and out["kept_old_edge"] is None
+        at_new = {"memory_key": new, "relation": "depends_on"}
         want = [
-            (new, "alice", "alice rests on the recovery policy"),
-            (new, "bo", "bo rests on the retry policy"),
+            at_new
+            | {
+                "author": "alice",
+                "label": "",
+                "explanation": "alice rests on the recovery policy",
+                "evidence": [],
+                "confidence": 1.0,
+                "run_id": "-",
+            },
+            at_new | {"author": "bo", "explanation": "bo rests on the retry policy", **bo_own},
         ]
 
         async def moved() -> bool:
