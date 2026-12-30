@@ -194,8 +194,8 @@ _CALLERS = {
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; "
-    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
-    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
+    "`admit_review_rows` only holds a read until ClickHouse has the namespaces' memory rows, "
+    "and refuses it while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",

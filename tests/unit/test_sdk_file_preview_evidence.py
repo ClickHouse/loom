@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from loom import file_behaviors
+from loom import file_behaviors, file_passages
 from loom import file_preview_evidence as evidence
 from loom.file_selection import PreviewEvidence
 
@@ -182,6 +182,28 @@ async def test_limits_and_requests_for_other_material_keep_the_original_preview(
     assert not choice.preview_evidence(
         question, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
     )
+
+
+@pytest.mark.parametrize("join", [" and ", ", and ", " AND "])
+async def test_joined_locations_keep_the_original_preview(join: str) -> None:
+    query = f"A parcel amount turned negative. Where is the value checked{join}where does it return zero?"
+    joined = await _choice(query)
+    assert not joined.shortlist
+    assert not joined.preview_evidence(
+        query, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+async def test_the_catalog_can_still_join_two_location_questions() -> None:
+    first = "A parcel amount turned negative. Where is the value checked"
+    second = "where does it return zero?"
+    separate = first + "? " + second
+    choice = await _choice(separate)
+    assert choice.preview_evidence(
+        separate, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+    parts = file_passages.questions(separate)
+    assert parts and file_passages.questions(first + " and " + second) == parts
 
 
 async def test_only_verified_names_and_files_are_considered() -> None:
