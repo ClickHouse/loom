@@ -767,6 +767,27 @@ def drop_row_namespace() -> None:
         owner.mirror_marked = owner_marked
 
 
+# Set inside `mirror_marks_unnoted`, for the task and those it starts: a mark made there
+# marks neither the call nor its HTTP request.
+_marks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mirror_marks_unnoted", default=False
+)
+
+
+@contextmanager
+def mirror_marks_unnoted() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, a mark of a read of a mirror
+    (`mark_mirrored`) marks neither the call nor its HTTP request, and a mark another task
+    of the call makes meanwhile stands. For a step that decides which of the rows it reads
+    an answer serves, whose checks may read a mirror for a row the answer leaves out: the
+    answer marks what the rows it serves need (`audit_label.answered`)."""
+    token = _marks_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _marks_unnoted.reset(token)
+
+
 def row_namespace() -> tuple[str, str] | None:
     """The pair `note_row_namespace` kept for this request; None when no handler check
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
@@ -774,11 +795,37 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
+# Inside `platform_access_held`: the set the platform grants' admissions made there go to,
+# for the task and those it starts, in place of the call's.
+_platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_held", default=None
+)
+
+
+@contextmanager
+def platform_access_held() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions made inside (`note_platform_access`) in the set
+    it yields rather than for the call, in this task and the tasks it starts: for a check
+    whose admissions are noted where its answer is used, as a label scope notes those of
+    its build each time a read takes it (`namespace_labels._note_taken`)."""
+    held: set[tuple[str, str]] = set()
+    token = _platform_held.set(held)
+    try:
+        yield held
+    finally:
+        _platform_held.reset(token)
+
+
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
     row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; nothing outside a request."""
+    bag; inside `platform_access_held`, kept in that block's set instead; nothing outside a
+    request."""
+    held = _platform_held.get()
+    if held is not None:
+        held.add((org, namespace))
+        return
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
@@ -1179,10 +1226,13 @@ def bound() -> bool:
 
 
 def mark_mirrored() -> bool:
-    """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
+    """Mark a leg; False means no outer request bag exists and it must serve no mirror.
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
     bag = _current.get()
     if bag is None:
         return False
+    if _marks_unnoted.get():
+        return True
     bag.mirror_marked = True
     bag.mirror_marks += 1
     owner = _http_owner.get()

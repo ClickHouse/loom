@@ -397,6 +397,28 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
                 outer.clamped |= held.clamped & outer.scope.clamp
 
 
+@contextmanager
+def deciding() -> Iterator[None]:
+    """Inside the block, what the reads count or leave out and the limits they name carry to
+    no answer: for a step that decides which of the rows it reads an answer serves, whose
+    answer notes what the rows it serves need (`audit_label.answered`). A count that failed
+    inside still marks the request (`note_uncounted`), so the answer names no count rather
+    than one too exact. The block reads under the request's scope and the limits it read;
+    nothing changes outside a bound request."""
+    outer = _bound.get()
+    if outer is None:
+        yield
+        return
+    held = _Bound(outer.scope, limits=outer.limits, answers=outer.answers)
+    token = _bound.set(held)
+    try:
+        yield
+    finally:
+        _bound.reset(token)
+        if held.uncounted:
+            note_uncounted()
+
+
 def current() -> PerItemScope:
     """The request's scope; `UNBOUND` outside one."""
     held = _bound.get()

@@ -17,6 +17,7 @@ import {
 import type { MinedOrigin } from "../lib/decisionWords";
 import type { LowConfidenceSpan } from "../lib/discussion";
 import type { WorklistEntry } from "./assistant";
+import { decisionCheckFailed } from "./reviewWork";
 
 /** What a decision waits for, as the queue's `kind` filter names it: a pending proposed
  *  revision, a kept version re-derived from the collection's other sources when its
@@ -186,6 +187,8 @@ export interface DecisionEntries {
   entries: WorklistEntry[];
   /** The entries past `DECISION_ENTRY_LIMIT`: counted, not listed. */
   more: number;
+  /** Some checks failed. Keep the entries from the checks that completed. */
+  unavailable?: boolean;
 }
 
 /** The worklist's decision entries, from one namespace.worklist read; `fresh` reads them
@@ -195,7 +198,12 @@ export async function listDecisionEntries(
   id: { org: string; namespace: string },
   opts: { fresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<DecisionEntries> {
-  const r = await post<{ kinds?: { kind: string; total: number }[]; entries?: WorklistEntry[] }>(
+  const r = await post<{
+    kinds?: { kind: string; total: number }[];
+    entries?: WorklistEntry[];
+    not_listed?: { kind: string; cause: string }[];
+    degraded?: string[];
+  }>(
     "/v1/namespace.worklist",
     {
       org: id.org,
@@ -209,7 +217,9 @@ export async function listDecisionEntries(
   const ours = (kind: string) => DECISION_ENTRY_KINDS.includes(kind);
   const entries = (r.entries ?? []).filter((e) => ours(e.kind));
   const total = (r.kinds ?? []).reduce((n, k) => n + (ours(k.kind) ? k.total : 0), 0);
-  return { entries, more: Math.max(0, total - entries.length) };
+  const unavailable =
+    decisionCheckFailed(r.degraded) || r.not_listed?.some((k) => ours(k.kind) && k.cause === "unavailable");
+  return { entries, more: Math.max(0, total - entries.length), unavailable };
 }
 
 /** decision.purge_orphaned's answer: the collection's decisions no one can read (`count`,

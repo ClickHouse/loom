@@ -39,6 +39,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import relations
@@ -197,7 +198,7 @@ async def _finding_of(
     n = link_relation(await load_relations(org, ref.namespace), link.relation, address, owner)
     if isinstance(n, relations.Refusal):
         raise ValidationError(
-            f"Not stored: schema {ref.schema} links by relation {link.relation}: "
+            f"Not stored: schema {quoted_name(ref.schema)} links by relation {link.relation}: "
             f"{relation_sentence(n.reason)}; a namespace admin registers the schema again with "
             "another relation.",
             reason=n.reason,
@@ -391,7 +392,7 @@ def _confirmed_link(
 def _relation_refused(ref: FindingRef, link: SchemaLink, reason: str) -> Exception:
     return _refused(
         ValidationError(
-            f"Nothing was confirmed: schema {ref.schema} links by relation "
+            f"Nothing was confirmed: schema {quoted_name(ref.schema)} links by relation "
             f"{link.relation}: {relation_sentence(reason)}.",
             reason=reason,
             field="link.relation",

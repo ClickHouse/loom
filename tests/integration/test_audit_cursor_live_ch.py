@@ -1,6 +1,6 @@
-"""audit.list pages across a rolling upgrade, on live ClickHouse: one write's
-several audit rows (one millisecond, one request id) are never split by a page,
-and a cursor this build writes pages the same on the previous build.
+"""audit.list pages on live ClickHouse: one write's several audit rows (one
+millisecond, one request id) are never split by a page, and across a rolling upgrade
+each build refuses the other's cursor, so a client starts the listing again.
 
 Skips cleanly when LOOM_CH_HOST is unset.
 """
@@ -120,10 +120,10 @@ async def previous_build(org: str, cursor: str | None) -> tuple[list[str], str |
     return [bytes(r["row_hash"]).decode()[0] for r in page], nxt
 
 
-async def walk(org: str, builds: list[Any]) -> list[str]:
+async def walk(org: str) -> list[str]:
     seen, cursor = [], None
-    for i in range(10):
-        page, cursor = await builds[i % len(builds)](org, cursor)
+    for _ in range(10):
+        page, cursor = await this_build(org, cursor)
         seen += page
         if cursor is None:
             return seen
@@ -132,14 +132,23 @@ async def walk(org: str, builds: list[Any]) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_pages_of_this_build_return_every_row_once(org: str) -> None:
-    assert await walk(org, [this_build]) == list("cbadef")
+    assert await walk(org) == list("cbadef")
 
 
 @pytest.mark.asyncio
-async def test_pages_alternating_with_the_previous_build_return_every_row_once(
-    org: str,
-) -> None:
-    assert await walk(org, [this_build, previous_build]) == list("cbadef")
+async def test_each_build_refuses_the_others_cursor(org: str) -> None:
+    """This build seals its cursor, which the previous build cannot read, and refuses the
+    previous build's, whose position any client can write."""
+    from server.core.errors import ValidationError
+
+    _, sealed = await this_build(org, None)
+    assert sealed is not None
+    with pytest.raises(ValidationError):
+        await previous_build(org, sealed)
+    _, plain = await previous_build(org, None)
+    assert plain is not None
+    with pytest.raises(ValidationError):
+        await this_build(org, plain)
 
 
 @pytest.mark.asyncio

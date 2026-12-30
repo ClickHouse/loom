@@ -31,21 +31,24 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
+from server.auth import reach
 from server.auth.directory import ClassificationUnavailable
 from server.core import audit_label, label_scope, naming, tenant_pool
 from server.core.errors import BackendUnavailableError
+from server.core.field_classes import MASKED, Declaration
 from server.core.hashing import served_content_sha256
 from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
-from server.knowledge.app import gap_drafts, gaps
+from server.knowledge.app import field_masking, gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
 from server.knowledge.app.corrections import CorrectionLink
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
-from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
+from server.knowledge.domain.citations import EXCERPT_BREAK, PASSAGE_AROUND, joined_passages
+from server.knowledge.store import field_classes as field_values
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorStatusInput,
@@ -86,8 +89,10 @@ from server.tasks.domain.session_runs import (
     request_run_id,
 )
 from server.workers import registry
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
+from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
 from tests.unit.test_stewardship_assign import NS as WORLD_NS
 from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
@@ -4592,6 +4597,151 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     assert [note.split(" (")[0] for note in degradations.current()] == [
         "curator.status: drafts_unread"
     ]
+
+
+async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the passage a draft's evidence shows holds a value of a field class
+    one party of the request does not read (an audience, the bot behind an agent, the bot
+    a person's call runs through, a trusted caller that carries the call), or its quote
+    spans do not follow the masked text; when the admin alone reads it masked; or when
+    field classes that cannot be read serve a passage or fail the op, where the section
+    is said unread. The request under an audience is built past the gate, which answers
+    a narrowed audience for this op (403 `audience_unsupported`) before the handler
+    runs."""
+    _store(monkeypatch)
+    quote = "the plan is the annual one"
+    # The passage begins inside the value, so its mask is one character longer.
+    passage = f"CME-7 renewal call: {quote}."
+    start = passage.index(quote)
+    found = _found(passage, start, start + len(quote))
+    found.answer._stored_at = (NS, "kb://doc-1.md")
+    rows = [_draft(1, tokens=(_token(start, len(quote)),))]
+    _draft_reads(monkeypatch, rows=rows, checks={"kb://doc-1.md": [found]})
+    parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_values.ItemValue(NS, "kb://doc-1.md", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_values, "item_values", item_values)
+
+    async def shown() -> Any:
+        drafts = (await _status(sections=["drafts"])).drafts
+        assert drafts is not None
+        return drafts
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        (item,) = (await shown()).items
+    assert (item.evidence.verdict, item.evidence.passage) == ("found", passage)
+    assert item.evidence.quote_spans == [[start, start + len(quote)]]
+
+    masked = MASKED + passage[len("CME-7") :]
+    requests = await requests_with_another_party(
+        monkeypatch, "curator.status", org=ORG, namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            (item,) = (await shown()).items
+        assert (item.evidence.verdict, item.evidence.passage) == ("found", masked)
+        ((first, last),) = item.evidence.quote_spans
+        assert (first, last) == (start + 1, start + 1 + len(quote))
+        assert masked[first:last] == quote
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound, metered=False):
+        drafts = await shown()
+    assert (drafts.items, drafts.unavailable) == ([], "unreadable")
+    assert degradations.current() == ["curator.status: drafts_unread (field_classes_unavailable)"]
+
+
+async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the passage of a draft with two quotes, whose excerpts overlap around
+    a value of a field class the request does not read, repeats or drops a character of
+    the text, or a span does not select its quote: the mask is not the value's length,
+    so excerpts masked before they are joined no longer line up. Fails also when the
+    end of a value a later excerpt starts inside is served, or when the drafts of one
+    call are masked in more than one read of their documents' values."""
+    from server.knowledge.domain.citations import compared_text
+    from server.knowledge.domain.citations import passage as passage_around
+
+    _store(monkeypatch)
+    first, second = "the plan is the annual one", "the renewal is due in March"
+    far = "the invoice goes to the finance team"
+    text = compared_text(
+        f"{'opening words ' * 9}{first}. {'filler ' * 12}Account ACME-70 asked. "
+        f"{'filler ' * 12}{second}. {'closing words ' * 20}ACME-70 {'filler ' * 33}a {far}."
+    )
+    # The last excerpt is cut inside the second place the value stands in.
+    assert text.index(far) - PASSAGE_AROUND == text.rindex("CME-70")
+    tokens = tuple(_token(text.index(quote), len(quote)) for quote in (first, second, far))
+
+    def check(token: str, uri: str) -> Passage:
+        excerpt, ((low, high),) = passage_around(text, token)
+        found = _found(excerpt, low, high)
+        found.answer._stored_at = (NS, uri)
+        return found
+
+    checks = [check(token, "kb://doc-1.md") for token in tokens]
+    _draft_reads(
+        monkeypatch,
+        rows=[_draft(1, tokens=tokens), _draft(2, tokens=tokens[:1])],
+        checks={"kb://doc-1.md": checks, "kb://doc-2.md": [check(tokens[0], "kb://doc-2.md")]},
+    )
+    parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        reads.append(sorted(items))
+        return [
+            field_values.ItemValue(NS, uri, "customer", "ACME-70", "keyword") for _, uri in items
+        ]
+
+    monkeypatch.setattr(field_values, "item_values", item_values)
+    joined, spans = joined_passages(
+        (token, found.passage, found.quote_spans)
+        for token, found in zip(tokens, checks, strict=True)
+    )
+    near, apart = joined.split(EXCERPT_BREAK)
+    assert [joined[low:high] for low, high in spans] == [first, second, far]
+    assert near.count("ACME-70") == 1 and apart.startswith("-70 ")
+
+    async def shown() -> Any:
+        drafts = (await _status(sections=["drafts"])).drafts
+        assert drafts is not None
+        return drafts.items
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        both, _one = await shown()
+    assert (both.evidence.passage, both.evidence.quote_spans) == (joined, spans)
+
+    masked = EXCERPT_BREAK.join((near.replace("ACME-70", MASKED), MASKED + apart[len("-70") :]))
+    requests = await requests_with_another_party(
+        monkeypatch, "curator.status", org=ORG, namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        reads.clear()
+        with acting_as(auth), reach.bound(bound, metered=False):
+            both, one = await shown()
+        # Each character of the text once, and no part of the value.
+        assert both.evidence.passage == masked
+        quoted = [masked[low:high] for low, high in both.evidence.quote_spans]
+        assert quoted == [first, second, far]
+        ((low, high),) = one.evidence.quote_spans
+        assert one.evidence.passage[low:high] == first
+        assert one.evidence.passage == checks[0].passage.replace("ACME-70", MASKED)
+        # One read of the values of both drafts' documents.
+        assert reads == [[(NS, "kb://doc-1.md"), (NS, "kb://doc-2.md")]]
 
 
 # ---------------------------------------------------------------- a request for opinions

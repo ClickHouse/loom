@@ -66,20 +66,22 @@ def test_the_refusal_of_a_proposal_names_the_namespace_as_one_quoted_name(
 @pytest.mark.parametrize(
     ("name", "written"),
     [
-        ("on-call's", r"'on-call\x27s'"),
-        ('the "deploy" log', r"'the \x22deploy\x22 log'"),
+        pytest.param("deploy", "'deploy'", id="ordinary"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param('the "deploy" log', r"'the \x22deploy\x22 log'", id="double-quote"),
+        # A variation selector renders as nothing: the name is written with its escape.
+        pytest.param("deploy\ufe0f", r"'deploy\ufe0f'", id="variation-selector"),
         # A name past the bound on a listed name is not written, whole or cut.
-        ("d" * 2_047, "(name not shown)"),
+        pytest.param("d" * 2_047, "(name not shown)", id="past-the-bound"),
     ],
-    ids=["quote", "double-quote", "past-the-bound"],
 )
 def test_the_refusal_of_a_proposal_names_the_schema_as_one_quoted_name(
     monkeypatch: pytest.MonkeyPatch, name: str, written: str
 ) -> None:
     """Fails when the refusal of a proposal over an active schema writes the schema's
     name outside `quoted_name`: the message holds it whole between single quotes with
-    each quote mark of the name written as its escape, or says the name is not shown, so
-    its length does not follow the name's."""
+    each quote mark and each character that renders as nothing written as its escape, or
+    says the name is not shown, so its length does not follow the name's."""
     from fastapi import HTTPException
 
     active = {"schema_id": "s1", "name": name, "status": "active"}
