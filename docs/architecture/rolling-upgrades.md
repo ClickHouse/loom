@@ -29287,22 +29287,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
       deletes and redacts it and refuses to revise or restore it, and `memory.move`, a
-      correction plan's item and a disclosure's copy of a kept row still store one there
-      on both builds. N's `memory.redact` reads a kind's records
-      under the target, whichever name holds the redacted version, and pairs them with the
-      target's versions alone. A record N-1 wrote beside a shadow row states a text no
-      target version holds, so N pairs it with no version and purges it only when that
-      shadow version is redacted, which names its text; N-1 reads records under the
-      redacted version's own name and purges none for a shadow version. N counts in
-      `records_deleted` the purged records the caller's labels admit, judged by their own
-      removal entries and, under ClickHouse, by their writer's newest memory row at the
-      key, and N-1 every purged record. A redaction on N also purges the records of the
-      versions an earlier redaction scrubbed on either build, once they are not of the
-      live head's run. After a rollback N-1 stores such rows again and leaves the records
-      of the redactions it serves; a rollback needs no step.
-      `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py`
-      and `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version
-      gate does not check this rule.
+      correction plan's item and a disclosure's copy of a kept row still store one there on
+      both builds. N's `memory.redact` reads a kind's records under the target, whichever
+      name holds the redacted version, and pairs them with the target's versions alone. A
+      record N-1 wrote beside a shadow row states a text no target version holds, so N pairs
+      it with no version and purges it only when that shadow version is redacted, which
+      names its text; N-1 reads records under the redacted version's own name and purges
+      none for a shadow version. N counts in `records_deleted` the purged records the
+      caller's labels admit, judged by their own removal entries and, under ClickHouse, by
+      their writer's newest memory row at the key, and N-1 every purged record. A redaction
+      on N also purges the records of the versions an earlier redaction scrubbed on either
+      build, once they are not of the live head's run. After a rollback N-1 stores such rows
+      again and leaves the records of the redactions it serves; a rollback needs no step.
+      `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py` and
+      `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 1131. **`memory.delete_version` finds the check a retry owes under either name the key is
       held under, and reads the head its recovery judges under the name the version is

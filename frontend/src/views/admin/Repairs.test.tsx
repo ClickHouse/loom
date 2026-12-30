@@ -518,9 +518,9 @@ describe("RepairsPanel", () => {
     await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent(
-      "2 memories of a decision, requirement, hypothesis or experiment were not written, since a label would " +
-        "store each apart from the namespace, away from its typed record. Save such a text under another type to " +
-        "keep it.",
+      "2 decisions, requirements, hypotheses or experiments were not written: a label would store each apart from " +
+        "the namespace, away from its typed record. They are among the file's rows of those types or tagged " +
+        "decision; save the text under another type to keep it.",
     );
     expect(within(status).queryByRole("button")).not.toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");

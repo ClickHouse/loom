@@ -1933,14 +1933,13 @@ it, so the write stores only what such a record can carry:
   is read, so the refusal says nothing of what the destination holds; a copy rule's run
   reports the row `refused` with `kind_row_apart`
   ([copy rules](./copy-rules.md#refusals-and-failures)). A `namespace.restore` leaves
-  out such a row of its payload whose label stores it apart and counts it in
-  `skipped_kind_row_apart`, judged by the row and the label its plan gave it
-  (`labels.kind_row_apart`), and restores the rest. `memory.move`, a correction plan's
-  item and a disclosure's copy of a kept row judge no kind's row and still store one
-  there when its label is stored apart. Such a row pairs with no record, and the key's
-  records stay paired with its versions under the target, so a redaction of the target
-  version a record was written with purges the record even while the row in the shadow
-  states its text.
+  out each kind's row of its payload whose planned label stores it apart, counts it in
+  `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores the rest.
+  `memory.move`, a correction plan's item and a disclosure's copy of a kept row judge no
+  kind's row and still store one there when its label is stored apart. Such a row pairs
+  with no record, and the key's records stay paired with its versions under the target, so
+  a redaction of the target version a record was written with purges the record even while
+  the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -2430,11 +2429,14 @@ label before its first write (`snapshot_rows.restore_plan`):
    would be stored in that person's scope. A kept or labelled row is tagged
    `restored:<snapshot_id>`.
 
-A decision's or another kind's row whose label from any of the three is stored apart is not
-written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would lie
-in the target's derived shadow, beside no typed record. The count is of the payload's own
-rows, judged by each row's type and tags and the label the plan gave it, so it depends on
-no row the caller cannot read.
+A decision's or another kind's row whose label from any of the three is stored apart is
+not written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would
+lie in the target's derived shadow, beside no typed record. The count is of the payload's
+own rows, judged by each row's type and tags and the label the plan gave it. For a row
+that matches a stored version, that label is the version's, in a namespace the caller
+administers, which the caller need not be served: the payload already names the version's
+memory id, version and text, and the count tells only whether the version lies in a
+shadow, never its entries.
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was

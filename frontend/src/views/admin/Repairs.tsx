@@ -415,10 +415,14 @@ function restoredText(counts: RestoreCounts): string {
   }
   const apart = counts.skipped_kind_row_apart ?? 0;
   if (apart > 0) {
+    const one = apart === 1;
+    const kinds = one
+      ? "decision, requirement, hypothesis or experiment was"
+      : "decisions, requirements, hypotheses or experiments were";
     parts.push(
-      `${memories(apart)} of a decision, requirement, hypothesis or experiment ${apart === 1 ? "was" : "were"} not ` +
-        "written, since a label would store each apart from the namespace, away from its typed record. Save such a " +
-        "text under another type to keep it.",
+      `${fmtInt(apart)} ${kinds} not written: a label would store ${one ? "it" : "each"} apart from the namespace, ` +
+        `away from its typed record. ${one ? "It is" : "They are"} among the file's rows of those types or tagged ` +
+        "decision; save the text under another type to keep it.",
     );
   }
   return parts.join(" ");
