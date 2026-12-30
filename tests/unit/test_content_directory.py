@@ -920,7 +920,8 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
     monkeypatch: pytest.MonkeyPatch, org: str, named: str
 ) -> None:
     """Fails when the mismatch for a document whose source has no sealing key names the
-    source alone: a source id is told apart only within its namespace."""
+    source alone: a key belongs to one (namespace, source id) address, and the direct
+    writes' source has one id in every namespace."""
 
     async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}

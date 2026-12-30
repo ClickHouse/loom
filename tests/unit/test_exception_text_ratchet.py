@@ -547,8 +547,11 @@ except Exception:
 
 # A possessive ending directly after a quoted value: `{name!r}'s`, `{quoted_name(x)}'s`,
 # `{quoted_scope(org, ns)}'s`, `{entry.quoted()}'s` or `'{name}''s` in a string, the ending
-# written `'s` or `\'s`.
-_POSSESSIVE_AFTER_VALUE = re.compile(r"(?:!r\}|quoted\w*\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b")
+# written `'s` or `\'s`. A call is read as a quoted value where `quoted` follows no
+# lowercase letter in its name: `_unquoted(name)` gives a bare value.
+_POSSESSIVE_AFTER_VALUE = re.compile(
+    r"(?:!r\}|(?<![a-z])quoted\w*\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b"
+)
 
 
 def test_no_message_puts_a_possessive_ending_after_a_quoted_value() -> None:
@@ -582,6 +585,7 @@ def test_the_possessive_scan_reads_a_quoted_value_and_leaves_a_bare_name() -> No
     )
     clean = (
         'f"{name}\'s rows"',
+        'f"{_unquoted(name)}\'s rows"',
         '"this cell\'s Postgres"',
         'f"the claim of org {name!r} is spent"',
     )
