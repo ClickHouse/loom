@@ -456,8 +456,9 @@ than `namespace`:
   out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 - The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
   where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
-  request's ledger row keeps the store figures
-  ([response headers](../guides/debugging.md#1-capture-the-requests-ids)).
+  request's ledger row keeps the store figures, except on a held request, whose row leaves
+  out the statement figures; an operator finds its statements in `system.query_log` by
+  request id ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

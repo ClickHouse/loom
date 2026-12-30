@@ -7,7 +7,9 @@ restrictive record to the governance outbox before its first write (`removal`), 
 restore that reaches a point after it can take the rows out again. Inside the removal its
 ClickHouse inserts are quorum inserts and its mutations wait for every active replica
 (`ch.quorum_writes`). A removal whose head commits in Postgres writes its record in that
-transaction instead (`commit_pending`).
+transaction instead (`commit_pending`), and a document removal under the ClickHouse
+authority has the document store write it once the store's own refusals passed, right
+before its first write (`record_pending`), so a tombstone the store refuses leaves none.
 
 The outbox follows the memory authority: Postgres under the Postgres authority, else
 ClickHouse (`outbox_store`). With no journal store configured no record is written, and
@@ -1723,7 +1725,7 @@ _governed: ContextVar[frozenset[str]] = ContextVar("governance_written", default
 
 @dataclass
 class _Pending:
-    """The records of a Postgres-held removal, which its head's transaction writes."""
+    """The records of a removal its store writes with its first write (`at_store_write`)."""
 
     changes: list[Change]
     written: bool = False
@@ -1769,17 +1771,20 @@ async def removal(
     user_id: str = "-",
     session_id: str = "-",
     filed_on: FiledOn = "namespace",
-    in_pg_commit: bool = False,
+    at_store_write: bool = False,
 ) -> AsyncIterator[list[str]]:
     """A removal on `path`: its record (one per body of a `paged` list), then the block's
     writes as quorum writes. Yields the record ids ([] with no journal store).
 
-    The records are written before the block runs, unless `in_pg_commit` and the outbox
-    is Postgres's: then the head transaction the block commits writes them
-    (`commit_pending`), a block that writes before that commit, or makes none, writes them
-    first (`record_pending`), and when the block ends with no such commit they are written
-    on the way out, unless the block found it removed nothing (`removed_nothing`). A failed
-    write there never hides the block's own error, which is raised as it was."""
+    The records are written before the block runs, unless `at_store_write`: then the
+    block's store writes them with its first write, after its own refusals, so a write it
+    refuses leaves none. A Postgres head transaction writes them in its commit
+    (`commit_pending`); a write before that commit, a block that makes none, and under the
+    ClickHouse outbox the document store write them on their own right before
+    (`record_pending`). A caller whose store does neither under the authority passes False.
+    When the block ends with no such write they are written on the way out, unless the
+    block found it removed nothing (`removed_nothing`). A failed write there never hides
+    the block's own error, which is raised as it was."""
     bodies = [body] if isinstance(body, Mapping) else list(body)
     changes = [
         removal_change(
@@ -1795,7 +1800,7 @@ async def removal(
         )
         for b in bodies
     ]
-    pending = _Pending(changes) if in_pg_commit and outbox_store() == "postgres" else None
+    pending = _Pending(changes) if at_store_write and outbox_store() is not None else None
     rids = [c.record_id for c in changes] if pending is not None else await record(changes)
     token = _pending.set(pending)
     failed = False
@@ -1812,9 +1817,9 @@ async def removal(
 
 
 async def _flush(pending: _Pending, *, failed: bool) -> None:
-    """The record of a Postgres-held removal whose head commit did not write it, or whose
-    transaction may have rolled back after it did: written again (one row per record id),
-    since replaying a restrictive record only restricts."""
+    """The records of a removal whose store did not write them, or whose Postgres
+    transaction may have rolled back after it did: written again (Postgres keeps one row
+    per record id), since replaying a restrictive record only restricts."""
     try:
         await record(pending.changes)
     except Exception as e:  # after a failed removal its own error is raised
@@ -1831,7 +1836,7 @@ async def commit_pending(conn: Any) -> None:
     """Inside a Postgres head transaction: write the innermost removal's pending records on
     `conn`, so the removal and its record commit together. Every commit in the removal
     writes them, so a retried commit after a rollback still carries them. No-op outside a
-    Postgres-held removal."""
+    removal its store records (`at_store_write`)."""
     pending = _pending.get()
     if pending is not None:
         await record(pending.changes, pg_conn=conn)
@@ -1839,11 +1844,13 @@ async def commit_pending(conn: Any) -> None:
 
 
 async def record_pending() -> None:
-    """Inside a Postgres-held removal, before the block's first write when that write
-    precedes its head commit or has none to follow (chunks of a source with no live head):
-    the records are written now, on their own, so no later commit or exit writes them
-    again. A refused write raises GovernanceOutboxUnavailable and drops them too: nothing
-    was removed. No-op in a removal that recorded before its block."""
+    """Inside a removal its store records (`at_store_write`), right before a write that
+    precedes its Postgres head commit or has none to follow (chunks of a source with no
+    live head), and under the ClickHouse outbox before the document store's first write,
+    once its refusals passed: the records are written now, on their own, so no later
+    commit, write or exit writes them again. A refused write raises
+    GovernanceOutboxUnavailable and drops them too: nothing was removed. No-op once they
+    are written, and in a removal that recorded before its block."""
     pending = _pending.get()
     if pending is not None and pending.changes:
         try:
@@ -1853,10 +1860,10 @@ async def record_pending() -> None:
 
 
 def removed_nothing() -> None:
-    """Inside a Postgres-held removal whose block removed nothing after all (its store
-    refused the commit before writing anything, or the key had moved on): the records no
-    write carried yet are dropped, so none is written on the way out. No-op in a removal
-    that recorded before its block."""
+    """Inside a removal its store records (`at_store_write`) whose block removed nothing
+    after all (its store refused the write before writing anything, or the key had moved
+    on): the records no write carried yet are dropped, so none is written on the way out.
+    No-op in a removal that recorded before its block."""
     pending = _pending.get()
     if pending is not None:
         pending.changes.clear()

@@ -74340,6 +74340,7 @@
             "bundle",
             "map",
             "expect_plan",
+            "defer_wider_access",
             "dry_run",
             "dry_run"
            ]
@@ -74418,6 +74419,21 @@
           },
           {
            "option_strings": [
+            "--defer-wider-access"
+           ],
+           "dest": "defer_wider_access",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave turns with extra destination reader grants pending. Apply exits 3 while turns remain. Keep the bundle and retry after correcting the grants",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--apply"
            ],
            "dest": "dry_run",
@@ -74483,6 +74499,7 @@
             "with_activity",
             "with_mirrored_turns",
             "wait_for_erasures",
+            "defer_wider_access",
             "map",
             "work",
             "expect_plan",
@@ -74690,6 +74707,21 @@
            "required": false,
            "help": "With --from-env. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
            "metavar": "SECONDS"
+          },
+          {
+           "option_strings": [
+            "--defer-wider-access"
+           ],
+           "dest": "defer_wider_access",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave turns with extra destination reader grants pending. Apply exits 3 while turns remain. Keep the bundle and retry after correcting the grants",
+           "metavar": null
           },
           {
            "option_strings": [

@@ -8,6 +8,10 @@ seo:
 # Guides
 
 Choose a task to connect an agent, put shared context to work, or evaluate a workflow.
+For what a context plane is, start with
+[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
+For which plane to run, see
+[Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
 ## Connect and grant access
 
@@ -152,6 +156,9 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 ## Evaluate a workflow
 
+- [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
+  Memory, documents and code on one self-hosted server, for coding agents and for
+  non-coding agents, and how a data catalog is a different job.
 - [Evaluate team memory with one command](evaluate-team-memory.md).
   Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
@@ -165,7 +172,7 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 - [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md).
   A team vocabulary on ClickHouse Loom, an OWL file in Cognee, or an OWL editor.
 - [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
-  One governed place for facts, documents, decisions and a code index, on infrastructure you run.
+  Which plane to run, from each project's own docs.
 - [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md).
   Which server to run when the rows stay on infrastructure you operate.
 - [Best context engineering platform for AI agents](best-context-engineering-platform-for-ai-agents.md).

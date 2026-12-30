@@ -157,6 +157,7 @@ async def run(budget_s: float) -> dict[str, int]:
     if not serves():
         return {"orgs": 0}
     await _start_due()
+    # not served: the deletions' own records, which hold no document text
     new, records, reactivated = await store.open_deletions()
     for record in reactivated:
         log.warning(
@@ -821,6 +822,7 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
         final_sums=None,
         verified_at=None,
     )
+    # not served: the deletion's own record, which holds no document text
     record = await store.record(row["org"]) if retired else None
     if record is None or record.step == CANCELLED:
         return answer

@@ -2,6 +2,16 @@
 files carry, which a review refused or kept, and each namespace's watermark), and the
 locate of a repository's memories in loom.memory.
 
+A ref is stored under its memory's identity as loom.memory holds it when a sync first
+records it: a labelled memory's under its namespace's derived shadow (`naming.shadow_of`).
+It stays under that name when a write moves the key between the namespace and its shadow,
+which keeps the memory's id and deletes the version under the other name
+(`labels.SUPERSEDED_TRACE`). So a read finds a memory's refs by its id under the name its
+row is stored under, and under the other name of its namespace (`naming.key_names`) only
+when the version there, at the ref's identity, is the one a move left (`_moved_sql`): a
+person's kept version and the shared row beside it hold one identity and one id, both
+live, and each has its own refs.
+
 The refs table is `ReplacingMergeTree(version)`. No read filters `state` under `FINAL`: a
 predicate ClickHouse moved to PREWHERE would drop the newer row before the merge and bring
 the older one back, so every read selects `state` and the caller filters in Python.
@@ -19,9 +29,11 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks, one_of
+from server.core.naming import every_key_name, key_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store.code_links import erasing_orgs
 from server.settings import settings
 
@@ -314,40 +326,86 @@ async def refs_for_repo(
     return {ref.key: ref for ref in refs}
 
 
+def _moved_sql(refs: str) -> str:
+    """The (namespace, memory id) of each version a move left (`SUPERSEDED_TRACE`) at the
+    identity of a ref `refs` selects: the head of each ref's identity, read under `FINAL`
+    by the whole sorting key, deleted by the write that moved the key to the other name
+    of its namespace with its id."""
+    return f"""
+SELECT namespace, memory_id
+FROM loom.memory FINAL
+PREWHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT org, namespace, agent, user_id, session_id, memory_key
+    FROM loom.memory_instruction_refs
+    WHERE {refs})
+WHERE tombstoned_at IS NOT NULL AND source_trace = {{ref_moved:String}}
+"""
+
+
 # `argMax`, not `FINAL`: the bloom filter on `memory_id` then skips granules inside the
-# org's range. `namespace` is in the predicate: a restored namespace keeps memory ids, and
-# another namespace's refs must not show.
-_REFS_FOR_MEMORIES_SQL = """
-SELECT repo_id, memory_id,
+# org's range. `namespace` is in the predicate and the group: a restored namespace keeps
+# memory ids, so another namespace's refs must not show. `moved`: the version under the
+# ref's name is the one a move left, so the memory lives on under the other name.
+_REFS_WHERE = (
+    "org = {org:String} AND namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}"
+)
+_REFS_FOR_MEMORIES_SQL = f"""
+SELECT repo_id, namespace, memory_id,
        argMax(repo_name, version)     AS last_repo_name,
        argMax(path, version)          AS last_path,
        argMax(commit, version)        AS last_commit,
        argMax(state, version)         AS last_state,
        argMax(content_sha8, version)  AS last_sha8,
-       argMax(declined_sha8, version) AS last_declined_sha8
+       argMax(declined_sha8, version) AS last_declined_sha8,
+       (namespace, memory_id) IN ({_moved_sql(_REFS_WHERE)}) AS moved
 FROM loom.memory_instruction_refs
-WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
-GROUP BY repo_id, memory_id
+WHERE {_REFS_WHERE}
+GROUP BY repo_id, namespace, memory_id
 LIMIT 10000
 """
 
 
+def _other_name(namespace: str) -> str:
+    """The other name of `namespace`'s target (`naming.key_names`): its derived shadow, or
+    the target of a shadow."""
+    return next(n for n in key_names(namespace) if n != namespace)
+
+
 async def refs_for_memories(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, list[MemoryRef]]:
-    """Each memory's newest ref per repository, keyed by memory id. An undone decline (a
-    `declined` row with no hash) is left out: no reader shows it."""
-    if not memory_ids:
+    org: str, keys: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[MemoryRef]]:
+    """Each memory's newest ref per repository, keyed by (namespace, memory id) as `keys`
+    name them, the name a served row is stored under and its id. A ref is the memory's
+    under the name it is stored under, or under the other name of its namespace
+    (`naming.key_names`) when the version under its own name is the one a move left
+    (`_moved_sql`): it stays under the name its key was synced in, and a write moves the
+    key between a namespace and its derived shadow with its id. A live version under the
+    other name that no move left is another version of the key (a person's kept version
+    beside its shared one), whose refs are its own. Another namespace's ref of the id is
+    not the memory's. An undone decline (a `declined` row with no hash) is left out: no
+    reader shows it. One statement, whatever the refs hold. The heads are ClickHouse's:
+    under the Postgres authority, a move the projection has not taken yet shows the refs
+    beside the version it left until it does."""
+    wanted = set(keys)
+    if not wanted:
         return {}
     rows = await (ch or _default_client()).query_all(
-        _REFS_FOR_MEMORIES_SQL, {"org": org, "ns": namespace, "ids": list(memory_ids)}
+        _REFS_FOR_MEMORIES_SQL,
+        {
+            "org": org,
+            "nss": every_key_name(ns for ns, _ in wanted),
+            "ids": sorted({mid for _, mid in wanted}),
+            "ref_moved": SUPERSEDED_TRACE,
+        },
     )
-    out: dict[str, list[MemoryRef]] = {}
+    out: dict[tuple[str, str], list[MemoryRef]] = {}
     for r in rows:
+        namespace = str(r["namespace"])
+        key = (_other_name(namespace) if r["moved"] else namespace, str(r["memory_id"]))
         state, sha8 = str(r["last_state"]), str(r["last_sha8"])
-        if state == "declined" and not sha8:
+        if key not in wanted or (state == "declined" and not sha8):
             continue
-        out.setdefault(str(r["memory_id"]), []).append(
+        out.setdefault(key, []).append(
             MemoryRef(
                 repo_id=str(r["repo_id"]),
                 repo_name=str(r["last_repo_name"]),
@@ -361,31 +419,50 @@ async def refs_for_memories(
     return out
 
 
-# memory.list's `instruction_state` filter: the ids of the namespace's memories whose newest
-# ref in some repository is in one of `ref_states`. `argMax`, not `FINAL`, and the state is
-# tested after the merge (`HAVING`), so an older row never stands in for a newer one. A
-# `declined` row with no hash is an undone decline and never matches; a watermark row's
-# `synced` state is never asked for. The list, its counts and the score order read it as a
-# subquery (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a
-# bound id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
-REF_STATE_IDS_SQL = """
-SELECT memory_id
-FROM loom.memory_instruction_refs
-WHERE org = {org:String} AND namespace = {ns:String}
-GROUP BY repo_id, memory_id
+# The groups of the refs of the namespace or its derived shadow (`ref_names`,
+# `naming.key_names`) whose newest row in some repository is in one of `ref_states`, by
+# repository, name and memory id. `argMax`, not `FINAL`, and the state is tested after
+# the merge (`HAVING`), so an older row never stands in for a newer one. A `declined` row
+# with no hash is an undone decline and never matches; a watermark row's `synced` state
+# is never asked for.
+_REF_STATES_GROUPS = """GROUP BY repo_id, namespace, memory_id
 HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}
    AND (argMax(state, version) != 'declined' OR argMax(content_sha8, version) != '')
 """
+
+# memory.list's `instruction_state` filter: the (namespace, memory id) of each row whose
+# memory has a ref in one of `ref_states` (`_REF_STATES_GROUPS`). A ref names the row under
+# its own name, or the row under the other name when the version under its own name is
+# the one a move left (`_moved_sql`), as `refs_for_memories` reads it, so the version a
+# move left is never listed for a ref and the shared row beside a person's kept version
+# is not listed for the kept version's ref. The list's own label condition admits the row
+# or leaves it out. The list, its counts and the score order read it as a subquery
+# (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a bound
+# id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
+_REF_NAMES = "org = {org:String} AND namespace IN {ref_names:Array(String)}"
+REF_STATE_KEYS_SQL = f"""
+SELECT if((namespace, memory_id) IN ({_moved_sql(_REF_NAMES)}),
+          arrayFirst(n -> n != namespace, {{ref_names:Array(String)}}), namespace),
+       memory_id
+FROM loom.memory_instruction_refs
+WHERE {_REF_NAMES}
+{_REF_STATES_GROUPS}"""
 
 
 async def any_memory_in_state(
     org: str, namespace: str, ref_states: Sequence[str], *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether some memory of the namespace has its newest ref in one of `ref_states`
-    (`REF_STATE_IDS_SQL`), so a list that would match none reads nothing in loom.memory."""
+    """Whether some memory of the namespace or its derived shadow has its newest ref in one
+    of `ref_states` (`_REF_STATES_GROUPS`), so a list that would match none reads nothing in
+    loom.memory. It reads the refs whatever the request's label scope serves: a ref of a
+    row the list's label condition leaves out sends the list on to loom.memory, where that
+    row is not read, so a list whose answer notes what the request's per-item scope leaves
+    out or asks for does not ask (`query._notes_left_out`): its answer would tell the two
+    apart."""
     rows = await (ch or _default_client()).query_all(
-        f"{REF_STATE_IDS_SQL}LIMIT 1",
-        {"org": org, "ns": namespace, "ref_states": list(ref_states)},
+        f"SELECT memory_id FROM loom.memory_instruction_refs WHERE {_REF_NAMES}\n"
+        f"{_REF_STATES_GROUPS}LIMIT 1",
+        {"org": org, "ref_names": key_names(namespace), "ref_states": list(ref_states)},
     )
     return bool(rows)
 
