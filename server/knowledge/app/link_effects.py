@@ -248,8 +248,8 @@ class LinkWave:
     decision_read: dict[DocKey, Mark] = field(default_factory=dict)
     identities: dict[DocKey, DocIdentity] = field(default_factory=dict)
     # the source mark as read, when its episode the document's head does not serve
-    # (`anchoring.WaveReads.foreign`), asked only for a document whose plan raises a
-    # part: its parts close as any other's, and it takes no part that opens
+    # (`anchoring.WaveReads.foreign`), asked only for a document whose plan opens a part:
+    # its parts close as any other's, and it takes no part that opens
     foreign: dict[DocKey, str] = field(default_factory=dict)
     actors: dict[DocKey, str] = field(default_factory=dict)
     touched_edges: dict[DocKey, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -644,9 +644,12 @@ async def plan_links(
         ]
         raising = [i.key for i, diff in planned if diff.raise_parts]
         replaced = await document_links.replaced(wave.org, raising) if raising else set()
-        await _foreign_sources(
-            wave, [i for i, d in planned if d.raise_parts and i.key not in replaced], foreign
-        )
+        opening = [
+            i
+            for i, d in planned
+            if rules.opener(d.raise_parts) is not None and i.key not in replaced
+        ]
+        await _foreign_sources(wave, opening, foreign)
     for item, diff in planned:
         row = item.row or item.prior
         assert row is not None  # a held item names a stored or deleted document
@@ -678,13 +681,15 @@ async def plan_links(
             )
 
 
-async def _foreign_sources(wave: LinkWave, raising: Sequence[LinkItem], foreign: Foreign) -> None:
-    """Of `raising`'s documents, whose plans raise a part, those whose source mark, as
-    read, their head does not serve (`foreign`): a part their build opens goes into none
-    of them."""
-    for i in raising:
+async def _foreign_sources(
+    wave: LinkWave, opening: Sequence[LinkItem], unserved_by_head: Foreign
+) -> None:
+    """Of `opening`'s documents, whose plans open a part, those whose source mark, as
+    read, their head does not serve (`unserved_by_head`): a part their build opens goes
+    into none of them."""
+    for i in opening:
         m = wave.read.get(i.key)
-        if i.row is not None and m is not None and m.mark_id in await foreign(i.row):
+        if i.row is not None and m is not None and m.mark_id in await unserved_by_head(i.row):
             wave.foreign[i.key] = m.mark_id
 
 

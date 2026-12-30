@@ -2858,11 +2858,11 @@ the page drops the source, before a part that opens closes what is left of it; a
 which opens nothing, takes its state there as in any other mark. The wave reads those
 labels once (`WaveReads.foreign`), when the first of its plans that parses a text at a
 shadow address holding open marks asks for them, or else the first shadow page whose build
-raises a part, once the read of whether a live document replaces the page finds none.
+opens a part, once the read of whether a live document replaces the page finds none.
 Inside a request, a wave that holds a shadow's document runs uncounted in it, from its
 reads of the records and marks through its plans to their insert
 (`ch.uncounted_in_request`), over copies of the request's memos and of those bound to its
-principal (`document_effects._apart`): the read returns the marks the caller is not served
+principal (`context.uncounted_apart`): the read returns the marks the caller is not served
 too, which decide what the plans read, and a close of one writes its rows with the labels
 it reads, so none of it may add to the request's statements, bytes or `Server-Timing`, nor
 leave a fact a later read of the request would skip a statement for. A check it could not

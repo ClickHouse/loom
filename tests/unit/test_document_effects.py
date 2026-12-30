@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, cast
 
 import pytest
 
-from server.auth import fail_closed, namespace_labels
+from server.auth import context, fail_closed, namespace_labels
 from server.core import ch as ch_client
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
@@ -591,8 +591,10 @@ async def test_a_shadow_wave_leaves_no_fact_in_its_requests_memos_and_marks_what
     check of a decision named by an edge a hidden document left would, and meets a check
     it could not verify. After the wave neither memo holds the fact, so no later read of
     the request skips a statement for what the rows the caller may not read decided, and
-    the request is marked as answered unverified. Fails when the wave fills the request's
-    memos, or its private work hides the unverified check from the request."""
+    the request is marked as answered unverified. The writer is bound as a request binds
+    it (`context.set_current_auth`), so the memos bound to the principal are the
+    request's. Fails when the wave fills the request's memos or its principal's, or its
+    private work hides the unverified check from the request."""
     await _at_the_shadow(monkeypatch, tmp_path)
     monkeypatch.setattr(anchoring, "plan_revision", _closes_mark_1)
     write_plans = anchoring.write_plans
@@ -605,17 +607,21 @@ async def test_a_shadow_wave_leaves_no_fact_in_its_requests_memos_and_marks_what
 
     monkeypatch.setattr(anchoring, "write_plans", learning)
     bag = request_work.RequestWork()
+
+    async def write() -> tuple[Any, ...]:
+        # in this task's copy of the context, with the memos a request binds its caller
+        context.set_current_auth(principal("writer", namespaces=("docs",)))
+        out = await document_effects.after_publish(_shadow_ctx(deleted=False))
+        return out, request_work.memo("probe"), namespace_labels.principal_memo("probe")
+
     with (
         request_work.http_owner({}),
         request_work.bind(bag),
         ch_client.query_tag("knowledge.upsert req-1"),
-        _set_7_writer(),
     ):
-        out = await document_effects.after_publish(_shadow_ctx(deleted=False))
-        learned = (request_work.memo("probe"), namespace_labels.principal_memo("probe"))
+        out, *learned = await asyncio.create_task(write())
     assert not out.deferred
-    assert learned == ({}, {})
-    assert bag.answered_unverified
+    assert (learned, bag.answered_unverified) == ([{}, {}], True)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

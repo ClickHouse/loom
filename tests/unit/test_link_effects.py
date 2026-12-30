@@ -73,7 +73,7 @@ from tests.unit.source_claims_fake import FakeLeases
 
 ORG, NS = "acme", "docs"
 PAGE = (NS, "kb/summary.md")
-A, B = "kb/a.md", "kb/b.md"
+A, B, C = "kb/a.md", "kb/b.md", "kb/c.md"
 AT = datetime(2026, 12, 1, 9, 0)
 
 
@@ -447,7 +447,6 @@ class _ShadowWrite:
     opens: tuple[str, ...] = ()
 
 
-C = "kb/c.md"
 _SHADOW_WRITES = {
     # built again from A's live text
     "rebuilt": _ShadowWrite(
@@ -502,8 +501,8 @@ async def test_a_shadow_pages_write_closes_the_parts_of_a_source_mark_its_head_d
     of m1 closes `rebuilt`; a return, which opens nothing, takes its state in m1, which
     stays open. A caller not served m1 is answered as over the page with no source mark,
     the other mark versions and the edges written are the same, and the wave reads m1's
-    label only when it raises a part. Fails when a part of m1 stays open, closes
-    otherwise, or m1 closes for a raise that opens nothing."""
+    label only when a part opens. Fails when a part of m1 stays open, closes otherwise,
+    m1 closes for a raise that opens nothing, or a return reads its label."""
     monkeypatch.setattr(link_effects, "_new_edge_id", lambda: "e2")  # the same in each run
     w = _SHADOW_WRITES[case]
     held = _source_mark(
@@ -542,9 +541,8 @@ async def test_a_shadow_pages_write_closes_the_parts_of_a_source_mark_its_head_d
         others = [(t.before, t.after) for t in plan.marks.transitions if t.after not in m1]
         edges = sorted((r["edge_id"], r["state"], r["tombstoned_at"]) for r in plan.links)
         runs.append((answer, others, edges, store.reads))
-    raising = case in ("dropped-beside-a-raise", "returned", "two-parts-beside-a-raise")
     assert runs[1][:3] == runs[0][:3]
-    assert runs[1][3] == runs[0][3] + (["labels"] if raising else [])
+    assert runs[1][3] == runs[0][3] + (["labels"] if w.opens else [])
     opened = [after for _, after in runs[0][1]]
     assert [[p["state"] for p in m.parts] for m in opened] == ([list(w.opens)] if w.opens else [])
 

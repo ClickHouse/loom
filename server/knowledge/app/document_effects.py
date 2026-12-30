@@ -25,17 +25,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
-from typing import Any, Final
+from typing import Final
 
-from server.auth.context import request_memos_apart
-from server.auth.fail_closed import noting_unverified_private
+from server.auth.context import uncounted_apart
 from server.core import audit_label, naming
 from server.core.background import bounded_gather
-from server.core.ch import op_named, uncounted_in_request
+from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.shielded import finish_cleanup
@@ -298,17 +297,18 @@ async def _planned(
 
 
 async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
-    """Plan `ctxs`, then insert their plans at once with their edges and source marks;
-    then mark the pages built from those whose title or text changed or that went, and
-    close the marks of the documents they newly replace. A failed shared read or insert
-    defers the whole wave, a failed plan only its document. Each answer names only the
-    open marks its request is served; a wave none of whose writes answers its caller
-    reads none of their episodes. A wave that holds a document stored in a derived shadow
-    runs its reads, plans and insert apart from the request (`_apart`): a shadow address
-    holds in turn the documents of label sets the caller may not read, whose open marks
-    the read returns, which decide what the plans read (anchor rows, whether a live
-    document replaces one, episode labels) and whose closes, with the labels they read,
-    the plans write, so none of it may add to the request's counted work."""
+    """Plan `ctxs`, then insert their plans at once with their edges and source marks; then
+    mark the pages built from those whose title or text changed or that went, and close the
+    marks of the documents they newly replace. A failed shared read or insert defers the
+    whole wave, a failed plan only its document. Each answer names only the open marks its
+    request is served; a wave none of whose writes answers its caller reads none of their
+    episodes. A wave that holds a document stored in a derived shadow runs its reads, plans
+    and insert apart from the request (`context.uncounted_apart`), over copies of its memos,
+    and a check it could not verify still marks the answer the server's: a shadow address
+    holds in turn the documents of label sets the caller may not read, whose open marks the
+    read returns, which decide what the plans read (anchor rows, whether a live document
+    replaces one, episode labels) and whose closes, with the labels they read, the plans
+    write, so none of it may add to the request's counted work."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
@@ -317,7 +317,7 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     try:
         work = _planned_wave(ctxs, at, links, plans)
         shadow = any(naming.is_shadow(c.namespace) for c in ctxs)
-        shared, items = await (_apart(work) if shadow else work)
+        shared, items = await (uncounted_apart(work, _APART) if shadow else work)
     except ClaimNested:
         raise
     except Exception as e:  # the effects must not fail a stored write that sent no links
@@ -370,24 +370,9 @@ async def _planned_wave(
     return shared, items
 
 
-# The name under which a request's document waves run apart keep the request's memos
-# apart (`_apart`): none of them counts, so they share one set.
+# The name under which every document wave of a request run apart keeps the request's
+# memos apart (`context.uncounted_apart`): none of them counts, so they share one set.
 _APART: Final = "knowledge.document_wave"
-
-
-async def _apart[T](work: Coroutine[Any, Any, T]) -> T:
-    """`work`'s answer, its statements counted in no part of the request
-    (`ch.uncounted_in_request`), over copies of the request's memos and of those bound to
-    its principal (`request_work.memos_apart`, `context.request_memos_apart`): what it
-    reads follows rows the caller may not read, so no later read of the request may skip
-    a statement for a fact it learned, such as the reach of a decision it resolved because
-    no live edge at the address, which a hidden document may have left, named it. A check
-    it could not verify still marks the answer the server's
-    (`fail_closed.noting_unverified_private`). `work` is an unstarted coroutine, awaited
-    inside the blocks."""
-    return await noting_unverified_private(
-        work, uncounted_in_request(memos_apart=_APART), request_memos_apart(_APART)
-    )
 
 
 async def guarded(step: Awaitable[None], ctx: WriteContext) -> bool:
