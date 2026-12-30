@@ -517,11 +517,14 @@ async def test_a_block_entered_again_takes_what_the_request_judged_since(
     """Fails when a block kept apart under a name, entered again from the request, does not
     take what the request loaded and judged since the block took its copies, so a scope it
     builds again loads and checks that again; when it charges its bound again for a set it
-    loaded itself too; when it drops what it learned itself or hands it to the request; or
-    when it takes a gate check of the request that raised or still runs."""
-    item = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
-    other = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/b")
-    view = (ORG, "view")
+    loaded itself too; when it takes a limit or an unverified mark of an item whose verdict
+    it holds, so the three no longer go together; when it drops what it learned itself,
+    a fact under a key the request holds too among it, or hands it to the request; or when
+    it takes a gate check of the request that raised or still runs."""
+    item, other, third = (
+        label_scope.ItemRef("acl-" + "a" * 24, f"https://docs.example.com/{n}") for n in "abc"
+    )
+    view, admit = (ORG, "view"), "decision_mirror.admit"
     loads: list[list[int]] = []
 
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
@@ -548,9 +551,15 @@ async def test_a_block_entered_again_takes_what_the_request_judged_since(
         own, checks = namespace_labels.items_memo.get()[1], namespace_labels.reach_memo.get()
         # Set 8 the request loads later too; set 9 the request never loads.
         await load((7, 1), (8, 2), (9, 4))
-        own.items[view] = {item: False}
+        own.items[view] = {item: False, third: True}
+        own.facts[admit] = {(ORG, "c"): {item: False}}
     await load((8, 2), (10, 3))
-    memo.items[view] = {item: True, other: True}
+    # The request's check clamped `item` and `other`, and could not verify `third`.
+    memo.items[view] = {item: True, other: True, third: False}
+    memo.clamped[view] = {item: "limit-a", other: "limit-b"}
+    memo.unverified[view] = {third}
+    memo.facts[admit] = {(ORG, "c"): {item: True, other: False}, (ORG, "d"): {other: True}}
+    namespace_labels.reader_memo.get()[(ORG, "ana@example.com")] = "ana"
     answered, failed = asyncio.create_task(verdict()), asyncio.create_task(raised())
     running = asyncio.create_task(asyncio.sleep(1))
     await asyncio.wait([answered, failed])
@@ -564,8 +573,18 @@ async def test_a_block_entered_again_takes_what_the_request_judged_since(
             assert (sorted(own.sets), own.loaded, own.items[view]) == (
                 [(ORG, 7), (ORG, 8), (ORG, 9), (ORG, 10)],
                 1 + 2 + 4 + 3,
-                {item: False, other: True},
+                {item: False, other: True, third: True},
             )
+            assert (own.clamped[view], own.unverified.get(view, set())) == (
+                {other: "limit-b"},
+                set(),
+            )
+            assert own.facts[admit] == {
+                (ORG, "c"): {item: False, other: False},
+                (ORG, "d"): {other: True},
+            }
+            assert own.facts[admit][(ORG, "d")] is not memo.facts[admit][(ORG, "d")]
+            assert namespace_labels.reader_memo.get() == {(ORG, "ana@example.com"): "ana"}
             assert [(k, c.task) for k, c in checks.started.items()] == [
                 ((ORG, "t", None), answered)
             ]
@@ -573,11 +592,95 @@ async def test_a_block_entered_again_takes_what_the_request_judged_since(
         assert (sorted(memo.sets), memo.loaded, memo.items[view]) == (
             [(ORG, 7), (ORG, 8), (ORG, 10)],
             1 + 2 + 3,
-            {item: True, other: True},
+            {item: True, other: True, third: False},
         )
+        assert memo.facts[admit][(ORG, "c")] == {item: True, other: False}
         assert len(gates.started) == 3
     finally:
         running.cancel()
+
+
+async def test_a_block_takes_no_check_of_a_principal_bound_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block kept apart under a name, entered again from the request after a
+    principal bound alone (a probe that runs as a viewer) built a scope and read its reach,
+    takes that principal's gate checks or reach checks into the copies, where a scope the
+    block builds would take another principal's answer."""
+
+    async def admitted(*args: Any, **kwargs: Any) -> bool:
+        return True
+
+    async def facts(org: str, names: Any) -> dict[str, namespace_labels.NamespaceLabelFacts]:
+        return {n: namespace_labels.NamespaceLabelFacts() for n in names}
+
+    _removals(monkeypatch)
+    monkeypatch.setattr(authz, "row_reach", admitted)
+    monkeypatch.setattr(authz, "claims_reach", admitted)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    set_current_auth(_caller())
+    request_work.begin()
+    with context.request_memos_apart("links"):
+        checks, reads = namespace_labels.reach_memo.get(), namespace_labels.reads_memo.get()[1]
+    probe = dataclasses.replace(_caller(), subject="probe")
+    token = current_auth_var.set(probe)
+    try:
+        # Its scope, and the gate check a label set naming `r` makes the build ask
+        # (`_admission`, through `_with_shadows`).
+        await namespace_labels.request_scope(ORG, ("t",))
+        await namespace_labels._admission(ORG, {"r"})
+        assert await namespace_labels._caller_reads(probe, ORG, "q")
+        probed = (namespace_labels.reach_memo.get(), namespace_labels.reads_memo.get())
+    finally:
+        current_auth_var.reset(token)
+    assert (len(probed[0].started), probed[1][0], len(probed[1][1])) == (1, probe, 1)
+    with context.request_memos_apart("links"):
+        assert namespace_labels.reach_memo.get() is checks
+        assert (checks.started, reads) == ({}, {})
+
+
+async def test_a_block_takes_only_the_reach_checks_that_answered_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block kept apart under a name takes a check of the caller's reach that
+    the request still reads, at its first copy or when entered again, so one that then
+    raises or answers unverified answers so to every later block rather than being asked
+    again; or when it takes no check the request answered verified."""
+    asked: list[str] = []
+    held, started = asyncio.Event(), {n: asyncio.Event() for n in "tux"}
+
+    async def claims_reach(auth: Any, org: str, namespace: str) -> bool | None:
+        asked.append(namespace)
+        started[namespace].set()
+        await held.wait()
+        if namespace == "x":
+            raise ConnectionError("directory unreachable")
+        return {"t": True, "u": None}[namespace]
+
+    async def reads(namespace: str) -> bool | None | str:
+        try:
+            return await namespace_labels._caller_reads(auth, ORG, namespace)
+        except ConnectionError:
+            return "raised"
+
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    auth = _caller()
+    set_current_auth(auth)
+    request_work.begin()
+    first = [asyncio.create_task(reads(n)) for n in ("t", "u")]
+    await asyncio.gather(started["t"].wait(), started["u"].wait())
+    with context.request_memos_apart("links"):
+        copies = namespace_labels.reads_memo.get()[1]
+    later = asyncio.create_task(reads("x"))
+    await started["x"].wait()
+    with context.request_memos_apart("links"):
+        assert copies == {}
+    held.set()
+    assert [*(await asyncio.gather(*first)), await later] == [True, None, "raised"]
+    with context.request_memos_apart("links"):
+        assert list(copies) == [(ORG, "t")]
+        assert [await reads(n) for n in ("t", "u", "x")] == [True, None, "raised"]
+    assert asked == ["t", "u", "x", "u", "x"]
 
 
 async def test_a_set_a_block_loads_while_it_takes_the_request_s_is_charged_once(

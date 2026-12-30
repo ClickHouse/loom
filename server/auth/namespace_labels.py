@@ -485,8 +485,33 @@ def _keep_verified(
 ) -> None:
     """Forget a read that raised or answered unverified, so the next check asks again. Its
     failure is retrieved here, so the loop never logs it unretrieved."""
-    if done.cancelled() or done.exception() is not None or done.result().reads is None:
+    if not _verified(done):
         memo.pop(key, None)
+
+
+def _verified(read: asyncio.Future[_Read]) -> bool:
+    """Whether `read` is done with a verified answer: it neither raised nor was cancelled,
+    and answered other than None."""
+    return (
+        read.done()
+        and not read.cancelled()
+        and read.exception() is None
+        and (read.result().reads is not None)
+    )
+
+
+def take_verified_reads(
+    mine: dict[tuple[str, str], asyncio.Future[_Read]],
+    theirs: Mapping[tuple[str, str], asyncio.Future[_Read]],
+) -> dict[tuple[str, str], asyncio.Future[_Read]]:
+    """`mine`, with each check of `theirs` (a `reads_memo` dict) it does not hold that is
+    done with a verified answer. One that still runs is left to `theirs`: `_keep_verified`
+    forgets it there if it raises or answers unverified, so the next check asks again, and
+    a copy that held it would answer its failure to every later check."""
+    for key, read in theirs.items():
+        if key not in mine and _verified(read):
+            mine[key] = read
+    return mine
 
 
 async def refuse_labelled_source(
@@ -2116,11 +2141,11 @@ class ItemMemo:
                 if key not in facts:
                     facts[key] = dict(value) if isinstance(value, dict) else value
                 elif isinstance(value, dict) and isinstance(facts[key], dict):
-                    _absent_taken(facts[key], value)
+                    take_absent(facts[key], value)
         return self
 
 
-def _absent_taken[K, V](mine: dict[K, V], theirs: Mapping[K, V]) -> None:
+def take_absent[K, V](mine: dict[K, V], theirs: Mapping[K, V]) -> None:
     """Add to `mine` each entry of `theirs` it does not hold."""
     for key, value in theirs.items():
         mine.setdefault(key, value)
@@ -2130,7 +2155,7 @@ def _absent_nested[K, J, V](mine: dict[K, dict[J, V]], theirs: Mapping[K, Mappin
     """Add to each dict of `mine` each entry of `theirs`'s dict under its key it does not
     hold, the dicts it lacks as copies."""
     for key, held in theirs.items():
-        _absent_taken(mine.setdefault(key, {}), held)
+        take_absent(mine.setdefault(key, {}), held)
 
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
@@ -2805,6 +2830,9 @@ async def _checked(
             platform.update(found.platform)
         if found is None and not read:
             return frozenset(i for i in wanted if known.get(i)), _clamped_of(clamped, wanted)
+        # An item a take from the request's memo judged while the check ran keeps the
+        # verdict, limit and mark it took together (`ItemMemo.take_newer`).
+        new = [i for i in new if i not in known]
         checked = found or label_scope.ItemsChecked(frozenset())
         known.update((i, i in checked.admitted) for i in new)
         clamped.update(_clamped_of(checked.clamped, new))
