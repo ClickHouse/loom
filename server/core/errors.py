@@ -2570,19 +2570,19 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
-    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
-    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
-    an archive import (`knowledge.source.import_archive`), a source's assignment to a
-    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
-    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
-    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
-    `source.state_changed` while a live replica lacks the outbox's source columns, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories`,
+    `mine_uploads` or `embedding_route_host`, turns `memory_protection` on, changes the
+    attribution opt-out list (its dry run too), changes `facet_person_grouping` or changes
+    the default answer set, a `namespace.register_ontology` that sends a relation field, a
+    derived rule or an entity kind's spec, a `memory_schema.register` or `.propose` that
+    declares a `link`, an archive import (`knowledge.source.import_archive`), a source's
+    assignment to a worker subject, its preview and a pause, a resume or a
+    `discover_org_wide` change of an assigned source (`knowledge.source.worker_assign`,
+    `.worker_assign_preview`, `.update`), an assignment or its preview with
+    `access: mirrored`, a `knowledge.source.add` with `access: observed` (not its dry run),
+    a push source's assignment or its preview, a table source's that sets `owner_webhook` or
+    `derived`, a `webhook.register` with `source.erasure_notice`, a `webhook.register`
+    naming `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's

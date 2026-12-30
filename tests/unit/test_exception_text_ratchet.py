@@ -120,6 +120,8 @@ BASELINE = {
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
+    "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
     "server/erasure/app/handlers.py": 1,

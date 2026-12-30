@@ -28,10 +28,12 @@ def _fresh() -> Iterator[None]:
     transport._vetted.clear()
     transport._clients.clear()
     transport._gates.clear()
+    transport._buffers.clear()
     yield
     transport._vetted.clear()
     transport._clients.clear()
     transport._gates.clear()
+    transport._buffers.clear()
 
 
 class _Endpoint:
@@ -544,6 +546,72 @@ def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
     asyncio.run(while_the_route_is_busy())
 
 
+def test_a_process_holds_as_many_reply_buffers_as_its_setting_fits(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 256)
+    assert transport.calls_at_once() == 83
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 1)
+    assert transport.calls_at_once() == 1
+
+
+def _slow(monkeypatch: pytest.MonkeyPatch, pause_s: float) -> Callable[[], int]:
+    """Installs an endpoint that answers after `pause_s`; returns the most calls it saw at
+    once."""
+    now = 0
+    most = 0
+
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await asyncio.sleep(pause_s)
+            now -= 1
+            return _Endpoint().vectors(request)
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
+    monkeypatch.setattr(
+        transport.hosts,
+        "egress_client",
+        lambda **kw: httpx.AsyncClient(transport=_Slow(), follow_redirects=False),
+    )
+    return lambda: most
+
+
+def test_every_route_shares_the_process_reply_buffers(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 7)
+    most = _slow(monkeypatch, 0.01)
+
+    async def many() -> None:
+        await asyncio.gather(
+            *(transport.post(_call(org=org, concurrency=4), ["a"]) for org in ["a", "b"] * 4)
+        )
+
+    asyncio.run(many())
+    assert transport.calls_at_once() == 2
+    assert most() == 2
+
+
+def test_a_call_that_finds_no_free_buffer_in_time_is_busy(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "embedding_route_reply_buffer_mb", 1)
+    _slow(monkeypatch, 0.2)
+
+    async def two() -> list[Any]:
+        return await asyncio.gather(
+            transport.post(_call(org="a", timeout_s=1.0), ["a"]),
+            transport.post(_call(org="b", timeout_s=0.05), ["a"]),
+            return_exceptions=True,
+        )
+
+    first, second = asyncio.run(two())
+    assert first[1] == 7
+    assert isinstance(second, RouteFailure)
+    assert second.busy
+    assert "no free call" in str(second)
+
+
 def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
     class _Silent(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -557,5 +625,26 @@ def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
     monkeypatch.setattr(
         transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Silent())
     )
-    with pytest.raises(RouteFailure, match="no answer within 0.05 s"):
+    with pytest.raises(RouteFailure, match="no answer within 0.05 s") as failed:
         _post(_call(timeout_s=0.05), ["a"])
+    assert failed.value.timed_out and not failed.value.busy
+
+
+def test_a_call_that_waited_most_of_its_timeout_to_start_is_busy_when_it_runs_out(
+    monkeypatch,
+) -> None:
+    """Fails when the time a call waited for a slot in this process is charged to the
+    route: a call that starts with little of its timeout left and runs out is the route's
+    failure, which counts toward its breaker."""
+    _slow(monkeypatch, 0.15)
+
+    async def two() -> list[Any]:
+        first = asyncio.ensure_future(transport.post(_call(concurrency=1, timeout_s=1.0), ["a"]))
+        await asyncio.sleep(0.01)  # the first holds the route's one slot
+        second = transport.post(_call(concurrency=1, timeout_s=0.2), ["a"])
+        return await asyncio.gather(first, second, return_exceptions=True)
+
+    first, second = asyncio.run(two())
+    assert first[1] == 7
+    assert isinstance(second, RouteFailure)
+    assert second.busy and not second.timed_out

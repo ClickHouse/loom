@@ -8706,8 +8706,9 @@ class ProviderSettings(ModelSettings):
     # picks its route's own number from 1 to this.
     embedding_route_max_concurrency: int = Field(default=32, ge=1, le=256)
     # Seconds a process keeps its copy of which namespaces of a routed org the route may
-    # carry (repositories, restricted and labelled namespaces are left out); a namespace
-    # newly made one of those leaves the route's scope in another process within it.
+    # carry: its repositories, and the namespaces whose own admin opted them in. A new
+    # repository leaves the route's scope in another process within it, and an opt-out
+    # stops routing there within it.
     embedding_route_scope_refresh_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=300)
     # True lets a platform admin admit a loopback host (a range inside 127.0.0.0/8) for one
     # org's embedding route, reached over plain http: for development and the integration
@@ -8724,6 +8725,15 @@ class ProviderSettings(ModelSettings):
     embedding_route_request_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0, le=120)
     # Seconds a background job's call to an embedding route may take, with no retry.
     embedding_route_job_timeout_s: Annotated[float, LIVE] = Field(default=30.0, gt=0, le=600)
+    # Megabytes of reply buffers one process gives the calls to every org's embedding
+    # route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once.
+    embedding_route_reply_buffer_mb: Annotated[int, LIVE] = Field(default=256, ge=4, le=4096)
+    # Seconds between the re-verifications of every embedding route against the
+    # deployment's vectors; a queued model change, or a content model switch, re-verifies
+    # at once. A route that fails serves nothing until one passes.
+    embedding_route_recheck_interval_s: Annotated[float, LIVE] = Field(
+        default=3600.0, ge=60, le=86400
+    )
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"

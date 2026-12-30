@@ -1,6 +1,7 @@
 """Verifying an org's route (`server.identity.app.embedding_route_verify`): short and long
-canaries on the query and document paths and a batch of long canaries go to the endpoint,
-and each vector must reach `embedding_route_min_cosine` against the deployment's."""
+canaries on the query and document paths, then once they pass a batch of long canaries,
+go to the endpoint, and each vector must reach `embedding_route_min_cosine` against the
+deployment's."""
 
 from __future__ import annotations
 
@@ -111,6 +112,22 @@ def test_an_endpoint_that_truncates_the_long_canary_fails(endpoint) -> None:
     assert "long canary reached cosine" in why
 
 
+@pytest.mark.parametrize("wrong", ["truncate", "half"])
+def test_a_canary_that_fails_sends_no_full_request(endpoint, wrong: str) -> None:
+    """Fails when the full batch of long canaries goes out before the canaries are
+    compared: a route that fails on cosine would be sent the whole batch at each recheck."""
+    endpoint.wrong = wrong
+    assert "canary reached cosine" in _verify(endpoint)
+    assert max(len(r) for r in endpoint.requests) == 2
+
+
+def test_a_check_without_the_full_request_sends_the_canaries_alone(endpoint) -> None:
+    """Fails when a recheck of a space the route serves sends the full batch again."""
+    route = _route()
+    assert asyncio.run(verification.verify(route, endpoint.embedder, SPACE, full=False)) == ""
+    assert sorted(len(r) for r in endpoint.requests) == [1, 1, 2]
+
+
 def test_an_endpoint_whose_batch_bound_is_lower_fails_on_the_full_request(endpoint) -> None:
     endpoint.wrong = "refuse_big"
     assert _verify(endpoint) == "the endpoint answered HTTP 413"
@@ -140,9 +157,9 @@ def test_the_deployments_vectors_are_read_once_a_space(endpoint, monkeypatch) ->
     calls: list[Any] = []
     real = verification._vectors
 
-    async def counted(*args: Any) -> Any:
+    async def counted(*args: Any, **kwargs: Any) -> Any:
         calls.append(args)
-        return await real(*args)
+        return await real(*args, **kwargs)
 
     monkeypatch.setattr(verification, "_vectors", counted)
     _verify(endpoint)
