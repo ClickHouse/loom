@@ -1637,7 +1637,9 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
     stored: list[dict[str, Any]] = []
 
     async def insert(rows: list[dict[str, Any]], heads: Any, **_kw: Any) -> None:
+        # The insert's fences are not this case's subject: the rows land as sent.
         stored.extend(rows)
+        store.insert("loom.memory", rows)
 
     async def passes(*_a: Any, **_kw: Any) -> None:
         return None
@@ -1686,9 +1688,38 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
         )
         assert (stored, store.versions) == ([], before)
         return
+    head = store.head(memory_key=KEY, namespace=where)
+    assert head is not None
     out = await amend.handle_memory_amend(sent)
     assert out.amended
-    assert [(r["namespace"], r["memory_type"]) for r in stored] == [(where, memory_type)] * 2
+    # Read back: the correction and the head's copy above it, both of the head's id under
+    # its namespace, type and tags, every other column the head's but those the amend sets.
+    correction, copy = store.versions[len(before) :]
+    assert store.head(memory_key=KEY, namespace=where) == copy
+    assert (correction["version"], copy["version"]) == (
+        out.correction_version,
+        out.head_version,
+    )
+    assert head["version"] < correction["version"] < copy["version"]
+    assert {c for c in head if correction[c] != head[c]} == {
+        "version",
+        "value",
+        "content_sha256",
+        "updated_at",
+        "valid_at",
+        "valid_to",
+        "source_trace",
+    }
+    span = (sent.valid_from, sent.valid_to)
+    assert (correction["valid_at"], correction["valid_to"]) == tuple(
+        t.astimezone(UTC).replace(tzinfo=None, microsecond=0) for t in span
+    )
+    assert (correction["value"], correction["content_sha256"]) == (
+        '"we chose the log"',
+        out.content_sha256,
+    )
+    assert correction["source_trace"] == "amend:"
+    assert {c for c in head if copy[c] != head[c]} == {"version"}
 
 
 # x's kept label with no namespace entry: a disclosure's copy of a row under it is stored in

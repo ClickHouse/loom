@@ -368,13 +368,17 @@ def settled(items: Iterable[ItemRef], label: label_rules.LabelSet) -> label_rule
     return disclosed_label(label)
 
 
-# A decision's or another kind's row a disclosure would store apart
-# (`kind_disclosure_refusal`).
-KIND_ROW_DISCLOSURE_TEXT: Final = (
+# A decision's or another kind's row whose publication would store it apart
+# (`kind_disclosure_refusal`); `{outcome}` says what the refused call did not do: a
+# disclosure's here, a publication request's in `publish_requests.KIND_ROW_REQUEST_TEXT`.
+KIND_ROW_PUBLISH_TEMPLATE: Final = (
     labels.KIND_ROW_STORED + " Published, this row would be stored under its label, which "
-    "names namespaces not every reader of the target reads: {names}. Nothing was published. "
-    "Save the text with memory.set under a type of no kind and without the `decision` tag to "
+    "names namespaces not every reader of the target reads: {names}. {outcome} Save the "
+    "text with memory.set under a type of no kind and without the `decision` tag to "
     "publish it."
+)
+KIND_ROW_DISCLOSURE_TEXT: Final = KIND_ROW_PUBLISH_TEMPLATE.replace(
+    "{outcome}", "Nothing was published."
 )
 
 
@@ -668,6 +672,7 @@ __all__ = [
     "HASH_ALONE_TEXT",
     "JOURNAL_KIND",
     "KIND_ROW_DISCLOSURE_TEXT",
+    "KIND_ROW_PUBLISH_TEMPLATE",
     "NO_FACTS",
     "PROPOSED_TEXT",
     "UNCOUNTED",

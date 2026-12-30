@@ -3260,11 +3260,11 @@ are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 ### A correction of a past period
 
 `memory.amend` (`memory/app/amend.py`) is a Revise of a bounded past span that never
-replaces the current belief. After a revision's checks (ownership, lock, expiry, hash
-precondition, size, refused value) it writes two version rows of the key in one insert
-over the head it read (`insert_versions_over_heads(..., exact=True)`): on ClickHouse
-one committed insert under the key's write fence, under the Postgres authority one
-commit. A head that moved since the read answers 503 `ADMISSION_CONTENDED` with
+replaces the current belief. After a revision's checks (ownership, a kind's row stored
+in the derived shadow, lock, expiry, hash precondition, size, refused value) it writes
+two version rows of the key in one insert over the head it read
+(`insert_versions_over_heads(..., exact=True)`): on ClickHouse one committed insert
+under the key's write fence, under the Postgres authority one commit. A head that moved since the read answers 503 `ADMISSION_CONTENDED` with
 nothing written.
 
 - **The correction** holds the corrected text with `valid_at` and `valid_to` set to the

@@ -112,11 +112,8 @@ DECLINE_OWN_CALL_TEXT: Final = (
 )
 # A request for a kind's row whose disclosure would store it apart
 # (`disclosure.kind_disclosure_refusal`).
-KIND_ROW_REQUEST_TEXT: Final = (
-    labels.KIND_ROW_STORED + " Published, this row would be stored under its label, which "
-    "names namespaces not every reader of the target reads: {names}. No request was opened. "
-    "Save the text with memory.set under a type of no kind and without the `decision` tag to "
-    "publish it."
+KIND_ROW_REQUEST_TEXT: Final = disclosure.KIND_ROW_PUBLISH_TEMPLATE.replace(
+    "{outcome}", "No request was opened."
 )
 # The fan-out of one list's reads of the requests' rows and label scopes.
 _READS_AT_ONCE: Final = namespace_labels.REQUEST_CHECKS_AT_ONCE

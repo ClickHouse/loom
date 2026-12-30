@@ -924,8 +924,8 @@ class MemorySetInput(
     # memory.import_curated), by an accepted user correction's write, a correction plan
     # item's (`correction_plan.item_write`) and a kept row's disclosure copy
     # (`disclose_row._publish_copy`), each by `labels.is_kind_row`, and again by the type
-    # a classify hook gives; an in-process copy of a stored row, memory.move and the
-    # copies set none.
+    # a classify hook gives; an in-process copy of a stored row, memory.move, the copies,
+    # a memory.consolidate summary and namespace.restore set none.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
