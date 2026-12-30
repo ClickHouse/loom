@@ -571,13 +571,13 @@ def _narrowed_home(source: MemoryRow, dest: Any) -> tuple[str, dict[str, Any]] |
     return namespace, {c: label_rules.column(dest, c) for c in _READ_COLUMNS}
 
 
-async def _old_key_versions(
+async def _old_key_beside(
     source: MemoryRow, *, deleted: bool = False
-) -> tuple[Pair[MemoryRow], list[MemoryRow]]:
-    """The old key's versions under the source's identity, under the target and its
-    derived shadow, a deleted one with `deleted` (`memory_repo.live_heads_of_key`), and the
-    live ones split by the request's label scope (`labels.split_key`), as memory.set reads
-    the key it writes."""
+) -> tuple[MemoryRow | None, Pair[MemoryRow] | None]:
+    """The old key's version under the source's identity in the target's derived shadow,
+    a deleted one with `deleted` (`memory_repo.live_heads_of_key`), and the key's live
+    versions under both names split by the request's label scope (`labels.split_key`), as
+    memory.set reads the key it writes. (None, None) when the shadow holds no version."""
     identity = memory_repo.Identity(
         org=source.org,
         namespace=naming.target_of(source.namespace),
@@ -592,8 +592,12 @@ async def _old_key_versions(
         strong=True,
         include_tombstoned=deleted,
     )
+    shadow = naming.shadow_of(identity.namespace)
+    beside = next((h for h in heads if h.namespace == shadow), None)
+    if beside is None:
+        return None, None
     pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
-    return pair, heads
+    return beside, pair
 
 
 async def _refuse_redirect_beside(set_input: MemorySetInput, source: MemoryRow) -> None:
@@ -607,16 +611,18 @@ async def _refuse_redirect_beside(set_input: MemorySetInput, source: MemoryRow) 
     row key. Where only the version of the new key the destination is written over can
     narrow it (`_new_key_narrows`), the move may leave the source deleted with no redirect,
     so a source locked `no_delete` is refused first, as a move without a redirect is
-    (423 `LOCKED`), and nothing is stored."""
+    (423 `LOCKED`), and nothing is stored. The key is read only when one of the two can
+    refuse: a narrower label, or a lock that refuses the source's deletion."""
     if naming.is_shadow(source.namespace):
         return
-    pair, heads = await _old_key_versions(source)
-    shadow = naming.shadow_of(naming.target_of(source.namespace))
-    beside = next((h for h in heads if h.namespace == shadow), None)
-    if beside is None:
-        return
     label = set_input._label
-    if label is not None and _narrows(source, label.entries, label.label_set_id):
+    narrowed = label is not None and _narrows(source, label.entries, label.label_set_id)
+    if not narrowed and not _lock.refuses(source, "delete"):
+        return
+    beside, pair = await _old_key_beside(source)
+    if beside is None or pair is None:
+        return
+    if narrowed and label is not None:
         labels.refuse_over_other_side(pair, beside, label)
     elif pair.kept_version(beside) and await _new_key_narrows(set_input, source):
         _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
@@ -723,9 +729,13 @@ async def _redirect_apart(
     written (`_refuse_redirect_beside`), unless the new key's version narrowed the label
     since: that version stays, the source is deleted once its `delete` lock allows, and
     the old key holds no redirect (False)."""
-    pair, heads = await _old_key_versions(source, deleted=True)
-    there = next((h for h in heads if h.namespace == stored_in), None)
-    kept = there is not None and there.tombstoned_at is None and pair.kept_version(there)
+    there, pair = await _old_key_beside(source, deleted=True)
+    kept = (
+        there is not None
+        and there.tombstoned_at is None
+        and pair is not None
+        and pair.kept_version(there)
+    )
     if kept:
         _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
     retired_at = version_over(source)
