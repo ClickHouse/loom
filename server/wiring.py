@@ -19,8 +19,9 @@ governance journal's guard and governed writes read, the reader of the orgs past
 deletion's Postgres batches the release leg levels the legal hold record with, the
 live sources' cards the knowledge catalogue lists, the check a label's per-item
 entries are read through, whether a request reads per-item decisions at all and which of
-them it is served, which the audit rows of their reads follow, and the recorder of the
-addresses a provisioning write names, which a mail source's guard reads.
+them it is served, which the audit rows of their reads follow, the recorder of the
+addresses a provisioning write names, which a mail source's guard reads, and the
+invitations a sign-up through a link reads and spends.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -30,7 +31,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
-    from server.auth import namespace_labels
+    from server.auth import namespace_labels, self_signup
     from server.auth.directory import use_directory
     from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
@@ -42,7 +43,7 @@ def wire() -> None:
     from server.core.retention_stamps import set_row_stamper
     from server.erasure.store import census, org_deletions
     from server.erasure.store.consent import ConsentPolicy, use_policy
-    from server.identity.app import retention_stamp, reviewers
+    from server.identity.app import invites, retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.app import anchor_lag, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -86,6 +87,7 @@ def wire() -> None:
     namespace_labels.install_request_check(publish_requests.still_holds)
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
+    self_signup.use_invites(invites.LinkSignups())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

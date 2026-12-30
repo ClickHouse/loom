@@ -813,21 +813,23 @@ handle that owns no active namespace and holds no live grant is refused. An emai
 granted at once only when it is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
 copy, and each link stays shown through later adds while the members dialog or the
-Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. When
-the server sends mail, it emails only an address an account of the org signs in with:
-the link to a password account's, and a notice to a person granted by a verified email.
-The members dialog and a repository's Access tab list each open invitation under
-**Invited**, with who made it and **Cancel**, until it is accepted, cancelled or
-expired. One whose maker's admin, account or tokens no longer stand behind it admits
-nobody now and is marked stopped while that lasts; it stays listed until it is cancelled
-or expires. Where sign-in is single sign-on only, the email is granted instead and
-reaches that person at their first sign-in. With auth off, any other handle, or an email
-no account has verified, is granted as typed instead. Whoever opens the link signed in
-accepts it on Namespaces in your org, which then switches to the namespace; a collection
-opens in Documents, a repository in Repositories and a tracker namespace on its bug
-board, none of them saved as the namespace a visit starts in. With sign-in on,
-**Settings** › **Tokens** links to Namespaces in your org for giving a person access: a
-token is for a tool, agent or script.
+Access tab stays open, until its invitation is cancelled: Loom keeps only its hash. The add
+also says whether someone with no account can sign up through the link
+([which links do](namespaces-and-sharing.md#membership-and-grants)); otherwise only an
+account accepts it. When the server sends mail, it emails a link that admits a sign-up to
+the invited address, any other link only to an address a password account of the org signs
+in with, and a notice to a person granted by a verified email. The members dialog and a
+repository's Access tab list each open invitation under **Invited**, with who made it and
+**Cancel**, until it is accepted, cancelled or expired. One whose maker's admin, account or
+tokens no longer stand behind it admits nobody now and is marked stopped while that lasts;
+it stays listed until it is cancelled or expires. Where sign-in is single sign-on only, the
+email is granted instead and reaches that person at their first sign-in. With auth off, any
+other handle, or an email no account has verified, is granted as typed instead. Whoever
+opens the link signed in accepts it on Namespaces in your org, which then switches to the
+namespace; a collection opens in Documents, a repository in Repositories and a tracker
+namespace on its bug board, none of them saved as the namespace a visit starts in. With
+sign-in on, **Settings** › **Tokens** links to Namespaces in your org for giving a person
+access: a token is for a tool, agent or script.
 
 A collection's **Share**, and the members of a namespace or a repository, tell whoever can
 change the members what a change does to the documents imported there, one sentence per
@@ -4209,14 +4211,15 @@ The To decide tabs, in order:
   changed; review the new count before confirming." A run with more rows than one call
   takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
   and written-before time and dry-runs the run's rows written in that range.
-- **Other**: what waits in the worklist kinds that have no tab of their own (memories a
-  person contradicted, misleading memories, evidence that changed, stale document
-  sections, team vocabulary terms and verifications, overdue stewardship reviews, suite
-  drafts and questions), a section per kind that says why its rows wait, each row opening
-  where it is settled: a misleading memory opens [Clean up](#clean-up) at its row. A
-  question is named by its text, as on the Worklist card, and a question whose text could
-  not be read by its inbox. A kind whose count was cut short before it found any is named
-  ("Evidence changed: the count was cut short before it found any.").
+- **Other**: what waits in the worklist kinds that have no tab of their own, a section
+  per kind, headed as on the Worklist card (Contradicted by the user, Misleading
+  memories, Evidence changed, Possibly stale sections, Possibly stale terms, Stale
+  verifications, Reviews, Draft suite cases, Channels waiting for their notice and
+  Questions). A section says why its rows wait, and each row opens where it is settled: a
+  misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
+  text, as on the Worklist card, and a question whose text could not be read by its
+  inbox. A kind whose count was cut short before it found any is named ("Evidence
+  changed: the count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
 cannot read opens it with what the role needs. After them come the To decide tabs above

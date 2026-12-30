@@ -296,31 +296,34 @@ it stamps each page of at most 10,000 decision edges, or the edges citing the ad
 kept, which it reads alone ([rolling sources](source-governance.md#rolling-sources)), a
 rolling turn (a folder, mirror or crawl turn) before its purge of at most 200, and a
 [Slack turn](document-sources.md#governance-on-a-slack-turn) before each of its two purge
-calls of at most 100 addresses (older versions, then retired moved days whole) and before it
-writes a thread without its messages past retention: one read for each thread it is about to
-render that started before the cut-off and that its own set does not cover, and none for a
-thread that started at or after it. The read is the namespace's active holds, at sequential
-consistency and as a [decision statement](clickhouse.md#decision-statements): one keyed
-statement, after one registry read in a mirror, which reads its namespace's source targets.
-Only where a hold names a source does it also read the head tags of the addresses asked and,
-under the Postgres authority, the source names of the heads committed in Postgres, each one
-statement per slice of the addresses. A hold covers an address by the address, by the
-repository it names, or by a source name of either head; before a Slack turn's write also by
-the source's own name, which covers a thread with no stored copy. A thread a hold covers at
-the governance pass's read is left as it is and owes no purge, and one a hold covers at a
-Slack turn's read is written whole and owes none. An address one covers before a governance
-purge keeps its versions, and its purge stays owed in the governance row for the next visit.
-One covered before a rolling sweep's purge counts in `rolling_deferred`, and one covered
-before a rolling turn's purge leaves the turn's queue. One covered before a page of the
-sweep's stamps is left unstamped, counts in `rolling_decisions_held` at a sweep that writes
-every page of the step, and is kept under that key for the next sweeps, which stamp it after
-the release; a hold that names the source by then leaves the whole page for the first sweep
-after the release. One covered before a Slack turn's purge of older versions leaves the
-turn's queue, and a retired moved day one covers stays queued for its whole purge. A hold
-placed after a batch's read is seen by the next batch: the window is one chunk of at most 50
-rewrites, one thread's write, one purge call, one page of stamps, or the stamps of the edges
-citing the addresses a sweep kept. A thread rewritten in a chunk's window is not purged
-below its new head, since the purge call that follows reads the holds again.
+calls of at most 100 addresses (older versions, then retired moved days whole), the read
+before the second naming every queued day the turn's own set does not cover, at most 500,
+and before it writes a thread without its messages past retention: one read for each thread
+it is about to render that started before the cut-off and that its own set does not cover,
+and none for a thread that started at or after it. The read is the namespace's active holds,
+at sequential consistency and as a [decision statement](clickhouse.md#decision-statements):
+one keyed statement, after one registry read in a mirror, which reads its namespace's source
+targets. Only where a hold names a source does it also read the head tags of the addresses
+asked and, under the Postgres authority, the source names of the heads committed in
+Postgres, each one statement per slice of the addresses. A hold covers an address by the
+address, by the repository it names, or by a source name of either head; before a Slack
+turn's write also by the source's own name, which covers a thread with no stored copy. A
+thread a hold covers at the governance pass's read is left as it is and owes no purge, and
+one a hold covers at a Slack turn's read is written whole and owes none. An address one
+covers before a governance purge keeps its versions, and its purge stays owed in the
+governance row for the next visit. One covered before a rolling sweep's purge counts in
+`rolling_deferred`, and one covered before a rolling turn's purge leaves the turn's queue.
+One covered before a page of the sweep's stamps is left unstamped, counts in
+`rolling_decisions_held` at a sweep that writes every page of the step, and is kept under
+that key for the next sweeps, which stamp it after the release; a hold that names the source
+by then leaves the whole page for the first sweep after the release. One covered before a
+Slack turn's purge of older versions leaves the turn's queue; a retired moved day one covers
+stays queued for its whole purge and takes none of that call's 100 places, and the call
+sends the 100 oldest of the days asked that no hold covers at the read. A hold placed after
+a batch's read is seen by the next batch: the window is one chunk of at most 50 rewrites,
+one thread's write, one purge call, one page of stamps, or the stamps of the edges citing
+the addresses a sweep kept. A thread rewritten in a chunk's window is not purged below its
+new head, since the purge call that follows reads the holds again.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next

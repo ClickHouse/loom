@@ -15,6 +15,9 @@ export interface SelfSignupResponse {
   org: string;
   subject: string;
   expires_at: string | null;
+  // With an invitation link: whether the account took its role. False when the grant failed
+  // after the account was made, and the link is open again for the account to accept.
+  invite_accepted: boolean;
 }
 
 // Password sign-in: email-or-namespace + password → a sign-in session: its access token, and
@@ -42,22 +45,34 @@ export async function loginWithPassword(identifier: string, password: string, or
 }
 
 /** Claim a chosen namespace as a password account, signed in. Null when self-signup is off
- *  (404, LOOM_SELF_SIGNUP=off). */
+ *  (404, LOOM_SELF_SIGNUP=off). With `invite`, an invitation link's parts, the account is
+ *  made in the link's org with the invitation's email and accepts it; a link that admits
+ *  nobody is an error, not null. */
 export async function selfSignup(
   namespace: string,
-  opts: { org?: string; email?: string; password?: string } = {},
+  opts: {
+    org?: string;
+    email?: string;
+    password?: string;
+    invite?: { secret: string; org: string; namespace: string };
+  } = {},
 ): Promise<SelfSignupResponse | null> {
   const body: Record<string, unknown> = { namespace };
   if (opts.org) body["org"] = opts.org;
   if (opts.email) body["email"] = opts.email;
   if (opts.password) body["password"] = opts.password;
+  if (opts.invite) {
+    body["org"] = opts.invite.org;
+    body["invite"] = opts.invite.secret;
+    body["invite_namespace"] = opts.invite.namespace;
+  }
   const r = await fetch("/v1/auth/self-signup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: boundedSignal(),
   });
-  if (r.status === 404) return null; // self-signup disabled
+  if (r.status === 404 && !opts.invite) return null; // self-signup disabled
   if (!r.ok) throw await apiErrorFromResponse(r);
   return readJson(r);
 }

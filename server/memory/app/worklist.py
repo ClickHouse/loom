@@ -668,8 +668,12 @@ async def _rows(
             org, namespace, scope=scope, visible_to=visible_to
         )
     # After the limit: a row whose head the Postgres authority no longer serves at this
-    # version leaves the list and stays in its kind's count.
+    # version leaves the list and stays in its kind's count. Each row is checked under the
+    # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
+    # The target's ledger: an outcome addressed to the namespace (`memory.outcome`,
+    # `run.complete`) records its `used` and `harm` there under the row's id, a row of the
+    # derived shadow too.
     totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
     items: list[Listed] = []
     for r in kept:
