@@ -1904,7 +1904,7 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     may read is looked in. An alias of `Q` names a place only in such a namespace, and
     only where the reader may read the item that asserts the alias: the item it names is
     not recorded where a withheld item of `team` asserts it, nor where it is `pub`'s,
-    which asserts no row of the link. A deleted `Q` of `team`, an ordinary namespace, is
+    which asserts no row of the link, and in neither case is its head read. A deleted `Q` of `team`, an ordinary namespace, is
     recorded, as a deleted other end is, and also where it asserts the link: its rows are
     dropped, so it is not among the asserting items the edge lists. A link from `Q` to an
     entity, whose other end is no item, records `team`'s `Q` when `team`'s `P` asserts
@@ -1913,7 +1913,8 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     `pub`'s, of `Q`, and no values read. Fails
     when a place is taken from a link's row, the namespace of its asserting item with the
     address read, without the read's check of the head stored there and of the asserting
-    item, when an alias names a place without either condition, when a deleted item that
+    item, when an alias names a place without either condition or the item it names is
+    read all the same, when a deleted item that
     asserts the link is left out of the places, or when a place is looked for only where
     the other end is an item."""
     owner, source, target, ns = link
@@ -1929,6 +1930,7 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     graph = await _graph_of(read, world, recorded[0][1], ns=recorded[0][0])
 
     assert [e._masked_under for e in graph.edges] == [recorded]
+    assert not any("docs/q-new.md" in uris for _, uris in world.head_reads)
     hiding = sorted(at for at in recorded if at[0] != "pub")
     assert [sorted(items) for items, _, _ in classed.reads] == ([hiding] if hiding else [])
     if target == BILLING:

@@ -1610,16 +1610,24 @@ it resolves on the next read, with no job:
   so it never makes a readable link appear;
 - the heads are read in rounds, one head read per namespace in each, and each round's
   heads are checked before the next. The first reads the new link owners, with the
-  aliases, candidates and aliases' owners of the ends whose rows an item the read
-  already admitted asserts (the seed, an owner an earlier page admitted, or a finding's
-  record or a decision that owns the row and resolved). The next reads the aliases and
-  candidates of the other ends the owner check kept a row toward, with their aliases'
-  owners, and a later one the items an alias names once its owner is admitted, until a
-  round adds no head (`_end_heads`). So no alias, head or check at the end of a row the
-  owner check drops is read or run. The first live head the reader may read wins, else
-  a deleted one (`gone`), else the row is dropped, as one that names nothing. A move
-  names the end's own address in `moved_from` only when the item it names is the one
-  found;
+  candidates and aliases' owners of the ends whose rows an item the read already
+  admitted asserts (the seed, an owner an earlier page admitted, or a finding's record
+  or a decision that owns the row and resolved). The next reads the candidates and
+  aliases' owners of the other ends the owner check kept a row toward, their aliases
+  read first. The item an alias names is read in the round of the alias's end when the
+  alias is a source's own mapping or its owner is one the read already admitted; only
+  an alias whose owner is still unchecked waits for the round after that check. The
+  read stops at a round that adds no head (`_end_heads`), so in-links
+  take up to three rounds and out-links up to two. No alias, head or check at the end
+  of a row the owner check drops is read or run. Each round's mirrored copies past
+  their age are rechecked in a call of their own after the earlier rounds', and the
+  plan's asks share one `knowledge_live_search_timeout_s` (`ReadPlan.confirm`): an end's
+  copy waits only what the owners' asks left, one no answer reaches in that time is
+  withheld as `recheck_unavailable` and its row dropped, and a later plan of the
+  request starts from the summed wait (`ReadPlan.follow`). The first live head the
+  reader may read wins, else a deleted one (`gone`), else the row is dropped, as one
+  that names nothing. A move names the end's own address in `moved_from` only when the
+  item it names is the one found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
@@ -1628,14 +1636,15 @@ it resolves on the next read, with no job:
   `revised` only when that link's own end found the item the node shows.
 
 The same alias and head reads also look for the item each namespace asserting a link
-stores at the address the link's rows are read from, by that address's key and stored
-forms, once the owner check kept a row of the link. It decides no end: the link's edge is masked under it
+stores at the address the link's rows are read from, by that address's stored forms
+and the aliases of its key that namespace holds, once the owner check kept a row of the
+link. It decides no end: the link's edge is masked under it
 ([field classes](sharing.md#field-classes)) when the reader may read it and an item of
-its namespace that asserts the link. A row the item read itself asserts names its address
-for this lookup only where a row of the same relation, direction and other end key
-carries an attribute: an edge with none holds no text to mask. Nothing is looked for at
-the address of an entity, a board, a finding's record or a decision. A page whose ends
-are no items makes the two reads for it.
+its namespace that asserts the link. A row the item read itself asserts names its
+address for this lookup only where a row of the same relation, direction and other end
+key carries an attribute: an edge with none holds no text to mask. Nothing is looked for
+at the address of an entity, a board, a finding's record or a decision. A page whose
+ends are no items makes the two reads for it.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
@@ -1663,9 +1672,10 @@ of its namespace's reach reaches the request: those follow the rows the reader m
 alone. A row is kept only when its owner is live and readable and its other end
 resolved, and only then is it joined into a link and counted: `degree`, a cut's
 `remaining` and every cursor count readable links alone. A decision address resolves to
-no head and its owner has none, so a lineage row is dropped and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
-copy's registration rather than its mirror, and never a copy's suffix, and the kind of
-source that wrote it, read once for the seed and the nodes an answer serves.
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
+shows the namespace a reader reads an item in, a mirrored copy's registration rather
+than its mirror, and never a copy's suffix, and the kind of source that wrote it, read
+once for the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link

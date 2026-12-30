@@ -28883,19 +28883,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       migration, no setting, no wire field; no stored row changes shape). N reads and
       checks a page's aliases and heads in rounds (`item_links_read._end_heads`): the
       owners, with what the ends of rows an item the read already admitted asserts are
-      found by, then what the other ends the check kept a row toward are found by, then
-      the items their aliases name. N-1 reads every alias and head the page's rows name
-      and checks them in one call before the check drops rows, so a copy at a dropped
-      row's end that the plan's confirmation withholds is counted into the answer's
-      coverage, a check that fails there fails the read's plan and every search plan that
-      follows it, a source is asked about the copy, and the reach check of its namespace
-      leaves its notes. While both serve, a search whose link filter reads such a row may
-      count a copy more, or serve no mirrored copy after such a failed check, on N-1 and
-      not on N; the links an answer serves are otherwise the same on both. N takes a
-      second round of alias and head reads and checks on a page whose kept rows an owner
-      it had not checked asserts. A rollback needs no step.
-      `tests/unit/test_link_filters.py` and `tests/unit/test_item_links_read.py` check
-      N's side; the mixed-version gate does not check this rule.
+      found by; then what the other ends the check kept a row toward are found by; then
+      the item an alias names whose owner was still unchecked, once its check admits that
+      owner. N-1 reads every alias and head the page's rows name and checks them in one
+      call before the check drops rows, so a copy at a dropped row's end that the plan's
+      confirmation withholds is counted into the answer's coverage, a check that fails
+      there fails the read's plan and every search plan that follows it, a source is asked
+      about the copy, and the reach check of its namespace leaves its notes. While both
+      serve, a search whose link filter reads such a row may count a copy more, or serve
+      no mirrored copy after such a failed check, on N-1 and not on N, and after such a
+      failed check N-1 also leaves out the links of readable copies from `knowledge.get`
+      with `links` and from a search's link expansion, which N serves. N rechecks a copy
+      past its age at a kept row's end after the owners' copies, in what their asks left
+      of `knowledge_live_search_timeout_s`, so it may withhold it as
+      `recheck_unavailable` and drop a link N-1 serves, and a later search plan starts
+      from the larger summed wait. N takes up to three rounds for in-links and two for
+      out-links: a link audit's resolve (`link_audits._readable`) may make a second head
+      read per namespace, and a request's `app`, `handler` and `provider` parts of
+      `Server-Timing` and its ledger row's latency may grow, where its `ch` and `pg`
+      parts do not, since a links read counts in neither (rule 1120). A rollback needs no
+      step. `tests/unit/test_link_filters.py`, `tests/unit/test_item_links_read.py` and
+      `tests/unit/test_links_expand.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

@@ -1389,6 +1389,55 @@ def _heads_read(world: LinkWorld) -> set[tuple[str, str]]:
     return {(ns, uri) for ns, uris in world.head_reads for uri in uris}
 
 
+async def test_an_alias_names_its_item_only_once_its_asserter_is_admitted(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a links read reads or checks the item an alias names before the check
+    of the item asserting the alias admitted it: an item the reader may read links an old
+    address to the seed, and a copy the reader may not read maps that address to a copy
+    the reader may read, which is neither read nor checked, so the link names nothing.
+    Once the reader may read the asserting copy, the named copy is read and checked in a
+    third round, after the owner's and the asserter's."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "pub"
+    asserter, named = f"drive/asserter#{sid}", f"drive/new#{sid}"
+    for uri in (asserter, named):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+    world.admitted.add(("acl-1", named))
+    world.doc("docs/owner.md")
+    world.link("docs/owner.md", "docs/old.md", SEED)
+    world.alias("docs/old.md", "drive/new", ns="acl-1", reason="moved", owner=asserter)
+    checks: list[list[tuple[str, str]]] = []
+
+    async def prepare(org: str, namespaces: list[str], **kw: Any) -> Any:
+        plan = await world.prepare(org, namespaces, **kw)
+        admits = plan.check
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+            checks.append([(c["namespace"], c["source_uri"]) for c in candidates])
+            return list(await admits(candidates, live=live))
+
+        plan.check = check
+        return plan
+
+    monkeypatch.setattr(item_links_read.source_access, "prepare", prepare)
+
+    assert targets(await world.get(SEED)) == []
+    assert ("acl-1", named) not in _heads_read(world)
+    assert checks == [[("acl-1", asserter)]]
+
+    world.admitted.add(("acl-1", asserter))
+    world.head_reads.clear()
+    checks.clear()
+    assert targets(await world.get(SEED)) == ["drive/new"]
+    assert checks == [[("acl-1", asserter)], [("acl-1", named)]]
+    order = [
+        next(i for i, (ns, uris) in enumerate(world.head_reads) if ns == at[0] and at[1] in uris)
+        for at in (("pub", "docs/owner.md"), ("acl-1", asserter), ("acl-1", named))
+    ]
+    assert order == sorted(set(order))  # the owner's, the asserter's, then the named copy's
+
+
 async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

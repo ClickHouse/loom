@@ -998,7 +998,8 @@ async def resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
-    its admission when it is a mirrored copy (`visible`), in the same head reads. A
+    its admission when it is a mirrored copy (`visible`), from head reads in rounds: the
+    owners first, then the ends of the rows their check keeps (`_resolve`). A
     mirrored copy among them is checked as one the caller did not name, a copy the call
     names elsewhere included: it is an end, an owner or the asserter of an alias only
     where search and listing show it to the reader. An entity is `unresolved` until the
@@ -1036,12 +1037,17 @@ async def _resolve[K: Hashable](
     among `owners` are resolved before any owner is checked, as are those at the ends
     `_read_first` names; those at the other ends are resolved once the owner check kept a
     row toward them, so no record or decision is read for a row it drops (`_held_ends`).
-    The aliases and heads are read and checked (`visible`) in rounds under the one rule of
-    `_held`: the owners with what the ends of rows an item already admitted asserts are
-    found by, then what the other ends the owner check kept a row toward are found by
-    (`_end_heads`). So no alias read, head read, reach or plan check runs for the end of a
-    row it drops: no copy there is counted into an answer's coverage, no check of it fails
-    the plan, and no source is asked about it."""
+    The aliases and heads are read and checked (`visible`) in rounds, each end under the
+    rule of `_held` (`_end_heads`), until a round adds no head: the owners, with what the
+    ends of rows an item the caller admitted asserts are found by; then what the other
+    ends the owner check kept a row toward are found by, their aliases read first; then
+    the item an alias names whose asserter was still unchecked, once its check admitted
+    that asserter (any other alias names its item in its end's round). So in-links take
+    up to three rounds, out-links two when an alias's asserter is not one the caller
+    admitted, and no alias read, head read, reach or plan check runs for the end of a row
+    the owner check drops: no copy there is counted into an answer's coverage, no check of
+    it fails the plan, and no source is asked about it. Each round's copies past their age
+    are rechecked in their own call, after the earlier rounds' (`ReadPlan.confirm`)."""
     org = scope.org
     out: dict[K, Resolved] = {}
     owners = set(owners)
@@ -1067,10 +1073,6 @@ async def _resolve[K: Hashable](
     # the item it governs from (`_decision_row`).
     decided = {uri: _decision_row(node) for uri, node in decisions.items() if node is not None}
     record_rows = {(ns, uri): decided.get(uri) or ServedRow(ns) for ns, uri in record_owners}
-    # The owners' heads are read and checked first, with what the ends of rows an item
-    # already admitted asserts are found by; then, round by round, what the other ends the
-    # owner check kept a row toward are found by, their aliases read first, and the items
-    # an alias names once its asserter is admitted, until a round adds no head.
     aliases: dict[int, list[Mapping[str, Any]]] = {}
     alias_keys: set[int] = set()
     heads: dict[Address, HeadRow] = {}
@@ -1140,9 +1142,9 @@ def _held(end: EndRef, asserting: Container[Address]) -> bool:
 
 
 def _alias_keys(ends: Mapping[Any, EndRef], asserting: Container[Address]) -> set[int]:
-    """The keys whose aliases `_end_heads` reads for the ends of `ends` whose link a row
-    the owner check keeps asserts (`_held`): an end's own key when it names a document,
-    and the keys of the side that lists it."""
+    """The alias keys of the ends of `ends` whose link a row the owner check keeps asserts
+    (`_held`): an end's own key when it names a document, and the keys of the side that
+    lists it. `_resolve` reads their aliases and `_end_heads` uses them."""
     return {
         k
         for end in ends.values()
@@ -1156,30 +1158,34 @@ def _end_heads(
     ends: Mapping[Any, EndRef],
     aliases: Mapping[int, Sequence[Mapping[str, Any]]],
     asserting: Container[Address],
-    live: Container[Address],
+    vouched: Container[Address],
 ) -> set[Address]:
     """The heads `_found` and `_with_places` read for each of `ends` whose link a row the
-    owner check keeps asserts (`_held`): the end's own address, when it names a document,
-    in the namespace of each item of `asserting` asserting it and in the seed's; the side
-    that lists it in those of the first; the item asserting each alias of either key,
-    whose check decides whether the alias counts; and where an alias a source maps itself
-    or an item of `live` asserts names an item. None for the end of a row the owner check
-    drops."""
+    owner check keeps asserts (`_held`), none for the end of a row it drops. With the
+    namespaces of the end's items of `asserting`: the end's own address, when it names a
+    document, in those and the seed's, and the side that lists it in those; the item
+    asserting each alias of the end's own key and each alias of a listing key stored in
+    one of those namespaces, whose check decides whether the alias counts; and where such
+    an alias names its item once it may count: a source's own mapping, or one an item of
+    `vouched` asserts (one an earlier round admitted, or the caller did). The item an
+    alias of any other asserter names waits for the round after its asserter's check."""
     out: set[Address] = set()
     for end in ends.values():
         if not _held(end, asserting):
             continue
-        own = [(end.key, end.address)] if _names_document(end.address) else []
-        if own:
-            out.update(_forms(scope, end, asserting))
         namespaces = sorted({ns for ns, uri in end.owners if (ns, uri) in asserting})
-        for at_key, address in [*end.listed, *own]:
+        counted: list[Mapping[str, Any]] = []
+        for at_key, address in end.listed:
             out.update(_stored_in(scope, address, namespaces))
-            for alias in aliases.get(at_key, ()):
-                if (owner := _alias_owner(alias)) is not None:
-                    out.add(owner)
-                if owner is None or owner in live:
-                    out.update(_named(scope, alias))
+            counted += [a for a in aliases.get(at_key, ()) if a["namespace"] in namespaces]
+        if _names_document(end.address):
+            out.update(_forms(scope, end, asserting))
+            counted += aliases.get(end.key, ())
+        for alias in counted:
+            if (owner := _alias_owner(alias)) is not None:
+                out.add(owner)
+            if owner is None or owner in vouched:
+                out.update(_named(scope, alias))
     return out
 
 
