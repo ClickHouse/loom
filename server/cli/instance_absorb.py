@@ -115,6 +115,7 @@ class Request:
     actor: str = ACTOR
     as_org: str | None = None
     wait_for_erasures: int = 0
+    person_addresses_file: Path | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -159,6 +160,13 @@ def add_absorb_parser(isub: Any) -> None:
         help="Land a single --org under a new name, history included (ClickHouse only)",
     )
     add_erasure_wait(p, requires="With ClickHouse alone. ")
+    p.add_argument(
+        "--person-addresses-file",
+        type=Path,
+        metavar="PATH",
+        help="With --as-org, a local file of historical source email addresses, one per "
+        "line, to translate matching stored identifiers without creating accounts or grants",
+    )
     p.add_argument(
         "--source-secret-file",
         type=Path,
@@ -261,6 +269,7 @@ def run_absorb(args: argparse.Namespace) -> int:
                 ("--org", args.orgs),
                 ("--as-org", args.as_org),
                 ("--wait-for-erasures", args.wait_for_erasures),
+                ("--person-addresses-file", args.person_addresses_file),
                 ("--source-secret-file", args.source_secret_file),
                 ("--live", args.live),
             )
@@ -284,6 +293,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         raise AbsorbRefused("name the source with --from-clickhouse, or an absorb with --abandon")
     if args.wait_for_erasures and args.from_postgres:
         raise AbsorbRefused("--wait-for-erasures requires ClickHouse alone")
+    if args.person_addresses_file and not args.as_org:
+        raise AbsorbRefused("--person-addresses-file requires --as-org")
     request = Request(
         clickhouse=args.from_clickhouse,
         clickhouse_password=os.environ.get(PASSWORD_ENV, ""),
@@ -292,6 +303,7 @@ def run_absorb(args: argparse.Namespace) -> int:
         orgs=tuple(args.orgs),
         as_org=args.as_org,
         wait_for_erasures=args.wait_for_erasures,
+        person_addresses_file=args.person_addresses_file,
         source_root=_root(args.source_secret_file),
         live=args.live,
         dry_run=args.dry_run,
@@ -1367,6 +1379,7 @@ def _preflight(
                 orgs[0],
                 request.as_org,
                 _resealer(request.source_root),
+                addresses_file=request.person_addresses_file,
             )
         except move_ch.MoveRefused as e:
             raise AbsorbRefused(f"--as-org: {e}") from e

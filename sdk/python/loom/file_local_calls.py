@@ -182,7 +182,16 @@ def _mapping_writes(mapping: ast.expr, field: str) -> Iterator[tuple[ast.expr | 
             yield None, "*"
 
 
-def _writes(tree: ast.Module) -> set[str]:
+# The dynamic writes recognized by _mutations can hide any name, even one
+# absent from the source. Python also normalizes non-ASCII identifiers.
+_DYNAMIC_WRITES = frozenset(
+    "setattr delattr __class__ __dict__ vars globals locals modules".split()
+)
+
+
+def _writes(
+    tree: ast.Module, *, source: str | None = None, watched: frozenset[str] = frozenset()
+) -> set[str]:
     """Unknown writes through aliases affect the whole package, unless the receiver is local."""
     # A base class can choose a metaclass for its subclasses or be replaced outright.
     fields = {
@@ -191,7 +200,14 @@ def _writes(tree: ast.Module) -> set[str]:
         if isinstance(cls, ast.ClassDef)
         and (cls.keywords or cls.decorator_list or _bindings(cls)["__getattribute__"])
     }
-    instances = _instances(tree)
+    if (
+        watched
+        and source is not None
+        and source.isascii()
+        and not any(n in source for n in watched | _DYNAMIC_WRITES)
+    ):
+        return fields
+    instances = None
     names = _bindings(tree)
     classes = {
         n.name
@@ -204,6 +220,11 @@ def _writes(tree: ast.Module) -> set[str]:
     for receiver, name in _mutations(tree):
         if name in ("__class__", "__dict__"):
             name = "*"
+        # Keep wildcards and qualified dictionary keys as well as exact names.
+        if watched and name.isidentifier() and name not in watched:
+            continue
+        if instances is None:
+            instances = _instances(tree)
         if isinstance(receiver, ast.Attribute) and receiver.attr == "__class__":
             receiver = receiver.value
         if isinstance(receiver, ast.Name) and receiver in instances:
@@ -502,8 +523,13 @@ def source_tree(path: str, sources: Mapping[str, str], trees: dict[str, ast.Modu
     return trees[path]
 
 
-def method_scope(sources: Mapping[str, str], trees: dict[str, ast.Module]) -> MethodScope | None:
-    """Account for visible writes even when the catalog supplies the call link."""
+def method_scope(
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    *,
+    watched: frozenset[str] = frozenset(),
+) -> MethodScope | None:
+    """Account for writes to the specified names, or to every name for an open search."""
     if sum(map(len, sources.values())) > 1024 * 1024:
         return None
     packages: dict[str, set[str]] = {}
@@ -515,7 +541,7 @@ def method_scope(sources: Mapping[str, str], trees: dict[str, ast.Module]) -> Me
         for path in sorted(sources):
             tree = source_tree(path, sources, trees)
             root = _package(path)
-            writes = _writes(tree)
+            writes = _writes(tree, source=sources[path], watched=watched)
             packages.setdefault(root, set()).update(writes)
             if "*" in writes:
                 unknown.setdefault(root, set()).add(path)
@@ -604,16 +630,16 @@ def _isolated_calls(
 
 def candidates(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
-) -> tuple[Link, ...]:
-    """Only the downstream import and data-flow checks may use these candidates."""
+) -> tuple[tuple[Link, ...], MethodScope | None]:
+    """Lend the checked scope to the other source proofs during construction."""
     if not sources or not (rows := _rows(catalog)):
-        return ()
+        return (), None
     functions = {}
     targets = {}
     paths = {r.path for r in rows.values()}
     scope = method_scope(sources, trees)
     if scope is None:
-        return ()
+        return (), None
     isolated = _isolated_calls(scope, trees, set(sources)) if scope.unknown else None
     for path in sorted(paths):
         for row, fn in _functions(path, trees[path], rows):
@@ -640,7 +666,7 @@ def candidates(
                 continue
             seen.add((link, module))
             if len(seen) > 256:
-                return ()
+                return (), scope
             tree = trees[caller.path]
             if scope.replaced(link, module, isolated=isolated):
                 continue
@@ -654,4 +680,4 @@ def candidates(
             elif not _direct_import(tree, link, sources):
                 continue
             result.append(link)
-    return tuple(result)
+    return tuple(result), scope

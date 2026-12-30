@@ -135,7 +135,7 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
     unknown, and an edge to it is never removed. A version the request's label scope
     leaves out, read whole or short, is no row of the key (`upstream_reads.ladder_versions`):
     a write acts on the key as its caller sees it."""
-    versions = standing_lines(read.versions.get(key, []))
+    versions = standing_lines(read.versions.get(key, []), now)
     heads: dict[str, Version] = {}
     for v in versions:
         if v.memory_id not in heads or v.version > heads[v.memory_id].version:
