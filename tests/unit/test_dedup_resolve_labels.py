@@ -75,10 +75,17 @@ class _Table:
         return [r for r in self.rows.values() if r.org == ORG and r.namespace in names]
 
     async def live_heads(
-        self, org: str, ids: Sequence[str], namespaces: Sequence[str], **_: Any
+        self,
+        org: str,
+        ids: Sequence[str],
+        namespaces: Sequence[str],
+        *,
+        label: LabelScope | None = None,
+        **_: Any,
     ) -> list[IdHead]:
-        """One statement over the names; a head the scope leaves out is dropped after it."""
-        scope = await label_scope.scope(org, namespaces)
+        """One statement over the names of `label`, the request's scope unless given; a
+        head that scope leaves out is dropped after it."""
+        scope = label if label is not None else await label_scope.scope(org, namespaces)
         self.statements.append(("live_heads", tuple(sorted(ids))))
         heads = [
             IdHead(
@@ -283,12 +290,13 @@ async def test_a_row_rewritten_under_a_set_the_caller_does_not_read_is_left(
 ) -> None:
     """A head rewritten since the pair was read, under a label set the caller does not
     read, is judged as one gone since: nothing of it is cleared or tombstoned, even with
-    the text and the duplicate mark the pair was read with. Fails when the write judges
-    the head it lands over by its text and mark alone."""
+    the text and the duplicate mark the pair was read with, and its lock, taken since, is
+    not reported. Fails when the write judges the head it lands over by its text and mark
+    alone, or reports the lock (423) of a head the caller may not read."""
     table = _Table([_row(CANON, SHADOW), _dup(SHADOW)])
     table.install(monkeypatch, _scope())
     table.moves[(SHADOW, moved)] = table.rows[(SHADOW, moved)].model_copy(
-        update={"label_set_id": HIDDEN, "version": 2}
+        update={"label_set_id": HIDDEN, "version": 2, "lock_mode": "no_delete"}
     )
     out, _ = await _resolve(table, decision)
     if answer == 404:

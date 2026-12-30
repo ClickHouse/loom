@@ -675,6 +675,7 @@ async def live_heads(
     strong: bool,
     ch: _CHClient | None = None,
     own_actor: str = "",
+    label: LabelScope | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -684,9 +685,11 @@ async def live_heads(
     A head the request's label scope leaves out is absent, unless `own_actor`, a write's
     writer, wrote it in a derived shadow (`label_scope.OWN_ACTOR_COLUMNS`):
     - `namespaces` given: the heads in these and their readable shadows, the same names
-      under either authority, judged by the request's scope of them; an empty list reads
-      none. On ClickHouse the namespaces go a form field a statement, and each head is
-      judged after its version is resolved (`label_scope.admits`).
+      under either authority, judged by the request's scope of them, or by `label`, a
+      scope of them no wider than the request's, when given; an empty list reads none. On
+      ClickHouse the namespaces go a form field a statement, and each head is judged
+      after its version is resolved (`label_scope.admits`); Postgres binds the scope in
+      its statement (`label_scope.pg_namespaces`), and its heads carry no label column.
     - None: the heads of every namespace of `org` under the request's org-wide scope.
       While that scope leaves rows out, the heads carry their label columns and each is
       judged by its own namespace's scope (`_readable`). An org-wide read serves no shadow
@@ -702,7 +705,8 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    label = await label_scope.scope(org, namespaces)
+    if label is None:
+        label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -991,15 +995,17 @@ async def served_heads_by_ids(
     each under the name it is stored in, where a write settles it. `strong` reads with
     sequential consistency, for a write that acts on the heads.
 
-    The heads are found in one statement over the names the request reads (`live_heads`)
-    and only those `label` admits are read whole, under their names
-    (`heads_by_ids_for_write`), so a head the caller may not read costs no statement of its
-    own: the statements depend on the heads served alone. Each head served is noted for
-    the request's audit rows that name it (`audit_label.note`)."""
-    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch)
+    The heads are found in one statement under `label` (`live_heads`), and only those it
+    admits are read whole, under their names (`heads_by_ids_for_write`), so a head the
+    caller may not read costs no statement of its own: the statements depend on the heads
+    served alone. Each head served is noted for the request's audit rows that name it
+    (`audit_label.note`). An id held under two keys of one name answers with that name's
+    newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
+    the id out."""
+    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
     by_name: dict[str, set[str]] = {}
     for head in heads:
-        if head.tombstoned_at is None and label_scope.admits(head, label, table="loom.memory"):
+        if head.tombstoned_at is None:
             by_name.setdefault(head.namespace, set()).add(head.memory_id)
     served: dict[str, MemoryRow] = {}
     for name, ids in sorted(by_name.items()):
