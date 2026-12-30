@@ -1265,7 +1265,10 @@ already restored shows it restored, and one written or retired since shows "Chan
 since". A row shows as restored only while
 `memory.statuses` reads it no longer retired behind that memory, so the record of an
 Undo whose restore failed still offers Undo, and so does a row whose state could not be
-read: a repeat Undo of a restored row answers restored.
+read: a repeat Undo of a restored row answers restored. `memory.statuses` names a
+successor only to a reader who may read it, so a row retired behind one the reader may
+not read counts as still retired behind that memory and offers Undo, whose restore checks
+the memory it is retired behind (`if_superseded_by`).
 
 A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
 replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads

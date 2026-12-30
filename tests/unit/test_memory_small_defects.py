@@ -604,6 +604,48 @@ async def test_bounded_get_names_an_in_scope_successor_that_is_itself_superseded
 
 
 @pytest.mark.asyncio
+async def test_statuses_name_a_successor_only_when_the_caller_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.statuses names the id of a successor the caller does not read: a
+    row its labels hide, one outside its scope, or one no row holds read alike. The
+    successors of the answer are judged in one read, inside the request's scope."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryStatusesInput
+    from server.memory.app import query
+
+    ids = [f"00000000-0000-0000-0000-00000000000{n}" for n in range(1, 6)]
+    stored = [
+        {"memory_id": ids[0], "status": "superseded", "superseded_by": ids[3], "expired": False},
+        {"memory_id": ids[1], "status": "superseded", "superseded_by": ids[4], "expired": False},
+        {"memory_id": ids[2], "status": "active", "superseded_by": "", "expired": False},
+    ]
+
+    async def statuses_by_ids(org: str, ns: str, asked: list[str], **_: Any) -> list[dict]:
+        return stored
+
+    asked: list[tuple[list[str], list[str]]] = []
+
+    async def read_ids_in_scope(
+        org: str, nss: list[str], memory_ids: list[str], *, scope: Any, ch: Any = None
+    ) -> set[str]:
+        asked.append((nss, sorted(memory_ids)))
+        return {ids[3]}
+
+    monkeypatch.setattr(memory_repo, "statuses_by_ids", statuses_by_ids)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
+    out = await query.handle_memory_statuses(
+        MemoryStatusesInput(org="o", namespace="n", memory_ids=ids[:3])
+    )
+    assert [(r.memory_id, r.status, r.superseded_by) for r in out.rows] == [
+        (ids[0], "superseded", ids[3]),
+        (ids[1], "superseded", ""),
+        (ids[2], "active", ""),
+    ]
+    assert asked == [(["n"], [ids[3], ids[4]])]
+
+
+@pytest.mark.asyncio
 async def test_read_ids_in_scope_read_any_status_live_or_deleted_inside_the_scope() -> None:
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store.dedup import read_ids_in_scope

@@ -757,9 +757,9 @@ A superseded hit names its successor's key while the condition admits the succes
 live row, and its id while it admits the successor's deleted row
 (`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
 Of a successor id held under two keys, the live row is read before a deleted one.
-`memory.get` and `memory.bulk_get` name a superseded row's successor by id under the same
-rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`), on every read,
-narrowed or not.
+`memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's successor by
+id under the same rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`),
+on every read, narrowed or not.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -2179,13 +2179,20 @@ The search trace log records the keys each search served, whoever asked, so each
 it judges them. A row of `memory.search_trace_log` lists only the returned keys at which
 the request's scope reads a row in the namespace or its shadow (`reads.hidden_keys`, its
 `read`), and its `result_count` leaves the others out, so neither an admin reading another
-caller's searches nor a reader whose entry lapsed is served a key its labels hide. It
-fails closed: a key no memory row holds, a chunk's, is not listed. The page is ordered and
-cut by its other columns before any key is judged. `run.get` leaves out of `recalled_keys`,
-and of its `recalled` count, each key of the run's trace the scope reads no row of
-(`key_holders.keys_hidden`), and `memory.outcome_run` neither credits nor counts in
-`keys_matched` such a key, and credits only the rows at the run's keys the scope reads,
-the shadow's included.
+caller's searches nor a reader whose entry lapsed is served a key its labels hide. A
+chunk's id (`chunk:<session>:<index>`) is listed while the scope reads a live chunk there
+(`reads.read_chunks`, under the condition the chunk leg renders for `memory_chunks`) that
+follows the row it was cut from, as an evidence export judges a chunk: that row's key is
+not hidden, and no row of the chunk's writer at that key is left out
+(`withheld_writer_keys`). A chunk cut from no memory row, a transcript's, is judged by its
+own label columns. It fails closed: a key no row holds, or an id at which the scope reads
+no live chunk, because its label or removal hides it or it is gone, is not listed, and a
+read that fails serves no row. The page is ordered and cut by its other columns before any
+key is judged. `run.get` leaves out of `recalled_keys`, and `run.get` and `run.complete`
+leave out of their `recalled` count, each key of the run's trace the scope reads no row of
+(`key_holders.keys_hidden`); `run.complete` counts under a narrowed request too, as it names
+no key. `memory.outcome_run` neither credits nor counts in `keys_matched` such a key, and
+credits only the rows at the run's keys the scope reads, the shadow's included.
 
 ### Audit rows of labelled rows
 

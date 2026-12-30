@@ -53,7 +53,8 @@ class _FakeCH:
 @pytest.fixture(autouse=True)
 def keys_asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str]]]:
     """The label read of the keys the rows list (`hidden_keys`), whose label scope reads a
-    row of each; each call's org, namespace and keys."""
+    row of each but a chunk's id, which no memory row holds; each call's org, namespace and
+    keys."""
     import server.memory.store as memory_repo
     from server.memory.store import HiddenKeys
 
@@ -61,7 +62,8 @@ def keys_asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str
 
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         asked.append((org, namespace, sorted(keys)))
-        return HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
+        held = {k for k in keys if not k.startswith("chunk:")}
+        return HiddenKeys(set(), held, {k: [{"memory_key": k}] for k in held})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     return asked
@@ -157,10 +159,35 @@ async def test_a_row_lists_no_key_the_readers_labels_hide(monkeypatch, keys_aske
     assert keys_asked == [("o", "n", ["k1", "k2", "k3"])]
 
 
-async def test_a_row_lists_no_key_no_memory_row_holds(monkeypatch, keys_asked):
-    """A chunk's key names no memory row, so nothing says whom it may be served to: a row
-    lists only the keys at which the reader's label scope reads a row, and the page is
-    ordered before any key is judged, by columns other than the keys and their scores."""
+def _chunks_read(
+    monkeypatch: pytest.MonkeyPatch,
+    found: list,
+    withheld: set | None = None,
+) -> list[tuple[str, object]]:
+    """The read of the chunks at the ids the rows list answers `found`, and the read of
+    the rows those chunks were cut from withholds `withheld`; each call's read and what it
+    was asked."""
+    import server.memory.store as memory_repo
+
+    asked: list[tuple[str, object]] = []
+
+    async def read_chunks(org: str, namespace: str, chunks, **_kw) -> list:
+        asked.append(("chunks", sorted(chunks)))
+        return found
+
+    async def withheld_writer_keys(org: str, namespace: str, writers, **_kw) -> set:
+        asked.append(("writers", sorted(writers)))
+        return set(withheld or ())
+
+    monkeypatch.setattr(memory_repo, "read_chunks", read_chunks)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", withheld_writer_keys)
+    return asked
+
+
+async def test_a_row_lists_no_key_no_row_the_reader_reads_holds(monkeypatch, keys_asked):
+    """A key no memory row holds, and a chunk's id at which the reader reads no live chunk,
+    say nothing of whom they may be served to: neither is listed, and the page is ordered
+    before any key is judged, by columns other than the keys and their scores."""
     import server.memory.store as memory_repo
     from server.memory.store import HiddenKeys
 
@@ -169,15 +196,94 @@ async def test_a_row_lists_no_key_no_memory_row_holds(monkeypatch, keys_asked):
         return HiddenKeys(set(), {"k1"}, {"k1": [{"memory_key": "k1"}]})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
-    chunk = {**_ROW, "returned_keys": ["k1", "chunk:s1:3"], "returned_scores": [0.9, 0.6]}
-    fake = _FakeCH([chunk])
+    asked = _chunks_read(monkeypatch, [])
+    listed = ["k1", "chunk:s1:3", "summary:s1", "chunk:no-index"]
+    chunk = {**_ROW, "returned_keys": listed, "returned_scores": [0.9, 0.6, 0.5, 0.4]}
+    fake = _FakeCH([chunk | {"result_count": 4}])
     monkeypatch.setattr(ms, "get_client", lambda: fake)
     out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
     assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
         (["k1"], [0.9], 1)
     ]
+    assert asked[:1] == [("chunks", [("s1", 3)])]
+    assert keys_asked == [("o", "n", ["k1", "summary:s1"])]
     order = fake.sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
     assert "returned_keys" not in order and "returned_scores" not in order
+
+
+async def test_a_chunk_the_reader_is_served_stays_listed_and_counted(monkeypatch, keys_asked):
+    """Fails when a row leaves out a chunk's id at which the reader reads a live chunk,
+    one cut from a memory row it reads or from none (a transcript's): a search served it,
+    and the reader is served it now. The memory keys and the chunks' rows are judged in
+    one read each, after the one read of the chunks."""
+    from server.memory.store import ReadChunk, WriterKey
+
+    cut = WriterKey("a", "-", "k1")
+    asked = _chunks_read(
+        monkeypatch,
+        [
+            ReadChunk("memory.set:k1", 0, cut),
+            ReadChunk("s1", 3, WriterKey("a", "u1", "")),
+        ],
+    )
+    listed = ["k2", "chunk:memory.set:k1:0", "chunk:s1:3"]
+    row = {**_ROW, "returned_keys": listed, "returned_scores": [0.9, 0.6, 0.5], "result_count": 3}
+    fake = _FakeCH([row])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
+        (listed, [0.9, 0.6, 0.5], 3)
+    ]
+    assert asked == [("chunks", [("memory.set:k1", 0), ("s1", 3)]), ("writers", [cut])]
+    assert keys_asked == [("o", "n", ["k1", "k2"])]
+
+
+async def test_a_chunk_hidden_from_the_reader_is_not_listed_or_counted(monkeypatch, keys_asked):
+    """Fails when a row lists, or counts in `result_count`, a chunk's id the reader is not
+    served: no live chunk there it reads (its labels or removals hide it, or it is gone),
+    or one cut from a memory key whose rows are hidden from it, or from a writer's rows of
+    the key one of which it does not read."""
+    import server.memory.store as memory_repo
+    from server.memory.store import HiddenKeys, ReadChunk, WriterKey
+
+    async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
+        keys_asked.append((org, namespace, sorted(keys)))
+        read = {k: [{"memory_key": k}] for k in keys if k != "k2"}
+        return HiddenKeys({"k2"}, set(keys), read)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    withheld = WriterKey("a", "u2", "k3")
+    _chunks_read(
+        monkeypatch,
+        [
+            ReadChunk("memory.set:k2", 0, WriterKey("a", "-", "k2")),
+            ReadChunk("memory.set:k3", 1, withheld),
+        ],
+        {withheld},
+    )
+    listed = ["k1", "chunk:s1:3", "chunk:memory.set:k2:0", "chunk:memory.set:k3:1"]
+    row = {**_ROW, "returned_keys": listed, "returned_scores": [0.9, 0.8, 0.7, 0.6]}
+    fake = _FakeCH([row | {"result_count": 4}])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
+        (["k1"], [0.9], 1)
+    ]
+
+
+async def test_a_chunk_read_that_fails_serves_no_row(monkeypatch):
+    """The read of the chunks decides which ids are listed: one that fails raises, and no
+    row is served as stored."""
+    import server.memory.store as memory_repo
+
+    async def read_chunks(*_a, **_kw) -> list:
+        raise RuntimeError("the chunk read failed")
+
+    monkeypatch.setattr(memory_repo, "read_chunks", read_chunks)
+    fake = _FakeCH([{**_ROW, "returned_keys": ["k1", "chunk:s1:3"]}])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    with pytest.raises(RuntimeError, match="chunk read"):
+        await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
 
 
 async def test_a_reader_sees_only_the_rows_stamped_for_it(monkeypatch):

@@ -14,12 +14,12 @@ search, ask or list carries no `superseded` row unless the call asks
 may read that row, deleted or not, and '' when it may not) and
 the moment it was retired (`superseded_at`), read by key from the memory
 authority's heads (`loom.memory_current` under Postgres, `loom.memory` under
-ClickHouse). `memory.get` and `memory.bulk_get` name a superseded row's successor by id
-under the same rule (`shown_successors`). The mirror's own `status` is trusted for the
-predicate: the supersession write re-emits both tables (`supersede_duplicates` in the
-repository), so the `memory_embeddings` rows behind superseded memories carry
-`superseded` and every superseded row names a successor. The successor
-read stays inside the request's read scope, like `served_duplicates`.
+ClickHouse). `memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's
+successor by id under the same rule (`shown_successors`). The mirror's own `status` is
+trusted for the predicate: the supersession write re-emits both tables
+(`supersede_duplicates` in the repository), so the `memory_embeddings` rows behind
+superseded memories carry `superseded` and every superseded row names a successor. The
+successor read stays inside the request's read scope, like `served_duplicates`.
 """
 
 from __future__ import annotations

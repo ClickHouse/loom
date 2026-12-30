@@ -502,11 +502,18 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 
 
 async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] | None:
-    """Distinct keys memory.search returned under the run; None when the
-    trace log is off (absence of telemetry is not zero recalls)."""
+    """Distinct keys memory.search returned under the run, less each key whose rows the
+    request's label scope reads none of; None when the trace log is off (absence of
+    telemetry is not zero recalls). A trace row lists every key its search served, whoever
+    searched, and a label may have lapsed since: run.get serves, and it and run.complete
+    count, only the keys the caller's labels do not hide (`key_holders.keys_hidden`)."""
     if not settings.search_trace_log_enabled:
         return None
-    return await runs_store.traced_recall_keys(ch, org, ns, run_id)
+    traced = await runs_store.traced_recall_keys(ch, org, ns, run_id)
+    if not traced:
+        return traced
+    hidden = await key_holders.keys_hidden(org, ns, traced)
+    return [k for k in traced if k not in hidden]
 
 
 async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
@@ -2342,11 +2349,6 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
-    if recalled:
-        # A trace row lists every key its search served, whoever searched: the caller is
-        # served, and counts, only those its label scope reads a row of.
-        hidden = await key_holders.keys_hidden(input.org, input.namespace, recalled)
-        recalled = [k for k in recalled if k not in hidden]
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).

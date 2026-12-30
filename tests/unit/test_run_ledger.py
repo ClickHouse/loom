@@ -121,7 +121,13 @@ def env(monkeypatch):
     async def no_questions(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
+        return memory_repo.HiddenKeys(set(), set(keys))
+
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
+    # The caller's labels read a row at every key a run's searches served, unless a case
+    # says otherwise.
+    monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
@@ -437,6 +443,33 @@ def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) 
     out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
     assert out.recalled_keys == ["ci:flaky", "ci:retry", "ci:stashed"]
     assert out.recalled == 3
+    assert asked == [["ci:flaky", "ci:retry", "secret"]]
+
+
+def test_run_complete_counts_no_traced_key_the_callers_labels_hide(env, monkeypatch) -> None:
+    """Fails when run.complete counts in `recalled` a key the trace log recorded under the
+    run that the caller's label scope reads no row of, as run.get leaves it out."""
+    from server.memory import store as memory_repo
+    from server.memory.store import HiddenKeys
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    fake, _, h = env
+    asked: list[list[str]] = []
+
+    async def traced(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
+        return ["ci:flaky", "secret", "ci:retry"]
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        asked.append(sorted(keys))
+        return HiddenKeys({"secret"}, set(keys))
+
+    monkeypatch.setattr(h.runs_store, "traced_recall_keys", traced)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+    out = asyncio.run(h.handle_run_complete(close))
+    assert out.recalled == 2
     assert asked == [["ci:flaky", "ci:retry", "secret"]]
 
 

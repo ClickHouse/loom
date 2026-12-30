@@ -1243,7 +1243,8 @@ class MemoryStatus(BaseModel):
     # The row's status now (`active`, `conflicted`, `superseded`, ...); `deleted` when
     # tombstoned.
     status: str
-    # The memory a `superseded` row is retired behind; empty otherwise.
+    # The id of the memory a `superseded` row is retired behind, while the caller may read
+    # that row, live or deleted; empty otherwise.
     superseded_by: str = ""
     # Past its `expires_at` and not swept yet: recall no longer serves it, and
     # `memory.touch` with `clear_expiry` brings it back.
