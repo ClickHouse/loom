@@ -40,6 +40,60 @@ def test_a_stem_listing_matches_ignoring_case() -> None:
     assert "lowerUTF8" in source
 
 
+def test_a_pascal_case_file_is_looked_up_by_its_own_stem() -> None:
+    class _Repo:
+        def __init__(self) -> None:
+            self.names: list[str] = []
+
+        async def list_files(self, org: str, ns: str, *, stem: str, limit: int) -> Any:
+            return [{"path": "src/Parse.java"}], 1
+
+        async def symbols_by_name(
+            self, org: str, ns: str, name: str, *, path: str, limit: int
+        ) -> Any:
+            self.names.append(name)
+            if name == "Parse":
+                return [{"path": path, "name": "Parse", "kind": "class"}]
+            return []
+
+        async def chunks_for_paths(
+            self, org: str, ns: str, model: str, paths: list[str], *, per_path: int
+        ) -> Any:
+            return [
+                {
+                    "chunk_id": "c1",
+                    "path": paths[0],
+                    "scope": "Parse",
+                    "kind": "class_skeleton",
+                    "start_line": 1,
+                    "end_line": 4,
+                    "content": "class Parse {}",
+                    "symbol_ids": ["s1"],
+                    "context_description": "",
+                }
+            ]
+
+    other = CodeUnit(
+        unit_id="c0",
+        path="src/Other.java",
+        start_line=1,
+        end_line=2,
+        symbol="check",
+        kind="function",
+        body="",
+        description="",
+        score=0.2,
+    )
+    repo = _Repo()
+
+    async def go() -> list[CodeUnit]:
+        return await lead_stem_files(repo, "o", "n", "m", "how does it parse a schema", [other])
+
+    out = asyncio.run(go())
+    assert repo.names == ["Parse"]
+    assert out[0].path == "src/Parse.java"
+
+
 def test_only_a_file_that_defines_the_word_leads() -> None:
     listed = [
         "packages/zod/src/v4/core/parse.ts",

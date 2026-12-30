@@ -63,8 +63,13 @@ def question_keywords(query: str) -> list[str]:
     return words
 
 
+def _file_stem(path: str) -> str:
+    """The basename without its extension, in the spelling the file uses."""
+    return path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+
+
 def _stem(path: str) -> str:
-    return path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+    return _file_stem(path).lower()
 
 
 def _defines(keyword: str, name: str) -> bool:
@@ -128,7 +133,11 @@ async def lead_stem_files(
             for path in listed:
                 if _stem(path) != word or _skipped(path):
                     continue
-                symbols.extend(await repo.symbols_by_name(org, ns, word, path=path, limit=_LISTED))
+                # The question word is lowercase. The symbol index matches the file's spelling,
+                # so `Parse.java` is looked up as `Parse`.
+                symbols.extend(
+                    await repo.symbols_by_name(org, ns, _file_stem(path), path=path, limit=_LISTED)
+                )
             for path in files_defining(word, listed, symbols):
                 if path not in paths:
                     paths.append(path)
