@@ -20,18 +20,25 @@ compute from the item read (`links_derived`), fits the graph to what the reply b
 leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
 serves, so access that ends before it is sent refuses it. A search with `expand` reads
 those of every hit it serves at once, at depth 1 (`expand`).
+
+The statements that read the items a read starts from (`seed_refs`), the items a
+search's hits are stored at (`_placed`) and its pages (`node_links`) count in no part of
+the request's work (`uncounted`): their rows and bytes follow rows the reader may not
+read, which the checks drop after the read.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 from collections import defaultdict
 from collections.abc import (
     Callable,
     Collection,
     Container,
+    Coroutine,
     Hashable,
     Iterable,
     Mapping,
@@ -43,13 +50,20 @@ from enum import Enum
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth.context import current_auth
+from server.auth.context import current_auth, request_memos_apart
+from server.auth.fail_closed import noting_unverified_private
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
+from server.core.ch import (
+    decision_reads,
+    plain_reads,
+    query_step_tag,
+    query_tag,
+    uncounted_in_request,
+)
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
@@ -389,7 +403,9 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     forms of it, then those of the addresses its aliases name it by: the aliases it
     asserts whose canonical address is its stored one or, for a mirrored copy, its
     `address` without the suffix. One alias read serves every item a form field holds; an
-    item at an address no link can name keeps no key."""
+    item at an address no link can name keeps no key. For refs no check admitted, such as
+    the issue a closure reads the links at, whose alias read reads the aliases of whatever
+    item is stored at their address, a caller runs it uncounted (`uncounted`)."""
     own = [
         _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
     ]
@@ -477,10 +493,11 @@ async def seed_refs(
     address finds it, by the read check alone (`visible` with `named`). An item missing,
     deleted or unreadable is absent. One node, one seed: of the items at one address, or
     at one address key (spellings that differ by a web fragment or the case of a host),
-    the first named."""
+    the first named. The candidates' heads are read and checked uncounted in the request
+    (`uncounted`): a hidden candidate's head is read before the check refuses it."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
-    heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
-    seen = await visible(scope.org, scope, heads.values(), named=True)
+    wanted = {a for found in candidates.values() for a in found}
+    heads, seen = await uncounted(_named_heads(scope, wanted))
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
         if (at := next((a for a in where if a in seen), None)) is None:
@@ -507,6 +524,55 @@ async def seed_refs(
         seeds.setdefault(ref.node_key if ref.keys else ref.address, ref)
     proofs = (seen[_at(ref)] for ref in seeds.values())
     return list(seeds.values()), tuple(p for p in proofs if p is not None)
+
+
+async def _named_heads(
+    scope: LinkScope, wanted: Iterable[Address]
+) -> tuple[dict[Address, HeadRow], dict[Address, Admitted | None]]:
+    """The heads of `wanted`, items a caller names, and the admission of each the reader
+    may read live (`visible` with `named`)."""
+    heads = await head_rows(scope.org, wanted)
+    return heads, await visible(scope.org, scope, heads.values(), named=True)
+
+
+# The name under which every uncounted links read of a request keeps the request's memos
+# apart (`uncounted`): none of them counts, so they share one set.
+_APART: Final = "knowledge.links"
+
+
+async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s answer, its statements counted in no part of the request
+    (`ch.uncounted_in_request`): a read whose statements, rows and bytes follow rows the
+    reader may not read, which its checks drop after the read. It reads and fills copies
+    of the request's memos and of those bound to its principal (`request_work.memos_apart`,
+    `context.request_memos_apart`), so no later read of the request skips a statement for
+    a fact it learned, such as a label scope a dropped row's decision end made it build.
+    Every such read of the request shares one set of those copies: none of them counts.
+    Its label scopes start empty, and their gate checks and item loads from what the
+    request judged, to which each such read adds what the request judged since the last,
+    so a scope it builds again loads and checks nothing the request judged before such
+    reads or between them, and no check that fails only then marks the request.
+    Its logs are logged once it ends, the time stays in the request's, and a check it
+    could not verify still marks the answer the server's, whether it answers or raises
+    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request
+    in a pass that binds a work bag, it counts as the work around it does and shares that
+    work's request memos; the memos bound to the principal stay apart. `work` is an
+    unstarted coroutine, awaited inside the block."""
+    return await noting_unverified_private(
+        work, uncounted_in_request(memos_apart=_APART), request_memos_apart(_APART)
+    )
+
+
+def _read_uncounted[**P, T](
+    read: Callable[P, Coroutine[Any, Any, T]],
+) -> Callable[P, Coroutine[Any, Any, T]]:
+    """`read`, each call run uncounted in the request (`uncounted`)."""
+
+    @functools.wraps(read)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        return await uncounted(read(*args, **kwargs))
+
+    return run
 
 
 async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
@@ -1295,6 +1361,7 @@ class _Read:
         return [r for r in rows if r.link < bound]
 
 
+@_read_uncounted
 async def node_links(
     scope: LinkScope,
     seeds: Sequence[SeedRef],
@@ -1330,7 +1397,12 @@ async def node_links(
     other end and leaves checking it to the caller: each link's `other_address` is its
     end as stored, and `resolved` is empty. No row stored under a relation `skip` names
     is read: every caller passes the derived rules' names of the registry its relations
-    resolve in (`RelationIndex.derived_names`), whose links are computed at read."""
+    resolve in (`RelationIndex.derived_names`), whose links are computed at read.
+    How many pages a seed reads, and the rows and bytes each statement reads, follow the
+    rows the checks drop, a mirror bound or not, so the read runs uncounted in the request
+    (`uncounted`), its pages sharing the memos the request's links reads keep apart. It
+    reads pages until each seed holds its links or its keys end, with no bound of pages or
+    time: a bound the dropped rows reach would cut the answer by them."""
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
@@ -2835,6 +2907,7 @@ async def _readable_heads(
     return seen, {at: served_row(scope, heads[at]) for at in seen}
 
 
+@_read_uncounted
 async def _placed(
     scope: LinkScope, hits: Sequence[HitAt]
 ) -> tuple[list[Address | None], dict[Address, Admitted | None], dict[Address, ServedRow]]:
@@ -2845,7 +2918,10 @@ async def _placed(
     own rows are read unchecked, so an item the reader may not read is never one,
     whatever item the search served at its address. A hit is an item the search drew,
     not one the caller named, so a mirrored copy is placed only where search and listing
-    show it to the reader. None for a hit placed nowhere."""
+    show it to the reader. None for a hit placed nowhere. Its reads run uncounted in the
+    request (`uncounted`): a candidate's head is read before the check refuses it, so a
+    hit served from a shadow or a copy reads the head of an item the reader may not read
+    that its namespace stores at the hit's address."""
     sources: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for pair, registered in sorted(scope.plan.sources.items()):
         sources[registered].append(pair)

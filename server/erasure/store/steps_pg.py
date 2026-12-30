@@ -5642,8 +5642,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "keys on its content shards, stored wrapped under the org's wrap key; no content."
     ),
     "loom.content_shards": (
-        "a content shard's kind, warehouse, database, state and target size, and for a "
-        "dedicated shard its one org's name; no content."
+        "a content shard's kind, warehouse, database, state, target size and newest "
+        "metered totals, and for a dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
         "a content warehouse's writer and search service endpoints, its search "
