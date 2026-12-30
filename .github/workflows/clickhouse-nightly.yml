@@ -9,9 +9,11 @@ name: ClickHouse nightly
 # That holds for the mixed pair too: while the floor's minor is the latest release's, both
 # replicas run one line and the job fails on its skip, the intended sign that no roll Loom
 # supports is tested until a later line is released.
-# It runs each night, and on a pull request that changes these tests, the backup, restore,
-# reconcile, journal, upgrade and vector index build code they run, or the scripts that
-# start their stacks.
+# It runs each night, and on a pull request that changes a tests/ file a job's pytest session
+# loads (its file, tests/_no_skips.py, the conftest.py of tests/ and of tests/integration/,
+# and every module one of those imports: most of the list is what the two conftests import),
+# the backup, restore, reconcile, journal, upgrade and vector index build code the files run,
+# or the scripts that start their stacks.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -46,15 +48,49 @@ on:
       - server/memory/app/vector_index_build.py
       - server/memory/domain/vector_index.py
       - server/memory/store/vector_index.py
+      - tests/__init__.py
+      - tests/_loop_state.py
       - tests/_no_skips.py
+      - tests/_per_item_scope.py
+      - tests/_shards.py
+      - tests/conftest.py
+      - tests/integration/__init__.py
+      - tests/integration/_bisect_links.py
+      - tests/integration/_copy_vectors.py
+      - tests/integration/_eventually.py
+      - tests/integration/_fake_notes.py
+      - tests/integration/_in_process.py
+      - tests/integration/_item_links.py
       - tests/integration/_journal.py
+      - tests/integration/_mirrored_copy.py
+      - tests/integration/_moved_tables.py
       - tests/integration/_op_calls.py
+      - tests/integration/_payloads.py
       - tests/integration/_pg_database.py
+      - tests/integration/_ports.py
+      - tests/integration/_redact.py
       - tests/integration/_replica_shapes.py
       - tests/integration/_replicated_database.py
+      - tests/integration/_required_receipts.py
+      - tests/integration/_resources.py
+      - tests/integration/_session_protection.py
+      - tests/integration/_sources.py
+      - tests/integration/_spawn.py
+      - tests/integration/_stores.py
+      - tests/integration/_tracker_contract_db.py
+      - tests/integration/_tracker_loom_store.py
+      - tests/integration/_tracker_store_binding.py
+      - tests/integration/_vector_search.py
+      - tests/integration/conftest.py
       - tests/integration/test_clickhouse_mixed_versions.py
       - tests/integration/test_restore_drill.py
       - tests/integration/test_two_replica_recovery.py
+      - tests/unit/__init__.py
+      - tests/unit/_fleet.py
+      - tests/unit/clickhouse_local.py
+      - tests/unit/github_issues_fake.py
+      - tests/unit/item_link_rows.py
+      - tests/unit/schema_ddl.py
   workflow_dispatch:
 
 permissions:

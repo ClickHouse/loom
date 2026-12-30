@@ -282,9 +282,12 @@ async def test_the_liveness_read_is_bounded_by_the_matched_keys(ch: Any) -> None
     )
     assert len(logged) == 2, logged  # the scalars, then the items
     # Each statement reads the matched operands twice (to aggregate them and to name
-    # their keys) and the versions of the memories at those keys.
+    # their keys) and the versions of the memories at those keys. The scalars name the
+    # source classes of the memories they aggregate too: the operands' keys and the
+    # versions at them once more.
     versions = _OPERANDS + _OPERANDS // _DELETED_EVERY
-    bound = 2 * _OPERANDS + versions + _ROUNDING
-    assert bound < 2 * _OPERANDS + _OTHER_ROWS  # a read of the namespace is over it
-    for statement in logged:
+    items = 2 * _OPERANDS + versions
+    for statement, reads in zip(logged, (items + _OPERANDS + versions, items), strict=True):
+        bound = reads + _ROUNDING
+        assert bound < reads + _OTHER_ROWS  # a read of the namespace is over it
         assert int(statement["read_rows"]) <= bound, (statement, bound)

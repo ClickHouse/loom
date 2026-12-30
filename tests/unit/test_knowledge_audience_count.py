@@ -71,6 +71,7 @@ from server.knowledge.app import (
     lexical_leg,
     search,
     source_access,
+    vector_index_read,
 )
 from server.knowledge.app.copy_freshness import Withheld, count_held
 from server.knowledge.domain.assigned_source import assigned_uri, counted_columns, stale_column
@@ -496,29 +497,17 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     assert stopped.is_set()
 
 
-# The reads of the readable shadows beside one scan: for each precision, the scan of the
-# unfilled ones' chunks and the ranking of the filled ones' copy, whose 135 candidate keys
-# of a page of 125 rows take three keyed reads.
-_SHADOW_READS = 2 * (1 + 3)
-
-
 @pytest.mark.parametrize(
     ("unheld", "over", "slots"),
     [
         # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
-        # graph read and in each of the exact and the codes-first scans of the copy,
-        # each scan beside the reads of the shadows, and the shadows of the graph's
-        # namespaces in as many more.
-        ({}, {}, 3 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
+        # graph read and in the one scan of the copy one namespace takes.
+        ({}, {}, 3 + 3),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 3),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        (
-            {"s": ("acme/private",)},
-            {"tags": ["policy"]},
-            8 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS,
-        ),
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 3),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -529,11 +518,9 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     slots: int,
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
-    request shows before its plan: a scan per scan method, each with the keyed reads of
-    its ranking of the copy and the reads of the readable shadows beside it at each
-    precision, the reads of the readable shadows of the namespaces read through an index
-    at each precision too, and the keyed reads of the groups of graph legs it can form;
-    with no room it is not sent, and the page is served."""
+    request shows before its plan: the keyed reads of the ranking of the copy, and those
+    of the groups of graph legs it can form; with no room it is not sent, and the page is
+    served."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
@@ -1021,6 +1008,71 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
     assert not tally.audience_uncounted
 
 
+@pytest.mark.parametrize(
+    ("cut", "shadows", "slots"),
+    [
+        # Eight keyed reads for each scan of a page of 500 rows, whose methods the
+        # namespaces fill, and as many for each shadow the request reads.
+        (("s",), [], 8),
+        (("s", "t"), [], 16),
+        (("s",), ["s~derived"], 16),
+        (("s", "t", "u"), ["s~derived", "t~derived"], 32),
+        # Past them the count sends no more at once.
+        (("s", "t"), [f"n{i}~derived" for i in range(3)], 32),
+        (("s", "t"), [f"n{i}~derived" for i in range(20)], 32),
+    ],
+)
+async def test_the_cut_read_reserves_slots_for_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], shadows: list[str], slots: int
+) -> None:
+    """Fails when the cut read asks the pool for the statements of shadows the request
+    does not read, or for more than half a pool of the default size: at a page of 500 rows
+    no such count is ever sent, and the answer for an audience is short of one."""
+    from server.settings import Settings
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)))
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(label_scope, "reads_shadows", lambda _scope, _targets: shadows)
+    assert (
+        await search._cut_slots(dataclasses.replace(_query(audience_withheld=cut), top_k=500))
+        == slots
+    )
+    assert slots <= Settings.model_fields["ch_pool_maxsize"].default // 2
+
+
+async def test_the_cut_read_keeps_to_the_slots_it_reserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of a deep page over many namespaces has more statements in
+    flight than `_cut_slots` asks the pool for, or loses one that waited."""
+    flying = most = 0
+
+    class Counted:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            nonlocal flying, most
+            flying += 1
+            most = max(most, flying)
+            await asyncio.sleep(0)
+            flying -= 1
+            return []
+
+    sent = 3 * search._CUT_AT_ONCE
+
+    async def merged(_q: Any, ch: Any, *_: Any) -> tuple[list[Any], None, dict[str, Any]]:
+        pages = await asyncio.gather(*(ch.query_all("SELECT 1") for _ in range(sent)))
+        return [len(pages)], None, {}
+
+    async def plan(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(vector_index_read, "plan", plan)
+    monkeypatch.setattr(search, "_merged", merged)
+    assert await search._cut_nearest(_query(audience_withheld=("s",)), Counted()) == [sent]
+    assert most == search._CUT_AT_ONCE
+
+
 async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1352,8 +1404,8 @@ class ItemSets:
         monkeypatch.setattr(namespace_labels, "_with_shadows", self._with_shadows)
         monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
 
-    async def _removals(self, org: str) -> tuple[Any, ...]:
-        return ()
+    async def _removals(self, org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def _scope(self, auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
@@ -1827,8 +1879,8 @@ class _LabelWorld:
         async def facts(org: str, names: Any) -> dict[str, Any]:
             return {n: NamespaceLabelFacts() for n in names}
 
-        async def removals(org: str) -> tuple[Any, ...]:
-            return ()
+        async def removals(org: str) -> Any:
+            return namespace_labels._Removals(())
 
         async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
             return LabelScope(targets=targets, org=org)
@@ -2030,8 +2082,8 @@ async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_onc
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     _nothing_withheld(monkeypatch)
     monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
@@ -2082,8 +2134,8 @@ async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     _nothing_withheld(monkeypatch)
     monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)

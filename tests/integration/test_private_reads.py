@@ -120,7 +120,11 @@ async def _events(
     )
     for r in rows:
         cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")
-        r["args"] = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+        args = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+        if legs := args.get("out_vector_legs"):
+            # The legs of one read run at once and are listed as each ends.
+            args["out_vector_legs"] = sorted(json.loads(legs))
+        r["args"] = args
     sizes = [int(r.pop("response_tokens")) for r in rows]
     return [dict(r) for r in rows], sizes
 

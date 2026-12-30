@@ -206,12 +206,15 @@ def _fake_store(
     tombstoned: list[str] = []
     cleared: list[str] = []
 
-    async def fake_get_by_id(
-        memory_id: str, *, org: str, namespace: str, **_k: Any
-    ) -> MemoryRow | None:
-        row = rows.get(memory_id)
+    async def fake_served_heads(
+        org: str, namespace: str, memory_ids: list[str], label: Any, **_k: Any
+    ) -> dict[str, MemoryRow]:
         # the read's org and namespace filters
-        return row if row is not None and (row.org, row.namespace) == (org, namespace) else None
+        return {
+            mid: row
+            for mid in memory_ids
+            if (row := rows.get(mid)) is not None and (row.org, row.namespace) == (org, namespace)
+        }
 
     async def fake_tombstone(
         org: str, mid: str, *, namespace: str, ch: Any = None, skip: Any = None
@@ -223,12 +226,12 @@ def _fake_store(
         return [memory_change(row, row.version + 1)]
 
     async def fake_clear(
-        org: str, mid: str, *, namespace: str, duplicate_of: str, ch: Any = None
+        org: str, mid: str, *, namespace: str, duplicate_of: str, ch: Any = None, skip: Any = None
     ) -> bool:
         cleared.append(mid)
         return True
 
-    monkeypatch.setattr(memory_repo, "get_by_id", fake_get_by_id)
+    monkeypatch.setattr(memory_repo, "served_heads_by_ids", fake_served_heads)
     monkeypatch.setattr(memory_repo, "tombstone_by_id", fake_tombstone)
     monkeypatch.setattr(memory_repo, "clear_duplicate_tag", fake_clear)
     return tombstoned, cleared
@@ -525,10 +528,11 @@ async def test_knowledge_dedup_list_loads_chunk_clusters_when_requested(
 
 
 def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The addresses the resolve retires; the heads it judges first, read under the claim,
-    are none."""
+    """The addresses the resolve retires; the documents it judges first, read under the
+    claim under the namespace and its derived shadow, are none."""
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
     superseded: list[str] = []
 
@@ -538,8 +542,12 @@ def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def no_heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
         return source_claims.Heads(rows=dict(read), moved=frozenset())
 
+    async def no_document(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", fake_supersede)
     monkeypatch.setattr(source_claims, "heads_under_claim", no_heads)
+    monkeypatch.setattr(documents_repo, "get_one", no_document)
     return superseded
 
 
@@ -594,10 +602,10 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """The head the resolve retires is noted when the caller's label scope admits it: the
-    call's audit row, which names its URI, carries the label of a document that carries a
-    removal, and none for a plain one. The read leaves no document out, so one the scope
-    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    """The document the resolve retires is noted when the caller's label scope admits it:
+    the call's audit row, which names its URI, carries the label of a document that carries
+    a removal, and none for a plain one. One the scope leaves out is neither retired nor
+    noted: the caller's own audit row stays listed to it."""
     import json
     from types import SimpleNamespace
 
@@ -605,23 +613,31 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app import document_rules, source_claims
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+    from server.knowledge.store import documents as documents_repo
     from server.observability.audit import audit_row, input_subject
 
     removal = "finance#0:default_label"
     removed = [True]
-    _fake_retirement(monkeypatch)
+    retired = _fake_retirement(monkeypatch)
+
+    def document(org: str, ns: str, uri: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d-1",
+            version=1,
+            superseded_at=None,
+            input_namespaces=[],
+            label_set_id=0,
+            reach_removed=[removal] if removed[0] else [],
+        )
+
+    async def get_one(org: str, ns: str, uri: str, **_: Any) -> SimpleNamespace | None:
+        return document(org, ns, uri) if ns == "finance" else None
 
     async def heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
-        rows = {
-            uri: SimpleNamespace(
-                org=org,
-                namespace=ns,
-                source_uri=uri,
-                doc_id="d-1",
-                reach_removed=[removal] if removed[0] else [],
-            )
-            for uri in read
-        }
+        rows = {uri: document(org, ns, uri) for uri in read}
         return source_claims.Heads(rows=rows, moved=frozenset())
 
     async def admits(*_: Any, **__: Any) -> None:
@@ -631,6 +647,7 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
         return label_scope.LabelScope(targets=targets, unheld={"finance": (removal,)})
 
     monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(document_rules, "judge", admits)
     if not admitted:
         monkeypatch.setattr(label_scope, "_loader", load)
@@ -657,6 +674,9 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
             )
         stored = json.loads(row["subject"])
         assert stored.get("row_labels") == (labels if admitted else None), stored
+    # A plain document is served to every reader; one carrying the removal only to those
+    # the scope admits.
+    assert retired == ["s3://docs/B.pdf"] * (2 if admitted else 1)
 
 
 @pytest.mark.asyncio
@@ -715,9 +735,9 @@ async def test_clear_duplicate_tag_writes_a_full_version_and_mirrors_it(monkeypa
         update={"status": "duplicate", "duplicate_of": "canon-id"}
     )
 
-    async def _get_by_id(mid, *, org=None, ch=None, strong=False, **_):
-        assert (mid, org, strong) == (existing.memory_id, "src-org", True)
-        return existing
+    async def _heads(org, namespace, ids, *, ch=None, strong=False):
+        assert (org, namespace, ids, strong) == ("src-org", "n", [existing.memory_id], True)
+        return {existing.memory_id: existing}
 
     class _CH:
         def __init__(self) -> None:
@@ -757,7 +777,7 @@ async def test_clear_duplicate_tag_writes_a_full_version_and_mirrors_it(monkeypa
         async def insert(self, table, rows, settings=None):
             self.inserts.append((table, rows))
 
-    monkeypatch.setattr(dedup, "get_by_id", _get_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _heads)
     ch = _CH()
     assert (
         await dedup.clear_duplicate_tag(
@@ -781,13 +801,13 @@ async def test_clear_duplicate_tag_on_a_missing_row_writes_nothing(monkeypatch) 
     from server.memory.store import dedup
 
     async def _none(*_a, **_k):
-        return None
+        return {}
 
     class _CH:
         async def insert(self, *a, **k):
             raise AssertionError("no write")
 
-    monkeypatch.setattr(dedup, "get_by_id", _none)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _none)
     assert (
         await dedup.clear_duplicate_tag("o", "x", namespace="n", duplicate_of="c", ch=_CH())
         is False
@@ -803,14 +823,14 @@ async def test_clear_duplicate_tag_leaves_a_duplicate_of_another_canonical(monke
         update={"status": "duplicate", "duplicate_of": "other-canon"}
     )
 
-    async def _get_by_id(*_a, **_k):
-        return flagged
+    async def _heads(*_a, **_k):
+        return {"x": flagged}
 
     class _CH:
         async def insert(self, *a, **k):
             raise AssertionError("no write")
 
-    monkeypatch.setattr(dedup, "get_by_id", _get_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _heads)
     assert (
         await dedup.clear_duplicate_tag("o", "x", namespace="n", duplicate_of="canon-id", ch=_CH())
         is False
@@ -1069,7 +1089,7 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
     assert len(unfiltered) == 2
     assert [set(call.params) for call in ch.calls] == [
         {"org", "lim", "ls_t0"},
-        {"org", "ns", "lim", "ls_t0"},
+        {"org", "nss", "lim", "ls_t0"},
     ]
 
     withhold("acme", "finance")

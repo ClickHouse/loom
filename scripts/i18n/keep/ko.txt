@@ -1,0 +1,1 @@
+ClickHouse Loom: 코딩 에이전트를 위한 컨텍스트 플레인. 메모리, 코드 인덱스, 문서를 셀프 호스팅 ClickHouse 서버 한 대에서 연결하고 Claude Code, Codex, Cursor가 함께 씁니다. 메모리가 가리키는 코드가 바뀌면 그 메모리에 표시가 붙습니다.

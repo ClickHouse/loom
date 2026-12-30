@@ -4419,8 +4419,10 @@ WRITER_FIELDS_UNFENCED: dict[str, str] = {
         "DateTime, which a search hit serves as its ISO text"
     ),
     "derived_from": (
-        "on a search hit, the keys a digest compressed (`_MemorySearchHit.derived_from`), "
-        "which Loom's digest writes"
+        "on a search hit, the keys a digest compressed, the key of the row an observation "
+        "repeats and the keys of the memories whose derived facts an aggregate lists or "
+        "reads a sum's unit from (`_MemorySearchHit.derived_from`), which Loom's legs read "
+        "off their rows"
     ),
     "audience": "the caller's own request, echoed (`AudienceEcho`), not the stored row's",
 }
@@ -6755,6 +6757,7 @@ def _set_chunk() -> Any:
         parent_memory_key="deploy/order",
         identity=("a", "u", "memory.set:deploy/order"),
         session_id="memory.set:deploy/order",
+        row_namespace="n",
         chunk_sha256=_SET_CHUNK_SHA,
     )
 
@@ -6773,7 +6776,7 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
 
     chunk = _set_chunk()
     row = SetChunkRow(("a", "u", "s1"), 7, (), stored, False)
-    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): row}
+    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA, "n"): row}
     (hit,) = fold_set_chunks([chunk], named_row)
     sent = _wired(hit)
     assert (sent["memory_key"], sent["source"], sent["source_class"]) == (
@@ -6783,7 +6786,7 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
     )
     _fences(sent, named, "content_excerpt", _SAID)
     promoted = SetChunkRow(("_shared", "-", "-"), 8, (), "", False)
-    shared_rows = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): promoted}
+    shared_rows = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA, "n"): promoted}
     (shared,) = fold_set_chunks([chunk], shared_rows, shared=True)
     assert _wired(shared)["source_class"] == "imported"
 
@@ -6802,7 +6805,7 @@ def test_an_external_set_chunk_made_its_row_s_hit_speaks_in_memory_ask_only_when
 
     chunk = _set_chunk()
     row = SetChunkRow(("a", "u", "s1"), 7, (), "external", attested)
-    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): row}
+    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA, "n"): row}
     (hit,) = fold_set_chunks([chunk], named_row)
     assert (hit.source, hit.source_class, hit.verified) == ("fact", "external", attested)
     kept, held = exclude_unverified_external([hit])

@@ -120,6 +120,23 @@ def test_a_report_can_identify_two_parts_of_a_cross_file_operation():
     )
 
 
+@pytest.mark.parametrize(
+    "symptom",
+    [
+        "A shipment of fragile items keeps timing out.",
+        "A shipment with fragile items fails outside its delivery zone.",
+        "A shipment with fragile items keeps failing.",
+    ],
+)
+def test_an_observed_failure_keeps_the_verified_handoff(symptom):
+    _check(
+        _SOURCE,
+        symptom
+        + " Where does the shipment prepare the label and which helper validates the delivery zone?",
+        _FILES,
+    )
+
+
 @pytest.mark.parametrize("links", [(), ((1, 0, 0, 0),), ((0, 0, 1, 5),)])
 def test_a_pair_needs_a_call_in_the_reported_direction(links):
     _check(_SOURCE, _CREATION, (), links=links)

@@ -71,8 +71,20 @@ T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 V_LIVE = 1_767_312_000_000_000_000
 V_FIRST = 1_767_225_600_000_000_000
 INGESTIONS = [
-    {"source_uri": "docs/b.md", "doc_version": V_LIVE, "revision": 3, "passages": 4},
-    {"source_uri": "docs/b.md", "doc_version": V_FIRST, "revision": 0, "passages": 2},
+    {
+        "namespace": "ns",
+        "source_uri": "docs/b.md",
+        "doc_version": V_LIVE,
+        "revision": 3,
+        "passages": 4,
+    },
+    {
+        "namespace": "ns",
+        "source_uri": "docs/b.md",
+        "doc_version": V_FIRST,
+        "revision": 0,
+        "passages": 2,
+    },
 ]
 RETIREMENTS = {("docs/b.md", V_FIRST): T1}
 MODEL = "embed-a"
@@ -130,6 +142,7 @@ _NO_COVERAGE = {
 }
 NEWEST = [
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md",
         "title": "B",
         "source_class": "",
@@ -142,6 +155,7 @@ NEWEST = [
         **_NO_COVERAGE,
     },
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md#v2",
         "title": "B2",
         "source_class": "",
@@ -278,6 +292,7 @@ EXTRACTION = {
 }
 CHUNKS = [
     {
+        "namespace": "ns",
         "source_uri": "docs/b.md",
         "live": 5,
         "searchable": 4,
@@ -386,6 +401,31 @@ HIDDEN_BY_REASON = [
 ]
 
 
+def _stored(namespace: str, uri: str, *, live: bool = True, label: int = 0) -> dict[str, Any]:
+    """A `stored_names` row: the name holds a document at `uri`, live or deleted."""
+    return {"namespace": namespace, "source_uri": uri, "live": int(live), "label_set_id": label}
+
+
+def _shadow_sets(monkeypatch: pytest.MonkeyPatch, *, kept: int = 7, shared: int = 8) -> None:
+    """The request reads two label sets of the derived shadow of `ns`, both loaded: `kept`,
+    a person's kept one, and `shared`, one a labelled write over the shared document
+    stores."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow = naming.shadow_of("ns")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={shadow: (kept, shared)},
+            loaded={shadow: frozenset({kept, shared})},
+            kept={shadow: frozenset({kept})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
 class Stubs:
     """Every read the handler makes, each replaceable, with the calls recorded."""
 
@@ -403,7 +443,9 @@ class Stubs:
             "chunk_health": HEALTH,
             "newest_documents": NEWEST,
             "document_chunks": CHUNKS,
-            "document_retired_versions": {"docs/b.md": 2},
+            "document_retired_versions": {("ns", "docs/b.md"): 2},
+            # Each listed document is the one document at its address.
+            "stored_names": [_stored("ns", "docs/b.md"), _stored("ns", "docs/b.md#v2")],
             # docs/b.md#v3 extends a listed document and is not listed itself.
             "longer_document_uris": ["docs/b.md#v2", "docs/b.md#v3"],
             "ingestion_health": INGEST_HEALTH,
@@ -427,7 +469,7 @@ class Stubs:
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
-        self.answers["head_notes"] = {("docs/b.md", 3): ("Says the new limit", "human:dana")}
+        self.answers["head_notes"] = {("ns", "docs/b.md", 3): ("Says the new limit", "human:dana")}
         monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
         self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
         monkeypatch.setattr(ki.document_drafts, "published_notes", self._stub("published_notes"))
@@ -462,6 +504,7 @@ class Stubs:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
+            open_only: Any = (),
         ) -> PageMarks:
             call = (org, keys, tracking, history, replaced_by)
             self.calls.setdefault("marks_for", []).append(call)
@@ -612,6 +655,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
     # declares and the pages built from it; and the document check over it
     assert set(stubs.calls) == {
         "one_document",
+        "stored_names",
         "document_ingestions",
         "retirements",
         "marks_for",
@@ -1137,6 +1181,7 @@ async def test_a_narrowed_scope_runs_no_audit(stubs: Stubs) -> None:
         ("newest_documents", "listed"),
         ("document_chunks", "listed.chunks"),
         ("document_retired_versions", "listed.retired_versions"),
+        ("stored_names", "listed.names"),
         ("longer_document_uris", "decisions.longer_documents"),
         ("ingestion_health", "ingestions"),
         ("sources_without_document", "ingestions.without_document"),
@@ -1167,6 +1212,9 @@ async def test_a_failed_store_read_is_skipped_and_its_fields_are_null(
         assert out.decisions.all_documents is None and "decisions" not in stubs.calls
     elif read == "document_chunks":
         assert all(d.chunks is None for d in out.listed)
+    elif read == "stored_names":
+        # Without the names, nothing says whose history a retirement is.
+        assert all(d.retired_versions is None and d.revisions is None for d in out.listed)
     elif read == "ingestion_health":
         i = out.ingestions
         assert i.sources is None and i.pending is None and i.without_document is None
@@ -1787,8 +1835,10 @@ def test_an_exception_names_another_finding_by_its_label_on_the_page() -> None:
 
 class _Authority:
     """The Postgres authority as knowledge.inspect reads it: its unpublished document
-    commits, what `knowledge.get` serves for each listed source, and how many jobs
-    ClickHouse holds at an older version (and whether more jobs were left uncompared)."""
+    commits, what `knowledge.get` serves for each listed source of `ns` (`served`) and of
+    another namespace (`served_in`, by namespace), each read of those heads, and how many
+    jobs ClickHouse holds at an older version (and whether more jobs were left
+    uncompared)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.core import pg
@@ -1801,13 +1851,16 @@ class _Authority:
         self.jobs_reads = 0
         self.cancels: Any = ([], False)
         self.served: Any = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
+        self.served_in: dict[str, Any] = {}
+        self.heads_read: list[tuple[str, list[str]]] = []
 
         async def unpublished(org: str, ns: str) -> tuple[int, int]:
             return Stubs._answer(self.unpublished)
 
         async def get_many(org: str, ns: str, uris: list[str]) -> Any:
             # As knowledge.get reads: a deleted document is not served.
-            served = Stubs._answer(self.served)
+            self.heads_read.append((ns, list(uris)))
+            served = Stubs._answer(self.served if ns == "ns" else self.served_in.get(ns, {}))
             return [
                 SimpleNamespace(source_uri=u, version=v)
                 for u, (v, deleted) in served.items()
@@ -1934,6 +1987,302 @@ async def test_under_postgres_a_listed_document_the_authority_moved_past_is_not_
     # The dashboard's match for a dropped row (DocumentInspection.tsx `documentsMayBeShort`).
     assert [s for s in out.skipped if re.match(r"^listed\.heads: \d+ ", s)]
     assert not out.listed_complete
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_listed_labelled_document_is_checked_where_it_is_stored(
+    stubs: Stubs, authority: _Authority
+) -> None:
+    """A labelled document is stored in the target's derived shadow, where the label
+    scope lists it from. Its head is read there, so it stays listed at the version
+    `knowledge.get` serves: fails when the check reads the target's heads alone, which
+    would drop it as rewritten or deleted in the authority. A listing with no shadow row
+    reads no shadow head."""
+    from server.core import naming
+
+    _whole(stubs)
+    shadow = naming.shadow_of("ns")
+    stubs.answers["newest_documents"] = [NEWEST[0], {**NEWEST[1], "namespace": shadow}]
+    authority.served = {"docs/b.md": (9, False)}
+    authority.served_in = {shadow: {"docs/b.md#v2": (4, False)}}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [d.source_uri for d in out.listed] == ["docs/b.md", "docs/b.md#v2"]
+    assert sorted(authority.heads_read) == [("ns", ["docs/b.md"]), (shadow, ["docs/b.md#v2"])]
+    assert not [s for s in out.skipped if s.startswith("listed.heads")]
+    assert out.listed_complete
+
+    # Rewritten in the shadow since ClickHouse's copy, it leaves the listing as a target's
+    # document does.
+    authority.served_in = {shadow: {"docs/b.md#v2": (5, False)}}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [d.source_uri for d in out.listed] == ["docs/b.md"]
+    assert any(s.startswith("listed.heads: 1 document(s) ") for s in out.skipped)
+
+    authority.heads_read.clear()
+    stubs.answers["newest_documents"] = NEWEST
+    authority.served = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
+    await ki.handle_knowledge_inspect(_inp())
+    assert authority.heads_read == [("ns", ["docs/b.md", "docs/b.md#v2"])]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_document_and_the_shared_one_at_one_address_are_listed_apart(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept document in the derived shadow beside the shared one in the
+    target, at one address, is two listed documents, each with its own chunks, retired
+    versions and revisions: fails when a listed document takes the reads of its address
+    whole, which gives both the pair's combined numbers. A document that moved to the
+    shadow (a labelled write over an unlabelled one) keeps the history it left in the
+    target, where no document is live."""
+    from server.core import naming
+
+    _shadow_sets(monkeypatch)
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    kept = {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6}
+    shared = {**NEWEST[0], "source_uri": uri, "version": 4}
+    stubs.answers["newest_documents"] = [kept, shared]
+    stubs.answers["document_chunks"] = [
+        {**CHUNKS[0], "namespace": shadow, "source_uri": uri, "live": 5},
+        {**CHUNKS[0], "source_uri": uri, "live": 3},
+    ]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
+    stubs.answers["stored_names"] = [_stored("ns", uri), _stored(shadow, uri, label=7)]
+    # Newest first across both names, as the read orders them.
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3), (shadow, 2))
+    ]
+    stubs.answers["retirements"] = {}
+
+    async def listed() -> list[tuple[int, int | None, int | None, list[int]]]:
+        out = await ki.handle_knowledge_inspect(_inp())
+        return [
+            (
+                d.version,
+                d.chunks.live if d.chunks else None,
+                d.retired_versions,
+                [r.doc_version for r in d.revisions or []],
+            )
+            for d in out.listed
+        ]
+
+    assert await listed() == [(6, 5, 2, [6, 5, 2]), (4, 3, 1, [4, 3])]
+
+    moved = {**kept, "label_set_id": 8}
+    stubs.answers["newest_documents"] = [moved]
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=8)]
+    assert await listed() == [(6, 5, 3, [6, 5, 4, 3, 2])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("label", "folded"), [(7, False), (8, True)], ids=["kept", "moved"])
+async def test_a_deleted_kept_document_lends_the_shared_one_no_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, label: int, folded: bool
+) -> None:
+    """The shared document in the target is live, and the derived shadow holds a deleted
+    document at its address. A person's kept one (set 7, which the scope keeps) never
+    moved, so its ingestions and retired versions are not the shared document's: fails
+    when a name with no live document lends its history whatever it held. A labelled
+    document an unlabelled write moved back to the target (set 8) left its history
+    there, which the shared document keeps."""
+    from server.core import naming
+
+    _shadow_sets(monkeypatch)
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_uri": uri, "version": 4}]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 2, ("ns", uri): 1}
+    stubs.answers["stored_names"] = [
+        _stored("ns", uri),
+        _stored(shadow, uri, live=False, label=label),
+    ]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3))
+    ]
+    stubs.answers["retirements"] = {}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    history = (3, [6, 5, 4, 3]) if folded else (1, [4, 3])
+    assert (doc.retired_versions, [r.doc_version for r in doc.revisions or []]) == history
+
+
+@pytest.mark.asyncio
+async def test_each_document_of_a_kept_pair_keeps_its_own_change_notes(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept document and the shared one at one address, both at revision 3,
+    and the target's draft published as revision 2: each live revision carries the note of
+    its own document's row, and the shadow's revision 2 takes no note of the target's
+    draft. Fails when the notes are keyed by address and revision alone."""
+    from server.core import naming
+
+    _shadow_sets(monkeypatch)
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "revision": 3},
+        {**NEWEST[0], "source_uri": uri, "version": 4, "revision": 3},
+    ]
+    stubs.answers["stored_names"] = [_stored("ns", uri), _stored(shadow, uri, label=7)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v, "revision": rev}
+        for ns, v, rev in ((shadow, 6, 3), (shadow, 5, 2), ("ns", 4, 3), ("ns", 3, 2))
+    ]
+    stubs.answers["retirements"] = {}
+    stubs.answers["head_notes"] = {
+        (shadow, uri, 3): ("The kept wording", "human:kim"),
+        ("ns", uri, 3): ("The shared wording", "human:dana"),
+    }
+    stubs.answers["published_notes"] = {(uri, 2): ("The shared draft", "human:bo")}
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert [
+        [(r.doc_version, r.change_note, r.published_by) for r in d.revisions or []]
+        for d in out.listed
+    ] == [
+        [(6, "The kept wording", "human:kim"), (5, "", "")],
+        [(4, "The shared wording", "human:dana"), (3, "The shared draft", "human:bo")],
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capped", [False, True], ids=["loaded", "capped"])
+async def test_a_kept_document_takes_no_history_of_the_deleted_shared_one(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """A person's kept document in the derived shadow, and the shared one in the target
+    deleted since: no write moved the kept document, so the shared one's ingestions and
+    retired versions are not in its history. Fails when only the name that lends them is
+    judged, not the kept document that takes them. In a capped shadow whose loader did not
+    read the kept set, the set is read by id (`labels.with_capped_kept`): fails when the
+    loaded scope alone decides, which takes the set for a shared one."""
+    from server.auth import namespace_labels
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow, uri = naming.shadow_of("ns"), "docs/k.md"
+    read_by_id: list[tuple[str, list[int]]] = []
+    if capped:
+
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, capped=frozenset({shadow}), org=org)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+    else:
+        _shadow_sets(monkeypatch)
+
+    async def sets_by_id(org: str, name: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        read_by_id.append((name, sorted(ids)))
+        return {7: ("r1#0", label_scope.kept_entry("human:kim"))}
+
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "label_set_id": 7}
+    ]
+    stubs.answers["document_retired_versions"] = {(shadow, uri): 1, ("ns", uri): 2}
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=7)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v}
+        for ns, v in ((shadow, 6), (shadow, 5), ("ns", 4), ("ns", 3))
+    ]
+    stubs.answers["retirements"] = {}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert (doc.retired_versions, [r.doc_version for r in doc.revisions or []]) == (1, [6, 5])
+    assert read_by_id == ([(shadow, [7])] if capped else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one", [False, True], ids=["listed", "one"])
+async def test_a_failed_read_of_the_stored_names_stops_the_read_beside_it(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool
+) -> None:
+    """The stored names' read failing as a store that is down does fails the report, and
+    the read beside it, the listed documents' chunks or the one document's row, is
+    cancelled before the error escapes: fails when that read outlives the report."""
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args: Any, **kw: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(store, "one_document" if one else "document_chunks", hang)
+    monkeypatch.setattr(store, "stored_names", down)
+    with pytest.raises(BackendUnavailableError):
+        await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one", [False, True], ids=["listed", "one"])
+async def test_a_failed_read_of_the_stored_names_stops_the_label_scope_read_beside_it(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool
+) -> None:
+    """The stored names' read failing as a store that is down does fails the report, and
+    the label scope's read beside it, as every other read of the scope that has not
+    answered, is cancelled before the error escapes: fails when that read outlives the
+    report."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    started, hung = asyncio.Event(), list[asyncio.Event]()
+
+    async def hang(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        stopped = asyncio.Event()
+        hung.append(stopped)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        raise AssertionError("never read")
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(label_scope, "_loader", hang)
+    monkeypatch.setattr(store, "stored_names", down)
+    report = ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
+    with pytest.raises(BackendUnavailableError):
+        await asyncio.wait_for(report, 10)
+    assert hung and all(stopped.is_set() for stopped in hung)
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_document_keeps_the_note_of_a_draft_published_before_it_moved(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document published from a draft in the target, then moved to the derived shadow
+    by a labelled write (set 8, not a kept one): every draft is the target's, so the
+    revision the draft published keeps its note and publisher in the shadow document's
+    history, and its live revision carries its own row's. Fails when a draft's note is
+    keyed to another name than the one that stores the revision it published."""
+    from server.core import naming
+
+    _shadow_sets(monkeypatch)
+    shadow, uri = naming.shadow_of("ns"), "docs/m.md"
+    stubs.answers["newest_documents"] = [
+        {**NEWEST[0], "namespace": shadow, "source_uri": uri, "version": 6, "revision": 4}
+    ]
+    stubs.answers["stored_names"] = [_stored("ns", uri, live=False), _stored(shadow, uri, label=8)]
+    stubs.answers["document_ingestions"] = [
+        {**INGESTIONS[0], "namespace": ns, "source_uri": uri, "doc_version": v, "revision": rev}
+        for ns, v, rev in ((shadow, 6, 4), ("ns", 4, 3), ("ns", 3, 2))
+    ]
+    stubs.answers["retirements"] = {}
+    stubs.answers["head_notes"] = {(shadow, uri, 4): ("The labelled wording", "human:kim")}
+    stubs.answers["published_notes"] = {(uri, 3): ("The reviewed draft", "human:bo")}
+    (doc,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert [(r.doc_version, r.change_note, r.published_by) for r in doc.revisions or []] == [
+        (6, "The labelled wording", "human:kim"),
+        (4, "The reviewed draft", "human:bo"),
+        (3, "", ""),
+    ]
 
 
 @pytest.mark.asyncio

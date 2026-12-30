@@ -3666,8 +3666,10 @@ settings:
 
   # --- org deletion ---
 
-  # Days after an org's suspension before org.delete may delete it; `immediate` with a
-  # reason deletes it sooner. 0 = no grace. [live]
+  # Days from an org.delete call until the org's deletion starts, in which a platform
+  # admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0
+  # = no grace for a platform admin's call; an org admin's always takes at least 1 day.
+  # [live]
   # org_delete_grace_days: 30
 
   # Seconds between passes of the org_delete job, which erases the rows of orgs being
@@ -5490,11 +5492,11 @@ settings:
   # no gap. [live]
   # knowledge_source_feed_listing_max_age_seconds: 604800
 
-  # One read of such a source's permission feed takes changes from each corpus the
-  # source reads (Drive: each shared drive item's, and the account's own for its other
-  # items), up to 1,000 a request, until more than an even share of this many are in: at
-  # most that share and 1,000 more from each corpus. Their copies' lists are then
-  # written and the feed moves past them; a turn reads on while its time lasts. [live]
+  # A page of a mirrored Drive source's permission feed in a content namespace gives
+  # each corpus the source reads (each shared drive item's, and the account's own for
+  # its other items) an even share of this many changes, at least 1, and reads it up to
+  # the request that passes the share: at most the share and one request's 1,000 from
+  # each corpus. [live]
   # knowledge_source_feed_changes_per_page: 1000
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's
@@ -7058,10 +7060,10 @@ settings:
 
   # --- curator ---
 
-  # The deployment's switch for the curator's scheduled pass, which records what
-  # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-  # namespace's mode runs a pass. [restart]
-  # curator_enabled: false
+  # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+  # namespaces in `assist` mode to run and call a model. False stops all passes.
+  # [restart]
+  # curator_enabled: "findings"
 
   # Seconds between two passes of one namespace (at least 3600). The worker checks every
   # 300 s which namespaces are due. [live]

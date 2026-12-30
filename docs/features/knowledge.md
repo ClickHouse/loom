@@ -2831,7 +2831,11 @@ names.
   `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
   writer does not. The answer carries the card, and the items, `include`, `config` and
   `recording_links` of a shared source; for a connected, crawl or worker source, whose
-  details are its owner's, operator's or worker's, those stay empty.
+  details are its owner's, operator's or worker's, those stay empty. On a request
+  narrowed to an audience the card leaves out what goes to a namespace admin, as
+  `knowledge.source.inspect` does for any other reader: the item maps, the owner webhook
+  and `card_lint`, so no advice
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is
   added.
@@ -2942,8 +2946,8 @@ stand for an operation name or a `loom_` word, so `call <op>` refuses "call
 knowledge.search" and leaves "call the support desk". The default is `you must`,
 `agents must`, `ignore previous`, `call <op>` and `run <tool>`.
 
-The lint also advises, and an advisory finding stores the text as it is and comes back in
-`card_lint`:
+The lint also advises, and an advisory finding stores the text as it is and comes back to
+a namespace admin in `card_lint`:
 
 | Rule                   | Advises when                                                                |
 | ---------------------- | --------------------------------------------------------------------------- |
@@ -10361,8 +10365,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -10777,7 +10781,9 @@ document, so no placeholder links two documents' values. A later revision whose 
 keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
 value, its preview cut again from the new text, and `knowledge.move` takes the held values
 to where the document goes; a held value whose placeholder the text no longer holds is
-deleted with its sealed copy and preview.
+deleted with its sealed copy and preview, under a
+[legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
+text and keeps no sealed copy apart from it.
 The held rows of a write whose document row does not land are taken back with it.
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
@@ -10837,14 +10843,21 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   as any other, so a search finds its words, and a later copy of the same value in the
   same document stays released.
 - `action: "purge"` with `item_id` stores the decision and empties the sealed value,
-  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
-  deletes every version of the document below that rewrite (its chunks, postings,
-  parses, turns and originals) and the older versions of the value's row. The purge is a
-  removal the governance journal records first. A later copy of the same value in the
-  same document is masked. A purge of a document a legal hold covers is refused before
-  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
-  not refused, since it deletes nothing.
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, a
+  write that deletes the versions of the value's row that hold it sealed, as any write
+  that drops a placeholder deletes a held value's row, then deletes every version of the
+  document below that rewrite (its chunks, postings, parses, turns and originals) and
+  what is left of the older versions of the value's row. The deletes that follow the
+  rewrite are a removal the governance journal records first. A later copy of the same
+  value in the same document is masked. A purge of a document a legal hold covers is
+  refused before its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and
+  503 `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge
+  reads the holds again after it rewrote the head and before it deletes the document's
+  versions: it answers the same codes there, the decision and the rewritten head stand,
+  no version of the document is deleted, and the same call sent again after the release,
+  or once the holds can be read, deletes them. A hold placed between the two reads keeps
+  those versions and no sealed copy. A release makes neither read, since it deletes
+  nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -10854,9 +10867,9 @@ A release or a purge without `confirm` equal to `item_id` changes nothing and an
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
 otherwise prints the command that confirms. On a mirrored source that refusal names the
-document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
-each is checked against the admin's access to the document before it is sent, as the
-list is. When another write took the document since
+document's title and address, and a `LEGAL_HOLD` refusal of a purge or a release names
+its address, so each is checked against the admin's access to the document before it is
+sent, as the list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
@@ -12042,9 +12055,13 @@ object is compared as its JSON text.
 **Live.** A live citation always reads `unresolved` with `live_not_retained`.
 
 The draft check reads the request's namespace alone, since a marker names no namespace,
-and a citation of an address only another namespace holds answers `missing`. So does a
-document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
-out, whether it is cited or carries the cited link. The lookup by source link scans the
+and a citation of an address only another namespace holds answers `missing`. A cited
+address is read as `knowledge.get` reads it, under the namespace and, when the caller's
+labels may read a row there, its derived shadow, but a link is looked up among the
+namespace's own documents alone, so a link that only a document stored in the shadow
+carries answers `missing`. So does a document the caller's
+[labels](../architecture/labels.md#reading-labelled-rows) leave out, whether it is cited
+or carries the cited link. The lookup by source link scans the
 namespace's document rows, because a source link is not part of the table's key; a
 bloom filter index on the source link skips the blocks that hold none of the links, and
 `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
@@ -12184,7 +12201,9 @@ default 20) bounds the listed documents and every finding's samples.
   through its retired chunks. `retired_versions` counts those chunk versions: the ones a
   later write or a delete replaced, and every `knowledge.ingest` attempt that inserted
   chunks and never published (failed, cancelled, or beaten by a later write), which no
-  revision numbers.
+  revision numbers. A version counts when the caller may read its chunks, a labelled
+  document's in the namespace's derived shadow included, so a version of a label the
+  caller does not hold counts nowhere.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
@@ -12213,8 +12232,19 @@ default 20) bounds the listed documents and every finding's samples.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
-  model, distinct versions, characters per chunk) and its decisions. `listed_complete`
-  says whether the list holds every live document (under the Postgres authority, also
+  model, distinct versions, characters per chunk) and its decisions. A person's kept
+  document in the namespace's derived shadow beside the shared one at its address is
+  listed as a document of its own, with its own chunks, retired versions, `revisions` and
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  its open marks alone. A document a write moved between the namespace and its
+  shadow keeps the retired versions and revisions it left under the other name, and a
+  document moved into the shadow the mark episodes it left in the namespace. A kept
+  document neither takes the history of a deleted shared one nor lends its own to the
+  shared one. A caller whose labels do not admit the kept document is served the shared
+  one, with the shared one's sections alone.
+  `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres
   committed: `skipped` counts the commits whose publication has not finished, and a

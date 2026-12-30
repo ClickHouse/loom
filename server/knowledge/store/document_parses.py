@@ -89,10 +89,12 @@ def current_semi_join(
 ) -> str:
     """`is_current` as a term of a statement over the documents: those of `org`'s
     `namespaces` whose current record also holds `where` (a predicate over the record's
-    columns, its values already in `params`). It binds the org and namespaces it reads, so
-    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
-    a document after a metadata-only write, which moves its version but leaves its hash; a
-    document stored without a hash matches by version."""
+    columns, its values already in `params`). `namespaces` is every name the statement
+    reads documents under, a readable shadow included (`label_scope.read_names`): a
+    labelled document's record is stored under the shadow. It binds the org and namespaces
+    it reads, so it needs no parameter of the statement it is nested in. Matching the
+    text's hash keeps a document after a metadata-only write, which moves its version but
+    leaves its hash; a document stored without a hash matches by version."""
     params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
         f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
@@ -460,15 +462,34 @@ async def repos_of_namespaces(
     limit: int = REPOS_OF_NAMESPACES_MAX,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The repositories (ids) the live records of `namespaces` are scoped to, readable or
-    not: the first `limit` by id, so a cut list is the same at every read."""
+    """The repositories (ids) the live records of `namespaces` are scoped to, whether or
+    not the caller reads the repository: the first `limit` by id, so a cut list is the
+    same at every read. A record holds no label column and is stored under the name its
+    document is, a labelled one's under the target's shadow, so the records are read
+    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
+    scope that leaves rows out, only those of the documents its condition admits: no
+    repository, nor the cut, depends on a document the caller cannot read. That read of
+    the documents is bounded by the addresses of the records scoped to a repository."""
     if not namespaces:
         return []
+    scope = await label_scope.scope(org, namespaces)
+    params: dict[str, Any] = {"org": org, "limit": int(limit)}
+    scoped = (
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
+        " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
+    )
+    admitted = ""
+    if not scope.plain:
+        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+        admitted = (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri {scoped}))"
+        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
-        " AND tombstoned_at IS NULL ORDER BY repo_id LIMIT {limit:UInt32}",
-        {"org": org, "ns": list(namespaces), "limit": int(limit)},
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        " ORDER BY repo_id LIMIT {limit:UInt32}",
+        params,
     )
     return [str(r["repo_id"]) for r in rows if r["repo_id"]]
 
@@ -847,7 +868,8 @@ class IdenticalBody(TypedDict):
 
     body_sha256: str
     documents: int
-    places: list[tuple[str, str]]  # (source_uri, section key), in order
+    # (source_uri, section key, the namespace whose record holds it), in order
+    places: list[tuple[str, str, str]]
 
 
 async def identical_bodies(
@@ -861,8 +883,10 @@ async def identical_bodies(
     """The section texts of at least `min_chars` characters that the current records of
     two or more of the namespace's live documents hold, by text hash, each with its first
     IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
-    With `source_uri`, only the texts that document holds, its own places first. True
-    when texts past the first IDENTICAL_BODIES_MAX were left."""
+    Documents count by address and a place is one address and section key, named with
+    the namespace whose record holds it: the target's when the documents of both names
+    there hold it. With `source_uri`, only the texts that document holds, its own places
+    first. True when texts past the first IDENTICAL_BODIES_MAX were left."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -885,19 +909,25 @@ async def identical_bodies(
         if source_uri
         else ("", "")
     )
+    # One row a place: a target's name sorts before its shadow's, so `min` names a place
+    # both hold by the target's record.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
-               arraySlice(arrayDistinct(arraySort(
-                              x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                              groupArray((p.source_uri, tupleElement(s, 'key'))))),
+        SELECT body, uniqExact(address) AS documents,
+               arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
+                                    groupArray((address, section_key, stored_in))),
                           1, {{places:UInt32}}) AS places
-        FROM {TABLE} AS p FINAL
-        ARRAY JOIN p.sections AS s
-        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
-          AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {current_of_live("", names, checked=True)}{own}
+        FROM (
+            SELECT tupleElement(s, 'body_sha256') AS body, p.source_uri AS address,
+                   tupleElement(s, 'key') AS section_key, min(p.namespace) AS stored_in
+            FROM {TABLE} AS p FINAL
+            ARRAY JOIN p.sections AS s
+            WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+              AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
+              AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
+              AND {current_of_live("", names, checked=True)}{own}
+            GROUP BY body, address, section_key
+        )
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body
@@ -909,7 +939,7 @@ async def identical_bodies(
         IdenticalBody(
             body_sha256=str(r["body"]),
             documents=int(r["documents"]),
-            places=[(str(u), str(k)) for u, k in r["places"]],
+            places=[(str(u), str(k), str(n)) for u, k, n in r["places"]],
         )
         for r in rows[:IDENTICAL_BODIES_MAX]
     ]

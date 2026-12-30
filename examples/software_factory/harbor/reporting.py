@@ -402,6 +402,7 @@ def _summary(slots, observed):
         "resolved": resolved,
         "success_rate": resolved / len(slots) if complete and slots else None,
         "infrastructure_errors": sum(not r.get("harbor_reward_valid", False) for r in records),
+        "budget_stopped": sum(r.get("budget_stopped") is True for r in records),
         "generation_cost_usd": session_cost,
         "mean_claude_cost_usd": session_cost / len(records) if session_cost is not None else None,
         "mean_agent_time_s": agent_time / len(records) if agent_time is not None else None,
@@ -627,6 +628,11 @@ def _generate(
                     "Loom provider cost (USD) "
                     f"{_number(record.get('loom_provider_cost_usd'), 7)}.\n\n"
                 )
+                if record.get("budget_stopped") is True:
+                    text += (
+                        "The per-attempt budget cap ended this session; its session token totals "
+                        "are unknown, and a request it left unrun is not counted.\n\n"
+                    )
                 text += (
                     " · ".join(f"[{key}]({value})" for key, value in item["links"].items()) + "\n"
                 )
@@ -721,6 +727,7 @@ def _generate(
         "loom_source_verified": loom_source_verified,
         "prompt_cache_isolation": views_manifest["prompt_cache_isolation"],
         "prompt_cache_verified": views_manifest["prompt_cache_verified"],
+        "attempt_budget_usd": protocol["attempt_budget_usd"],
         "pending_orders": sorted(set(slots_by_order) - set(observed)),
         "scenario_count": len(scenarios),
         "expected_primary_pair_rows": len(rows),
@@ -756,9 +763,17 @@ def _generate(
     if fairness_verified is False:
         text += "Trial configuration failed the fairness audit.\n\n"
     if loom_source_verified is False:
-        text += "At least one Loom session completed without recorded indexed source.\n\n"
+        text += "At least one Loom session ended without recorded indexed source.\n\n"
     if report["prompt_cache_verified"] is False:
         text += "Provider receipts failed the configured prompt-cache verification.\n\n"
+    if protocol["attempt_budget_usd"] is not None:
+        text += (
+            "Each coding session had a per-attempt budget cap of "
+            f"{protocol['attempt_budget_usd']} USD.\n\n"
+        )
+    stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
+    if stopped:
+        text += f"The per-attempt budget cap ended {stopped} coding session(s).\n\n"
     text += _table(primary) + "\n"
     text += " · ".join(f"[{key}]({value})" for key, value in links.items())
     for family, cohort in cohort_reports.items():

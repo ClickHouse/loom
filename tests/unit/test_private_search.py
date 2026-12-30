@@ -134,6 +134,14 @@ async def test_a_slow_mark_costs_a_cut_search_no_hit(
     assert degradations.current() == ["memory.search: names_replaced_unread (TimeoutError)"]
 
 
+async def test_the_vector_report_describes_the_teams_read_alone(world: Any) -> None:
+    """Fails when the legs of the notes' read are noted beside the team's own."""
+    out = await _search()
+    assert len(out.private_results) == 3
+    reported = {q.namespace: q.reports_vector_leg for q in world.search_queries}
+    assert reported == {TEAM: True, HOME: False}
+
+
 async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
     out = await _search()
     assert _team(out) == [("rule", 0.9)] and "private_results" in out.model_dump()
@@ -211,6 +219,7 @@ def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
     monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
 
 

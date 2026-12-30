@@ -392,6 +392,10 @@ than `namespace`:
 - `memory.search`'s term leg serves a governed definition under any read scope: an admin
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
+- Under `own_session`, as for any search that names a session or a set of sessions,
+  `memory.search` serves no entity summary and adds no entity-vector match to a row's
+  rank: neither stores a session to test
+  ([filters and scope](../features/memory/search-and-ask.md#filters-and-scope)).
 - Among the `context.pack` legs the scope cannot bound, conversations, which carry no
   user, the runs manifest, which reads every session of a user, the mentor's section,
   whose profile counts every user's calls under the agent, and the namespace health
@@ -452,8 +456,9 @@ than `namespace`:
   out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 - The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
   where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
-  request's ledger row keeps the store figures
-  ([response headers](../guides/debugging.md#1-capture-the-requests-ids)).
+  request's ledger row keeps the store figures, except on a held request, whose row leaves
+  out the statement figures; an operator finds its statements in `system.query_log` by
+  request id ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

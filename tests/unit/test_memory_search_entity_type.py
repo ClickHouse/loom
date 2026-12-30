@@ -161,6 +161,7 @@ class _World:
             return SimpleNamespace(types=self.trees[namespace])
 
         patch_handler_name(monkeypatch, "guidance_heads", _heads)
+        patch_handler_name(monkeypatch, "judged_heads", _heads)
         monkeypatch.setattr(namespace_ontology, "load_snapshot", _snapshot)
 
     def row(self, key: str, sim: float, entities: list[str], ns: str = HOME) -> None:

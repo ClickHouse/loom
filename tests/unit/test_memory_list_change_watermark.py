@@ -293,7 +293,10 @@ async def test_a_poll_under_an_instruction_state_filter_reads_the_page(
 ) -> None:
     """A sync writes the refs an `instruction_state` filter matches and no version of the
     namespace, so the memories the list matches change while its watermark stands: a
-    `known_version` poll under the filter is never answered `unchanged`."""
+    `known_version` poll under the filter is never answered `unchanged`. The request
+    notes nothing its per-item scope leaves out, so the refs probe answers the empty
+    page (`query._notes_left_out`)."""
+    from server.core import per_item_scope
     from server.memory.app import instruction_hide
     from server.memory.app.query import _handle_memory_list
     from server.memory.store import instructions as refs_store
@@ -308,6 +311,7 @@ async def test_a_poll_under_an_instruction_state_filter_reads_the_page(
 
     monkeypatch.setattr(instruction_hide, "org_has_refs_cached", org_has_refs)
     monkeypatch.setattr(refs_store, "any_memory_in_state", any_memory_in_state)
+    per_item_scope.bind(per_item_scope.UNBOUND)
     empty = await _handle_memory_list(_listed(instruction_state="declined"), None)
     assert (empty.namespace_version, _Calls.lists) == ("4200", 0), "no memory in the state"
     declined.append("a line a sync declined")

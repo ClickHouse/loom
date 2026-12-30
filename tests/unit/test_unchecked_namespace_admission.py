@@ -574,8 +574,9 @@ def test_a_document_check_of_the_audit_is_refused_by_the_namespaces_rule_before_
         return _read
 
     fields, read = _DOCUMENT_CHECKS[check]
+    day = (["0" * 64], [])
     monkeypatch.setattr(
-        audit_app.audit_repo, "removed_on_day", reads("removed documents read", ["0" * 64])
+        audit_app.audit_repo, "removed_on_day", reads("removed documents read", day)
     )
     monkeypatch.setattr(audit_app.sources, "slack_team_ids", reads("team ids read", ("T0123ABCD",)))
     body = {"org": "o", "namespace": "n", **fields}

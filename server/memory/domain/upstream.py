@@ -95,7 +95,13 @@ class Version:
     `memory.amend` correction, and `event` an event distilled from a run
     (`memory_stage.is_distilled_event`). `state` and `state_cause` are the version's kind state
     (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
-    '' unless a read filled them (`upstream_reads.version_states`)."""
+    '' unless a read filled them (`upstream_reads.version_states`). `namespace` is the name
+    the version is stored under, the target or its derived shadow ('' from a read that does
+    not say): a kept version and the shared one beside it can hold one memory id.
+    `text_of` is the stored version whose text, hash, number, writer and stamp the version
+    stands for, None for its own: a copy `standing_lines` puts in place of a version that
+    ended its name's line keeps that version's number, stamp and actor, which date and
+    name the change, and stands for the alive version (`text_source`)."""
 
     memory_key: str
     memory_id: str
@@ -129,6 +135,12 @@ class Version:
     at: datetime = EPOCH
     state: Pursuit = ""
     state_cause: str = ""
+    namespace: str = ""
+    # Its label columns, where the ladder's statement selected them: always for
+    # `ladder_versions_by_name`, for `ladder_versions` while the condition reads them.
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    text_of: Version | None = None
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -261,6 +273,57 @@ def event_times(
     return states, corrections
 
 
+def standing_lines(versions: Sequence[Version]) -> list[Version]:
+    """`versions` (any rows, any order) in version order per row, each name's line of a row
+    ended under its own name alone. A kept version and the shared one beside it hold one
+    memory id, each name's versions a line of their own. Walking a row's versions in
+    order, a version that ends its name's line (a delete, or a status no read serves, such
+    as a same-key supersession's or a move's) while the row's newest version under the
+    other name is alive at its stamp is replaced by a copy of that alive version: the copy
+    keeps the ending version's number, stamp and actor, which date and name the change,
+    and stands for the alive version (`text_of`), whose text, hash, number, writer and
+    stamp it serves. From then on the row holds that text, as a reader of both names is
+    served it. A person's delete of their kept version leaves them the shared one, a
+    delete or a supersession of the shared one leaves the kept one beside it, and the
+    tombstone a keyed write leaves under the other name (`labels.SUPERSEDED_TRACE`) leaves
+    the row it wrote. A dependent that stood behind the ended line's text hears the row's
+    text change to the alive one's at that version. A version written under the ended name
+    later starts its line again, and one that ends its line while no other name's line is
+    alive is kept: it ends the row, naming its successor if it has one."""
+    out: list[Version] = []
+    by_id: dict[str, list[Version]] = {}
+    for v in sorted(versions, key=lambda v: v.version):
+        by_id.setdefault(v.memory_id, []).append(v)
+    for rows in by_id.values():
+        line: list[Version] = []
+        # Each name's newest version walked so far, one that ended its line included.
+        heads: dict[str, Version] = {}
+        for v in rows:
+            if v.correction:
+                line.append(v)
+                continue
+            heads[v.namespace] = v
+            others = [
+                h for name, h in heads.items() if name != v.namespace and alive(h, v.stamped_at)
+            ]
+            if standing(v) or not others:
+                line.append(v)
+                continue
+            h = max(others, key=lambda h: h.version)
+            line.append(
+                replace(
+                    h,
+                    version=v.version,
+                    stamped_at=v.stamped_at,
+                    actor=v.actor,
+                    moved_from=None,
+                    text_of=h,
+                )
+            )
+        out += line
+    return out
+
+
 def standing(v: Version) -> bool:
     """Not deleted, and of a status a read serves."""
     return v.tombstoned_at is None and v.status in SERVED_STATUSES
@@ -312,9 +375,17 @@ def norm(value: str, memory_type: str, *, dependent: bool) -> str:
 VersionRef = tuple[tuple[str, str, str, str], int]
 
 
+def text_source(v: Version) -> Version:
+    """The stored version whose text, writer and stamp `v` serves: the version a copy
+    stands for (`Version.text_of`), else `v` itself."""
+    return v.text_of or v
+
+
 def version_ref(v: Version) -> VersionRef:
-    """The identity, key and version that address one stored version."""
-    return (v.identity, v.version)
+    """The identity, key and version that address the stored version whose text `v`
+    serves (`text_source`)."""
+    source = text_source(v)
+    return (source.identity, source.version)
 
 
 @dataclass
@@ -502,12 +573,14 @@ def edge_term(edge: Edge, claim_writer: str) -> datetime:
 
 def state_reference(edge: Edge, run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
     """`T_state`, the time after which an upstream's state run raises a note: the latest of
-    the edge term (`edge_term`), and the first write of the dependent's current claim
-    (`run`, newest first), its attestation and `own_start`, the start of its own state run,
-    each counted only from the edge's declaration on."""
+    the edge term (`edge_term`) of the writer of the claim's text (`text_source`), and the
+    first write of the dependent's current claim (`run`, newest first), its attestation and
+    `own_start`, the start of its own state run, each counted only from the edge's
+    declaration on."""
     declared = edge.declared or edge.written_at
     terms = (run[-1].at, _attested(run), own_start)
-    return max([edge_term(edge, run[-1].actor), *(t for t in terms if t >= declared)])
+    writer = text_source(run[-1]).actor
+    return max([edge_term(edge, writer), *(t for t in terms if t >= declared)])
 
 
 def state_changes(

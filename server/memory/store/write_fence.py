@@ -5,7 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -133,6 +141,7 @@ async def checked_write(
     starts_over: bool = False,
     copies: bool = False,
     refuse_values: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
@@ -161,6 +170,10 @@ async def checked_write(
     A row stored in a derived shadow takes the fence of its key under the target too, so a
     check that reads a key under both names (`admission.other_names`) excludes a write
     under either. A row of the target takes its own fence alone.
+    `before_write` is awaited once every check above passed, before the fence's or the
+    body's first send: a removal's governance record and the check it owes go there
+    (`handlers._write_tombstone_row`), so a write the fence refuses leaves neither. When
+    it raises, nothing of the write was sent and the fences are released at once.
     """
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
@@ -228,6 +241,8 @@ async def checked_write(
                 raise AdmissionContendedError("the memory changed while it was read")
         with traced("memory.write.refusals"):
             await refusals.check_clickhouse(ch, rows)
+        if before_write is not None:
+            await before_write()
         mark(True)
         with write_attempts() as attempts:
             try:

@@ -723,6 +723,18 @@ the row's: the fence reads a conflict row's people as copied text, beside any ba
 extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
+A read that serves a decision whose sensitivity is `high` without its value writes no audit row, and serves it without
+its people fields and its check flags too. `memory.list`, `conflicts.list`, `namespace.worklist` and `memory.inspect`
+leave the people fields out of such a row, under a `fields` whitelist that names them too, and serve its `check_flags`
+empty, as the review queue does. `memory.related` and `memory.timeline` list no `high` row; a decision labelled `high`
+after they located it is served the same way. `memory.get_by_id` with `omit_high_value` answers the same way too, serves
+the decision's `quote` with an empty `text` and decides its `use_guidance` with no people and no check flag, while its
+`review_kinds` still name a `people_lead`. The review queue row of such a decision, which lists the reviews it waits
+for, keeps `people_unconfirmed` in its guidance. The row names its own class in `source_class`, since it carries no
+people of its record, and keeps its key, its id, its type, `sensitivity`, `origin` and `confirmation`. `memory.get`,
+`memory.get_by_id` without `omit_high_value` and `memory.evidence` serve the decision's value in a read that is audited,
+and its people and check flags with it.
+
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
   keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
@@ -766,8 +778,12 @@ Every read that serves a decision row says where the decision came from in `orig
 entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
 the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
 serves the stored references, without them). A read that serves rows of every type answers these fields on its
-decision rows only. `memory.related` reads them from the decision's head under the caller's label scope, so a decision
-whose head has since moved to a label set the caller does not read is served without them.
+decision rows only. A read that takes them from the decision's head, as `memory.related` and `memory.timeline` do and
+`memory.search` and `context.pack` do for a row read without them, reads that head under the caller's label scope. When
+a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline` serve
+it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot
+read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its
+`confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -957,7 +973,8 @@ restated later in a meeting serves that meeting's flags on its quote alone. A me
 its flags the next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
 `decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds; a
 new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A
-decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
+decision the run leaves as it is, such as a pinned one, is flagged in the words it keeps. A read that serves a `high`
+decision without its value serves no flag ([who decided, who owns it](#who-decided-who-owns-it)).
 
 Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
 section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
@@ -1341,8 +1358,9 @@ read decides it with the decision's trust fields. Its `reasons` gain four values
 after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
 `people_unconfirmed` only when it serves the people fields or a field of the review
 (`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
-`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
-name `use_guidance` and none of those leaves it out:
+`caller_review`, `review_kinds`, `proposed_revision`) and never for a `high` decision it
+serves without its value, so a `memory.get` whose `fields` name `use_guidance` and none
+of those leaves it out:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -1476,19 +1494,29 @@ An experiment's `tests` names each hypothesis once with its outcome: `supports` 
 `refutes` write that link, and `inconclusive` writes a `tests` link, which assesses
 nothing. Each tested key the caller cannot read, or with no live row, is listed in
 `tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
-removes the experiment's other evidence link to that hypothesis in the same insert, every
-author's row of it, and a hypothesis the call leaves out keeps its links. An outcome
-recorded again with the same result writes nothing; a `done` experiment recorded again
-with a new `result` or `evidence_refs` ran again, so each outcome it names is a new
-assessment, dated now. Each link the record writes names in its `evidence`, beside
-`experiment.record`, the record's `assessment_id` after `assessed:`. The server sets that
-opaque id and keeps it while the writer's `result` and `evidence_refs` stay the same, so
-a link holds no text of the result. While they stay the same, whether an outcome is new
-is read from the record holding the id its link names, whichever writer or key wrote it:
-another writer's record of the same result, or one at the key `memory.move` gave the
-experiment, writes nothing, and the same call sent again after its links failed to land
-still writes them. A link whose record was erased or lies outside the caller's read scope
-is written again, so the answer tells nothing of a record the caller cannot read.
+removes the caller's own row of the experiment's other evidence link to that hypothesis,
+in the same insert as its new link. Each author holds its own row of a link, as each
+writer holds its own record: another author's row of the old outcome stays, and the
+hypothesis reads the latest assessment. The author is the calling token's subject, so the
+writers under one subject (an agent's sessions, the users one service token writes for,
+every writer with auth off) share one row of a link. A hypothesis the call leaves out
+keeps its links. An outcome recorded again with the same result writes nothing, unless
+the caller also holds a row of another evidence link to that hypothesis, such as one it
+linked with `memory.link`: that row is removed and counted in `edges_written`. A `done`
+experiment recorded again with a new `result` or `evidence_refs` ran again, so each
+outcome it names is a new assessment, dated now. Each link the record writes names in its
+`evidence`, beside `experiment.record`, the record's `assessment_id` after `assessed:`.
+The server sets that opaque id and keeps it while the writer's `result` and
+`evidence_refs` stay the same, so a link holds no text of the result. While they stay the
+same, whether an outcome is new is read from the record holding the id that the caller's
+own row of the link names, or the link's newest row when the caller holds none, whichever
+writer or key wrote that record: another writer's record of the same result, or one at
+the key `memory.move` gave the experiment, is no new assessment, and the same call sent
+again after its links failed to land still writes them. When only other authors' rows
+hold such a link, the record writes the caller's own row of it, dated as the link was
+declared, so the caller's outcome stays when those authors remove theirs. A link whose
+record was erased or lies outside the caller's read scope is written again, so the answer
+tells nothing of a record the caller cannot read.
 `memory.record.write` under the `experiment` schema refuses `assessment_id`. A `planned`
 experiment takes only `inconclusive`, and is refused over a live `supports`, `validates`
 or `refutes` link of its own (422 `planned_has_outcome`): remove that link first with

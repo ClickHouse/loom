@@ -40,16 +40,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, label_scope, org_quota
+from server.core import governance_journal, label_scope, naming, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.ifc import copied_class
@@ -59,12 +60,13 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
-from server.memory.app import kind_status, upstream, webhooks
+from server.memory.app import kind_status, labels, upstream, webhooks
 from server.memory.app import ops as _ops
 from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
+from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
@@ -93,6 +95,7 @@ from server.memory.store import operator_edges, protection_gate, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
 
 if TYPE_CHECKING:
+    from server.memory.domain.labels import LabelSet
     from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
@@ -159,7 +162,9 @@ def _set_aside_decision(set_input: MemorySetInput) -> bool:
 def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     """The memory.set that writes the destination: the source's columns
     unless an override says otherwise, under the source row's own identity
-    (a rename stays with the row's writer). `source_class` is carried only
+    (a rename stays with the row's writer) in the source's target: a row of the
+    target's derived shadow is written as a labelled memory.set into the target, with the
+    label `_carried_label` gives it. `source_class` is carried only
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
@@ -183,7 +188,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     ]
     return MemorySetInput(
         org=source.org,
-        namespace=source.namespace,
+        namespace=naming.target_of(source.namespace),
         agent=source.agent,
         user_id=source.user_id,
         session_id=source.session_id,
@@ -209,6 +214,23 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     )
 
 
+async def _carried_label(source: MemoryRow) -> LabelSet | None:
+    """The label the destination stores: the source's own, its entries, removals, run
+    (`derived_from_run`) and the items its label set carries, so the new key is served to
+    the readers of the old one and to no other. memory.set stores a row of it in the
+    target's derived shadow when it names an entry or carries items, joined with the label
+    of a version it revises at the new key. None for a source with no label column set.
+    503 `derivation_pending` when the items of its label set cannot be read
+    (`labels.revised_row`)."""
+    label = label_rules.stored_label(label_rules.row_label(source), None)
+    if run := source.derived_from_run:
+        unset = label_rules.LabelSet(
+            (), (), label_rules.NOT_COMPUTED, label_rules.NOT_COMPUTED, checked=False
+        )
+        label = replace(label or unset, derived_from_run=run)
+    return await labels.with_revised_items(source.org, label, source, ctx=None)
+
+
 @dataclass(frozen=True, slots=True)
 class _EdgeMove:
     """What a move does with the watched edges of its keys: whether the destination
@@ -229,10 +251,15 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
     edges out of the old key and an experiment's live evidence edges, with them the edges
     the new key stores and the rows of both keys. With no other live row left at the old
-    key, the edges it carries are removed from it. With no counted edge out of it, the
-    destination is marked only to keep a chain the rule follows (`_keeps_chain`). The
-    answer lists the counted edges alone."""
-    org, namespace, from_key = source.org, source.namespace, source.memory_key
+    key, the writer's own other version and one the caller cannot read included
+    (`_old_key_held`), the edges it carries are removed from it. With no counted edge out
+    of it, the destination is marked only to keep a chain the rule follows
+    (`_keeps_chain`). The answer lists the counted edges alone. The edges are read under
+    the source's target, which holds a key's edges whichever name its rows are stored
+    under, and the rows under each name apart (`_live_rows`): the rows the answer counts
+    by the request's label scope and read scope, a shadow row the caller reads included."""
+    org, from_key = source.org, source.memory_key
+    namespace = naming.target_of(source.namespace)
     relations = WATCHED | EVIDENCE_RELATIONS if source.memory_type == "experiment" else WATCHED
     out_rows = await operator_edges.watched_edge_rows(
         org, namespace, from_key, relations=relations, ch=ch
@@ -245,32 +272,41 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     evidence = [
         r for r in rows if r["relation"] in EVIDENCE_RELATIONS and r["tombstoned_at"] is None
     ]
+    own = _OwnRows(source, ch)
     if not out and not evidence:
-        return _EdgeMove(marked=await _keeps_chain(source, ch))
-    stored, read = await asyncio.gather(
+        return _EdgeMove(marked=await _keeps_chain(own))
+    now = datetime.now(UTC)
+    # The rows of both keys the request reads, each name under its part of the scope: the
+    # shadow only where the request reads a set of it.
+    request = await label_scope.scope(org, [namespace])
+    target, shadow = naming.key_names(namespace)
+    readable = [(target, label_scope.without_shadows(request))]
+    if label_scope.read_names(shadows := label_scope.shadows_alone(request)):
+        readable.append((shadow, shadows))
+    stored, live = await asyncio.gather(
         operator_edges.watched_edge_rows(org, namespace, to_key, relations=relations, ch=ch),
-        upstream.read_keys(org, namespace, [from_key, to_key], scope=WHOLE_NAMESPACE),
+        _live_rows(org, namespace, readable, [from_key, to_key], now),
     )
     copies, carried, refreshed = _copies([*out, *evidence], stored, to_key)
-    now = datetime.now(UTC)
     writer = (source.agent, source.user_id, source.session_id)
-    # An edge belongs to the key pair, so every writer's row at the old key keeps it; the
-    # answer counts only the rows at the new key the caller may read.
-    kept = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
     scope = request_scope()
-    sharing = sum(
-        1
-        for i in upstream.live_identities(read, to_key, now)
-        if i[:3] != writer and row_in_read_scope(scope, i[1], i[2])
-    )
+    read = [(name, i) for name, i in live if row_in_read_scope(scope, i[1], i[2])]
+    # An edge belongs to the key pair, so every other live row at the old key keeps it, the
+    # writer's own other version and a row the caller cannot read too; the answer names
+    # only the rows the caller reads.
+    mine = await own.among(live)
+    kept = any(i[3] == from_key and (name, i) not in mine for name, i in read)
+    held = kept or await _old_key_held(source, namespace, now, own)
+    # Counted once per writer identity, as `memory.list` counts a key's rows.
+    sharing = len({i for _, i in read if i[3] == to_key and i[:3] != writer})
     removed = naive_utc_now()
     removals = (
         []
-        if kept
+        if held
         else [{**r, "created_at": removed, "tombstoned_at": removed} for r in (*out, *evidence)]
     )
     return _EdgeMove(
-        marked=bool(out) or await _keeps_chain(source, ch),
+        marked=bool(out) or await _keeps_chain(own),
         copies=copies,
         removals=tuple(removals),
         edges_carried=carried,
@@ -280,14 +316,131 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     )
 
 
-async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
+async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, own: _OwnRows) -> bool:
+    """Whether another live row at the old key, under either name of `namespace` (the
+    source's target), rests on its edges whatever its labels: a row the caller cannot read
+    keeps them too, so the move removes no edge a row it does not address rests on. Read
+    with no label condition, as private work: no row of it reaches the request's answer,
+    ledger or logs. The edges it keeps stay readable at the old key (`memory.backlinks`),
+    so beside `old_edges_kept: false` they tell the caller that a row it cannot read rests
+    there, the residual docs/architecture/labels.md names."""
+    every = [(name, label_scope.every_row(name)) for name in naming.key_names(namespace)]
+    with private_work():
+        rows = await _live_rows(source.org, namespace, every, [source.memory_key], now)
+    return bool(rows - await own.among(rows))
+
+
+# A row at a key: the name it is stored under, the target or its derived shadow, and its
+# writer identity and key.
+_Row = tuple[str, tuple[str, str, str, str]]
+
+
+def _row(source: MemoryRow) -> _Row:
+    return (
+        source.namespace,
+        (source.agent, source.user_id, source.session_id, source.memory_key),
+    )
+
+
+@dataclass
+class _OwnRows:
+    """The source's own rows at the old key: the source, and its identity under the other
+    name of its target when the write that stored the source under its name deleted the
+    version there (`moved`, which reads `_moved_across` at most once a move for the edge
+    check and the marker alike). A read of that name can still take that version for live,
+    from a replica whose history lacks the deletion or, under the Postgres authority, from
+    a head the history lacks yet; it rests on nothing beside the source."""
+
+    source: MemoryRow
+    ch: Any
+    _moved: bool | None = field(default=None, init=False)
+
+    async def moved(self) -> bool:
+        """`_moved_across` of the source, read on the first call."""
+        if self._moved is None:
+            self._moved = await _moved_across(self.source, self.ch)
+        return self._moved
+
+    async def among(self, rows: set[_Row]) -> set[_Row]:
+        """The source's own rows among `rows`."""
+        own = _row(self.source)
+        target, shadow = naming.key_names(self.source.namespace)
+        other = (shadow if self.source.namespace == target else target, own[1])
+        if other in rows and await self.moved():
+            return {own, other}
+        return {own}
+
+
+async def _live_rows(
+    org: str,
+    namespace: str,
+    names: list[tuple[str, label_scope.LabelScope]],
+    keys: list[str],
+    now: datetime,
+) -> set[_Row]:
+    """The rows live at `now` at `keys`, under each name of `namespace`'s target that
+    `names` pairs with the label it is read by, which reads that name alone. Each name is
+    read apart: a kept version and the shared one beside it can hold one identity and one
+    memory id, so read together the newer of the two would stand for both
+    (`upstream.live_identities`). Only the versions' liveness is read, no state; under the
+    Postgres authority a head the history lacks yet counts as live
+    (`upstream.read_ladder`)."""
+    reads = await asyncio.gather(
+        *(
+            upstream.read_ladder(
+                org, namespace, keys, keys, WHOLE_NAMESPACE, label=label, states=False
+            )
+            for _, label in names
+        )
+    )
+    return {
+        (name, i)
+        for (name, _), read in zip(names, reads, strict=True)
+        for key in keys
+        for i in upstream.live_identities(read, key, now)
+    }
+
+
+async def _moved_across(source: MemoryRow, ch: Any) -> bool:
+    """Whether the versions of the source's identity under the other name of its target
+    are the source's own: a keyed write that stored the row under its name deleted the
+    version there (`label_rules.SUPERSEDED_TRACE`), so the key lives on in the source. A live
+    version there is the writer's other one (a kept version beside its shared one, or the
+    shared one beside a kept version), and one deleted otherwise was deleted as itself:
+    either holds the source's identity and can hold its memory id, and its versions are its
+    own. Read whatever the request's label scope admits, as private work."""
+    identity = memory_repo.Identity(
+        org=source.org,
+        namespace=source.namespace,
+        agent=source.agent,
+        user_id=source.user_id,
+        session_id=source.session_id,
+    )
+    with private_work():
+        heads = await memory_repo.live_heads_of_key(
+            identity,
+            source.memory_key,
+            scope=WHOLE_NAMESPACE,
+            strong=True,
+            include_tombstoned=True,
+            ch=ch,
+        )
+    other = next((h for h in heads if h.namespace != source.namespace), None)
+    return other is not None and label_rules.left_by_a_move(other)
+
+
+async def _keeps_chain(own: _OwnRows) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
     alone (a verify or a pin since drops it), so the source's history is read for it,
-    every version of it, one a reader may not see too."""
+    every version of it, one a reader may not see too, under either name of its target: a
+    labelled revision moves a row across. A marker on a version under the other name counts
+    only when that revision left it (`_OwnRows.moved`, which the edge check shares)."""
+    source, ch = own.source, own.ch
     if moved_from(source.source_trace) is not None:
         return True
-    org, namespace, key = source.org, source.namespace, source.memory_key
+    org, key = source.org, source.memory_key
+    namespace = naming.target_of(source.namespace)
     # Only the versions' move markers are read: no state.
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
@@ -296,15 +449,18 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
             namespace,
             [key],
             scope=WHOLE_NAMESPACE,
-            label=label_scope.every_row(namespace),
+            label=label_scope.every_row(*naming.key_names(namespace)),
             states=False,
             ch=ch,
         ),
     )
+    if any(map(counted, into)):
+        return True
     mine = str(source.memory_id)
-    return any(map(counted, into)) or any(
-        v.moved_from for v in versions.get(key, []) if v.memory_id == mine
-    )
+    marked = {v.namespace for v in versions.get(key, []) if v.memory_id == mine and v.moved_from}
+    if source.namespace in marked:
+        return True
+    return bool(marked) and await own.moved()
 
 
 def _copies(
@@ -484,6 +640,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    # A rename keeps who reads the row: written with the source's label, never without it,
+    # and with its outcome over a version at the new key that carries items.
+    set_input._label = await _carried_label(source)
+    set_input._label_carried = set_input._label is not None
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

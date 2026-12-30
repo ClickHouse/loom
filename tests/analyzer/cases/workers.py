@@ -549,6 +549,12 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
 
 
+async def _export_erasures(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_export
+
+    await instance_export._erasures(ch, [ORG])
+
+
 async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The head scan in both modes and the history lookup for a revised key."""
     from collections.abc import AsyncIterator
@@ -576,9 +582,12 @@ async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored
+    from server.core.label_scope import ItemRef
 
     params = {"org": ORG, "ns": NS}
-    await ch.query_all(activity._TURNS, {**params, "days": 0})
+    await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
+    await instance_mirrored._proofs(ch, ORG, (ItemRef("acl-" + "a" * 24, "doc:one"),))
     await ch.query_all(activity._TODOS, params)
     await activity._inbox(
         ch,
@@ -1605,6 +1614,7 @@ def cases() -> list[Case]:
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case("cli.export_erasures", "server.cli.instance_export", _export_erasures, {}),
         Case("cli.import_history", "server.cli.instance_import", _import_history, {}),
         Case("cli.activity", "server.cli.instance_activity", _activity, {}),
         Case(

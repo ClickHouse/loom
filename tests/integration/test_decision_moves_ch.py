@@ -231,14 +231,14 @@ async def test_two_decisions_moved_into_the_collection_stay_two_rows(
     w = await dm.world(org)
     await lineage.pin(org, dm.STORE, w.unreviewed)
     # A decision of the collection itself with the category and scenario of `kept`,
-    # recorded while the store is the collection's live mirror, takes a key of its own.
-    live_mirror = mirrors.live_mirror
+    # recorded while the store is a mirror of the collection, takes a key of its own.
+    every_mirror = mirrors.every_mirror
 
-    async def mirror_of(org_: str, namespace: str) -> str:
-        return dm.STORE if namespace == dm.COLLECTION else await live_mirror(org_, namespace)
+    async def mirrors_of(org_: str, namespace: str) -> list[str]:
+        return [dm.STORE] if namespace == dm.COLLECTION else await every_mirror(org_, namespace)
 
     with monkeypatch.context() as patched:
-        patched.setattr(mirrors, "live_mirror", mirror_of)
+        patched.setattr(mirrors, "every_mirror", mirrors_of)
         own = await lineage.record_as_extractor(
             org,
             dm.COLLECTION,

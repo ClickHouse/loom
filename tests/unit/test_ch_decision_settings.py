@@ -129,6 +129,7 @@ from server.erasure.store import (
     org_scope,
     outside_rows,
     removal_markers,
+    scope_reads,
     speaker_code_rows,
     speaker_items,
     speaker_suppressions,
@@ -327,6 +328,7 @@ from server.memory.store import (
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
+    label_rows_by_keys,
     label_sets,
     publication_requests,
     record_query,
@@ -3336,6 +3338,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
+    "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
     ),
@@ -3579,6 +3582,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
+    # The rows a person's removal erases, and the grants it revokes under each spelling in
+    # any case (`person.remove`).
+    "rows a person owns": lambda c: namespaces_repo.owned_by(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "grant spellings of a person": lambda c: grants_store.grant_spellings_in_org(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
     "grants a spelling folds onto": lambda c: grants_store.covering(
@@ -3717,6 +3732,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # rows deleted.
     "erasure byte step": _byte_step,
     "erasure own uploaded originals under postgres": _own_uploaded_originals,
+    # The keys by which a row step of a user's erasure deletes the cached answers and
+    # precedents that list its rows, which no census counts again.
+    "erased user's row keys": lambda c: scope_reads.user_hit_keys(
+        "summaries.tombstone",
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased user's copy keys": lambda c: steps_memory.user_copy_keys(
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",
@@ -4793,6 +4821,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The label sets the cited memories' heads carry pick the sets a write's label checks.
+    "label columns of cited memories": lambda c: label_rows_by_keys(
+        "acme",
+        "team~derived",
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which active records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
     # The heads a write revises pick the version it keeps the label of.
@@ -4828,6 +4864,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads `knowledge.get` serves decide a citation check's and a proposal source's
+    # answer, and each name's live head whether a row every reader reads may cite it.
+    "served heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        sized=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "share heads of cited documents": lambda c: documents.share_heads(
         "acme",
         "team",
         ["a.md", "b.md"],
@@ -4900,6 +4951,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The label sets of a key's heads a capped shadow's load did not reach: whether a head
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
+    "live label sets by id": lambda c: namespace_labels.live_sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
     # The org's open publication requests by holder, which count a holder's requests, and
     # those naming one holder, whose versions its reads admit.

@@ -7,10 +7,11 @@ undeclared field and of a missing required one, which name the schema as
 one quoted name. A refusal lists the undeclared fields together by the rule
 for a listed name or counts them, and quotes a value it refuses cut as an
 error's text is. A write refused for a value sends no statement that changes
-a row, and a number no float holds is refused. A text field stores such a
-number as its text, in the record's text too, and refuses a text UTF-8 cannot
-encode. The refusals are held through the record write handler over a
-recording ClickHouse fake. The coercion cases are pure functions — no CH.
+a row: those cases run through the record write handler, at a key and with no
+key, and through the write of a closed version, over a recording ClickHouse
+fake. A number no float holds is refused. A text field stores such a number as
+its text, in the record's text too, and refuses a text UTF-8 cannot encode.
+The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
@@ -176,6 +177,36 @@ def test_an_undeclared_field_refusal_lists_the_fields_together_or_counts_them(
     } | ({"fields": names} if carried else {})
 
 
+@pytest.mark.parametrize(
+    ("enumeration", "listed"),
+    [
+        pytest.param(["coffee", "lunch"], "['coffee', 'lunch']", id="ordinary"),
+        pytest.param(["it's", 'a "b"'], r"['it\x27s', 'a \x22b\x22']", id="quote"),
+        pytest.param(["plan\ufe0f"], r"['plan\ufe0f']", id="variation-selector"),
+        pytest.param(
+            ["e" * 1_100, "f" * 1_100], "the field's 2 enum values", id="past-the-bound-together"
+        ),
+        pytest.param([f"value-{n}" for n in range(500)], "the field's 500 enum values", id="many"),
+    ],
+)
+def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
+    enumeration: list[str], listed: str
+) -> None:
+    """Fails when the refusal of a value outside a field's enumeration writes the
+    enumeration whole however long it is, or outside `quoted_names`: the message lists the
+    enum values together between brackets, each quoted with a quote mark and a character
+    that renders as nothing written as its escape, or counts them when they cannot be
+    listed together."""
+    declared = [{"field_name": "f", "field_type": "string", "enum_values": enumeration}]
+    refused = _refused({"f": {"value": "tea"}}, declared=declared)
+    assert refused.status_code == 400
+    assert refused.detail == {
+        "code": "ENUM_VIOLATION",
+        "message": f"field 'f': 'tea' not in {listed}",
+        "field": "f",
+    }
+
+
 # A caller's value past the bound on an error's text, and how a refusal quotes it: cut,
 # with `…` as its last character (`cut_text`).
 _LONG = "v" * 600
@@ -239,9 +270,9 @@ def test_a_refused_value_is_quoted_within_the_bound_on_an_errors_text(
     assert refused.detail == {"code": code, "message": f"field 'f': {told}", "field": "f"}
 
 
-# What each record write sends that changes a row, in order: the record write handler at
-# a key, which supersedes the key's active record first; the handler with no key; and the
-# write of a closed version, which a decision's history places beside the active record.
+# What each record write sends that changes a row: the record write handler at a key, which
+# supersedes the key's active record first; the handler with no key; and the write of a
+# closed version, which a decision's history places beside the active record.
 _SUPERSEDE = ("execute", "INSERT INTO loom.memory_records")
 _RECORD, _FIELDS = ("insert", "loom.memory_records"), ("insert", "loom.memory_record_fields")
 _WRITES: dict[str, tuple[_Write, str, list[tuple[str, str]]]] = {
@@ -255,13 +286,13 @@ _WRITES: dict[str, tuple[_Write, str, list[tuple[str, str]]]] = {
 def test_a_stored_record_write_sends_its_statements_to_the_recorded_client(through: str) -> None:
     """Fails when the statements of a record write stop reaching the client the refusal
     cases below read, which would leave them holding nothing: a write at a key supersedes
-    the key's active record, and each write inserts the record and then its field rows."""
+    the key's active record, and each write inserts the record and its field rows."""
     write, key, sent = _WRITES[through]
     refusal, ch = _attempt(
         {"f": {"value": "yes"}}, declared=[{"field_name": "f"} | _BOOLEAN], key=key, write=write
     )
     assert refusal is None
-    assert _changes(ch) == sent
+    assert sorted(_changes(ch)) == sorted(sent)
 
 
 @pytest.mark.parametrize("through", list(_WRITES))

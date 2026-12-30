@@ -114,12 +114,12 @@ _USAGE_LEDGER = (
     "picks under its own condition (`usage._newest_admitted_ids`, "
     "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
-_SERVED_HEADS = (
-    "reads the current head of keys a serving read admitted, to check the revision that read "
-    "served, add its trust and review fields, or date it for a search window; the head may be "
-    "a version written since under a label set the request does not read: `memory.related` "
-    "reads it under the request's scope (`guidance_heads_in`, `guidance_heads(label=...)`), "
-    "and `memory.timeline` and search read it unscoped"
+_PARKED_HEADS = (
+    "reads every head of a parked search page's rows, whatever the reader may read, for the "
+    "page's label test, which judges each head under the reading caller's condition "
+    "(`label_scope.admits`, `guidance._label_denied`) and serves no row whose head it leaves "
+    "out; a read that adds a served row's trust, review or date fields from its head reads "
+    "under the condition (`reads.guidance_heads`, `reads.row_dates`)"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
@@ -132,7 +132,8 @@ _ADMITTED = (
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
-    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+    "and `upstream_reads.pg_head_versions` judges each, so the list a hidden head is under "
+    "answers as missing"
 )
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
@@ -147,7 +148,8 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "plan's test of the keys it located and a sync's of the memories its stored refs name "
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
@@ -210,7 +212,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
             "server.knowledge.store.chunks:count_active_for_doc",
-            "server.knowledge.store.chunks:count_matching_chunk_hashes",
             "server.knowledge.store.chunks:count_revision",
             "server.knowledge.store.chunks:count_version",
             "server.knowledge.store.chunks:delete_versions",
@@ -518,6 +519,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
+            "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
@@ -1045,7 +1047,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _UPKEEP,
     ),
-    "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.reads:judged_heads": _PARKED_HEADS,
+    "server.memory.store.reads:procedure_fields": (
+        "reads the procedure fields of rows its caller already read, each only at the version "
+        "that read found: a row `memory.for_file` serves, a head `guidance_heads` read under "
+        "the request's condition, or on a parked search page a head `judged_heads` read "
+        "whatever the request may read, whose row, with its fields, the page's label test "
+        "withholds when the reading caller's condition leaves that head out "
+        "(`guidance._label_denied`); a head that moved on since, to a version the request may "
+        "not read too, gives none"
+    ),
     "server.memory.app.profile:_section_sets": (
         "the label set ids the profile rows of a render's shadow carry, which limit the item "
         "check its label scope loads under (`per_item_scope.checking_rows`) to those sets: it "
@@ -1074,7 +1085,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),
@@ -1130,7 +1140,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
-    "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
+    "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
@@ -1278,6 +1288,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.pg_memory:cited_label_rows",
+            "server.memory.store.reads:label_rows_by_keys",
+        ),
+        (
+            "the label columns of a write's cited keys' heads in a derived shadow, as private "
+            "work, which pick the sets whose items the write's label scope checks and the "
+            "heads it judges (`namespace_labels.citing`): the heads are then read under that "
+            "scope, and none is served"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.reads:live_heads_of_key",
             "server.memory.store.records:active_records_of_key",
         ),
@@ -1301,6 +1323,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (
@@ -1379,6 +1407,11 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.app.move:_old_key_held": (
+        "a move removes the old key's edges only when no other live row rests on them, a row "
+        "its caller cannot read included; read as private work, it returns no row and the "
+        "answer counts the rows the caller reads alone"
+    ),
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "

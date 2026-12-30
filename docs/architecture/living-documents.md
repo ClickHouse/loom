@@ -1430,7 +1430,11 @@ document's episodes (`document_marks.history_reads`, newest `opened_at` first, a
 erasure of the open key) is served closed `interrupted` at its last change, naming no
 one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
 mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
-closed episode with `closed` taken from the last part its close closed, and no note.
+closed episode with `closed` taken from the last part its close closed, and no note. The
+report reads no episode and no ended edge of a document stored in a derived shadow, whose
+mark rows carry no label, and serves its open marks alone (`marks_for`'s `open_only`); it
+also reads the target's episodes and ended edges when a write moved the document from
+there (`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 
@@ -1481,15 +1485,16 @@ decision mark of one of the repository's own documents (`repo-doc:<id>:`), since
 decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
-check states of the repositories a stale list names whatever its rows: those the
-namespaces' live parse records are scoped to (`document_parses.repos_of_namespaces`, at
-most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
-every field, and one they cannot read only when a served row's open code marks or
-tracking sections name it, with its state and reason alone. A scope alone never puts an
-unreadable repository in `checked`, so it answers as an unknown one does
-(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
-rows answers `checked` too: a server that cannot check a repository never reads as one
-with nothing stale. A marks read that fails serves the rows with empty `marks` and
+check states of the repositories a stale list names whatever its rows. These are `repo`
+when the list names one, else the repositories that the live parse records of its
+namespaces are scoped to (`document_parses.repos_of_namespaces`, at most 200). A record
+counts only when the caller's label scope admits its document. `marks_read.page_checks`
+keeps a repository the caller reads with every field, and one they cannot read only when a
+served row's open code marks or tracking sections name it, with its state and reason alone.
+A scope alone never puts an unreadable repository in `checked`, so it answers as an unknown
+one does (`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list
+with no rows answers `checked` too: a server that cannot check a repository never reads as
+one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
@@ -1689,10 +1694,12 @@ under the server's embedding model (the cosine of two sums is the cosine of two 
 Every chunk read leaves out the chunks of passages the original hid (`hidden = 0`, [hidden
 text](#hidden-text)), so their embeddings are never compared. The rule reads, per
 namespace and model on the chunks' sort key: each document's sections and highest chunk
-index (`section_counts`, which leaves out a document kept out of the content checks),
-then, side by side, the sections whose chunks cover 400 characters or more
-(`section_spans`, no vector; overlapping windows count once, a hidden passage between two
-chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
+index (`section_counts`, which leaves out a document kept out of the content checks; a
+person's kept document in the derived shadow and the shared one in the target at one
+address are two documents, each read by its namespace, address and version, and never a
+pair of each other), then, side by side, the sections whose chunks cover 400 characters or
+more (`section_spans`, no vector; overlapping windows count once, a hidden passage between
+two chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
 fixed-width RowBinary rows of the column's own BFloat16 (`section_vectors_page`; a cast to
 Float32 would double the bytes and take most of the statement's time). A page spans at
 most its rows of chunk indexes, so the chunks hidden passages leave out never lengthen
@@ -1719,14 +1726,15 @@ passages included: which passages a read leaves out is decided from the document
 never their text. The verified pairs and the same texts join into groups (union-find); a
 group in 5 or more documents is shared boilerplate, listed once (its first 10 places) and
 not counted. A compared section is named by its parse record when the record's section at
-the chunks' first offset has the chunks' heading path, else by that path. The full report
-compares up to 5,000 sections and skips the rule above that, naming `finding:
-near_duplicate_sections`, which compares up to 20,000 sections, whole documents in address
-order, and names the rest in `skipped`; a report of one document compares its own sections
-with those, and reads only the texts it holds. A page never splits a group, and every cut
-(documents past the bound, candidates past the 2,000 verified sections, texts past the
-first 10,000 shared ones) is a `skipped` line and leaves the finding partial. Every list a
-statement binds is cut to what one form field carries.
+the chunks' first offset has the chunks' heading path, else by that path; a same text's
+place by the record that holds it. The full report compares up to 5,000 sections and skips
+the rule above that, naming `finding: near_duplicate_sections`, which compares up to
+20,000 sections, whole documents in address order, and names the rest in `skipped`; a
+report of one document compares its own sections with those, and reads only the texts it
+holds. A page never splits a group, and every cut (documents past the bound, candidates
+past the 2,000 verified sections, texts past the first 10,000 shared ones) is a `skipped`
+line and leaves the finding partial. Every list a statement binds is cut to what one form
+field carries.
 
 **Keeping a document out.** `knowledge.update_metadata check: false` stores
 `loom.documents.check_off`, a sticky column every text write, mirror pass and sync
@@ -2443,9 +2451,11 @@ link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
 `page_links` also reads the ended replaces edges naming the document, and `serve` maps
 each edge id to its declaring document as the reader may know of it. `exclude_replaced`
 adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
-of the listed namespaces, decided on `document_links FINAL`, binding its own org and
-namespaces) to the list and folder statements and to a stale list's document term; a
-mirrored copy is never a target, so the mirror leg is unchanged.
+of every name the list reads documents under, decided on `document_links FINAL`, binding
+its own org and names) to the list and folder statements and to a stale list's document
+term; a mirrored copy is never a target, so the mirror leg is unchanged. An edge counts
+only when no label hides its declaring document from the caller
+([labels](labels.md#one-current-version-per-key)).
 
 ## Resting on decisions
 

@@ -1500,21 +1500,22 @@ caller no longer reads, or never did, is left out of the list, its text unread, 
 added it. So is a row carrying a removal the caller's label scope does not hold, by the
 removals the record kept, a row deleted since included (`speaker_added._shown`), and a
 row a read withholds from the caller now, a copy or a row its label scope leaves out: a
-key sent now would answer `missing`, so the list names it no more than a read would. A
-call reads one page of 500 recorded rows: a page the caller is shown none of lists none
+key sent now would answer `missing`, so the list names it no more than a read would. The
+listing reads one page of 500 recorded rows: a page the caller is shown none of lists none
 and still names the next, so the list never ends early and no call reads more than a
-page's heads. The cursor in `added_next` holds the last row read, sealed for its purpose
-under the signing root (`secrets_at_rest.seal_handle`), so it names no row to whoever
-holds it, and opens only for the preview it was issued for. The hash still covers every
-recorded row. A namespace whose grant could
-not be read is read as one the caller does not read: its keys answer `missing` and its
-rows are left out, and the answer's `degraded` notes say rows went unchecked, the request
-counted as the server's failure. A memory id sent with no namespace whose holder's grant
-could not be read answers `missing` with the same note, which names no id. A call that
-only lists a later page (`added_cursor` and no pages) answers `preview_sha256` `''` and
-counts the rows without reading them, so a client that follows every page reads the
-record once: it keeps the hash of the call that added the last pages, which covers every
-row.
+page's heads. A call with `preview_id` that adds rows reads the same page once more before
+it records one, for its cursor and the field classes
+([field classes](sharing.md#field-classes)). The cursor in `added_next` holds the last row
+read, sealed for its purpose under the signing root (`secrets_at_rest.seal_handle`), so it
+names no row to whoever holds it, and opens only for the preview it was issued for. The
+hash still covers every recorded row. A namespace whose grant could not be read is read as
+one the caller does not read: its keys answer `missing` and its rows are left out, and the
+answer's `degraded` notes say rows went unchecked, the request counted as the server's
+failure. A memory id sent with no namespace whose holder's grant could not be read answers
+`missing` with the same note, which names no id. A call that only lists a later page
+(`added_cursor` and no pages) answers `preview_sha256` `''` and counts the rows without
+reading them, so a client that follows every page reads the record once: it keeps the hash
+of the call that added the last pages, which covers every row.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from
@@ -1975,31 +1976,35 @@ held where the saga listed it and a wait row of the erasure names it, `waiting` 
 the purge reads the holds before it purges there, the census counts what it holds of the
 person, and the retitling of rule notes reads the title of its head. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
-turn counted. A sync write reads the holds of where its document lives, a mirrored
-source's in its mirror: from its gate, or once per turn for a turn the gate does not
-serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
-without turns a hold may keep. A held copy in an included mirror, which holds no entry,
-waits on the entry of the namespace it mirrors, and that entry's decision reach names the
-included mirrors as the saga's does. On release the runner
-(`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
-entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
-document no other hold keeps, judges its head as the saga would. In an included mirror
-that is as `plan_document` judges a mirror's document: the choices made for the namespace
-it mirrors, which its entry holds by address, leave a copy at the same address alone, and
-a head that names the person by a name alone holds nothing of them. In a scope namespace
-it applies the entry's narrowing and title choices, and a match by a name alone counts,
-since the entry does not record which documents the preview listed, except in a document
-the saga recorded `erased`: a head there that names the person by a name alone stays,
-live or deleted, as the saga left it. It purges each decision whose current version
-quotes the person (or that names them, when the erasure asked), at the head and in the
-stored map of each revision below it that a served decision edge cites, where a turn is
-the person's under a label the entry keeps in a document it narrows, and otherwise only
-when tied to their email, upstream id or Slack id (in an included mirror by those ties
-alone): the entry does not record the labels the preview showed. The release judges a
-decision on that one document and changes no decision it keeps: one only an earlier
-version or a proposal quotes stays there as it is, since `speaker.decisions` changed one
-stored before the entry and the mining that stored it one stored since
-([suppression](#suppression)). The rewrite step judges a decision
+turn counted. A sync write an entry hits reads the holds of where its document lives, a
+mirrored source's in its mirror, at that write, whatever its turn's gate read, as does an
+archive import's read of the text that write would store (`discussion_writes.as_stored`):
+one keyed statement at sequential consistency for each, after one registry read in a
+mirror, and, where a hold names a source, the head tags of its address and, under the
+Postgres authority, the source names of the head committed in Postgres
+([legal holds](legal-holds.md#older-versions-and-originals)). Holds that cannot be read
+fail a write an entry hits, so nothing is stored without turns a hold may keep. A held
+copy in an included mirror, which holds no entry, waits on the entry of the namespace it
+mirrors, and that entry's decision reach names the included mirrors as the saga's does.
+On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+`speaker_saga.erase_released`) reads the entry, a mirror's from the namespace it mirrors
+(`mirrors.home_of`), and, for each document no other hold keeps, judges its head as the
+saga would. In an included mirror that is as `plan_document` judges a mirror's document:
+the choices made for the namespace it mirrors, which its entry holds by address, leave a
+copy at the same address alone, and a head that names the person by a name alone holds
+nothing of them. In a scope namespace it applies the entry's narrowing and title choices,
+and a match by a name alone counts, since the entry does not record which documents the
+preview listed, except in a document the saga recorded `erased`: a head there that names
+the person by a name alone stays, live or deleted, as the saga left it. It purges each
+decision whose current version quotes the person (or that names them, when the erasure
+asked), at the head and in the stored map of each revision below it that a served
+decision edge cites, where a turn is the person's under a label the entry keeps in a
+document it narrows, and otherwise only when tied to their email, upstream id or Slack id
+(in an included mirror by those ties alone): the entry does not record the labels the
+preview showed. The release judges a decision on that one document and changes no
+decision it keeps: one only an earlier version or a proposal quotes stays there as it is,
+since `speaker.decisions` changed one stored before the entry and the mining that stored
+it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
 purges the versions below every live head. A deleted head that holds the person, by a
@@ -2146,11 +2151,11 @@ The record decides what each section holds:
 
 A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
 its value beside `sensitivity: high` and its key, id and version, and the page that serves
-it writes a `memory.sensitive_read` row for it, as a read by key does. Each page's
-`erasure.exported` row is filed under `-` with the request's preview id, namespaces and
-identifier hashes; an org-wide audit read shows it only to a reader from whom none of
-those namespaces is hidden and who reads every collection it names, as a person
-erasure's request row.
+it writes a `memory.sensitive_read` row for it, as a read by key does, once every section
+of the page is read. Each page's `erasure.exported` row is filed under `-` with the
+request's preview id, namespaces and identifier hashes; an org-wide audit read shows it
+only to a reader from whom none of those namespaces is hidden and who reads every
+collection it names, as a person erasure's request row.
 
 The first page also answers `matched_ids`, each upstream id the preview matched in the
 exported namespaces as its `kind`, `id_sha256` and the `step` that found it, never in
@@ -2164,7 +2169,9 @@ read the org's whole ledger, so the first page reads them and every cursor it is
 carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
 `conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
 org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty.
+holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses
+as any export's does where a field class is hidden from the request in a namespace that
+stores a chunk of the page ([field classes](sharing.md#field-classes)).
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),

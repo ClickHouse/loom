@@ -39,12 +39,20 @@ async def _wait_for(
 
 
 @pytest.mark.asyncio
-async def test_summary_counts_by_event_type(control_plane_url: str, ch_client) -> None:
+async def test_summary_counts_by_event_type(
+    control_plane_url: str, ch_client, mint_test_token
+) -> None:
     from loom import Agent
 
     org = f"audsum-{uuid.uuid4().hex[:6]}"
     ns = f"as-{uuid.uuid4().hex[:6]}"
-    async with Agent(org=org, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org,
+        namespace=ns,
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=org),
+    ) as a:
         # memory.delete is audited
         for i in range(3):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
@@ -60,17 +68,29 @@ async def test_summary_counts_by_event_type(control_plane_url: str, ch_client) -
 
 
 @pytest.mark.asyncio
-async def test_summary_namespace_filter(control_plane_url: str, ch_client) -> None:
+async def test_summary_namespace_filter(control_plane_url: str, ch_client, mint_test_token) -> None:
     from loom import Agent
 
     org = f"audsum-ns-{uuid.uuid4().hex[:6]}"
     keep = f"keep-{uuid.uuid4().hex[:6]}"
     drop = f"drop-{uuid.uuid4().hex[:6]}"
 
-    async with Agent(org=org, namespace=keep, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org,
+        namespace=keep,
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=org),
+    ) as a:
         await a.memory.set("k", {"v": 1}, memory_type="semantic")
         await a.memory.delete("k")
-    async with Agent(org=org, namespace=drop, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org,
+        namespace=drop,
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=org),
+    ) as a:
         await a.memory.set("k", {"v": 1}, memory_type="semantic")
         await a.memory.delete("k")
     await _wait_for(ch_client, org, "memory.delete", min_count=2)

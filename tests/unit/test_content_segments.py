@@ -439,15 +439,18 @@ def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() 
     segment reads (`shard_segments`). They, the content writer and the shard reads use
     `domain.segments`, all under the Postgres authority alone: the writer seals a write's
     segments and joins their text for its index and embeddings, its batch takes only the
-    `Segment` type, a search's page, get and grep open the segments they read, and the
-    embedding drain opens the segments of the versions it embeds."""
+    `Segment` type, a search's page, get and grep open the segments they read, the
+    embedding drain opens the segments of the versions it embeds, and the cutover copy
+    cuts and seals the segments of the documents it copies from main."""
     assert _naming(_READS) == set()
     assert _naming(_SEGMENTS) == {
+        "server/knowledge/app/content_cutover.py",
         "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
         "server/knowledge/app/embed_drain.py",
         "server/knowledge/app/shard_reads.py",
         "server/knowledge/domain/content_batch.py",
+        "server/knowledge/domain/content_cutover.py",
         "server/knowledge/domain/shard_reads.py",
         "server/knowledge/store/shard_segments.py",
     }
