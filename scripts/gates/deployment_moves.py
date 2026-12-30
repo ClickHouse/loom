@@ -1429,9 +1429,41 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     print(central.loom(*merge, "--apply", "--expect-plan", digest.group(1))[-1500:])
     if (work / "merge-massive").exists():
         raise GateFailed("the merge left its work directory behind after it applied")
+    _seed_owned_activity(team, "massive")
     team.stop()
     _merge_with_history(central, team, work, "massive")
     return exp
+
+
+def _seed_owned_activity(team: Deployment, org: str) -> None:
+    """The transfer must preserve a saved turn and stop a second worker taking a claim."""
+    base = {"org": org, "namespace": "team", "agent": "agent-m"}
+    token = mint(team.env["LOOM_JWT_SECRET"], org=org)
+    _call(
+        team.url,
+        token,
+        "conversation.save_message",
+        {
+            **base,
+            "conversation_id": "thread-m",
+            "message_id": "saved-turn",
+            "user_id": "reader",
+            "role": "user",
+            "content": "Saved by the incoming team",
+        },
+    )
+    _call(
+        team.url,
+        token,
+        "task.create",
+        {**base, "inbox": "inbox-m-team", "kind": "todo", "title": "Work in progress"},
+    )
+    task_id = ch_sql(
+        int(team.env["LOOM_CH_PORT"]),
+        f"SELECT task_id FROM loom.tasks FINAL WHERE org = '{org}' "
+        "AND namespace = 'team' AND title = 'Work in progress'",
+    )
+    _call(team.url, token, "task.claim", {**base, "task_id": task_id, "lease_seconds": 3600})
 
 
 def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
@@ -1453,6 +1485,7 @@ def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: 
     mapping.write_text(
         f"namespaces:\n  {org}/team: {{merge: team-west}}\n"
         f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+        f"  {org}/user:reader: 'user:reader-west'\n"
     )
     merge = [
         "instance",
@@ -1471,7 +1504,7 @@ def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: 
     if digest is None:
         raise GateFailed(f"the history import named no plan: {planned[-800:]}")
     receipt = central.loom(*merge, "--apply", "--expect-plan", digest.group(1))
-    for section, n in (("turns_imported", 2), ("tasks_created", 1)):
+    for section, n in (("turns_imported", 3), ("tasks_created", 1), ("tasks_for_review", 1)):
         if not re.search(rf'"{section}":\s*{n}\b', receipt):
             raise GateFailed(f"missing imported activity {section}: {receipt[-1600:]}")
     print(receipt[-1500:])
@@ -1523,7 +1556,26 @@ def _verify_merged_activity(central: Deployment) -> None:
         raise GateFailed("the merged thread lost a message")
     if "scenario task m" not in json.dumps(todo):
         raise GateFailed("the merged task is unreadable")
+    _verify_owned_activity(port, "team-west")
     print("✓ the merged turns and task read back on the destination")
+
+
+def _verify_owned_activity(port: int, namespace: str) -> None:
+    scope = f"WHERE org = '{ORG}' AND namespace = '{namespace}'"
+    saved = ch_sql(
+        port,
+        f"SELECT user_id FROM loom.conversations {scope} AND msg_id = 'saved-turn' "
+        "AND is_saved AND isNotNull(saved_at)",
+    )
+    if saved != "reader-west":
+        raise GateFailed("the saved turn did not follow its owner")
+    review = ch_sql(
+        port,
+        f"SELECT status FROM loom.tasks FINAL {scope} AND title = 'Work in progress' "
+        "AND empty(owner) AND lease_until IS NULL AND fence = 0 AND attempt = 0",
+    )
+    if review != "triage":
+        raise GateFailed("the transferred claim must wait for the new owner to accept it")
 
 
 def _released_absorbed(d: Deployment, secret: str) -> None:

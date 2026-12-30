@@ -668,8 +668,8 @@ async def test_the_counts_share_one_label_scope_built_before_they_start(
         await asyncio.sleep(0)  # a build reads the store
         return label_scope.LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[Removal, ...]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def no_shadows(org: str, scope: label_scope.LabelScope) -> label_scope.LabelScope:
         return scope
