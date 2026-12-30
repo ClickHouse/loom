@@ -214,12 +214,14 @@ async def refuse_hidden_classes(org: str, namespaces: Iterable[str], op: str) ->
     cannot be read, for `op`, a preview or an export, when a field class is hidden from
     the request in one of `namespaces` (`field_masking.refuse_hidden`): the answer names
     documents' titles, an export their text too, and masks none of it. Called for the
-    namespaces the call searches or exports, once the caller is admitted as admin of each
-    and before a document is read, and for each other namespace a document the answer
-    would serve is stored in, once the caller is admitted to it: an added row's, a
-    derived document's, a chunk's of an export. An erasure itself is never refused this
-    way. One by speaker takes its preview's hash, so such a request asks for it after a
-    way out the refusal names: the call sent alone, or the class added to the grant."""
+    namespaces a preview searches or a person's export names, once the caller is admitted
+    as admin of each and before a document is read; for each other namespace that stores a
+    document the answer would serve, once the caller is admitted to it: an added row's, a
+    derived document's; and by an export of any scope for the namespaces that store the
+    chunks of a page of its `knowledge` section, once that page is read and before a row
+    of it is returned. An erasure itself is never refused this way. One by speaker takes
+    its preview's hash, so such a request asks for it after a way out the refusal names:
+    the call sent alone, or the class added to the grant."""
     await field_masking.refuse_hidden(org, namespaces, op, instead=_SENT_ALONE)
 
 
