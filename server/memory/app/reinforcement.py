@@ -200,7 +200,7 @@ def _plan_rows(
     plan: list[_Plan] = []
     for r in rows:
         # The fold's keys have no session.
-        agent, user, _session, key = ident = hold_key(r)
+        _namespace, agent, user, _session, key = ident = hold_key(r)
         if _row_plane(r) == PLANE_CHUNK:
             hit = by_key.get(str(r.get("parent_memory_key") or ""))
         else:
