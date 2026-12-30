@@ -2309,13 +2309,13 @@ async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
     then raises a moved head's refusal, or a required suite's with a head moved since the
     read. Fails when the batch is committed a second time, which a batch in already is not,
     or when the refusal does not reach the caller."""
-    from server.memory.store.pg_memory import HeadChangedError
+    from server.memory.store import pg_memory
 
     world = _Applied(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
     error = (
-        HeadChangedError("the memory changed while it was read")
+        pg_memory.HeadChangedError("the memory changed while it was read")
         if refusal == "head"
         else ChecksRequiredError([])
     )
@@ -2342,7 +2342,7 @@ async def test_a_batch_refused_at_every_round_answers_503(
     the first, when a changed policy, which no read clears, is read again at all, when
     anything is written, or when the call answers other than 503 `ADMISSION_CONTENDED`
     with a retry hint."""
-    from server.memory.store.pg_memory import AdmissionContendedError, HeadChangedError
+    from server.memory.store import pg_memory
     from server.settings import settings
 
     world = _Applied(monkeypatch)
@@ -2352,11 +2352,11 @@ async def test_a_batch_refused_at_every_round_answers_503(
     async def _commit(rows: list, read: list, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
         if refusal == "head":
-            raise HeadChangedError("the memory changed while it was read")
-        raise AdmissionContendedError("the write policy changed while it was checked")
+            raise pg_memory.HeadChangedError("the memory changed while it was read")
+        raise pg_memory.AdmissionContendedError("the write policy changed while it was checked")
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
-    with pytest.raises(AdmissionContendedError) as refused:
+    with pytest.raises(pg_memory.AdmissionContendedError) as refused:
         await world.apply(plan, apart=False)
     assert len(commits) == (1 + settings.pg_admission_rounds if refusal == "head" else 1)
     assert world.inserted == []

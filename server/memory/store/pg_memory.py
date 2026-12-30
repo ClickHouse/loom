@@ -549,9 +549,10 @@ class SourceDeletedError(AdmissionContendedError):
 
 class HeadChangedError(AdmissionContendedError):
     """503 — a head the write read changed before its commit: the Postgres commit's head
-    recheck (`heads_unchanged`) or `write_fence.checked_write`'s compare of a checked head
-    on ClickHouse. Nothing was written; one that reads its heads again finds the new
-    head."""
+    recheck (`heads_unchanged`) or its check of a copied revision redacted since the copy
+    read it (`_refuse_moved_sources`), or `write_fence.checked_write`'s compare of a
+    checked head on ClickHouse. Nothing was written; one that reads its heads again finds
+    the new head or the redacted revision."""
 
 
 class ContendedBeforeCommitError(AdmissionContendedError):

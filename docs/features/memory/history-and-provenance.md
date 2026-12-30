@@ -1363,16 +1363,16 @@ version it was written over, and the rollback's audit row names who rolled back
   wherever it changed since `as_of`. A reader of that version without the administrator
   role cannot run the rollback, and no other op writes that version back.
 - In the shadow, the call writes a key only over the live row it read: it deletes a key
-  created after `as_of`, or one that goes out of the caller's reads, and sets a key back to
-  its version at `as_of`. A live row written since, whatever its label, is left and counts
-  under `skipped_already_gone`; `sample` and `held` do not name the key; and no required
-  suite, blacklist pattern or deletion check judges the key by it. A live row written
-  while the call writes its batch is left the same way: the batch reads its live rows
-  again and leaves that key. When a batch's live rows keep changing past
-  `LOOM_PG_ADMISSION_ROUNDS` reads, or the namespace's write policy changes while a batch
-  is written, the call stops with 503 `ADMISSION_CONTENDED`: the batches before it stay,
-  the audit row records what was written with `completed: false`, and the same rollback
-  can be sent again.
+  created after `as_of`, or one that goes out of the caller's reads, and sets a key back
+  to its version at `as_of`. A live row written since, whatever its label, is left and
+  counts under `skipped_already_gone`; `sample` and `held` do not name the key; and no
+  required suite, blacklist pattern or deletion check judges the key by it. A live row
+  written while the call writes its batch is left the same way: the batch reads its live
+  rows again and leaves that key. When a batch's live rows keep changing past
+  `LOOM_PG_ADMISSION_ROUNDS` reads, or, under the Postgres authority, when the
+  organisation's blacklist or grants change while a batch is written, the call stops with
+  503 `ADMISSION_CONTENDED`: the batches before it stay, the audit row records what was
+  written with `completed: false`, and the same rollback can be sent again.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
