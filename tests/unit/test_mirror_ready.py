@@ -372,7 +372,6 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
     """code.bisect_candidates has 1.5 s: a read that has spent it waits for no clone."""
     import time
 
-    import server.operations.registry  # noqa: F401 — imported once, as a server has it
     from server.code.app.index import mirrors
     from server.core import request_work
 
