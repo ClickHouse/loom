@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from server.auth.authz import ORG_ADMIN_OTHER_TOKENS_REACH
 from tests.integration import _in_process
 from tests.integration._eventually import acl_change_adopted, registry_change_adopted, wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
@@ -204,10 +205,11 @@ def _shows(canary: str, text: str) -> bool:
 
 
 def _write(
-    http: httpx.Client, token: str, org: str, ns: str, value: str, key: str = KEY
+    http: httpx.Client, token: str, org: str, ns: str, value: str, key: str = KEY, **fields: Any
 ) -> dict[str, Any]:
     """memory.set's answer, which names the row's `memory_id` and `version`."""
     body = {"org": org, "namespace": ns, "agent": "a", "memory_key": key, "value": value}
+    body |= fields
     return _ok(http, token, "memory.set", body)
 
 
@@ -795,8 +797,11 @@ def test_each_role_reaches_what_its_rule_gives_on_each_kind_of_namespace(world: 
     w = world
     assert _mismatches(w, _MATRIX) == []
     key = {"org": w.a, "agent": "a", "memory_key": KEY}
+    # Its subject holds the writer grant on R that its sign-in (8) uses, so the refusal
+    # names the tokens that reach it.
     org_admin = _call(w.http, w.tokens[6], "memory.get", {**key, "namespace": w.r})
-    assert org_admin.status_code == 403 and "grants.create" in _message(org_admin), org_admin.text
+    assert org_admin.status_code == 403, org_admin.text
+    assert ORG_ADMIN_OTHER_TOKENS_REACH in _message(org_admin), org_admin.text
     made_up = f"rm-none-{w.tag}"
     m = w.tokens[12]
     member = [_call(w.http, m, "memory.get", {**key, "namespace": ns}) for ns in (w.r, made_up)]
@@ -929,7 +934,8 @@ def test_a_personal_collection_is_read_by_its_person_alone(world: World) -> None
     w = world
     value = _canary("personal collection")
     mine = end_user_issuer.mint(w.a, w.handle)
-    _write(w.http, mine, w.a, "@me", value)
+    # The gateway's token writes as a bot, so it declares content from outside Loom.
+    _write(w.http, mine, w.a, "@me", value, labels=[])
     col = personal_name(w.a, f"user:{w.handle}")
     key = {"org": w.a, "namespace": col, "agent": "a", "memory_key": KEY}
     grant = {"org": w.a, "namespace": col, "subject": f"rm-probe-{w.tag}", "role": "viewer"}
@@ -963,7 +969,7 @@ def test_a_removed_person_is_read_by_no_one(world: World) -> None:
     _write(w.http, token, w.a, own, value)
     places = [own]
     if end_user_issuer.configured():
-        _write(w.http, end_user_issuer.mint(w.a, leaver), w.a, "@me", value)
+        _write(w.http, end_user_issuer.mint(w.a, leaver), w.a, "@me", value, labels=[])
         places.append(personal_name(w.a, f"user:{leaver}"))
     # Each of its two erasures runs to its receipt within the call.
     removal = {"org": w.a, "subject": leaver, "erase_rows": True}
