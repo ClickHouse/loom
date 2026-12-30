@@ -243,9 +243,9 @@ def _placeholders(question: str) -> set[str]:
     return names if len(names) > 1 else set()
 
 
-def _query_words(text: str) -> set[str]:
+def _query_words(text: str, placeholders: set[str]) -> set[str]:
     # A multi-digit placeholder is not evidence for the same number in a calculation.
-    if _placeholders(text):
+    if placeholders:
         text = _PLACEHOLDER.sub(" ", text)
     return {word for word, _ in _tokens(text, {})}
 

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from loom.file_sources import SourceCatalog
 
 # This is a reading aid. It preserves the order and membership of the preview.
-_NAME = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$.]{1,63}")
+_NAME = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$.]{0,63}")
 _TEST = re.compile(r"(?:test(?:_|[A-Z])|Test[A-Z])")
 _LINE_BYTES = 124
 
@@ -57,16 +57,20 @@ def _question(query: str, sources: SourceCatalog) -> _Question | None:
         not passages._ASK.match(part) or passages._SCOPE.search(part) for part in parts[1:]
     ):
         return None
-    return weigh(parts, sources, preview=True)
+    return weigh(parts, sources, placeholders=terms._placeholders(query))
 
 
 def weigh(
-    parts: tuple[str, str, str], sources: SourceCatalog, *, preview: bool = False
+    parts: tuple[str, str, str], sources: SourceCatalog, *, placeholders: set[str] | None = None
 ) -> _Question | None:
-    observed, left, right = map(terms._query_words if preview else _words, parts)
-    if preview:
-        left = left or terms._placeholders(parts[1])
-        right = right or terms._placeholders(parts[2])
+    if placeholders:
+        # The two questions can name one placeholder each.
+        observed, left, right = (terms._query_words(part, placeholders) for part in parts)
+        if not left - right or not right - left:
+            left.update(placeholders.intersection(terms._PLACEHOLDER.findall(parts[1])))
+            right.update(placeholders.intersection(terms._PLACEHOLDER.findall(parts[2])))
+    else:
+        observed, left, right = map(_words, parts)
     if not left - right or not right - left:
         return None
     docs = sources._passage_docs
@@ -194,13 +198,20 @@ def _syntax(path: str, text: str, lines: list[str]) -> _Syntax:
     return _Syntax(result, root=root)
 
 
+def _contains_group(start: int, end: int, group: list[_Line]) -> bool:
+    return bool(group and start <= group[0].number and group[-1].number <= end)
+
+
 def _rank(
     rows: Iterable[_Declaration],
     lines: list[str],
     hits: list[_Line],
     question: _Question,
     declarations: set[tuple[str, int, int]],
+    group: list[_Line],
 ) -> list[_Function]:
+    if group:
+        hits = sorted(hits + group, key=lambda h: h.number)
     numbers = [hit.number for hit in hits]
     functions = []
     # Deeply nested or overlapping declarations must not rescan a file per row.
@@ -210,6 +221,7 @@ def _rank(
             row.kind not in ("function", "method")
             or not (1 <= row.start <= row.end <= len(lines))
             or not _NAME.fullmatch(row.name)
+            or (len(row.name) == 1 and not _contains_group(row.start, row.end, group))
             or _TEST.match(row.name)
             or (row.name, row.start, row.end) not in declarations
         ):
@@ -275,10 +287,34 @@ def _lines(hits: list[_Line], question: _Question, lead: _Function | None) -> tu
     return tuple(sorted(numbers))
 
 
+def _bindings(root: Node) -> set[tuple[str, int, int]]:
+    """Match the indexed span of a named top-level arrow or function expression."""
+    result = set()
+    for statement in root.named_children:
+        declaration = statement.child_by_field_name("declaration") or statement
+        if declaration.type not in ("lexical_declaration", "variable_declaration"):
+            continue
+        items = [c for c in declaration.named_children if c.type == "variable_declarator"]
+        for item in items:
+            name = item.child_by_field_name("name")
+            value = item.child_by_field_name("value")
+            if (
+                name
+                and name.type == "identifier"
+                and name.text
+                and value
+                and value.type in ("arrow_function", "function_expression")
+                and value.child_by_field_name("body")
+            ):
+                span = statement if len(items) == 1 else item
+                result.add((name.text.decode(), span.start_point.row + 1, span.end_point.row + 1))
+    return result
+
+
 def _substitutions(
     path: str, text: str, lines: list[str], syntax: _Syntax, names: set[str]
 ) -> list[_Line]:
-    if not names or not syntax.functions or "$" not in text:
+    if not names or not (syntax.functions or syntax.root) or "$" not in text:
         return []
     root = syntax.root or terms._root(path, text.encode())
     group = terms._placeholder_lines(root, lines, names)
@@ -340,14 +376,15 @@ def suggest(
                 )
                 for h in hits
             ]
-        functions = (
-            _rank(rows, lines, hits or group, question, syntax.functions) if hits or group else []
-        )
+        declarations = syntax.functions
+        if group and syntax.root:
+            declarations = declarations | _bindings(syntax.root)
+        functions = _rank(rows, lines, hits, question, declarations, group) if hits or group else []
         if syntax.docstrings:
             hits = [h for h in hits if not h.comment and h.size <= _LINE_BYTES] or hits
         lead = max(functions, key=lambda f: f.weight, default=None)
         numbers = _lines(hits, question, lead)
-        if group:
+        if group and any(_contains_group(f.start, f.end, group) for f in functions):
             needs_group = False
             numbers = _with_placeholders(lines, group, numbers)
         result.append(PreviewEvidence(path, _names(functions, question), numbers))

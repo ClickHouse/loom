@@ -17,6 +17,7 @@ from tests.unit.test_sdk_file_linked_preview import (
     _choice,
     _row,
 )
+from tests.unit.test_sdk_file_passage_links import _catalog as _named_catalog
 from tests.unit.test_sdk_file_preview_evidence import _opening
 from tests.unit.test_sdk_file_reading import _selected
 
@@ -221,3 +222,77 @@ def test_a_large_group_can_use_the_space_left_by_two_short_files_in_any_order() 
         found = _selected({p: sources[p] for p in paths}, _QUERY)
         assert tuple(found) == paths
         assert found == {"notice.py": {1, 2, 3, 4}, "collect.py": {1, 2}, "check.py": {1, 2}}
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_an_overlapping_read_cannot_hide_a_missing_substitution(first: int) -> None:
+    lines = ["function report() {"] + ["    flush();"] * 40 + ["}"]
+    lines[first] = (lines[first] if not first else "") + ' log("$2");'
+    lines[first + 1] = '    log("$5");'
+    lines[24] = "    value = parcel.amount + negative.checked + turned.expand;"
+    selected = _selected({"notify.ts": "\n".join(lines)}, _QUERY)
+    assert {first + 1, first + 2, 25} <= selected["notify.ts"]
+
+
+def test_extending_a_window_to_the_last_line_still_considers_the_shorter_tail() -> None:
+    lines = (
+        ["function report() {"] + ["    prepare();"] * 30 + ['    log("$2");', '    log("$5"); }']
+    )
+    selected = _selected({"notify.ts": "\n".join(lines)}, "Where are $2 and $5 used?")
+    assert selected["notify.ts"] == {1, *range(19, 34)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("one", "two"), [("$2", "$5"), ("$12", "$15")])
+async def test_separate_questions_can_name_one_placeholder_each(one: str, two: str) -> None:
+    query = f"A parcel amount turned negative. Where is {one} used? How is {two} used?"
+    text = f'def render():\n    return calc("{one}", "{two}")\n'
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(query, results=[_opening(text), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        query, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints and hints[0].names == ("render",) and hints[0].lines == (2,)
+
+
+@pytest.mark.asyncio
+async def test_numbers_cannot_supply_placeholders_split_between_questions() -> None:
+    query = "A parcel amount turned negative. Where is $12 used? How is $15 used?"
+    text = "def render(parcel):\n    return calc(12, 15)\n"
+    files = _FILES | {_ORIGIN: text}
+    choice = await _choice(query, results=[_opening(text), _row(_TARGET)])
+    assert not choice.preview_evidence(
+        query, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ext", "prefix", "declared", "end", "expected"),
+    [
+        ("ts", "export const render = (text: string) =>", "render", 3, True),
+        ("js", "let render = function (text)", "render", 3, True),
+        ("ts", "const f = () =>", "f", 3, True),
+        ("js", "const f = function ()", "f", 3, True),
+        ("ts", "const render = function inner(text)", "inner", 3, False),
+        ("js", "const format = text =>", "render", 3, False),
+        ("ts", "const render = text =>", "render", 2, False),
+    ],
+)
+async def test_a_top_level_binding_must_match_the_indexed_name(
+    ext: str, prefix: str, declared: str, end: int, expected: bool
+) -> None:
+    path = "src/render." + ext
+    text = prefix + ' {\n  return text.replace("$2", x).replace("$5", y);\n};\n'
+    files = {path: text, "src/other." + ext: "function other() { return 0; }\n"}
+    files_catalog = _named_catalog(files, (declared, "other"), end=end)
+    catalog = files_catalog.with_sources(files, expected_commit=_HEAD)
+    assert catalog
+    choice = await _choice(
+        _QUERY, results=[_opening(src) | {"path": p} for p, src in files.items()]
+    )
+    hints = choice.preview_evidence(_QUERY, sources=catalog, texts=files, expected_commit=_HEAD)
+    if expected:
+        assert hints and hints[0].names == (declared,) and hints[0].lines == (2,)
+    else:
+        assert not hints

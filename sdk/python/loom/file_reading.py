@@ -171,8 +171,9 @@ def _windows(
     whole: bool,
     question: str,
 ) -> Iterator[_Window]:
+    names = _placeholders(question)
     # A short file still has to contain the group when the question has no other terms.
-    if whole and _query_words(question):
+    if whole and _query_words(question, names):
         terms = {term for part in matches for term in part}
         yield _Window(
             path,
@@ -181,7 +182,6 @@ def _windows(
             max(range(len(lines)), key=lambda n: len(matches[n])),
         )
         return
-    names = _placeholders(question)
     group = _placeholder_lines(root, lines, names)
     # The substitutions are one piece of evidence even across a window boundary.
     for i in group:
@@ -194,6 +194,7 @@ def _windows(
         summary = {term for i in omit for term in matches[i]}
         for start in range(0, len(indexes), 9):
             ns = indexes[start : start + 23] if len(indexes) > 32 else indexes
+            last = ns[-1] == indexes[-1]
             required = group if group and not set(group).isdisjoint(ns) else ()
             if required:
                 ns = sorted(set(ns).union(required))
@@ -210,7 +211,7 @@ def _windows(
                 if declaration is not None and declaration not in ns:
                     ns = [declaration, *ns]
                 yield _Window(path, tuple(ns), hits, peak, declaration, routine, required)
-            if ns[-1] == indexes[-1]:
+            if last:
                 break
 
 
@@ -358,7 +359,9 @@ def _size(path: str, extra: set[int], sizes: list[int]) -> int:
 def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count: int) -> set[int]:
     # Charge a separator for every span. Two overlapping reads share their lines.
     extra = set(window.lines) - chosen
-    if not count or not extra or len(extra) * 2 < len(window.lines):
+    if not count or not extra:
+        return set()
+    if len(extra) * 2 < len(window.lines) and extra.isdisjoint(window.required):
         return set()
     if window.anchor in extra and sizes[window.anchor] + 4 > space:
         return set()
@@ -433,7 +436,12 @@ def _plan(
         options = [
             w
             for w in windows
-            if w.path == path or path is None and any(w.path not in seen[t] for t in w.weights)
+            if w.path == path
+            or path is None
+            and (
+                any(w.path not in seen[t] for t in w.weights)
+                or any(n not in chosen[w.path] for n in w.required)
+            )
         ]
         for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
             extra = _fit(w, sizes[w.path], chosen[w.path], space // remaining, count // remaining)
@@ -474,8 +482,9 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
         or not 1 <= len(sources) <= 3
     ):
         return ()
-    terms = _query_words(question)
-    if not terms and not _placeholders(question):
+    names = _placeholders(question)
+    terms = _query_words(question, names)
+    if not terms and not names:
         return ()
     rows: dict[str, list[str]] = {}
     trees: dict[str, Node | None] = {}
