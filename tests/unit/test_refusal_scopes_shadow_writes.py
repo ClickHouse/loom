@@ -16,6 +16,7 @@ deleted row's would, and costs the same statements.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -237,11 +238,13 @@ async def test_a_user_erasure_page_holding_one_name_refuses_a_write_under_the_ot
 ) -> None:
     """A user erasure page whose cut holds one name of a key refuses a write of another
     user stored under the other name, as the page's refusals bind it: the write's try of
-    that name's namespace lock fails, before it sends anything."""
+    that name's namespace lock fails, before it sends anything. A write of a namespace
+    the page does not hold is admitted meanwhile."""
     locks = _Advisory()
     page = locks.connection()
     await refusals.lock_erasure(page, "o", "erased")
     await refusals.lock_namespaces(page, "o", [cut])
+    await refusals.lock_postgres(locks.connection(), [_row("other", KEPT, user="u")])
     with pytest.raises(refusals.RefusalLocked):
         await refusals.lock_postgres(locks.connection(), [_row(written, KEPT, user="u")])
 
@@ -409,8 +412,6 @@ async def test_a_record_logged_inside_a_refusal_read_is_logged_once_it_returns(
 ) -> None:
     """A statement's deadline or retry warning raised inside a refusal read is the
     operator's, as for any statement: fails when it is dropped, or logged twice."""
-    import logging
-
     from server.core import logging_config
 
     root = logging.getLogger()
@@ -419,7 +420,7 @@ async def test_a_record_logged_inside_a_refusal_read_is_logged_once_it_returns(
     monkeypatch.setattr(logging_config, "_configured", False)
     logging_config.configure_logging()
     store = _HeldUnder(SHADOW, DELETED)
-    sent, fetch = store.query_all, store.fetch
+    query_all, fetch = store.query_all, store.fetch
     warned: list[str] = []
 
     def warn(store_name: str) -> None:
@@ -430,7 +431,7 @@ async def test_a_record_logged_inside_a_refusal_read_is_logged_once_it_returns(
 
     async def warned_query(sql: str, params: Any = None) -> Any:
         warn("ch")
-        return await sent(sql, params)
+        return await query_all(sql, params)
 
     async def warned_fetch(sql: str, *args: Any) -> Any:
         warn("pg")

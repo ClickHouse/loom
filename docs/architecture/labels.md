@@ -4882,12 +4882,16 @@ refusals bind every write there. Not refusing would let a writer of the namespac
 deleted text again under the other name, for readers the deletion meant to keep it from.
 What the reads cost tells no more: how many statements follow a check's first read, and
 what each reads, depend on the refusals both names hold, so every refusal read runs as
-private work under its op (`refusals.uncounted_reads`), its pooled Postgres connection
-taken inside. The request's `Server-Timing`, its ledger row and its pool waits leave them
-out whatever the scopes hold, and `system.query_log` still groups them under the op. A
-record logged during a refusal read, such as a statement's deadline or retry warning, is
-logged once the read returns, as for any other statement. The check's wall time still
-grows with what the scopes hold, as it does for refusals under one name.
+private work under its op (`refusals.uncounted_reads`), and a read that takes a pooled
+connection of its own takes it inside. The request's `Server-Timing`, its ledger row and
+its pool waits leave them out whatever the scopes hold, and `system.query_log` still
+groups them under the op. What stays counted does not depend on what the scopes hold, only
+on the caller's rows: the Postgres transaction a check runs on, the write's own or the one
+`refused_rows` opens, and what `lock_postgres` sends there, one try of the namespace and
+erasure locks, the lock timeout and one lock per user of the rows. A record logged during
+a refusal read, such as a statement's deadline or retry warning, is logged once the read
+returns, as for any other statement. The check's wall time still grows with what the
+scopes hold, as it does for refusals under one name.
 
 The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
