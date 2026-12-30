@@ -880,6 +880,7 @@ server/memory/app/names_replaced.py::_refresh::1                                
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
+server/memory/app/namespace_rollback.py::apply_unread::1                               write  # the rollback of the derived shadow's keys the caller does not read, after its own landed: the answer and the audit row are of the keys it reads, whole; a failure leaves the rest as they were and is logged
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/observe.py::_write_durably::1                                        full_answer_fallback  # the capture is written before the answer instead

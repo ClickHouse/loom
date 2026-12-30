@@ -667,7 +667,7 @@ and, to find one caller's removals, on `actor`.
 | `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
 | `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
 | `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
-| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, the counts of keys reinstated and removed, and `memory_keys` when the call named them       |
+| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, counts of the keys the caller reads that it reinstated and removed, `memory_keys` if named  |
 | `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
@@ -1303,12 +1303,21 @@ version it was written over, and the rollback's audit row names who rolled back
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
-  who read that version read it again. Nothing the caller read is added to its label. The
-  answer names a key of the shadow only where the caller reads its rows (its live row, and
-  the version it goes back to): `sample` leaves the others out, `held` lists none of them
-  and `held_total` counts them, and a refusal counts them without naming them or the
-  pattern that refuses them. A memory kept for another person, or one whose documents'
-  access lists refuse the caller, is such a key.
+  who read that version read it again. Nothing the caller read is added to its label.
+- The call reports on the keys of the shadow whose rows the caller reads: the key's live
+  row and the version it goes back to. A memory kept for another person, or one whose
+  documents' access lists refuse the caller, is a key it does not read. Such a key is in
+  no count and not in `sample`, `held` or `held_total`, takes no place in `max_keys`, sets
+  no `truncated`, and no version of it decides whether `as_of` predates the history. A
+  suite, a pattern or a deletion that would refuse it refuses nothing, and the audit row
+  does not count it: the answer and the audit rows are those of the namespace without it,
+  so a rollback whose only changes are such keys is audited as one that changes nothing.
+  `dry_run=false` still returns such a key to its version at `as_of`, after the keys the
+  caller reads, up to `max_keys` of them a call in key order: send the same rollback again
+  to reach those past it. One that a required suite holds, that a blacklist pattern or a
+  deletion refuses, or whose write fails is left as it is, and the call answers the same.
+  A key whose rows the caller stops reading between the plan and the answer is counted and
+  not named, in `sample`, `held` or a refusal.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
