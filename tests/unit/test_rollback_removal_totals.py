@@ -1,0 +1,516 @@
+"""namespace.rollback tells its caller nothing of a row of the namespace itself that a
+removal entry it does not hold hides from it, as of a row of the derived shadow it does
+not read: the answer, its counts, the `as_of` bounds, the audit rows it is served, the
+statements the request counts and its ledger row are those of a namespace without the
+row, while the rollback still returns the row to its version as of the instant, after it
+answered. Under the Postgres authority the call waits for the publication of the
+revisions the caller reads alone, so one it does not read that ClickHouse lacks answers
+no 503, and the pass waits for the rest before it reads them."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+import server.memory.store as store
+from server.core import label_scope, pg, request_work, unconfirmed
+from server.core.diagnostics import codes_only
+from server.core.errors import ValidationError
+from server.core.past_time import record_bound_ns
+from server.identity.api.models import NamespaceRollbackInput
+from server.identity.app import namespace_rollback as handler
+from server.memory.app import namespace_rollback as memory_rollback
+from server.memory.app.pg_admission import ProjectionBehindError
+from server.memory.app.search import pg_validation
+from server.memory.store import pg_memory
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_rollback_readable_totals import (
+    _MINE,
+    _NS,
+    _PLAIN,
+    _PREFIX,
+    _SHADOW,
+    _THEIRS,
+    _answer,
+    _audit,
+    _memory_rows,
+    _rollback,
+    _served,
+    _World,
+    _world,
+)
+
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+# A removal entry that lapsed: a row that carries it is hidden from a caller who does not
+# hold it, though the row is stored in the namespace itself.
+_ENTRY = "src#1:everyone"
+_HIDES = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1,)}, unheld={_NS: (_ENTRY,)})
+_HOLDS = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1,)})
+# The key of the namespace whose rows carry the removal.
+_REMOVED = f"{_PREFIX}removed"
+
+
+def _carries(row: Any) -> Any:
+    return row.model_copy(update={"reach_removed": [_ENTRY]})
+
+
+def _removed(world: _World, key: str = _REMOVED, *, then: bool = True, now: bool = True) -> None:
+    """A key of the namespace changed after the instant, its version then and its head
+    carrying the removal as asked."""
+    world.changed(_NS, key)
+    if then:
+        world.at[_NS, key] = _carries(world.at[_NS, key])
+    if now:
+        world.heads[_NS, key] = _carries(world.heads[_NS, key])
+
+
+_CALLS = [
+    pytest.param({}, id="every-key"),
+    pytest.param({"memory_keys": [_REMOVED]}, id="the-hidden-key-named"),
+    pytest.param({"max_keys": 2}, id="bound-of-two"),
+]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("over", _CALLS)
+async def test_a_row_of_the_namespace_a_removal_hides_changes_nothing_the_call_reports(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool, over: dict[str, Any]
+) -> None:
+    """Fails when the answer of a dry run or of an applied rollback (its counts, sample,
+    `truncated` and `held_total`), the audit rows the caller is served, or the statements
+    the request counts differ with a row of the namespace itself, stored there with a
+    removal entry the caller does not hold, that changed after the instant: its key
+    counted, named or filling the bound tells the caller that a row it may not read exists
+    and changed."""
+    seen = []
+    for hidden in (False, True):
+        world = _world(monkeypatch, hidden=False, scope=_HIDES)
+        if hidden:
+            _removed(world)
+        out = await _rollback(dry_run=dry_run, **over)
+        seen.append((_answer(out), _audit(await _served(world.audited)), world.counted()))
+    assert seen[0] == seen[1]
+    answer, _, _ = seen[1]
+    assert _REMOVED not in str(answer)
+
+
+async def test_a_caller_who_holds_the_removal_has_the_row_counted_named_and_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row is left out of the answer, or out of the call's own writes, for
+    a caller who holds the removal: its scope reads the namespace whole."""
+    world = _world(monkeypatch, hidden=False, scope=_HOLDS)
+    _removed(world)
+    out = await _rollback(dry_run=True)
+    assert (out.reinstate, out.remove) == (3, 1)
+    assert _REMOVED in [m["memory_key"] for m in out.sample]
+    await _rollback(dry_run=False)
+    assert world.applied[0] == (_NS, [f"{_PREFIX}plain", _REMOVED], True)
+
+
+async def test_the_row_a_removal_hides_is_rolled_back_after_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An applied rollback returns the row to its version as of the instant, by the
+    namespace's own history, once it answered, as work the request does not count. Fails
+    when it is written with the caller's keys, left, or written by a dry run."""
+    world = _world(monkeypatch, hidden=False, scope=_HIDES)
+    _removed(world)
+    await _rollback(dry_run=True)
+    assert world.applied == []
+    out = await _rollback(dry_run=False)
+    assert world.applied == [
+        (_NS, [f"{_PREFIX}plain"], True),
+        (_SHADOW, [f"{_PREFIX}mine", f"{_PREFIX}new"], True),
+        (_NS, [_REMOVED], False),
+    ]
+    assert world.heads[_NS, _REMOVED].value == f"{_REMOVED} then"
+    assert (out.reinstate, out.remove) == (2, 1)
+    caller, written = world.audited
+    assert (caller["reinstate"], written["reinstate"], written["apart"]) == (2, 1, True)
+    assert await _served(world.audited) == [caller]
+
+
+async def test_the_earliest_version_of_the_namespace_is_read_from_the_rows_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace holds only the versions of a key that carry the removal. Fails when
+    the refusal of a namespace with no history, or of an instant before it, is not the
+    same as for a namespace without that key, or when the read of it is counted: the
+    namespace's own read takes every row stored under its name."""
+    seen = []
+    for hidden in (False, True):
+        world = _World(monkeypatch, _HIDES)
+        if hidden:
+            _removed(world)
+        with pytest.raises(ValidationError) as refused:
+            await _rollback(dry_run=True)
+        seen.append((str(refused.value), world.counted()))
+    assert seen[0] == seen[1]
+    assert "has no version history to roll back to" in seen[0][0]
+
+    seen.clear()
+    as_of = datetime.now(UTC) - timedelta(days=1)
+    for hidden in (False, True):
+        world = _World(monkeypatch, _HIDES)
+        # Every version of the caller's key is after the instant; the hidden key's first
+        # is before it.
+        later = record_bound_ns(as_of) + 1_000
+        world.changed(_NS, f"{_PREFIX}plain")
+        world.at[_NS, f"{_PREFIX}plain"] = world.at[_NS, f"{_PREFIX}plain"].model_copy(
+            update={"version": later}
+        )
+        world.heads[_NS, f"{_PREFIX}plain"] = world.heads[_NS, f"{_PREFIX}plain"].model_copy(
+            update={"version": later + 1}
+        )
+        if hidden:
+            _removed(world)
+        with pytest.raises(ValidationError) as refused:
+            await handler.handle_namespace_rollback(
+                NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of)
+            )
+        seen.append((str(refused.value), world.counted()))
+    assert seen[0] == seen[1]
+    assert "predates this namespace's version history" in seen[0][0]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("max_keys", [1, None], ids=["bound-of-one", "no-bound"])
+async def test_a_key_of_the_namespace_that_goes_out_of_the_callers_reads_answers_as_one_created_since(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    dry_run: bool,
+    max_keys: int | None,
+) -> None:
+    """`a/x` holds a head the caller reads over a version then that carries the removal,
+    and `b/y` was created after the instant; the call names both. Fails when the answer,
+    the audit rows the caller is served, the call's own audit row as stored, the reads the
+    request counts, what the caller reads afterwards, the store parts of `Server-Timing`,
+    the request's ledger row (its statement columns, `ARGS_WITHHELD`, `touched_labelled`)
+    or the lines the call logs differ from those of a namespace where `a/x` was created
+    since too."""
+    from server.observability.event_args import request_work_columns
+
+    keys = ["a/x", "b/y"]
+    over: dict[str, Any] = {"memory_keys": keys} | ({"max_keys": max_keys} if max_keys else {})
+    seen = []
+    for one_row in (False, True):
+        world = _World(monkeypatch, _HIDES)
+        if one_row:
+            _removed(world, "a/x", now=False)
+        else:
+            world.changed(_NS, "a/x", born=True)
+        world.changed(_NS, "b/y", born=True)
+        caplog.clear()
+        try:
+            work = request_work.begin()
+            with caplog.at_level(logging.INFO):
+                out = await _rollback(dry_run=dry_run, **over)
+            withheld = request_work.store_parts_withheld()
+            ledger = (
+                request_work_columns(work),
+                request_work.args_withheld("o"),
+                request_work.touched_labelled(),
+            )
+        finally:
+            request_work._current.set(None)
+        logged = [
+            (r.name, r.getMessage())
+            for r in caplog.records
+            if "namespace.rollback" in r.getMessage()
+        ]
+        audited = _audit(await _served(world.audited))
+        own = _audit([r for r in world.audited if not r.get("apart")])
+        live = [world.heads[_NS, k] for k in keys]
+        shown = [None if h.tombstoned_at or not world._reads(h) else h.value for h in live]
+        seen.append((_answer(out), audited, own, world.counted(), shown, withheld, ledger, logged))
+    assert seen[0] == seen[1]
+    answer, _, _, _, _, withheld, ledger, _ = seen[1]
+    assert withheld is not dry_run
+    sample = [m["memory_key"] for m in answer["sample"]]
+    assert (answer["remove"], answer["truncated"], sample) == (
+        (1, True, ["a/x"]) if max_keys else (2, False, keys)
+    )
+    assert ledger[1:] == ((False, False) if dry_run else (True, True))
+
+
+async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_counted_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`a/x` holds a head that carries the removal over a version then the caller reads.
+    Fails when the dry run does not count and name it as reinstated with no version it
+    replaces, or when the pass does not write it back."""
+    world = _World(monkeypatch, _HIDES)
+    _removed(world, "a/x", then=False)
+    planned = await _rollback(dry_run=True)
+    assert (planned.reinstate, planned.remove) == (1, 0)
+    assert planned.sample == [
+        {
+            "memory_key": "a/x",
+            "agent": "a",
+            "action": "reinstate",
+            "version_from": 0,
+            "version_to": 200,
+        }
+    ]
+    await _rollback(dry_run=False)
+    assert world.applied == [(_NS, ["a/x"], False)]
+    assert world.heads[_NS, "a/x"].value == "a/x then"
+
+
+async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The call waits for the revisions the caller reads alone, so the pass waits for every
+    revision of the names it reads before its first read, as private work. Fails when the
+    pass reads without that wait, writes a key once the wait failed, or when that failure
+    changes the call's answer or is not logged."""
+    seen = []
+    for fails in (False, True):
+        world = _world(monkeypatch, hidden=True, scope=_HIDES)
+        _removed(world)
+        waits: list[tuple[list[str], bool]] = []
+
+        async def _admit(
+            org: str, namespaces: Any, *_a: Any, fails: bool = fails, waits: list = waits, **_k: Any
+        ) -> bool:
+            waits.append((list(namespaces), codes_only()))
+            if fails:
+                raise ProjectionBehindError("behind")
+            return False
+
+        monkeypatch.setattr(pg_validation, "admit", _admit)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            out = await _rollback(dry_run=False)
+        seen.append(_answer(out))
+        assert waits == [([_NS, _SHADOW], True)]
+        apart = [(ns, keys) for ns, keys, counted in world.applied if not counted]
+        assert apart == ([] if fails else [(_NS, [_REMOVED]), (_SHADOW, [f"{_PREFIX}k"])])
+        left = [r.getMessage() for r in caplog.records if "as they were" in r.getMessage()]
+        assert bool(left) is fails
+    assert seen[0] == seen[1]
+
+
+class _Published:
+    """The Postgres side of a publication wait: the revisions ClickHouse lacks, each
+    (name, seq, label row or None for a journal row not found), and the markers of those
+    it may not show on every replica yet, each (id, name, seq, label row). A send
+    publishes nothing, so a wait for a revision it lacks runs out."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
+        from server.memory.app import pg_delivery
+
+        self.owed: list[tuple[str, int, dict[str, Any] | None]] = []
+        self.markers: list[tuple[int, str, int, dict[str, Any] | None]] = []
+        self.listing: Any = None
+        self.confirmed: list[Any] = []
+
+        async def _barrier(org: str, namespaces: Any, owed: int, **_k: Any) -> Any:
+            behind = {ns: seq for ns, seq, _ in self.owed if ns in namespaces}
+            marked = max((m for m, ns, *_ in self.markers if ns in namespaces), default=0)
+            return pg_memory.Barrier(behind, marked=marked)
+
+        async def _backlog(
+            org: str, ns: str, through: int, owed: int, *, seqs: Any = None, **_k: Any
+        ) -> bool:
+            return any(
+                n == ns and s <= through and (seqs is None or s in seqs) for n, s, _ in self.owed
+            )
+
+        async def _unpublished(org: str, namespaces: Any, owed: int, *, marked: bool) -> list:
+            found = [pg_memory.Unpublished(ns, s, 0, row) for ns, s, row in self.owed]
+            if marked:
+                found += [pg_memory.Unpublished(ns, s, m, row) for m, ns, s, row in self.markers]
+            return [u for u in found if u.namespace in namespaces]
+
+        async def _confirm(org: str, namespaces: Any, *a: Any, kept: Any = None, **_k: Any) -> None:
+            # The markers the wait is asked to confirm, none of which a replica shows.
+            asked = [
+                m
+                for m, ns, s, _ in self.markers
+                if ns in (namespaces or ())
+                and (kept is None or m in kept.ids or s in kept.seqs.get(ns, ()))
+            ]
+            self.confirmed.append(asked)
+            if asked:
+                raise ProjectionBehindError("not on every replica")
+
+        async def _nothing(*_a: Any, **_k: Any) -> int:
+            return 0
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
+        monkeypatch.setattr(unconfirmed, "listing", AsyncMock(side_effect=lambda: self.listing))
+        monkeypatch.setattr(pg_memory, "barrier", _barrier)
+        monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+        monkeypatch.setattr(pg_memory, "unpublished", _unpublished, raising=False)
+        monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+        monkeypatch.setattr(pg_delivery, "deliver_namespace", _nothing)
+        monkeypatch.setattr(settings, "pg_projection_wait_ms", 20)
+        monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+
+    async def outcome(self) -> str:
+        """What a rollback's wait answers: `published`, or the 503's code."""
+        try:
+            await memory_rollback.wait_published("o", _NS, documents=True)
+        except ProjectionBehindError as e:
+            return e.code
+        return "published"
+
+
+def _label(name: str, label: Any = _PLAIN, removed: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {
+        "namespace": name,
+        "label_set_id": label[0],
+        "input_namespaces": list(label[1]),
+        "reach_removed": list(removed),
+        "actor": "",
+    }
+
+
+_UNREAD = [
+    pytest.param(_HOLDS, _SHADOW, _label(_SHADOW, _THEIRS), id="the-shadow-another-persons-row"),
+    pytest.param(_HIDES, _NS, _label(_NS, removed=(_ENTRY,)), id="the-namespace-a-removed-row"),
+]
+
+
+@pytest.mark.parametrize(("scope", "name", "row"), _UNREAD)
+@pytest.mark.parametrize("marker", [False, True], ids=["owed", "on-a-replica"])
+async def test_a_revision_the_caller_does_not_read_holds_no_wait_for_publication(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: label_scope.LabelScope,
+    name: str,
+    row: dict[str, Any],
+    marker: bool,
+) -> None:
+    """Under the Postgres authority, a revision of the shadow kept for another person, or
+    one of the namespace that carries a removal the caller does not hold, that ClickHouse
+    lacks or a self-managed replica may not show. Fails when the rollback answers 503 for
+    it where a namespace without it answers, or waits for it."""
+    seen = []
+    for hidden in (False, True):
+        published = _Published(monkeypatch, scope)
+        if marker:
+            published.listing = unconfirmed.Listing("c", False, {})
+        if hidden and marker:
+            published.markers.append((7, name, 41, row))
+        elif hidden:
+            published.owed.append((name, 41, row))
+        seen.append((await published.outcome(), published.confirmed))
+    assert seen[0] == seen[1] == ("published", [])
+
+
+@pytest.mark.parametrize(
+    ("scope", "name", "row"),
+    [
+        pytest.param(_HOLDS, _NS, _label(_NS), id="the-namespace-read-whole"),
+        pytest.param(_HIDES, _NS, _label(_NS), id="a-namespace-row-the-caller-reads"),
+        pytest.param(_HOLDS, _SHADOW, _label(_SHADOW, _MINE), id="the-callers-shadow-row"),
+        pytest.param(_HIDES, _NS, None, id="a-revision-whose-row-is-not-found"),
+        pytest.param(_HOLDS, _SHADOW, None, id="a-shadow-revision-whose-row-is-not-found"),
+    ],
+)
+@pytest.mark.parametrize("marker", [False, True], ids=["owed", "on-a-replica"])
+async def test_a_revision_the_caller_reads_is_waited_for_and_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: label_scope.LabelScope,
+    name: str,
+    row: dict[str, Any] | None,
+    marker: bool,
+) -> None:
+    """Fails when a revision the caller reads, or one whose row the wait cannot read,
+    that ClickHouse lacks or a self-managed replica may not show, does not hold the
+    rollback at the wait and answer 503 past it: the plan would miss what the caller just
+    wrote."""
+    published = _Published(monkeypatch, scope)
+    if marker:
+        published.listing = unconfirmed.Listing("c", False, {})
+        published.markers.append((7, name, 41, row))
+    else:
+        published.owed.append((name, 41, row))
+    assert await published.outcome() == ProjectionBehindError.code
+
+
+@needs_clickhouse
+async def test_the_change_read_of_the_namespace_leaves_out_the_rows_a_removal_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the tables: the namespace's own rows, some carrying the removal the caller does
+    not hold. Fails when a key whose rows all carry it is the caller's, when one of which
+    the caller reads one row is not counted as coming into its reads or going out of them,
+    or when the pass's read does not take every key with a row the caller does not read."""
+    removed = {"reach_removed": [_ENTRY]}
+    now = {"content_sha256": "now"}
+    history = [
+        (_NS, "a/plain", 100, _PLAIN),
+        (_NS, "b/removed", 100, _PLAIN, removed),
+        # Read then, removed now: it comes back into the caller's reads.
+        (_NS, "c/removed_since", 100, _PLAIN),
+        # Removed then, read now: it goes out of them.
+        (_NS, "d/read_since", 100, _PLAIN, removed),
+    ]
+    heads = [
+        (_NS, "a/plain", 300, _PLAIN, now),
+        (_NS, "b/removed", 300, _PLAIN, {**now, **removed}),
+        (_NS, "c/removed_since", 300, _PLAIN, {**now, **removed}),
+        (_NS, "d/read_since", 300, _PLAIN, now),
+    ]
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _memory_rows("memory_versions", history + heads),
+        _memory_rows("memory", heads),
+    )
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
+    terms = await memory_rollback.label_terms("o", _NS)
+
+    async def read(**kw: Any) -> list[tuple[Any, ...]]:
+        rows = await store.rollback_change_rows("o", _NS, 200, ch=ch, **kw)
+        return [(r["memory_key"], r["seen_now"], r["seen_at"]) for r in rows]
+
+    assert await read(terms=terms) == [
+        ("a/plain", 1, 1),
+        ("d/read_since", 1, 0),
+        ("c/removed_since", 0, 1),
+    ]
+    assert await read(terms=terms.others(), page=memory_rollback.svc.Page()) == [
+        ("b/removed", 0, 0),
+        ("c/removed_since", 0, 1),
+        ("d/read_since", 1, 0),
+    ]
+    # A caller who holds the removal reads every key whole.
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HOLDS))
+    whole = await memory_rollback.label_terms("o", _NS)
+    assert [k for k, *_ in await read(terms=whole)] == [
+        "a/plain",
+        "b/removed",
+        "c/removed_since",
+        "d/read_since",
+    ]
+
+
+@needs_clickhouse
+async def test_the_earliest_version_of_the_namespace_judges_each_version_by_its_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the tables: fails when the oldest version of the namespace a caller who does
+    not hold the removal reads counts a version that carries it, or leaves out one it
+    reads, or when a caller who holds it is not given the oldest of all."""
+    rows = [(_NS, "b/removed", 5, _PLAIN, {"reach_removed": [_ENTRY]}), (_NS, "a/plain", 9, _PLAIN)]
+    ch = LocalCH(ddl("memory_versions"), _memory_rows("memory_versions", rows))
+    now = datetime.now(UTC)
+    for scope, oldest in ((_HIDES, 9), (_HOLDS, 5)):
+        monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+        found = await memory_rollback.earliest_version(
+            "o", _NS, retention_days=None, now=now, ch=ch
+        )
+        assert found == oldest

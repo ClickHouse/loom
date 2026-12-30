@@ -477,10 +477,10 @@ def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return seen["barrier"]
 
     async def captured(
-        org: str, namespaces: Any, marked: int, behind: Any, limit: int
+        org: str, namespaces: Any, marked: int, behind: Any, limit: int, *, kept: Any = None
     ) -> list[unconfirmed.Stored]:
         seen["captured"].append((marked, dict(behind)))
-        return list(seen["markers"])
+        return [s for s in seen["markers"] if kept is None or s.id in kept.ids]
 
     async def delete(gone: list[unconfirmed.Stored]) -> None:
         seen["markers"] = [s for s in seen["markers"] if s not in gone]
@@ -608,6 +608,29 @@ async def test_searches_of_one_scope_share_one_confirm(
     await asyncio.gather(*(search() for _ in range(5)))
     assert replicas.statements == 1 and barrier["markers"] == []
     assert len(barrier["captured"]) == 10  # each read its markers, then found none left
+
+
+async def test_a_wait_over_kept_markers_confirms_those_alone_with_a_confirm_of_its_own(
+    replicas: _Replicas, barrier: dict[str, Any]
+) -> None:
+    """A wait over the markers of the revisions its caller reads (`unconfirmed.Kept`), as
+    a rollback's: fails when a marker it does not keep, which a replica does not show,
+    holds it, or when it joins the confirm a search of the namespace runs, which that
+    marker holds."""
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0), _stored(6, "memory", "j", 3, 1.0)]
+    for r in (0, 1):
+        replicas.land(r, "memory", _row("k", 3))
+    replicas.land(0, "memory", _row("j", 3))
+    deadline = time.monotonic() + 0.05
+    with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
+        await pg_admission.wait_confirmed("o", ["n"], 6, {}, LISTING, deadline=deadline)
+    await _confirms_ended()
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0), _stored(6, "memory", "j", 3, 1.0)]
+    kept = unconfirmed.Kept(frozenset({5}), {})
+    deadline = time.monotonic() + 5
+    await pg_admission.wait_confirmed("o", ["n"], 0, {}, LISTING, deadline=deadline, kept=kept)
+    assert [s.id for s in barrier["markers"]] == [6]
+    assert not pg_admission._confirms._running
 
 
 async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(

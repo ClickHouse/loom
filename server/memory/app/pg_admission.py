@@ -170,14 +170,17 @@ async def wait_confirmed(
     listing: unconfirmed.Listing,
     *,
     deadline: float,
+    kept: unconfirmed.Kept | None = None,
 ) -> None:
     """Return once every replica shows the rows of the unconfirmed markers a barrier or a
     search's gap read captured in these namespaces (all the org's when None;
-    `unconfirmed.captured`): a self-managed replica may not show yet what another
-    acknowledged. The wait confirms them itself, deleting what every replica shows
-    (`visibility.settle`), as `wait_searchable` publishes what it waits for; searches of one
-    scope share one confirm at a time, run outside the starter's best-effort block and scan
-    slots (`shared_context`). At `deadline` (monotonic) it raises ProjectionBehindError.
+    `unconfirmed.captured`), or with `kept` those markers alone: a self-managed replica may
+    not show yet what another acknowledged. The wait confirms them itself, deleting what
+    every replica shows (`visibility.settle`), as `wait_searchable` publishes what it waits
+    for; searches of one scope share one confirm at a time, run outside the starter's
+    best-effort block and scan slots (`shared_context`), and a wait over `kept` runs its
+    own, so no other marker holds it. At `deadline` (monotonic) it raises
+    ProjectionBehindError.
     When the last confirm it saw end failed, the error names an unanswered replica and the
     wait logs one warning: a listed replica that is down holds every search of a namespace
     with markers until it answers or leaves the cluster."""
@@ -185,12 +188,15 @@ async def wait_confirmed(
     pause = 0.005
     failed: str | None = None
     while stored := await unconfirmed.captured(
-        org, namespaces, marked, behind, visibility.SETTLE_ROWS
+        org, namespaces, marked, behind, visibility.SETTLE_ROWS, kept=kept
     ):
         confirm = functools.partial(visibility.settle, stored, listing)
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                left = await _confirms.run(scope, confirm, context=shared_context())
+                if kept is not None:
+                    left = await confirm()
+                else:
+                    left = await _confirms.run(scope, confirm, context=shared_context())
             failed = None
         except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored

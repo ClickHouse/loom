@@ -28880,6 +28880,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1121. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+      when a removal hides rows of the namespace from its caller, and under Postgres waits
+      only for the revisions its caller reads** (no migration, no setting, no wire field;
+      no stored row changes shape). On N, when the caller's label scope leaves out rows of
+      the namespace itself (a lapsed removal entry it does not hold, or removals it could
+      not read; `namespace_rollback.hides`), the plan of the namespace holds the keys the
+      caller sees change, as rule 1120 says of the shadow: `reinstate`, `remove`, the
+      `skipped_*` counts, `sample`, `truncated`, `held`, `held_total`, the `as_of`
+      refusals and the audit row leave out what such a removal hides, the oldest version
+      that bounds `as_of` is the oldest the caller reads of the namespace, and the task
+      after the answer writes the namespace's keys with a row the caller does not read
+      before the shadow's. An applied call of such a caller marks its ledger row as one
+      that touched a labelled row. Under the Postgres authority N's call waits for a name
+      the caller reads whole at its barrier and, of the other names, for the revisions
+      whose journal row its scope admits or is not found, and on self-managed replicas
+      confirms only those revisions' markers, in a confirm of its own; its task waits for
+      every revision of the names it writes before its first read and ends, logged, when
+      that wait runs out. N-1 counts, names and checks every key of the namespace whatever
+      removals its rows carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for
+      one of them, writes them in the caller's batches, bounds `as_of` by the namespace's
+      oldest version read by its name alone, and waits for both names whole, so its 503
+      `PROJECTION_BEHIND` can follow a write to a row the caller does not read. While both
+      builds serve, the same rollback can answer other counts, refusals and 503s by the
+      replica that served it. Both builds take the same lease and mark, so their tasks of
+      a namespace are ordered as rule 1120 says, and an N-1 call writes in its batches
+      keys of the namespace that the task of an earlier N call leaves as written since
+      that call. Both builds write each key by its own history, so the rows written are
+      alike, and each reads what the other wrote. No operator step is needed and a
+      rollback needs none. `tests/unit/test_rollback_removal_totals.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

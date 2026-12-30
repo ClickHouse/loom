@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -70,6 +70,49 @@ async def admit(
     if seen.parked:
         note_parked()
     return await admit_seen(org, namespaces, seen, listing, cap_s, owed, parked=parked)
+
+
+def wait_deadline() -> float:
+    """The monotonic instant a wait that starts now ends at: LOOM_PG_PROJECTION_WAIT_MS on."""
+    return time.monotonic() + settings.pg_projection_wait_ms / 1000
+
+
+async def admit_readable(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    owed: int,
+    admitted: Callable[[Mapping[str, Any]], bool],
+    deadline: float,
+) -> None:
+    """`admit`'s wait over the revisions of `namespaces` whose rows `admitted` keeps alone,
+    for a read that reports on what its caller reads of names holding rows it may not read
+    (`namespace.rollback`): an owed delivery of a revision it leaves out is not waited
+    for, and on self-managed replicas only the markers of the revisions it keeps, those
+    their publication leaves included, are confirmed (`wait_confirmed` with
+    `unconfirmed.Kept`). A revision whose journal row is not found is kept, so the wait
+    fails closed: 503 PROJECTION_BEHIND at `deadline` (monotonic) while one it keeps is
+    owed or unconfirmed. The read that finds them (`pg_memory.unpublished`) passes over
+    every revision of `namespaces`, so its caller runs this as private work."""
+    if not pg.enabled() or not namespaces:
+        return
+    listing = await unconfirmed.listing()
+    confirming = listing if listing is not None and not listing.shared else None
+    found = await pg_memory.unpublished(org, namespaces, owed, marked=confirming is not None)
+    kept = [u for u in found if u.row is None or admitted(u.row)]
+    owing: dict[str, list[int]] = {}
+    for u in kept:
+        if not u.marker:
+            owing.setdefault(u.namespace, []).append(u.seq)
+    for namespace, seqs in sorted(owing.items()):
+        await wait_searchable(org, namespace, max(seqs), deadline=deadline, owed=owed, seqs=seqs)
+    if confirming is not None and kept:
+        marks = unconfirmed.Kept(
+            frozenset(u.marker for u in kept if u.marker),
+            {namespace: frozenset(seqs) for namespace, seqs in owing.items()},
+        )
+        names = sorted({u.namespace for u in kept})
+        await wait_confirmed(org, names, 0, {}, confirming, deadline=deadline, kept=marks)
 
 
 async def admit_review_rows(

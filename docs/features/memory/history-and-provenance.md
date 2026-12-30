@@ -1341,7 +1341,11 @@ version it was written over, and the rollback's audit row names who rolled back
   who read that version read it again. Nothing the caller read is added to its label.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
-  not read; a row of a set it reads only on the rows it wrote is read when it wrote it. A
+  not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
+  The keys of the namespace itself count the same way when a
+  [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
+  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  is a row the caller does not read. A
   key whose live row and version at `as_of` the caller reads counts as any key does. A key
   of which it reads one row counts as what it sees: under `reinstate` when it reads the
   version at `as_of` and not the live row, and under `remove` when it reads the live row
@@ -1351,8 +1355,8 @@ version it was written over, and the rollback's audit row names who rolled back
   caller does not read, so `reinstate` can exceed `max_keys`. One that goes out of its
   reads is a key created after `as_of` to the caller: it takes its place in `max_keys`,
   sets `truncated` and sorts with those keys, and `sample` lists the keys in key order.
-  The key is still written by the shadow's history, so the caller then reads what the dry
-  run said. One that a check leaves (below) stays as it was, so it is counted again, and
+  The key is still written by its own history, so the caller then reads what the dry run
+  said. One that a check leaves (below) stays as it was, so it is counted again, and
   takes a place in `max_keys` again, each time the rollback is sent again. When
   `max_keys` such keys come first in key order, the rollback sent again counts the same
   keys and goes no further: name the keys past them with `memory_keys`, or raise
@@ -1394,6 +1398,13 @@ version it was written over, and the rollback's audit row names who rolled back
   the instant: send the same rollback again to write the keys left. A key whose rows the
   caller stops reading between the plan and the answer is counted and not named, in
   `sample`, `held` or a refusal.
+- Under the [Postgres authority](../../architecture/storage-authority.md) the call first
+  waits until ClickHouse holds the committed writes it reads, and answers 503
+  `PROJECTION_BEHIND` when they are not there in time. It waits for no write to a row the
+  caller does not read, so such a write neither delays the call nor makes it answer 503.
+  The writes made after the call first wait for every committed write to the namespace or
+  shadow they write; when that wait runs out they write nothing and the server logs it:
+  send the same rollback again.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the cost of its statements would differ between a key created after
   `as_of` and one that goes out of the caller's reads, which the apart pass writes.

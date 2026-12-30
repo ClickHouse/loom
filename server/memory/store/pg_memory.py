@@ -946,6 +946,79 @@ async def barrier(
     return Barrier(behind, parked=held, marked=int(kinds.get("marked") or 0))
 
 
+@dataclass(frozen=True)
+class Unpublished:
+    """A revision a read of ClickHouse waits for (`unpublished`): one whose delivery owes
+    ClickHouse a target (`marker` 0), or, on self-managed replicas, one whose clear left
+    a marker (`marker`, its id; `seq` 0 for a direct write's), with the label columns of
+    its journal row as `label_scope.admits` reads them, or None when no journal row was
+    found for it."""
+
+    namespace: str
+    seq: int
+    marker: int
+    row: dict[str, Any] | None
+
+
+# The label columns of journal row `j`, which `Unpublished.row` holds, and whether it was
+# found: a row the writer stored without a label column holds its default.
+_JOURNAL_LABEL = (
+    "j.seq IS NOT NULL AS found, j.namespace AS stored_ns, j.actor, "
+    "(j.payload->'row'->>'label_set_id')::numeric AS label_set_id, "
+    "j.payload->'row'->'reach_removed' AS reach_removed, "
+    "j.payload->'row'->'input_namespaces' AS input_namespaces"
+)
+
+
+async def unpublished(
+    org: str, namespaces: Sequence[str], owed: int, *, marked: bool
+) -> list[Unpublished]:
+    """Every revision of `namespaces` a read that waits at their barrier waits for: each
+    whose delivery owes ClickHouse one of the `owed` targets, but a document whose vectors
+    follow (`barrier`, `search_backlog`), and with `marked` (self-managed replicas) each
+    marker of them (`unconfirmed.captured`), each with the label columns of its revision's
+    journal row, read by its primary key. One statement, for a wait that judges which of
+    them its caller reads (`pg_validation.admit_readable`); it reads every one, so that
+    caller runs it as private work."""
+    held = [n for n in namespaces if not pg.unstorable(n)]
+    if pg.unstorable(org) or not held:
+        return []  # Postgres holds no such scope, so nothing of it is owed
+    sql = (
+        f"SELECT d.namespace, d.seq, 0::bigint AS marker, {_JOURNAL_LABEL} "
+        f"FROM loom.memory_deliveries d LEFT JOIN loom.memory_journal j ON {_POINTED} "
+        f"WHERE d.org = $1 AND d.namespace = ANY($2::text[]) AND {_OWED_SEARCHABLE} "
+        "AND d.targets & $3 <> 0"
+    )
+    args: list[Any] = [org, held, owed]
+    if marked:
+        args.append(list(unconfirmed.TABLES))
+        sql += (
+            f" UNION ALL SELECT u.namespace, coalesce(u.seq, 0), u.id, {_JOURNAL_LABEL} "
+            f"FROM {unconfirmed.TABLE} u LEFT JOIN loom.memory_journal j "
+            "ON (j.org, j.namespace, j.seq, j.committed_at) = "
+            "(u.org, u.namespace, u.seq, u.committed_at) "
+            "WHERE u.org = $1 AND u.namespace = ANY($2::text[]) AND u.tbl = ANY($4::text[])"
+        )
+    rows = await pg.fetch(sql, *args)
+    return [
+        Unpublished(
+            r["namespace"],
+            int(r["seq"]),
+            int(r["marker"]),
+            {
+                "namespace": r["stored_ns"],
+                "actor": r["actor"],
+                "label_set_id": int(r["label_set_id"] or 0),
+                "reach_removed": list(r["reach_removed"] or ()),
+                "input_namespaces": list(r["input_namespaces"] or ()),
+            }
+            if r["found"]
+            else None,
+        )
+        for r in rows
+    ]
+
+
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
     """Whether one of `namespaces` holds a parked delivery owing one of `owed` (`Parked`):
     the barrier's probe again, for a wait that ended because what it waited for parked."""

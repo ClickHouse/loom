@@ -372,28 +372,49 @@ async def oldest(limit: int, lane: int = 0, lanes: int = 1) -> list[Stored]:
     return _stored(rows)
 
 
+class Kept(NamedTuple):
+    """The markers a wait confirms in place of those a barrier captured (`captured`): those
+    of `ids`, and those of the revisions of `seqs` (namespace to seqs) that a publication it
+    waited for may have left since."""
+
+    ids: frozenset[int]
+    seqs: Mapping[str, frozenset[int]]
+
+
 async def captured(
     org: str,
     namespaces: Sequence[str] | None,
     marked: int,
     behind: Mapping[str, int],
     limit: int,
+    *,
+    kept: Kept | None = None,
 ) -> list[Stored]:
     """Up to `limit` markers a barrier or a search's gap read captured in these namespaces
     (any of the org's when None), by id: those up to the newest it saw (`marked`), and
     those of a revision at or below the generation it saw of a namespace `behind`, which
-    the publication it waited for may have left since."""
+    the publication it waited for may have left since. With `kept`, those of `kept` alone,
+    for a wait over the revisions its caller reads (`Kept`)."""
     from server.core import pg
 
     args: list[Any] = [org, marked, list(behind), list(behind.values()), list(TABLES), limit]
     scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
-        scoped = " AND u.namespace = ANY($7::text[])"
+        scoped = f" AND u.namespace = ANY(${len(args)}::text[])"
+    which = "(u.id <= $2 OR u.seq <= b.through)"
+    if kept is not None:
+        pairs = sorted((n, s) for n, seqs in kept.seqs.items() for s in seqs)
+        args += [sorted(kept.ids), [n for n, _ in pairs], [s for _, s in pairs]]
+        first = len(args) - 2
+        which = (
+            f"(u.id = ANY(${first}::bigint[]) OR (u.namespace, u.seq) IN "
+            f"(SELECT * FROM unnest(${first + 1}::text[], ${first + 2}::bigint[])))"
+        )
     rows = await pg.fetch(
         f"{_STORED} LEFT JOIN unnest($3::text[], $4::bigint[]) AS b(namespace, through) "
         f"ON b.namespace = u.namespace WHERE u.org = $1{scoped} AND u.tbl = ANY($5::text[]) "
-        "AND (u.id <= $2 OR u.seq <= b.through) ORDER BY u.id LIMIT $6",
+        f"AND {which} ORDER BY u.id LIMIT $6",
         *args,
     )
     return _stored(rows)
