@@ -28846,8 +28846,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       them out; the links reads of a request share one set of copies of its memos and of
       those bound to its principal (`request_work.memos_apart`,
       `context.request_memos_apart`), whose gate checks and item loads start from what the
-      request had judged, so a label scope they build again checks no item the request
-      judged. A scope whose plan binds a mirror marks the request as one that read a
+      request judged and take what it judged since at each links read, so a label scope
+      they build again checks no item the request judged. A scope whose plan binds a mirror marks the request as one that read a
       mirror when it is prepared (`source_access.prepare`), on both builds, so no row its
       checks drop changes the mark. The rest of each request stays counted. Every read of
       links takes this: `knowledge.get` with `links`, a search's link expansion and link

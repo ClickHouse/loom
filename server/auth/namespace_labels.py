@@ -2055,6 +2055,7 @@ class ItemMemo:
     `LABEL_ITEM_ROWS_LOADED_MAX`, and `counted` those its loads for a count alone
     (`_counted_items`) charged to a bound of their own of that size, so a count never
     takes what a read that serves rows may load; a set either loaded costs neither again.
+    `charged` holds what each set a load took charged, and whether to `counted`.
     `lock` is held across one scope's bound, load and check, so tasks of the request that
     build scopes at once load and check each item once, within those bounds. `apart` is the
     request's `ApartLoads` (`apart_loads`), which every memo its reads load in apart shares
@@ -2071,30 +2072,64 @@ class ItemMemo:
     counted: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     apart: ApartLoads = field(default_factory=ApartLoads)
+    charged: dict[tuple[str, int], tuple[int, bool]] = field(default_factory=dict)
     # Other answers that depend on the principal, by name (`principal_memo`).
     facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
 
     def seeded(self) -> ItemMemo:
         """A memo of its own that starts from a copy of what this one loaded and learned,
-        its bounds spent as far as this one's, with a lock of its own and the same
-        `ApartLoads`: a read apart from the request loads and checks nothing the request
-        judged before it, and what it learns stays in it (`context.request_memos_apart`)."""
-        return ItemMemo(
-            sets=dict(self.sets),
-            items={k: dict(v) for k, v in self.items.items()},
-            clamped={k: dict(v) for k, v in self.clamped.items()},
-            listed={k: dict(v) for k, v in self.listed.items()},
-            own_sets={k: dict(v) for k, v in self.own_sets.items()},
-            unverified={k: set(v) for k, v in self.unverified.items()},
-            platform={k: dict(v) for k, v in self.platform.items()},
-            loaded=self.loaded,
-            counted=self.counted,
-            apart=self.apart,
-            facts={
-                name: {k: dict(v) if isinstance(v, dict) else v for k, v in held.items()}
-                for name, held in self.facts.items()
-            },
-        )
+        with a lock of its own and the same `ApartLoads` (`take_newer`): a read apart from
+        the request loads and checks nothing the request judged, and what it learns stays
+        in it (`context.request_memos_apart`)."""
+        return ItemMemo(apart=self.apart).take_newer(self)
+
+    def take_newer(self, other: ItemMemo) -> ItemMemo:
+        """This memo, with a copy of each entry of `other` it does not hold: the sets
+        `other` loaded, each charged to this memo's bounds as `other` charged it, and the
+        verdicts, limits and unverified marks of the items it checked, and its other
+        answers. An entry this memo holds stays as it is, and nothing goes to `other`."""
+        for key, items in other.sets.items():
+            if key not in self.sets:
+                self.sets[key] = items
+                if (charged := other.charged.get(key)) is not None:
+                    self.charged[key] = charged
+                    if charged[1]:
+                        self.counted += charged[0]
+                    else:
+                        self.loaded += charged[0]
+        # A check notes each item's verdict, limit and unverified mark together (`_checked`).
+        for view, verdicts in other.items.items():
+            known = self.items.setdefault(view, {})
+            taken = verdicts.keys() - known.keys()
+            known.update((i, verdicts[i]) for i in taken)
+            limits = other.clamped.get(view, {})
+            self.clamped.setdefault(view, {}).update((i, limits[i]) for i in taken & limits.keys())
+            if unverified := taken & other.unverified.get(view, set()):
+                self.unverified.setdefault(view, set()).update(unverified)
+        _absent_nested(self.listed, other.listed)
+        _absent_nested(self.own_sets, other.own_sets)
+        _absent_nested(self.platform, other.platform)
+        for name, held in other.facts.items():
+            facts = self.facts.setdefault(name, {})
+            for key, value in held.items():
+                if key not in facts:
+                    facts[key] = dict(value) if isinstance(value, dict) else value
+                elif isinstance(value, dict) and isinstance(facts[key], dict):
+                    _absent_taken(facts[key], value)
+        return self
+
+
+def _absent_taken[K, V](mine: dict[K, V], theirs: Mapping[K, V]) -> None:
+    """Add to `mine` each entry of `theirs` it does not hold."""
+    for key, value in theirs.items():
+        mine.setdefault(key, value)
+
+
+def _absent_nested[K, J, V](mine: dict[K, dict[J, V]], theirs: Mapping[K, Mapping[J, V]]) -> None:
+    """Add to each dict of `mine` each entry of `theirs`'s dict under its key it does not
+    hold, the dicts it lacks as copies."""
+    for key, held in theirs.items():
+        _absent_taken(mine.setdefault(key, {}), held)
 
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
@@ -2513,7 +2548,10 @@ def principal_memo(name: str) -> dict[Any, Any]:
     """The memo `name` of the request's current principal: one dict its reads share while
     the request reads as that principal, and a new one once it binds another
     (`context.set_current_auth`), so an answer that depends on the caller never serves
-    another caller. Without a bound principal, a fresh dict kept nowhere."""
+    another caller. Without a bound principal, a fresh dict kept nowhere. Each value is
+    immutable or a dict of immutable values: a copy of the memo kept apart from the request
+    (`ItemMemo.take_newer`) copies no deeper, so anything deeper a read changes in place
+    would reach the request."""
     return _memo().facts.setdefault(name, {})
 
 
@@ -2626,15 +2664,14 @@ async def _load_item_sets(
     carries the retired marker too, so no list admits it. An item set that cannot be read
     loads none, and names no count either."""
     taken: dict[int, int] = {}
+    charged: dict[int, int] = {}
     refused: set[int] = set()
-    charge = 0
     used = memo.counted if counting else memo.loaded
     for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
         if (org, set_id) in memo.sets:
             taken[set_id] = count
-        elif used + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
-            charge += count
-            taken[set_id] = count
+        elif used + sum(charged.values()) + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+            charged[set_id] = taken[set_id] = count
         else:
             refused.add(set_id)
     if refused:
@@ -2653,9 +2690,10 @@ async def _load_item_sets(
         per_item_scope.note_uncounted()
         return {}, past
     if counting:
-        memo.counted += charge
+        memo.counted += sum(charged.values())
     else:
-        memo.loaded += charge
+        memo.loaded += sum(charged.values())
+    memo.charged.update(((org, i), (count, counting)) for i, count in charged.items())
     return {i: as_counted(loaded[i], count) for i, count in taken.items()}, past
 
 
@@ -2949,12 +2987,20 @@ class GateChecks:
     )
 
     def seeded(self) -> GateChecks:
-        """Checks of their own that start from those of these that answered: a scope built
-        apart from the request asks the gate nothing the request had its answer to, and a
-        check it starts stays in it (`context.request_memos_apart`)."""
-        return GateChecks(
-            {k: _GateCheck(c.task) for k, c in self.started.items() if _answered(c.task)}
-        )
+        """Checks of their own that start from those of these that answered
+        (`take_answered`): a scope built apart from the request asks the gate nothing the
+        request had its answer to, and a check it starts stays in it
+        (`context.request_memos_apart`)."""
+        return GateChecks().take_answered(self)
+
+    def take_answered(self, other: GateChecks) -> GateChecks:
+        """These checks, with each check of `other` that answered and that these do not
+        hold. One that raised or still runs is left to `other`: a scope here that stopped
+        waiting on it would cancel it under `other`'s scopes (`_awaited`)."""
+        for key, check in other.started.items():
+            if key not in self.started and _answered(check.task):
+                self.started[key] = _GateCheck(check.task)
+        return self
 
 
 @dataclass

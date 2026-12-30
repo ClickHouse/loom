@@ -465,8 +465,10 @@ async def test_blocks_apart_under_a_name_start_from_what_the_request_judged() ->
     set_current_auth(_caller())
     request_work.begin()
     memo = namespace_labels.items_memo.get()[1]
+    # As a load of set 7 and a check that answered for `item` and failed for `other` leave it.
     memo.sets[(ORG, 7)] = (item,)
-    memo.items[(ORG, "view")] = {item: True}
+    memo.charged[(ORG, 7)] = (1, False)
+    memo.items[(ORG, "view")] = {item: True, other: False}
     memo.unverified[(ORG, "view")] = {other}
     memo.facts["decision_mirror.admit"] = {(ORG, "c"): {item: True}}
     memo.loaded = 1
@@ -492,14 +494,14 @@ async def test_blocks_apart_under_a_name_start_from_what_the_request_judged() ->
                 ((ORG, "t", None), answered)
             ]
             own.sets[(ORG, 8)] = (other,)
-            own.items[(ORG, "view")][other] = False
+            own.items[(ORG, "view")][item] = False
             own.unverified[(ORG, "view")].add(item)
             own.facts["decision_mirror.admit"][(ORG, "c")][other] = False
             own.loaded += 1
             seeded.started.clear()
         assert (memo.sets, memo.items, memo.unverified, memo.facts, memo.loaded) == (
             {(ORG, 7): (item,)},
-            {(ORG, "view"): {item: True}},
+            {(ORG, "view"): {item: True, other: False}},
             {(ORG, "view"): {other}},
             {"decision_mirror.admit": {(ORG, "c"): {item: True}}},
             1,
@@ -507,6 +509,95 @@ async def test_blocks_apart_under_a_name_start_from_what_the_request_judged() ->
         assert len(gates.started) == 3
     finally:
         running.cancel()
+
+
+async def test_a_block_entered_again_takes_what_the_request_judged_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block kept apart under a name, entered again from the request, does not
+    take what the request loaded and judged since the block took its copies, so a scope it
+    builds again loads and checks that again; when it charges its bound again for a set it
+    loaded itself too; when it drops what it learned itself or hands it to the request; or
+    when it takes a gate check of the request that raised or still runs."""
+    item = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+    other = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/b")
+    view = (ORG, "view")
+    loads: list[list[int]] = []
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        loads.append(list(ids))
+        return [(i, item.mirror, item.source_uri) for i in ids]
+
+    async def load(*counts: tuple[int, int]) -> None:
+        """Load item sets of these ids and item counts, as a scope's build does."""
+        shadow = [namespace_labels.ShadowSet(i, ("t#0",), i, n) for i, n in counts]
+        await namespace_labels.load_item_sets(ORG, shadow)
+
+    async def verdict() -> Any:
+        return namespace_labels._Verdict(True, False)
+
+    async def raised() -> Any:
+        raise ConnectionError("gate unreachable")
+
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    set_current_auth(_caller())
+    request_work.begin()
+    memo, gates = namespace_labels.items_memo.get()[1], namespace_labels.reach_memo.get()
+    await load((7, 1))
+    with context.request_memos_apart("links"):
+        own, checks = namespace_labels.items_memo.get()[1], namespace_labels.reach_memo.get()
+        # Set 8 the request loads later too; set 9 the request never loads.
+        await load((7, 1), (8, 2), (9, 4))
+        own.items[view] = {item: False}
+    await load((8, 2), (10, 3))
+    memo.items[view] = {item: True, other: True}
+    answered, failed = asyncio.create_task(verdict()), asyncio.create_task(raised())
+    running = asyncio.create_task(asyncio.sleep(1))
+    await asyncio.wait([answered, failed])
+    for name, task in (("t", answered), ("r", failed), ("s", running)):
+        gates.started[(ORG, name, None)] = namespace_labels._GateCheck(task)
+    try:
+        with context.request_memos_apart("links"):
+            assert namespace_labels.items_memo.get()[1] is own
+            assert namespace_labels.reach_memo.get() is checks
+            await load((7, 1), (8, 2), (9, 4), (10, 3))
+            assert (sorted(own.sets), own.loaded, own.items[view]) == (
+                [(ORG, 7), (ORG, 8), (ORG, 9), (ORG, 10)],
+                1 + 2 + 4 + 3,
+                {item: False, other: True},
+            )
+            assert [(k, c.task) for k, c in checks.started.items()] == [
+                ((ORG, "t", None), answered)
+            ]
+        assert loads == [[7], [8, 9], [8, 10]]
+        assert (sorted(memo.sets), memo.loaded, memo.items[view]) == (
+            [(ORG, 7), (ORG, 8), (ORG, 10)],
+            1 + 2 + 3,
+            {item: True, other: True},
+        )
+        assert len(gates.started) == 3
+    finally:
+        running.cancel()
+
+
+async def test_a_block_after_the_request_renews_its_item_memo_takes_new_copies() -> None:
+    """Fails when a block kept apart under a name, entered after the request starts its item
+    memo again (`renew_items_memo`), reads the copies taken before, so a request that reads
+    again over a long life serves what an earlier read found of a list since changed."""
+    item = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+    set_current_auth(_caller())
+    request_work.begin()
+    with context.request_memos_apart("links"):
+        before = namespace_labels.items_memo.get()[1]
+        before.items[(ORG, "view")] = {item: True}
+    namespace_labels.renew_items_memo()
+    renewed = namespace_labels.items_memo.get()[1]
+    with context.request_memos_apart("links"):
+        own = namespace_labels.items_memo.get()[1]
+        assert own is not before and own is not renewed
+        assert (own.items, own.apart) == ({}, renewed.apart)
+    with context.request_memos_apart("links"):
+        assert namespace_labels.items_memo.get()[1] is own
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(

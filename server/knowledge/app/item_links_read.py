@@ -549,8 +549,9 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     a fact it learned, such as a label scope a dropped row's decision end made it build.
     Every such read of the request shares one set of those copies: none of them counts.
     Its label scopes start empty, and their gate checks and item loads from what the
-    request had judged, so a scope it builds again loads and checks nothing the request
-    judged, and no check that fails only then marks the request.
+    request judged, to which each such read adds what the request judged since the last,
+    so a scope it builds again loads and checks nothing the request judged, and no check
+    that fails only then marks the request.
     Its logs are logged once it ends, the time stays in the request's, and a check it
     could not verify still marks the answer the server's, whether it answers or raises
     (`fail_closed.noting_unverified_private`). Inside private work, and outside a request
