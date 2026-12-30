@@ -143,6 +143,7 @@ _VERSION_STATES_SQL = (
 def _version(r: dict[str, Any]) -> Version:
     sha = str(r["sha256"])
     return Version(
+        namespace=str(r["namespace"]),
         memory_key=str(r["memory_key"]),
         memory_id=str(r["memory_id"]),
         agent=str(r["agent"]),
@@ -280,17 +281,25 @@ async def version_states(
 
 
 async def pg_head_versions(
-    org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    label: LabelScope | None = None,
 ) -> tuple[dict[KeyId, tuple[str, int]], set[KeyId]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
-    inside `scope` that the request's label scope admits, by identity and key, and the
-    identities whose head it hides; both empty under ClickHouse. A caller reads a hidden
-    head's identity as cut with no version, as `ladder_versions` reads one, whatever
-    version of it the history holds yet: one the history has not received would otherwise
-    leave its older version standing for the key."""
+    inside `scope` that `label` admits, by identity and key, and the identities whose head
+    it hides; both empty under ClickHouse. `label` defaults to the request's label scope of
+    the namespace; a write that decides on every row passes the plain filter of the names
+    it decides on (`label_scope.every_row`). A caller reads a hidden head's identity as cut
+    with no version, as `ladder_versions` reads one, whatever version of it the history
+    holds yet: one the history has not received would otherwise leave its older version
+    standing for the key."""
     if not pg.enabled():
         return {}, set()
-    label = await label_scope.scope(org, [namespace])
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     heads: dict[KeyId, tuple[str, int]] = {}
     hidden: set[KeyId] = set()
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
