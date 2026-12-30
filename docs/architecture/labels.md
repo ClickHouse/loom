@@ -825,7 +825,12 @@ scope was never loaded raises while the loader is installed, so a caller that sk
 another namespace raises too. The chunk leg's first stage reads `memory_chunks` without
 `FINAL` and carries the condition; its second stage re-reads each candidate under `FINAL`
 with it, so a chunk whose newest version is hidden is not served. A chunk whose parent
-memory the condition hides is left out with the parent. The query-spelling roll-up counts
+memory the condition hides is left out with the parent. The parent is the row of the
+chunk's identity in the namespace the chunk is stored in, where a labelled row's chunks
+are stored with it: a row of the same identity under the other name, such as a person's
+kept version beside the shared one, decides nothing about the chunks of the row a reader
+is served. An imported chunk (`memory.import_evidence`) is stored in the namespace it was
+imported into and judged by its parent there. The query-spelling roll-up counts
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
@@ -893,9 +898,9 @@ rank or explain a hit: the pin, lock or attestation that holds its boost
 a row of the same identity under the other name) and its `entity_via`
 (`output._fill_entity_via`). A procedure's key vector is the newest row of its key the whole
 condition admits, named by the target (`procedure._load_key_embeddings`). Under the Postgres
-authority the chunk leg reads a chunk's parent heads in the namespace and each shadow the
-scope reads (`pg_memory.parent_heads`), and drops the chunk when any of them is not served,
-as ClickHouse's `NOT IN loom.memory FINAL` over those names does. A `bodies="source"`
+authority the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
+(`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
+`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

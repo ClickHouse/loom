@@ -4836,10 +4836,10 @@ class KeyHeads:
 
 @dataclass(frozen=True)
 class ParentRead:
-    """A `parent_heads` read: the exact keys' heads, one in each namespace that holds one,
-    and what the parent keys' live heads say."""
+    """A `parent_heads` read: the head of each exact key that has one, and what the parent
+    keys' live heads say."""
 
-    heads: dict[KeyInNamespace, list[ParentHead]]
+    heads: dict[IdentityKey, ParentHead]
     key_heads: dict[str, KeyHeads]
 
 
@@ -4849,14 +4849,14 @@ class ParentRead:
 # actor, and an attested hash that is set and equal to the content hash) over the live
 # heads of keys $8 under any identity of org $7 inside the label condition.
 _PARENT_HEADS = f"""
-SELECT 'head' AS kind, c.agent, c.user_id, c.session_id, c.memory_key,
+SELECT 'head' AS kind, c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key,
        coalesce(c.row->>'status', 'active') AS status,
        c.row->>'tombstoned_at' IS NOT NULL OR NOT coalesce(/*label*/, false) AS deleted,
        NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at,
        NULL::text[] AS classes, NULL::boolean AS unattested_external
 {_EXACT_KEYS}
 UNION ALL
-SELECT 'key', NULL, NULL, NULL, c.memory_key, NULL, NULL,
+SELECT 'key', NULL, NULL, NULL, NULL, NULL, c.memory_key, NULL, NULL,
        max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp),
        array_agg(DISTINCT coalesce(c.row->>'source_class', '')),
        coalesce(bool_or(c.row->>'source_class' = 'external'
@@ -4871,21 +4871,20 @@ GROUP BY c.memory_key"""
 
 
 async def parent_heads(
-    org: str, namespace: str, keys: Sequence[KeyInNamespace], memory_keys: Sequence[str]
+    org: str, namespace: str, keys: Sequence[IdentityKey], memory_keys: Sequence[str]
 ) -> ParentRead:
-    """What the chunk leg reads of its chunks' parents, in one statement. `heads` holds the
-    heads of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included,
-    in each namespace the request reads of `namespace`: the namespace and the shadows its
-    label scope reads (`label_scope.read_names`), where a labelled row and its chunks are
-    stored, as ClickHouse's `NOT IN loom.memory FINAL` reads them by the namespace's names.
-    A key with no head is absent, and a head the request's label scope leaves out reads as
-    deleted. `key_heads` holds, for each of `memory_keys`, the newest `temporal_anchor` and
-    `valid_at`, the classes and whether one is an `external` head no attestation covers,
-    over its live heads under any identity inside that scope, as ClickHouse's parent-date
-    join gives them; a key with no such head is absent."""
+    """What the chunk leg reads of its chunks' parents, in one statement, under the label
+    scope of the request's read of `namespace`. `heads` holds the head of each key of
+    `keys` of `org`, deleted ones included: a chunk's parent in the namespace the chunk is
+    stored in (the target, or for a labelled row's chunks its shadow), as ClickHouse's
+    `NOT IN loom.memory FINAL` reads it by the chunk's namespace. A key with no head is
+    absent, and a head the request's label scope leaves out reads as deleted. `key_heads`
+    holds, for each of `memory_keys`, the newest `temporal_anchor` and `valid_at`, the
+    classes and whether one is an `external` head no attestation covers, over its live
+    heads under any identity inside that scope, as ClickHouse's parent-date join gives
+    them; a key with no such head is absent."""
     label = await label_scope.scope(org, [namespace])
-    names = label_scope.read_names(label, table="loom.memory")
-    exact = [(org, ns, *k) for ns in names for k in keys if not pg.unstorable((org, ns, *k))]
+    exact = [k for k in keys if k[0] == org and not pg.unstorable(k)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     out = ParentRead({}, {})
     if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
@@ -4904,8 +4903,7 @@ async def parent_heads(
                 bool(r["unattested_external"]),
             )
         else:
-            head = ParentHead(str(r["status"]), bool(r["deleted"]))
-            out.heads.setdefault(key_in_namespace(r), []).append(head)
+            out.heads[identity_key(r)] = ParentHead(str(r["status"]), bool(r["deleted"]))
     return out
 
 

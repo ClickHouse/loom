@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from server.core import pg
+from server.core import naming, pg
 from server.core.label_scope import LabelScope
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
@@ -40,26 +40,29 @@ class _Stored(NamedTuple):
 
 
 class _Heads:
-    """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read: each
-    exact key's head, and each key's newest dates, its classes and whether one is an
-    `external` head that does not attest its content, over its live heads."""
+    """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read, each
+    as (namespace, agent, user_id, session_id, memory_key): each exact key's head, and each
+    key's newest dates, its classes and whether one is an `external` head that does not
+    attest its content, over its live heads. A head keyed by (agent, user_id, session_id,
+    memory_key) alone is in `namespace`. A head the reader's labels hide is stored deleted,
+    as the read answers it."""
 
-    def __init__(self, heads: dict[tuple[str, str, str, str], _Stored]) -> None:
-        self.heads = heads
-        self.reads: list[list[tuple[str, str, str, str]]] = []
+    def __init__(self, heads: dict[tuple[str, ...], _Stored], namespace: str = "ns") -> None:
+        self.heads = {(namespace, *k) if len(k) == 4 else k: h for k, h in heads.items()}
+        self.reads: list[list[tuple[str, ...]]] = []
         self.dated: list[list[str]] = []
 
     async def __call__(self, org: str, namespace: str, keys: Any, memory_keys: Any) -> Any:
-        self.reads.append(sorted(keys))
+        self.reads.append(sorted(k[1:] for k in keys))
         self.dated.append(sorted(memory_keys))
         found = {
-            k: [pg_memory.ParentHead(h.status, h.deleted)]
-            for k, h in self.heads.items()
-            if k in keys
+            k: pg_memory.ParentHead(h.status, h.deleted)
+            for k in keys
+            if (h := self.heads.get(k[1:])) is not None
         }
         dates = {}
         for key in memory_keys:
-            live = [h for k, h in self.heads.items() if k[3] == key and not h.deleted]
+            live = [h for k, h in self.heads.items() if k[-1] == key and not h.deleted]
             if live:
                 dates[key] = pg_memory.KeyHeads(
                     max((h.anchor for h in live if h.anchor), default=None),
@@ -82,8 +85,11 @@ def _head(
     return _Stored(status, deleted, anchor, valid, source_class, attested)
 
 
-def _cand(session: str, index: int, parent: str, distance: float, user: str = "u") -> Any:
+def _cand(
+    session: str, index: int, parent: str, distance: float, user: str = "u", namespace: str = "ns"
+) -> Any:
     return {
+        "namespace": namespace,
         "agent": "bot",
         "user_id": user,
         "session_id": session,
@@ -151,8 +157,11 @@ async def test_clickhouse_chunk_statements_keep_the_parent_filter_and_its_dates(
 
     (sql1, _p1), (sql2, _p2) = ch.query_all_calls
     for sql in (sql1, sql2):
-        assert "NOT IN (SELECT agent, if(user_id = '', '-', user_id)" in sql
+        # the parent in the namespace the chunk is stored in
+        assert "AND (c.namespace, c.agent, if(c.user_id = '', '-', c.user_id)" in sql
+        assert "NOT IN (SELECT namespace, agent, if(user_id = '', '-', user_id)" in sql
         assert "FROM loom.memory FINAL" in sql
+    assert "c.namespace AS namespace" in sql1
     assert "c.agent AS agent" in sql1 and "c.user_id AS user_id" in sql1
     assert ") AS pd ON pd.pd_memory_key = c.parent_memory_key" in sql2
     assert "toString(coalesce(ss.session_date, pd.temporal_anchor, toDateTime(0)))" in sql2
@@ -204,8 +213,8 @@ async def test_an_unserved_parent_drops_its_chunks_and_a_headless_parent_stays(
     await _leg(ch, top_k=5)
 
     assert len(heads.reads) == 1  # one read for every candidate's parent
-    assert ("bot", "", "s5", "rejected") in heads.reads[0]
-    assert ("bot", "-", "s5", "rejected") in heads.reads[0]
+    assert ("ns", "bot", "", "s5", "rejected") in heads.reads[0]
+    assert ("ns", "bot", "-", "s5", "rejected") in heads.reads[0]
     _sql2, p2 = ch.query_all_calls[1]
     assert p2["cand_sess"] == ["s3", "s4"]
 
@@ -225,7 +234,7 @@ async def test_stage_one_runs_again_at_double_its_limit_reading_new_parents_only
 
     (_s1, first), (_s2, second), (_s3, stage2) = ch.query_all_calls
     assert (first["chunk_limit"], second["chunk_limit"]) == (6, 12)
-    assert [p for _a, _u, _s, p in heads.reads[1]] == ["live2", "live3", "live4", "live5"]
+    assert [p for *_, p in heads.reads[1]] == ["live2", "live3", "live4", "live5"]
     assert heads.dated[1] == ["live2", "live3", "live4", "live5"]
     # the rerun's first six served candidates, as ClickHouse's own filter keeps them
     assert stage2["cand_sess"] == [f"l{i}" for i in range(6)]
@@ -284,8 +293,8 @@ async def test_window_rows_are_judged_in_one_read_after_the_windows(
     hits = await _leg(ch, top_k=5)
 
     assert [r for read in heads.reads for r in read] == [
-        ("bot", "u", "s1", "live"),
-        ("bot", "u", "s1", "gone"),
+        ("ns", "bot", "u", "s1", "live"),
+        ("ns", "bot", "u", "s1", "gone"),
     ]
     assert len(heads.reads) == 2
     assert [h.memory_key for h in hits] == ["chunk:s1:0"]
@@ -500,57 +509,65 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
 
 
 @pytest.mark.asyncio
-async def test_a_parent_is_judged_by_its_heads_in_every_namespace_the_read_reads(
+async def test_a_chunk_is_judged_by_its_parent_s_head_in_the_namespace_it_is_stored_in(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chunk stored in the namespace's shadow whose parent's head there is deleted is
-    dropped, as ClickHouse's `NOT IN loom.memory FINAL` over the namespace's names drops it,
-    so a deleted labelled row's text is not served from its chunks; a parent with a live
-    head in the shadow alone keeps its chunk. Fails when the heads are looked up in the
-    namespace alone, where such a parent has no head and its chunk stays."""
-    from server.core import label_scope, naming
+    """Each parent identity has a head in the namespace and one in its shadow, a head the
+    reader's labels hide read as deleted. A chunk is judged by its parent's head in the
+    namespace the chunk is stored in alone, so a head under the other name moves nothing:
+    s1's chunk in the namespace stays beside a hidden kept version in the shadow, s2's
+    chunk in the shadow is dropped for its hidden head there though the namespace's head is
+    live, s3's in the shadow stays beside the namespace's head its labelled write retired,
+    and s4's in the namespace, as an imported chunk naming a row stored apart, has no head
+    there and stays. Fails when a head under the other name is read for a chunk, where s1,
+    s3 and s4 are dropped, or when every chunk is judged in the namespace, where s2
+    stays."""
+    from server.core import label_scope
 
     shadow = naming.shadow_of("ns")
     stored = {
-        ("clickhouse", shadow, "bot", "u", "s1", "deleted"): ("active", True),
-        ("clickhouse", shadow, "bot", "u", "s2", "live"): ("active", False),
-        ("clickhouse", "ns", "bot", "u", "s3", "here"): ("active", False),
+        ("clickhouse", "ns", "bot", "u", "s1", "kept"): False,
+        ("clickhouse", shadow, "bot", "u", "s1", "kept"): True,
+        ("clickhouse", "ns", "bot", "u", "s2", "hid"): False,
+        ("clickhouse", shadow, "bot", "u", "s2", "hid"): True,
+        ("clickhouse", "ns", "bot", "u", "s3", "apart"): True,
+        ("clickhouse", shadow, "bot", "u", "s3", "apart"): False,
+        ("clickhouse", shadow, "bot", "u", "s4", "there"): True,
     }
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         asked = set(zip(*args[:6], strict=True))
+        columns = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
         return [
             {
                 "kind": "head",
-                "agent": agent,
-                "user_id": user,
-                "session_id": session,
-                "memory_key": key,
-                "status": status,
+                **dict(zip(columns, key, strict=True)),
+                "status": "active",
                 "deleted": deleted,
             }
-            for (org, ns, agent, user, session, key), (status, deleted) in stored.items()
-            if (org, ns, agent, user, session, key) in asked
+            for key, deleted in stored.items()
+            if key in asked
         ]
 
     async def scope(org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=tuple(targets), shadows={shadow: (7,)})
+        return LabelScope(targets=tuple(targets), org=org, shadows={shadow: (7,)})
 
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(label_scope, "scope", scope)
     ch = StubCH()
     ch.query_all_returns += [
         [
-            _cand("s1", 0, "deleted", 0.1),
-            _cand("s2", 0, "live", 0.2),
-            _cand("s3", 0, "here", 0.3),
+            _cand("s1", 0, "kept", 0.1),
+            _cand("s2", 0, "hid", 0.2, namespace=shadow),
+            _cand("s3", 0, "apart", 0.3, namespace=shadow),
+            _cand("s4", 0, "there", 0.4),
         ],
         [],
     ]
     await _leg(ch, top_k=5)
 
     _sql2, p2 = ch.query_all_calls[1]
-    assert p2["cand_sess"] == ["s2", "s3"]
+    assert p2["cand_sess"] == ["s1", "s3", "s4"]
 
 
 @pytest.mark.asyncio
@@ -579,6 +596,9 @@ async def test_a_failed_head_read_drops_the_leg(
 # ---------------------------------------------------------------- both modes alike
 
 _ORG, _NS, _MODEL = "o", "n", "m"
+_SHADOW = naming.shadow_of(_NS)
+# The reader of the both-modes cases: the namespace, and the shadow's label set 7.
+_READER = LabelScope(targets=(_NS,), org=_ORG, shadows={_SHADOW: (7,)})
 
 
 def _vector(cos: float) -> str:
@@ -626,6 +646,20 @@ _CHUNKS = [
 ]
 
 
+# The parents stored in the namespace's shadow, beside those of `_PARENTS`: (session, key,
+# label set, temporal_anchor), each active, of user 'u'. The reader of
+# `test_both_modes_serve_the_same_chunks` reads the shadow's set 7 alone. s8's `near` is a
+# person's kept version under set 9 beside the shared row of `_PARENTS`, whose chunk is
+# served whatever the kept version says. s16's `hid`, under set 9 too, is the parent of a
+# chunk stored with it in the shadow under set 7, which is dropped for it.
+_SHADOW_PARENTS = [
+    ("s8", "near", 9, "2025-07-01 00:00:00"),
+    ("s16", "hid", 9, None),
+]
+# (session, index, parent, cosine, label set) of the chunks stored in the shadow, user 'u'
+_SHADOW_CHUNKS = [("s16", 0, "hid", 0.992, 7)]
+
+
 # What the leg serves of them at top_k 2, in both modes: the set chunk and s10's chunk
 # take their keys' newest live dates.
 _SERVED = [
@@ -666,15 +700,25 @@ def _user(session: str) -> str:
 
 
 def _chunk_insert(
-    session: str, index: int, parent: str, cos: float, user: str, stored: str = ""
+    session: str,
+    index: int,
+    parent: str,
+    cos: float,
+    user: str,
+    stored: str = "",
+    *,
+    namespace: str = _NS,
+    label_set: int = 0,
 ) -> str:
-    """One chunk row, whose row stores the class `stored`: none unless a case names one."""
+    """One chunk row in `namespace` under `label_set`, whose row stores the class `stored`:
+    none unless a case names one."""
     return (
         "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, "
         "chunk_index, content_sha256, content, embedding, embedding_model, embedding_dim, "
-        f"parent_memory_key, source_class) VALUES ('{_ORG}', '{_NS}', 'bot', '{user}', "
-        f"'{session}', {index}, repeat('a', 64), 'harbor binoculars {session} {index}', "
-        f"{_vector(cos)}, '{_MODEL}', 3072, '{parent}', '{stored}')"
+        f"parent_memory_key, source_class, label_set_id) VALUES ('{_ORG}', '{namespace}', "
+        f"'bot', '{user}', '{session}', {index}, repeat('a', 64), "
+        f"'harbor binoculars {session} {index}', {_vector(cos)}, '{_MODEL}', 3072, "
+        f"'{parent}', '{stored}', {label_set})"
     )
 
 
@@ -692,26 +736,35 @@ def _setup(stored: dict[tuple[str, int], str] | None = None) -> list[str]:
         ddl("memory_embeddings"),
         ddl("session_summaries"),
     ]
-    for session, key, status, deleted, anchor, valid in _PARENTS:
-        identity = f"'{_ORG}', '{_NS}', 'bot', '{_user(session)}', '{session}', '{key}'"
+    parents = [(_NS, *parent, 0) for parent in _PARENTS] + [
+        (_SHADOW, session, key, "active", False, anchor, None, label_set)
+        for session, key, label_set, anchor in _SHADOW_PARENTS
+    ]
+    for ns, session, key, status, deleted, anchor, valid, label_set in parents:
+        identity = f"'{_ORG}', '{ns}', 'bot', '{_user(session)}', '{session}', '{key}'"
         tomb = "'2025-01-01 00:00:00'" if deleted else "NULL"
         out.append(
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-            "memory_type, value, status, tombstoned_at, temporal_anchor, valid_at) VALUES "
-            f"({identity}, 'semantic', 'v', '{status}', {tomb}, {when(anchor)}, {when(valid)})"
+            "memory_type, value, status, tombstoned_at, temporal_anchor, valid_at, "
+            f"label_set_id) VALUES ({identity}, 'semantic', 'v', '{status}', {tomb}, "
+            f"{when(anchor)}, {when(valid)}, {label_set})"
         )
         out.append(
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding, "
             "embedding_model, embedding_dim, status, tombstoned_at, temporal_anchor, valid_at, "
-            f"source_class, verified) VALUES ({identity}, 'semantic', 'private', 'v', "
-            f"{_vector(0.1)}, {_vector(0.1)}, '{_MODEL}', 3072, '{status}', {tomb}, "
+            f"source_class, verified, label_set_id) VALUES ({identity}, 'semantic', 'private', "
+            f"'v', {_vector(0.1)}, {_vector(0.1)}, '{_MODEL}', 3072, '{status}', {tomb}, "
             f"{when(anchor)}, {when(valid)}, '{_class(session, key)}', "
-            f"{int((session, key) in _ATTESTED)})"
+            f"{int((session, key) in _ATTESTED)}, {label_set})"
         )
     out.extend(
         _chunk_insert(*chunk, stored=(stored or {}).get((chunk[0], chunk[1]), ""))
         for chunk in _CHUNKS
+    )
+    out.extend(
+        _chunk_insert(session, index, parent, cos, "u", namespace=_SHADOW, label_set=label_set)
+        for session, index, parent, cos, label_set in _SHADOW_CHUNKS
     )
     out.append(
         "INSERT INTO loom.session_summaries (org, namespace, session_id, summary_text, "
@@ -722,27 +775,38 @@ def _setup(stored: dict[tuple[str, int], str] | None = None) -> list[str]:
 
 
 def _fixture_heads() -> _Heads:
+    """The fixture's heads by namespace and identity, as the read of the reader of
+    `_READER` answers them: a head of a label set it does not read is deleted."""
+
     def at(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
 
-    return _Heads(
-        {
-            ("bot", _user(session), session, key): _head(
-                status,
-                deleted=deleted,
-                anchor=at(anchor),
-                valid=at(valid),
-                source_class=_class(session, key),
-                attested=(session, key) in _ATTESTED,
-            )
-            for session, key, status, deleted, anchor, valid in _PARENTS
-        }
-    )
+    heads = {
+        (_NS, "bot", _user(session), session, key): _head(
+            status,
+            deleted=deleted,
+            anchor=at(anchor),
+            valid=at(valid),
+            source_class=_class(session, key),
+            attested=(session, key) in _ATTESTED,
+        )
+        for session, key, status, deleted, anchor, valid in _PARENTS
+    }
+    for session, key, label_set, anchor in _SHADOW_PARENTS:
+        read = label_set in _READER.shadows[_SHADOW]
+        heads[_SHADOW, "bot", "u", session, key] = _head(deleted=not read, anchor=at(anchor))
+    return _Heads(heads)
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each mode's statements over the fixture, for a reader of the shadow's set 7. A chunk
+    is judged by its parent in the namespace it is stored in: s8's chunk is served though a
+    kept version of its parent the reader does not read sits in the shadow, whose date it
+    does not take, and s16's chunk in the shadow is dropped for its parent's hidden head
+    there. Fails when the two modes serve different chunks, when a parent's head under the
+    other name drops a chunk, or when a chunk in the shadow is judged in the namespace."""
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
     ch = LocalCH(*_setup())
@@ -754,6 +818,7 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
         entity_filter=[],
         query_text="harbor binoculars",
         top_k=2,
+        label=_READER,
     )
 
     async def served() -> list[tuple[str, str, str, float, str, bool | None]]:
@@ -780,11 +845,11 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     assert [(key, anchor, valid) for key, anchor, valid, *_ in on_clickhouse] == _SERVED
     assert [cls for *_, cls, _ in on_clickhouse] == _SERVED_CLASSES
     assert [held for *_, held in on_clickhouse] == _SERVED_HELD
-    # Stage 1's first twelve held four unserved parents, so it ran again at twenty-four,
+    # Stage 1's first twelve held five unserved parents, so it ran again at twenty-four,
     # which met no new parent; the window row s1:1, whose parent is retired, was judged
     # in one read after the windows.
     assert len(heads.reads) == 2
-    assert heads.reads[1] == [("bot", "u", "s1", "gone1")]
+    assert heads.reads[1] == [(_NS, "bot", "u", "s1", "gone1")]
 
 
 def _copied_turn(

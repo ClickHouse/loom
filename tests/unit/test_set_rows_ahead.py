@@ -25,6 +25,7 @@ from tests.unit.test_memory_search_service import StubCH, _q
 
 def _candidate(session: str, index: int, parent: str, user: str = "u") -> dict[str, Any]:
     return {
+        "namespace": "ns",
         "agent": "bot",
         "user_id": user,
         "session_id": session,
