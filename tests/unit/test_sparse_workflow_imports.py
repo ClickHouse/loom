@@ -171,13 +171,14 @@ def _closure(
     job needs it: the job loads it, or the nearest file importing it does (a breadth-first
     walk). `beside` is the directory of a root that Python starts by its path: it imports
     from there first, so the root has no parent package and a name found there is the file
-    beside the root."""
+    beside the root. A relative import in such a file has no package to resolve in: its name
+    starts with a dot and is skipped."""
     found: dict[str, str] = {}
     queue = deque((_module(path, beside or repo), "loaded by the job") for path in roots)
     while queue:
         module, reason = queue.popleft()
         parts = module.split(".")
-        if beside and ((beside / parts[0]).is_dir() or _source(parts[0], beside)):
+        if beside and parts[0] and ((beside / parts[0]).is_dir() or _source(parts[0], beside)):
             base = beside
         elif parts[0] in packages:
             base = repo
@@ -857,13 +858,15 @@ def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(tmp_path: Path) 
 
 
 # A gate that imports the file beside it and a tests/ module; the file beside it imports a
-# scripts/ module by its package.
+# scripts/ module by its package, and one by a relative import that resolves in no package
+# when the file is found by its bare name.
 _GATE = {
     "scripts/__init__.py": "",
     "scripts/shared.py": "",
     "scripts/gate/__init__.py": "",
     "scripts/gate/smoke.py": "import scenario\nfrom tests.helper import x\n",
-    "scripts/gate/scenario.py": "from scripts import shared\n",
+    "scripts/gate/scenario.py": "from scripts import shared\nfrom . import late\n",
+    "scripts/gate/late.py": "",
     "tests/__init__.py": "",
     "tests/helper.py": "",
 }
