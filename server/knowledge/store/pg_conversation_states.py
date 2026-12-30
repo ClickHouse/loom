@@ -22,6 +22,7 @@ from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND
+from server.knowledge.store import erasure_hold
 from server.settings import settings
 
 # A message key within a namespace: (thread_id, agent, msg_id).
@@ -236,7 +237,8 @@ async def claim_saved(
     """A save of `key` by `user_id` at `at`, `ts` the newest of the message's rows the
     caller read: the head claimed and its publication enqueued held, in one transaction.
     None when another user owns the message, it is tombstoned, or an unfinished erasure
-    took it.
+    took it; `ErasureUnfinished` while an unfinished erasure of the namespace's target or
+    of the thread may reach it (`erasure_hold`).
 
     The checks run after the upsert, which holds the key's row lock, so an erasure page or
     a landing that committed meanwhile is seen."""
@@ -251,6 +253,10 @@ async def claim_saved(
             )
             if row is None:
                 return None
+            # A namespace's or the thread's unfinished erasure refuses the save, retryably.
+            await erasure_hold.hold(
+                org, namespace, what="A message's save", sessions=(thread_id,), conn=conn
+            )
             if await conn.fetchval(_ERASING, org, namespace, thread_id, agent, msg_id):
                 raise _Refused
             if await tombstoned(org, namespace, key):

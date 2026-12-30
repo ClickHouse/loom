@@ -3132,6 +3132,22 @@ class DerivationPendingError(BackendUnavailableError):
         self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
 
 
+class ErasureUnfinished(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, retryable: an unfinished erasure may reach the rows a
+    write would store, so nothing was stored. Memory intake waits so
+    (`server.memory.store.refusals`), and so does a document, a working-memory block, and a
+    conversation turn, its vector or its save, stored under a namespace that an unfinished
+    erasure of its target, of a list that names it, or of the turn's own session may reach
+    (`server.erasure.domain.stored_hold`). Raised before anything is sent: the write was
+    not tried, so a sender counts no attempt for it and holds back only that scope.
+    `whole_namespace` is false only when session erasures refuse it, which reach their own
+    sessions' rows: a send of the namespace's other sessions may land."""
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
+
+
 class GovernanceOutboxUnavailable(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
     governance record could not be written before the removal, so nothing was removed.

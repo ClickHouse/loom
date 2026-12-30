@@ -152,6 +152,14 @@ async def write[T](
     names = _names(identity)
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, [{**identity, "namespace": n} for n in names])
+        # After the refusal locks, which an erasure page takes alone, so a write this read
+        # lets through commits before the page deletes.
+        await refusals.hold_stored(
+            str(identity["org"]),
+            str(identity["namespace"]),
+            what="A working-memory write",
+            conn=conn,
+        )
         await conn.execute(_LOCK, *key)
         stored = await conn.fetch(_HEADS, *_identity_args(identity, names), block_key)
         rows = [_read(r) for r in stored if r["version"] != _PLACEHOLDER_VERSION]

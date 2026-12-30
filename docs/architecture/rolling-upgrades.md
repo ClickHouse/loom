@@ -27900,6 +27900,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1094. **A document, a working-memory block and a conversation turn wait for an unfinished
+      erasure that may reach them, on N only** (no migration, no stored form, no wire
+      field; a write N-1 stores, N may answer 503). N reads the erasure ledger right
+      before it stores a document's row (under the Postgres authority its head, on the
+      commit's transaction), a working-memory block or its ClickHouse tombstone, and a
+      conversation turn, its vector or its save's head, and refuses the write with the
+      retryable 503 `BACKEND_UNAVAILABLE` (`ErasureUnfinished`) while an erasure of the
+      target of the namespace it stores under, of a list that names that target, of a
+      scope type N cannot read, or of the turn's own session is unfinished
+      ([memory consent](memory-consent.md)). N-1 reads no ledger
+      on those paths, so a write an N-1 replica admits while an erasure runs can land
+      after the step that erases its table: the residue census counts it before the saga
+      completes and runs the step again, as it does beside every build. No row changes
+      shape, so a rollback needs no step and no operator step is needed.
+      `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

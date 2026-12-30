@@ -2621,7 +2621,7 @@ answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuse
 of a memory the erasure removed, and a verdict in flight that links one is reached again.
 A ClickHouse send is refused at once the same way: a lane's pass releases that namespace's
 claims and sends the rest, and the embedding worker leaves that namespace's stubs for its
-next pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is held back
+next pass. A send the open ledger row refuses (`errors.ErasureUnfinished`) is held back
 with no attempt counted: a delivery pass and the embedding worker hold back a namespace the
 row reaches whole, as for the refusal lock. A namespace that only session erasures refuse is
 held back in part: a delivery pass releases each claim the row refuses and publishes the

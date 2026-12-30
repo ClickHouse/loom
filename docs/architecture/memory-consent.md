@@ -169,6 +169,28 @@ intake. Raw evidence, deferred extraction, canonical writes, embeddings and shar
 promotion use the same policy. A delayed projection rechecks its source under admission
 before publishing.
 
+The same ledger holds back the writes of rows that memory intake does not check: a
+document's row and, under the Postgres authority, its head; a working-memory block and its
+ClickHouse tombstone, which copies the block's text; and a conversation turn, its vector
+and its save's head (`server/erasure/domain/stored_hold.py`). Each is judged by the target
+of the namespace it stores under (`naming.target_of`), since a namespace erasure erases the
+namespace's derived shadow with it. An unfinished erasure of that target, of a namespace
+list that names it, of a scope type the build cannot read, or of a turn's own session, or
+a full page of 100, refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
+(`errors.ErasureUnfinished`) before anything is sent. A user erasure and a speaker erasure
+hold none of these writes. A document write whose chunks went in before the refusal
+deletes them, as it does when an erasure removed the document it was built from.
+
+Under the Postgres authority the read runs on the write's transaction after the lock the
+erasure's step takes: the namespace's document lock, which `pg_knowledge.delete` holds
+alone, the refusal locks an erasure page holds alone, and a save's row lock on the
+message's head. A write the read lets through therefore commits before that step deletes.
+On ClickHouse the read runs right before the insert, and for a block under its lease. No
+lock orders it with the erasure's step there, so a write that read the ledger before the
+erasure was recorded and lands after the step is residue that the census counts, and the
+census runs the step again. No erasure step writes through these paths, so no saga waits
+for itself.
+
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
 capture; ClickHouse history supplies its content before either copy is removed.

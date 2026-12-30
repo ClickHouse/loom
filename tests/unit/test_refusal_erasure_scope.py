@@ -25,7 +25,7 @@ import asyncpg
 import pytest
 
 from server.core import pg
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, ValidationError
 from server.erasure.app import owner_notices, replay
 from server.erasure.domain import owner_notices as notice_records
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
@@ -74,7 +74,7 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
     if waits:
         # Its own class: a sender holds back only that scope and counts no attempt.
         with pytest.raises(
-            refusals.ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
+            ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
         ):
             await refusals.check_postgres(conn, [_ROW])
     else:
@@ -98,7 +98,7 @@ def test_only_session_erasures_refuse_part_of_a_namespace(
     the namespace's other sessions; any other refusal, a full page included, holds back
     every row of the namespace."""
     rows = [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in erasures]
-    with pytest.raises(refusals.ErasureUnfinished) as refused:
+    with pytest.raises(ErasureUnfinished) as refused:
         refusals._wait_for_erasures(rows, "n", "x", frozenset({"s1", "s2"}))
     assert refused.value.whole_namespace is whole
 
@@ -115,7 +115,7 @@ def test_a_step_of_an_erasure_waits_for_erasures_that_may_reach_its_rows() -> No
     def waits(rows: list[dict[str, Any]], user_id: str = "x") -> bool:
         try:
             refusals._wait_for_erasures(rows, "n", user_id, frozenset())
-        except refusals.ErasureUnfinished:
+        except ErasureUnfinished:
             return True
         return False
 
@@ -404,7 +404,7 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
     )
     if waits:
         with pytest.raises(
-            refusals.ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
+            ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
         ):
             await refusals.check_clickhouse(ch, [_ROW])
     else:
@@ -433,7 +433,7 @@ async def test_the_clickhouse_policy_read_waits_for_an_erasure_left_to_a_reconci
     async def refused() -> bool:
         try:
             await refusals.check_clickhouse(ch, [_ROW])
-        except refusals.ErasureUnfinished:
+        except ErasureUnfinished:
             return True
         return False
 
@@ -477,7 +477,7 @@ def _intake(namespace: str, org: str = "org-a") -> dict[str, Any]:
 async def _refused(ch: KeptCH, namespace: str, org: str = "org-a") -> bool:
     try:
         await refusals.check_clickhouse(ch, [_intake(namespace, org)])
-    except refusals.ErasureUnfinished:
+    except ErasureUnfinished:
         return True
     return False
 

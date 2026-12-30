@@ -16,7 +16,7 @@ memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew wh
 verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
 wait, and the erasure removes what that commit wrote in the erased scope. On a page and
 between pages, the open ledger row of the erasure refuses every commit it may reach
-(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
+(`errors.ErasureUnfinished`): a user erasure's, every commit of the organization. A
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as

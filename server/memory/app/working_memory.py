@@ -74,7 +74,7 @@ from server.memory.app.scratchpad import note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.prompt_fence import fence, fence_label, new_nonce
-from server.memory.store import pg_working_memory
+from server.memory.store import pg_working_memory, refusals
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.observability.otel import traced
@@ -519,11 +519,17 @@ async def _delete_block(input: Any) -> bool:
 @asynccontextmanager
 async def _block_lease(input: Any) -> AsyncIterator[Callable[[bool], None]]:
     """The block's lease, held over a ClickHouse write; yields the lease's `uncertain`. A
-    lease refused before the read is retryable, append included."""
+    lease refused before the read is retryable, append included. Under the lease, before
+    the read, an unfinished erasure that may reach the block refuses the write
+    (`refusals.hold_stored`): its row, a tombstone's copy too, could land after the
+    erasure's step."""
     try:
         async with lease_writes.fenced_many(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
         ) as uncertain:
+            await refusals.hold_stored(
+                input.org, input.namespace, what="A working-memory write", ch=get_client()
+            )
             yield uncertain
     except lease_writes.FenceUnavailableError as e:
         e.extra["retryable"] = True
