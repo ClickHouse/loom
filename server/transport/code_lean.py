@@ -1045,7 +1045,7 @@ LEAN_CODE_OPS: frozenset[str] = frozenset(
 )
 
 
-def _tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+def tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
     """Give a general orientation a stopping point only when the evidence is present."""
     if out.get("source") != "orientation" or any(
         args.get(k) for k in ("pr_number", "task", "page")
@@ -1054,7 +1054,7 @@ def _tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
     text = out.get("context")
     if not isinstance(text, str) or not text.startswith("Indexed commit "):
         return out
-    if out.get("partial") or out.get("cut") or "context truncated" in text:
+    if out.get("degraded") or out.get("partial") or out.get("cut") or "context truncated" in text:
         return out
     _, _, tour = text.partition("\n## Runtime tour\n")
     paths, _, more = tour.partition("\n### Entry points and nearby code\n")
@@ -1136,8 +1136,6 @@ def lean_code(
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
     _hoist_defaults(out)
-    if op_name == "code.context_pack":
-        return _tour_evidence(out, arguments or {})
     if out.get("candidates") == []:
         out.pop("candidates")
     return out

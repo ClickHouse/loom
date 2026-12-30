@@ -1741,6 +1741,10 @@ def test_bound_graph_profile_reuses_the_operation_router() -> None:
         (tool,) = _listing("coding", False, "graph")
         assert tool["name"] == "loom_op"
         assert tool["inputSchema"] == DESCRIPTOR["inputSchema"]
+        assert mt.listed_tool_names("coding", "graph") == {"loom_op"}
+        assert mt.listing_key("tools/list", "coding", "graph") != mt.listing_key(
+            "tools/list", "coding", "compact"
+        )
         assert tool["annotations"] == DESCRIPTOR["annotations"]
         assert "code.context_pack" in tool["description"]
         assert "code.read" in tool["description"]

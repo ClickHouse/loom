@@ -817,6 +817,8 @@ def listed_tool_names(toolset: str | None, schema_profile: str | None = None) ->
 
     if selected := _guided_tools.get():
         return set(selected)
+    if graph_listing(toolset, schema_profile):
+        return {LOOM_OP_TOOL_NAME}
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     plugin = plugin_listing(resolved, schema_profile)
     return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
@@ -1135,7 +1137,9 @@ def listing_key(method: str, toolset: str | None, schema_profile: str | None) ->
     return (
         method,
         resolve_toolset(toolset, settings.mcp_toolset),
-        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+        CODE_GRAPH_PROFILE
+        if graph_listing(toolset, schema_profile)
+        else resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
         headers,
     )
 
