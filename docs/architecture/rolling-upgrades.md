@@ -28238,19 +28238,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       document of the mirror by its edge or its row's citation
       (`decision_narrowing._mined`; N-1 judges by texts and times alone; for a decision a
       widening moved into the collection, whose head cites the mirror, the citation tells
-      nothing, and one with no edge yet is judged by texts and times). At either form N
-      writes nothing while the key serves a row whose text no record there states, a
-      mining's or a copy's whose record has not landed, and leaves the decision
+      nothing, and one with no edge yet is judged by texts and times). At either form,
+      where the key serves a row whose text no record ClickHouse holds there states, N
+      writes that version again over it only when the row states the version the copy
+      writes next, the key holds a record or the collection's decision does not cite the
+      mirror, and, under Postgres, no record the authority holds there states it
+      (`decision_narrowing._waits`); otherwise it writes nothing and leaves the decision
       `unrecorded` (counted as `narrowed_unrecorded` in the retirement worker's status
-      row, which N-1 neither writes nor reads), but for such a row that names a document of
-      the mirror at the part's key, beside which N copies the part at once; nor does N
-      move a decision whole beside such a row at its keeping part's key. N-1 takes a row
-      with no record for its own first copy cut off before its record, and a row one
-      version past the key's records for its copy cut off after them: it writes the part's
-      versions over it and copies the decision's review records onto its id. So while an
-      N-1 process narrows, a mined decision whose record has not landed may still take a
-      part's copy and its review records, and a copy whose record send is pending may be
-      copied twice. Whatever the gate, N goes on from a move where
+      row, which N-1 neither writes nor reads, and named in the switch's note), but for
+      such a row that names a document of the mirror at the part's key, beside which N
+      copies the part at once, and for the decision's own row, which a move stopped
+      before its records leaves; nor does N move a decision whole beside a row it waits
+      on at its keeping part's key. N-1 takes a row with no record for its own first copy
+      cut off before its record, and a row one version past the key's records for its
+      copy cut off after them: it writes the part's versions over it and copies the
+      decision's review records onto its id. So while an N-1 process narrows, a mined
+      decision whose record has not landed may still take a part's copy and its review
+      records, a copy whose record send is pending may be copied twice, and a row that
+      states none of the part's versions may be written over. Whatever the gate, N goes
+      on from a move where
       it began while no other decision holds that key, by its rows or its live or kept
       edges: at the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes

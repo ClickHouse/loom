@@ -102,7 +102,8 @@ LEASE_TTL_S: Final = 60.0
 # extractor holding no active record of it, which no run splits until one is written.
 FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
 # The reason a decision is left while the key its part's copy goes to serves a row no
-# record there states (`_unrecorded`): a later run judges the key once the record lands.
+# record there states that the copy cannot take for its own (`_waits`): a later run judges
+# the key once a record states it.
 UNRECORDED: Final = "unrecorded"
 
 Outcome = Literal["moved", "split", "none"]
@@ -417,8 +418,8 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     that would keep the decision's id when nothing stays is copied like the others when an
     earlier run left a copy of it already (`_copied_before`), which is then reused, never
     made twice, and the decision is left `unrecorded` before any edit is judged while
-    that copy's key serves a row no record states and holds no whole copy
-    (`_unrecorded`). What an earlier run's move of the decision left in the mirror at a
+    that copy, not whole, waits on a record (`_waits`). What an earlier run's move of the
+    decision left in the mirror at a
     key no move of this run goes on at is removed first (`_moves_left`), whatever the run
     does next, so a decision left `edited` keeps none of it there. A split that would
     lose a writer's own edit (`_edit_lost`) copies nothing."""
@@ -436,20 +437,19 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     keeper = None if stays else plan.keeper
     held = await _records(change.org, change.collection, read.memory_key)
     earlier: dict[str, _Target] = {}
+    waits = False
     if keeper is not None:
-        target = await _copied_before(change, read, _part(plan, keeper), held)
-        if target is not None:
-            earlier[keeper] = target
+        copied = await _copied_before(change, read, _part(plan, keeper), held)
+        if copied is not None:
+            earlier[keeper], waits = copied
             keeper = None
     own = await _own(change, read)
     if left := await _moves_left(change, read, keeper, own):
         return "none", left
-    # The keeping part's copy waits on a row no record states before any edit is judged:
-    # the decision is left for that row's record, not for a person.
-    for origin, target in earlier.items():
-        part = _part(plan, origin)
-        if _unrecorded(target) and not _whole(part, _wanted(part, held) or (), target):
-            return "none", UNRECORDED
+    # The keeping part's copy waits on a record before any edit is judged: the decision is
+    # left for that record, not for a person.
+    if waits:
+        return "none", UNRECORDED
     try:
         lost = keeper is None and await _edit_lost(change, read, leaving, q, whole=not stays)
     except OverloadedError:
@@ -608,9 +608,10 @@ async def _target(
     is the part's once it holds anything, so a later run finds the copy there whatever
     mining did to the mined decision since: withdrew it or dropped its edge. A key that
     holds only another decision's live or kept edges (`_edged`) is taken as a mined one
-    is: the part goes beside it. A key that serves a row and holds no record, and no
-    mined decision, may hold a copy whose record has not landed, at either form
-    (`_recordless`): the copy waits on it there (`_copy_part`)."""
+    is: the part goes beside it. A key that serves a row and holds no record, no mined
+    decision's and not the decision's own, may hold a copy whose record has not landed,
+    at either form (`_recordless`): the copy goes on from it there, or waits on its
+    record (`_copy_part`)."""
     org, mirror = change.org, change.mirror
     # The copy of the part's item in the mirror is its own list origin.
     copy_address = change.copy_address(part.origin)
@@ -671,14 +672,15 @@ def _edged(target: _Target) -> bool:
 
 async def _copied_before(
     change: _Change, read: _Read, part: Part, held: Mapping[str, KindRecord]
-) -> _Target | None:
+) -> tuple[_Target, bool] | None:
     """The mirror's decision of `part` (`_target`) when an earlier run left a copy of the
     part there (`_copy_of`), or may have, its records not landed (`_recordless`), which
-    the copy then waits on rather than the decision moving beside it; None for none, and
-    None for the decision's own move into the mirror that an earlier run began
-    (`_move_keeper`): its records keep their ids, which a copied part's never do, so the
-    move goes on from them rather than a copy taking them, which would refuse, keep or
-    purge a decision whose rows are the move's."""
+    the copy then goes on from rather than the decision moving beside it, and whether
+    that copy, not whole, waits on a record (`_waits`); None for none, and None for the
+    decision's own move into the mirror that an earlier run began (`_move_keeper`): its
+    records keep their ids, which a copied part's never do, and its row its memory id, so
+    the move goes on from them rather than a copy taking them, which would refuse, keep
+    or purge a decision whose rows are the move's."""
     wanted = _wanted(part, held)
     if wanted is None:
         return None
@@ -686,7 +688,9 @@ async def _copied_before(
     copy = _copy_of(change, read, part, wanted, target) or _recordless(change, read, part, target)
     if not copy or _move_left(target, held):
         return None
-    return target
+    if _whole(part, wanted, target):
+        return target, False
+    return target, await _waits(change, read, wanted, target)
 
 
 def _move_left(target: _Target, held: Mapping[str, KindRecord]) -> bool:
@@ -715,8 +719,8 @@ async def _fork(
     (`decision_lineage_links.key_named`), as a purge there confirmed with a holder's set
     not sent leaves one: `busy`, as at a key that holds only another decision's edges
     (`_edged`). Nothing is written over a decision the mirror mined (`_mined`):
-    `refused`. Nor over a row no record at the key states (`_copy_part`). ('', the
-    key), or (why, '')."""
+    `refused`. Nor over a row no record at the key states that the copy cannot take for
+    its own (`_copy_part`). ('', the key), or (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
@@ -762,24 +766,71 @@ def _copy_of(
 
 def _recordless(change: _Change, read: _Read, part: Part, target: _Target) -> bool:
     """Whether `target` serves a row and holds no record, and is no decision the mirror
-    mined (`_mined`): a copy of the part whose records have not landed may be there, so
-    the run waits on it (`_copy_part`) rather than copying the part to another key."""
-    return target.head is not None and not target.copies and not _mined(change, read, part, target)
+    mined (`_mined`) nor the decision's own row under its memory id, which a move of it
+    whole stopped before its records leaves and goes on from (`_move_keeper`; a copy
+    draws a memory id of its own): a copy of the part whose records have not landed may
+    be there, so the run goes on from it or waits on it (`_copy_part`) rather than
+    copying the part to another key."""
+    if target.head is None or target.copies:
+        return False
+    if str(target.head.memory_id) == str(read.head.memory_id):
+        return False
+    return not _mined(change, read, part, target)
 
 
 def _unrecorded(target: _Target) -> bool:
     """Whether `target` serves a row whose text no record at its key states: the row's
     `row_content_sha256` against the `statement_hashes` of the records ClickHouse holds at
     the key (`_records`, active and superseded), a row whose hash cannot be read included.
-    It reads ClickHouse's records alone, never the Postgres authority's or a pending
-    send's, so a copy whose record send is pending waits until it lands. A mining writes
-    its row before its record, and so does a copy, and under Postgres a record whose send
-    failed lands later, with the publish loop: until that record lands, nothing tells
-    whose the row is, or which version the key's records lack."""
+    A mining writes its row before its record, and so does a copy (`_write_decision`, for
+    every version), so such a row may be either's, its record not written or, under
+    Postgres, not sent yet: `_waits` judges whether the copy may take it for its own."""
     if target.head is None:
         return False
     stated = {h for c in target.copies for h in statement_hashes(c.record_json, SCHEMA_NAME)}
     return row_content_sha256(target.head) not in stated
+
+
+async def _waits(
+    change: _Change, read: _Read, wanted: Sequence[KindRecord], target: _Target
+) -> bool:
+    """Whether the copy at `target` of a part whose versions' records are `wanted` waits
+    on a record (`unrecorded`) rather than going on: the key serves a row no record
+    ClickHouse holds there states (`_unrecorded`), and that row may be another's than the
+    copy's own cut off between its row and its record, which the copy writes again over
+    its served hash, with its record. It may be when
+    - it states no text of the version the copy writes next (`wanted[done]`, `_copied`):
+      another writer's, such as a mining's revision, an edit or a redaction of the copy;
+    - the key holds no record and the collection's decision cites the mirror, as one a
+      widening moved into it does: a mining of the item's copy writes such a row first,
+      citing the mirror as the copy would, and its text may be the part's own, so
+      nothing tells the two apart (`_mined`);
+    - under Postgres, a record at the key that ClickHouse lacks states it
+      (`_stated_unlanded`): a copy whose record send is pending, which the copy would
+      write twice once it lands.
+    Under ClickHouse alone a record write lands or fails at once, so a row of the
+    decision's part that its records lack is otherwise the copy's own."""
+    if not _unrecorded(target):
+        return False
+    done = _copied(wanted, target.copies)
+    if done is None or done >= len(wanted):
+        return True
+    text = row_content_sha256(target.head)
+    if text not in statement_hashes(wanted[done].record_json, SCHEMA_NAME):
+        return True
+    if not target.copies and _cites(read.head, change.mirror):
+        return True
+    return pg.enabled() and text in await _stated_unlanded(change, target)
+
+
+async def _stated_unlanded(change: _Change, target: _Target) -> set[str]:
+    """The `statement_hashes` of the extractor's records at `target`'s key as the
+    Postgres authority holds them too, its pending record sends among them, which
+    ClickHouse may lack (`kind_records`, the read `_edits` makes)."""
+    key = (change.org, change.mirror, *EXTRACTOR_WRITER, target.key)
+    with decision_reads(), own_write_reads():
+        stamps = await kind_records(key, [SCHEMA_NAME], current=True)
+    return {h for s in stamps for h in statement_hashes(s.record_json, s.schema)}
 
 
 def _mined(change: _Change, read: _Read, part: Part, target: _Target) -> bool:
@@ -819,9 +870,10 @@ async def _copy_part(
     mirror does not hold and each next over the copy's served hash, keeping the decision's
     pin; then the decision's review records (`_copy_reviews`); then the part's edges with
     the copies' record ids (`_copy_edges`).
-    Nothing is written while the key serves a row no record there states (`_unrecorded`):
-    the copy waits (`unrecorded`), so the decision's review records never go onto the id
-    of a row a mining wrote whose record has not landed, and no version is copied twice.
+    Nothing is written while the key serves a row no record there states that the copy
+    cannot take for its own (`_waits`): the copy waits (`unrecorded`), so the decision's
+    review records never go onto the id of a row a mining wrote whose record has not
+    landed, no version is copied twice and no other writer's text is written over.
     '' or why it stopped (`refused`: the key holds anything else, or moved since;
     `unrecorded`)."""
     org, mirror = change.org, change.mirror
@@ -829,7 +881,7 @@ async def _copy_part(
     done = _copied(wanted, target.copies)
     if done is None:
         return "refused"
-    if _unrecorded(target):
+    if await _waits(change, read, wanted, target):
         return UNRECORDED
     head = target.head
     over, memory_id = ("absent", "") if head is None else (served_sha256(head), str(head.memory_id))

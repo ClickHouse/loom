@@ -2627,7 +2627,7 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts five things, which name no org, namespace or source. Three count
+Each pass counts six things, which name no org, namespace or source. Three count
 sources:
 
 | Count             | Sources                                                                                                               |
@@ -2674,9 +2674,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both, and the two
-  narrowing counts of `counts` when either is above zero: most deployments never narrow
-  a source.
+- `loom workers status --worker knowledge_source_retire` prints both, the narrowing
+  counts of `counts` when they are above zero (`narrowed_for_a_person` and
+  `narrowed_unasked` on one line, `narrowed_unrecorded` on a line of its own): most
+  deployments never narrow a source.
 - The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant

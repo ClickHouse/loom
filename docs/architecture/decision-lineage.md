@@ -2267,26 +2267,42 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1101). A copy is judged by the records its key holds alone, and nothing is written at
-  a key, in either form, while it serves a row whose text no record there states (the
-  row's `row_content_sha256` against the `statement_hashes` of the records ClickHouse
-  holds at the key): a mining and a copy each write a row before its record, and under
-  Postgres a record whose send to ClickHouse failed lands later, with the publish loop,
-  so until that record lands nothing tells a mined decision from a copy, or which of a
-  copy's versions the key lacks. The decision is left `unrecorded`, with no review
-  record copied onto the row's id and no version copied twice, unless the row names a
-  document of the mirror (below), when the part goes beside it at once. A decision
-  nothing stays of waits so too, before any writer's own edit is read, rather than
-  moving whole beside such a row at its keeping part's key, which may be a copy an
-  earlier run made of that part (below). The retirement worker counts the decisions so
-  left (below). Two causes clear on their own: a mining cut off before its record is
-  mined again at the next pass (up to `failures.GIVE_UP_PASSES` tries), and its record,
-  which takes no precondition, states the row; a pending send lands with the publish
-  loop. No column of the row can name the narrowing that wrote it without a reader
-  seeing it, so a copy whose record write failed after its row, at any version, which no
-  send lands later, leaves its decision `unrecorded` at every run, readable to the whole
-  collection, until a mining of the mirror records a decision at that key or the source
-  is switched back to be read by the whole collection, which clears the owed split.
+  1101). A copy is judged by the records its key holds alone. A key, in either form, may
+  serve a row whose text no record ClickHouse holds there states: a mining and a copy
+  each write a row before its record (`_write_decision`, for every version), and under
+  Postgres a record whose send to ClickHouse failed lands later, with the publish loop.
+  Under ClickHouse alone a record write lands or fails at once, so such a row stating
+  the version the copy writes next, at the key of a decision no widening moved into the
+  collection, is the copy's own, cut off between its row and its record: the next run
+  writes that version again over it, with its record, and goes on. Nothing is written
+  there, and the decision is left `unrecorded`, with no review record copied onto the
+  row's id and no version copied twice, while the row may be another's
+  (`decision_narrowing._waits`): it states no text of the version the copy writes next
+  (a mining's revision, an edit or a redaction of the copy); or the key holds no record
+  and the collection's decision cites the mirror, as one a widening moved into it does,
+  so a mining of the item's copy, whose first row cites the mirror as the copy's would
+  and may state the part's own text, cannot be told from the copy; or, under Postgres, a
+  record the authority holds at the key and ClickHouse lacks states it (`kind_records`),
+  a copy whose send is pending. A row that names a document of the mirror otherwise is a
+  mined decision, and the part goes beside it at once (below). The decision's own row
+  under its memory id, which a move of it whole stopped before its records leaves, is no
+  copy: the move goes on from it. A decision nothing stays of waits so too, before any
+  writer's own edit is read, rather than moving whole beside such a row at its keeping
+  part's key, which may be a copy an earlier run made of that part (below), unless that
+  copy is whole, which takes only the review records it lacks. The retirement worker
+  counts the decisions so left, and the switch's note names those its run left (below).
+  Most such waits end on their own: a pending send lands with the publish loop, and a
+  mining cut off before its record is mined again at the next pass, whose record, which
+  takes no precondition, states the row when that mining derives the same key. These do
+  not, and no run clears them: a mining's row whose record never lands, its tries given
+  up (`failures.GIVE_UP_PASSES`) or its next mining deriving another key; a row that
+  states none of the part's versions at a copy that is not whole; and the first copy of
+  a decision a widening moved into the collection whose record write failed after its
+  row. No column of the row can name the narrowing that wrote it without a reader seeing
+  it, so the run cannot take that last row for its own. Each leaves its decision
+  `unrecorded` at every run, readable to the whole collection, until a mining of the
+  mirror records a decision at that key or the source is switched back to be read by the
+  whole collection, which clears the owed split.
   The mining of the item's copy derives the same key when the copy's list names no
   origin, so a split run after the copies
   retired (an owed one, below) can find there, in either form, the decision the mirror
@@ -2504,9 +2520,10 @@ reader still reads, so it is split by version rather than moved whole.
   keeps the scan's run and the retirement's apart. A decision so left keeps its edges
   from the source's documents, `kept` once the copies retire, which the split counts as
   it counts a live edge. The switch's `decisions_left` note names each decision its run
-  left for a person, by reason (`edited: <key>; refused: <key>; unread: <key>`), so the
-  admin who made the switch learns which decisions stay readable to the whole
-  collection. The retirement worker's runs are private work, whose log lines are
+  left for a person or `unrecorded`, by reason
+  (`edited: <key>; refused: <key>; unread: <key>; unrecorded: <key>`), so the admin who
+  made the switch learns which decisions stay readable to the whole collection, and
+  which source a lasting `narrowed_unrecorded` count may stand for. The retirement worker's runs are private work, whose log lines are
   dropped, so each pass counts what they leave, with no key or address, in its status
   row (the `counts` of the `knowledge_source_retire` entry of
   `GET /v1/admin/workers.status`): `narrowed_for_a_person`, the decisions left for a
