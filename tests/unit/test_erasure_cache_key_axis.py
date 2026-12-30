@@ -11,14 +11,17 @@ clickhouse-local."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
+from server.core.ch_params import FIELD_BYTES
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
 from server.erasure.app.saga_steps import (
@@ -812,14 +815,13 @@ _ROW_STEPS = [
 ]
 
 
-@pytest.mark.parametrize("name, bare, keys", _ROW_STEPS, ids=[s[0] for s in _ROW_STEPS])
-async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a_row_it_deletes(
-    monkeypatch: pytest.MonkeyPatch, name: str, bare: str, keys: list[str]
-) -> None:
-    """Fails when a step of `USER_STEPS` that deletes a row a window lists under the
-    row's own key deletes its rows alone, deletes the answers on one side of its rows
-    only, sends its second pass under the first's step name, or reads the keys of another
-    table or user than `USER_HIT_KEYS` names."""
+def _recorded_step(
+    monkeypatch: pytest.MonkeyPatch, name: str, bare: str
+) -> tuple[list[Any], Callable[[_RecCH], Awaitable[int]]]:
+    """The step `name` of `USER_STEPS` for u1 of org-a on recording stand-ins, and their
+    log: each delete on an answer table as (the step name it ran under, the table, its
+    predicate, the keys it bound), counted as one row, and "rows" where the bare step
+    `bare` ran, counted as five. The copies' keys are those the client answers."""
     log: list[Any] = []
 
     async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
@@ -844,6 +846,18 @@ async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a
         with erasure_mutations.step_scope(name):
             return await step("org-a", "u1", ch=ch)
 
+    return log, run
+
+
+@pytest.mark.parametrize("name, bare, keys", _ROW_STEPS, ids=[s[0] for s in _ROW_STEPS])
+async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a_row_it_deletes(
+    monkeypatch: pytest.MonkeyPatch, name: str, bare: str, keys: list[str]
+) -> None:
+    """Fails when a step of `USER_STEPS` that deletes a row a window lists under the
+    row's own key deletes its rows alone, deletes the answers on one side of its rows
+    only, sends its second pass under the first's step name, or reads the keys of another
+    table or user than `USER_HIT_KEYS` names."""
+    log, run = _recorded_step(monkeypatch, name, bare)
     ch = _RecCH(keys=keys)
     assert await run(ch) == 9
     answers = [
@@ -868,6 +882,32 @@ async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a
     assert log == ["rows"]
 
 
+async def test_a_user_step_sends_keys_longer_than_one_bound_field_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `delete_answers_listing` binds a key list longer than one bound field
+    whole, leaves a key out of its slices, or sends a slice to one answer table or on one
+    side of the rows only."""
+    name = "memory_chunks.tombstone"
+    log, run = _recorded_step(monkeypatch, name, "delete_memory_chunks_by_user")
+    keys = [letter * 30_000 for letter in "abc"]
+    assert len(format_bind_value(keys).encode()) > FIELD_BYTES
+    # two slices on two tables in two passes, and the rows
+    assert await run(_RecCH(keys=keys)) == 13
+    answers = [
+        (_CACHE, erasure_predicates.WINDOW_KEYS_IN),
+        (_PRECEDENTS, erasure_predicates.PRECEDENT_KEYS_IN),
+    ]
+    middle = log.index("rows")
+    for step, sent in ((name, log[:middle]), (f"{name}#after", log[middle + 1 :])):
+        # each slice on the cache, then on the precedents, under the pass's step name
+        assert [entry[:3] for entry in sent] == [(step, *answer) for answer in answers] * 2
+        slices = [part for *_, part in sent[::2]]
+        assert [part for *_, part in sent[1::2]] == slices
+        assert len(slices) == 2 and [key for part in slices for key in part] == keys
+        assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in slices)
+
+
 def _chunk_of(org: str, user_id: str, session_id: str) -> str:
     return (
         "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
@@ -876,26 +916,28 @@ def _chunk_of(org: str, user_id: str, session_id: str) -> str:
     )
 
 
-def _digest_of(user_id: str, session_id: str) -> str:
+def _digest_of(org: str, user_id: str, session_id: str) -> str:
     return (
         "INSERT INTO loom.session_summaries (org, namespace, agent, user_id, session_id,"
-        f" summary_text, embedding_model) VALUES ('org-a', 'a', 'ci', '{user_id}',"
+        f" summary_text, embedding_model) VALUES ('{org}', 'a', 'ci', '{user_id}',"
         f" '{session_id}', 'x', 'm')"
     )
 
 
-def _entity_of(user_id: str, entity: str) -> str:
+def _entity_of(org: str, user_id: str, entity: str, *, tombstoned: bool = False) -> str:
     return (
         "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
-        f" summary_text, embedding_model) VALUES ('org-a', 'a', 'ci', '{user_id}',"
-        f" '{entity}', 'x', 'm')"
+        f" summary_text, embedding_model, tombstoned_at) VALUES ('{org}', 'a', 'ci',"
+        f" '{user_id}', '{entity}', 'x', 'm', {'now()' if tombstoned else 'NULL'})"
     )
 
 
-def _record_of(user_id: str, record_id: str, schema_name: str, memory_key: str = "") -> str:
+def _record_of(
+    org: str, user_id: str, record_id: str, schema_name: str, memory_key: str = ""
+) -> str:
     return (
         "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
-        f" memory_key, user_id) VALUES ('{record_id}', 'org-a', 'a',"
+        f" memory_key, user_id) VALUES ('{record_id}', '{org}', 'a',"
         f" '33333333-3333-4333-8333-333333333333', '{schema_name}', '{memory_key}', '{user_id}')"
     )
 
@@ -936,9 +978,10 @@ async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them
 ) -> None:
     """The key reads and the two deletes as real SQL. Fails when a key expression of
     `USER_HIT_KEYS` differs from the key its leg lists the row under, when a read answers
-    a key of another user or org, when the listed keys lack the current-state observation
-    of a key, or when `delete_answers_listing` skips one of the two tables, deletes an
-    answer of another org or one that lists no key it was given."""
+    a key of another user or org or leaves out a tombstoned row's, when the listed keys
+    lack the current-state observation of a key, or when `delete_answers_listing` skips
+    one of the two tables, deletes an answer of another org or one that lists no key it
+    was given."""
     from server.erasure.store import scope_reads
 
     ch = KeptCH(
@@ -953,19 +996,24 @@ async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them
         ddl_less_vector_codec("entity_summaries"),
         "INSERT INTO loom.memory (org, namespace, agent, user_id, memory_key, version)"
         " VALUES ('org-a', 'a', 'ci', 'u1', 'k1', 1)",
-        # a chunk with no parent: of u1, of u2, and of u1 in another org
+        # of each table a row of u1, one of u2, and one of u1 in another org under a key
+        # no row of u1 in org-a has; the chunks have no parent
         _chunk_of("org-a", "u1", "s1"),
         _chunk_of("org-a", "u2", "s2"),
-        _chunk_of("org-b", "u1", "s1"),
-        _digest_of("u1", "s1"),
-        _digest_of("u2", "s2"),
-        _entity_of("u1", "acme"),
-        _entity_of("u2", "team"),
+        _chunk_of("org-b", "u1", "s2"),
+        _digest_of("org-a", "u1", "s1"),
+        _digest_of("org-a", "u2", "s2"),
+        _digest_of("org-b", "u1", "s2"),
+        # u1's entity summary is tombstoned: the read answers its key as any other
+        _entity_of("org-a", "u1", "acme", tombstoned=True),
+        _entity_of("org-a", "u2", "team"),
+        _entity_of("org-b", "u1", "team"),
         # u1's records: under a memory key, under none, and under none with no schema name
-        _record_of("u1", _RECORD, "plans", "k1"),
-        _record_of("u1", _RECORD, "plans"),
-        _record_of("u1", _RECORD, ""),
-        _record_of("u2", _OTHER_RECORD, "plans"),
+        _record_of("org-a", "u1", _RECORD, "plans", "k1"),
+        _record_of("org-a", "u1", _RECORD, "plans"),
+        _record_of("org-a", "u1", _RECORD, ""),
+        _record_of("org-a", "u2", _OTHER_RECORD, "plans"),
+        _record_of("org-b", "u1", _OTHER_RECORD, "plans"),
         *(statement for row in _LISTING for statement in _answers_listing(*row)),
     )
 

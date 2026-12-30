@@ -160,7 +160,7 @@ async def test_the_copies_keys_are_those_of_the_copies_found_and_of_the_listed_h
 ) -> None:
     """The keys `shared.tombstone` deletes the cached answers and precedents of its copies
     by. Fails when they leave out the heads the saga's Postgres pages removed, or the
-    copies ClickHouse holds."""
+    copies ClickHouse holds, under the Postgres authority or under ClickHouse alone."""
     _postgres(monkeypatch)
     assert await steps_memory.user_copy_keys("o", "alice", ch=_CH()) == ["j", "k", "x"]
 
@@ -168,6 +168,10 @@ async def test_the_copies_keys_are_those_of_the_copies_found_and_of_the_listed_h
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             assert sql.startswith("SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL ")
             return [{"namespace": "n", "memory_key": "shared-k1"}]
+
+    # under Postgres, a copy ClickHouse holds beside the listed heads
+    both = await steps_memory.user_copy_keys("o", "alice", ch=_Found())
+    assert both == ["j", "k", "shared-k1", "x"]
 
     async def never(*a: Any) -> Any:
         raise AssertionError("no Postgres ledger under ClickHouse alone")
