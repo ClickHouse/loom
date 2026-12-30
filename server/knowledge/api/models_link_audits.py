@@ -99,10 +99,9 @@ class LinkAuditSample(BaseModel):
 class KnowledgeLinksAuditOutput(AudienceEcho):
     """The extractor version's labels, their Wilson 95% interval, the verdict against the
     precision floor and the authority its links serve at; with sample, the samples drawn.
-    The counts (`labels`, `correct`, `incorrect`, `unlabelled`) are of the samples the
-    caller may read; the serving verdict (`serving`, `verdict`, the bounds and
-    `labels_to_promote`) is the version's, every label counted, as it decides how the
-    version's links serve for every reader."""
+    The counts, the interval and `labels_to_promote` are of the samples the caller may
+    read; `serving` and `verdict` are the version's, every label counted, as they decide
+    how the version's links serve for every reader."""
 
     source: str
     extractor: str
@@ -115,8 +114,8 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     serving: Literal["strong", "lead"]
     # The verdict against the floor, from every label of the version, as `serving` is.
     verdict: Literal["passing", "undecided", "below_floor"]
-    # The labelled samples the caller may read (owner and both ends readable), among the
-    # version's first 2,000 samples in sample-id order; the interval may count more.
+    # The labelled samples the caller may read, each with its owner and both ends
+    # readable; `serving` and `verdict` may count more.
     labels: int
     # The samples the caller may read labelled correct, counted as `labels` counts.
     correct: int
@@ -124,15 +123,15 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     incorrect: int
     # The samples the caller may read that wait for a label, counted as `labels` counts.
     unlabelled: int
-    # The interval's bounds, from every label of the version; null with no label yet.
+    # The interval's bounds over the labels the caller may read; null with none.
     lower_bound: float | None = None
     upper_bound: float | None = None
     floor: float
     min_labels: int
-    # More correct labels after which the version's links serve strong, from every label
-    # of the version: those that pass an inline rule, those that lift a shipped rule's
-    # share of correct labels to the floor. Null when they serve strong already, for an
-    # earlier version, and when no number does (a floor of 1.0).
+    # More correct labels after which the caller's own labels would pass an inline rule,
+    # or lift a shipped rule's share of correct labels to the floor. Null unless the
+    # version's links serve leads, for an earlier version, and when no number does (a
+    # floor of 1.0).
     labels_to_promote: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

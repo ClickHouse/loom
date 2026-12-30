@@ -263,8 +263,8 @@ async def samples(
     """Every sample of one extractor version, labelled or not, by sample id: those its
     admins labelled, those drawn and not labelled yet, which a call answers again before
     it draws more, and those retired (`removed` 1), whose links a draw may take again.
-    Read on every replica's writes, as are `sample`, `label_counts` and
-    `counted_samples`, so a call sees the samples and labels an earlier one wrote."""
+    Read on every replica's writes, as are `sample` and `counted_samples`, so a call sees
+    the samples and labels an earlier one wrote."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_SAMPLE_COLUMNS}, removed FROM {AUDIT_TABLE} FINAL WHERE {_KEY} "
@@ -316,30 +316,10 @@ async def insert_label(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
     await (ch or _default_client()).insert(AUDIT_TABLE, [row])
 
 
-# The labels among the rows a statement reads, for a version's counts and the org's.
+# The labels among the rows a statement reads, for the org's counts.
 _LABELLED: Final = (
     "countIf(label = 'correct') AS correct, countIf(label = 'incorrect') AS incorrect"
 )
-
-
-async def label_counts(
-    org: str,
-    namespace: str,
-    source: str,
-    extractor: str,
-    version: int,
-    *,
-    ch: _CHClient | None = None,
-) -> tuple[int, int]:
-    """One extractor version's (correct, incorrect) labels, every sample's: what its
-    serving verdict is computed over."""
-    with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT {_LABELLED} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
-            params=_version_params(org, namespace, source, extractor, version),
-        )
-    r = rows[0] if rows else {}
-    return int(r.get("correct", 0)), int(r.get("incorrect", 0))
 
 
 async def counted_samples(
@@ -349,18 +329,24 @@ async def counted_samples(
     extractor: str,
     version: int,
     *,
+    after: str,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The first `limit` samples of one extractor version in sample-id order, labelled or
-    not, with the columns that decide whether a caller may read one and its label: what
-    an answer's counts are judged over."""
+    """One page of an extractor version's samples, labelled or not: the first `limit` in
+    sample-id order past `after` ('' for the first), with the columns that decide whether
+    a caller may read one and its label. A page of fewer than `limit` is the last. What an
+    answer's counts and its verdict are taken over."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT sample_id, owner_namespace, owner_uri, from_address, to_address, label "
-            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} ORDER BY sample_id "
-            "LIMIT {limit:UInt32}",
-            params={**_version_params(org, namespace, source, extractor, version), "limit": limit},
+            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} AND sample_id > {{after:String}} "
+            "ORDER BY sample_id LIMIT {limit:UInt32}",
+            params={
+                **_version_params(org, namespace, source, extractor, version),
+                "after": after,
+                "limit": limit,
+            },
         )
     return [dict(r) for r in rows]
 

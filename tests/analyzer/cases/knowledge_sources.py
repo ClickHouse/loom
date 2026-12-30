@@ -2,9 +2,9 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, an extractor audit's label counts and the samples its counts judge, and
-the reads of an upstream tenant's registrations: the org's sources of a kind that hold
-their own credential, and the count of the items two sources' copies share."""
+reads and budget, a page of the samples an extractor audit's counts judge, and the reads
+of an upstream tenant's registrations: the org's sources of a kind that hold their own
+credential, and the count of the items two sources' copies share."""
 
 from __future__ import annotations
 
@@ -396,11 +396,10 @@ async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
 
 async def _audit_counts(ch: RecordingCH, _c: dict[str, Any]) -> None:
-    """An extractor audit's answer: the labels of the version its serving verdict is
-    computed over, and the samples its counts judge."""
+    """A page of the samples an extractor audit's counts judge, after the last id of the
+    page before."""
     audit = (ORG, NS, "tickets", "ticket_refs", 2)
-    await link_audits.label_counts(*audit, ch=ch)
-    await link_audits.counted_samples(*audit, limit=2_000, ch=ch)
+    await link_audits.counted_samples(*audit, after="00000000000000a1", limit=2_000, ch=ch)
 
 
 async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:

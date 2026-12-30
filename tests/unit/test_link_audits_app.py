@@ -223,8 +223,8 @@ class World:
         # the owners each text read took
         self.read_owners: list[list[str]] = []
         self.rows: dict[str, dict[str, Any]] = {}
-        # the most samples each read the counts judge took
-        self.counted_limits: list[int] = []
+        # where each page of the samples the counts judge started, and its size
+        self.counted_pages: list[tuple[str, int]] = []
         self.inserted: list[dict[str, Any]] = []
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
@@ -317,14 +317,10 @@ class World:
             if w.after_label is not None:
                 w.after_label()
 
-        async def label_counts(*audit: Any) -> tuple[int, int]:
-            labels = [r["label"] for r in w.rows.values() if not r["removed"]]
-            return labels.count("correct"), labels.count("incorrect")
-
-        async def counted_samples(*audit: Any, limit: int) -> list[dict[str, Any]]:
-            w.counted_limits.append(limit)
+        async def counted_samples(*audit: Any, after: str, limit: int) -> list[dict[str, Any]]:
+            w.counted_pages.append((after, limit))
             held = sorted((dict(r) for r in w.rows.values()), key=lambda r: r["sample_id"])
-            return [r for r in held if not r["removed"]][:limit]
+            return [r for r in held if not r["removed"] and r["sample_id"] > after][:limit]
 
         async def check(candidates: list[dict[str, str]], *, live: bool = True) -> list[Admitted]:
             return [
@@ -423,7 +419,6 @@ class World:
             ("sample", sample),
             ("insert_samples", insert_samples),
             ("insert_label", insert_label),
-            ("label_counts", label_counts),
             ("counted_samples", counted_samples),
         ):
             monkeypatch.setattr(store, name, fn)
@@ -1019,9 +1014,9 @@ class _Figures:
 def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each read and write the audit sends notes one statement of the request, of as many
     rows as it is keyed by, answers or reads past, as the store's summaries would: the
-    read of every sample of the version, of its label counts and of the samples its
-    counts judge the version's rows, the read of one sample the row it answers, and the
-    read of the source one row."""
+    read of every sample of the version and of each page of those its counts judge the
+    version's rows, the read of one sample the row it answers, and the read of the source
+    one row."""
 
     async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
         _statement(1)
@@ -1033,8 +1028,7 @@ def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         return held
 
     samples, candidates, live_samples = store.samples, store.candidates, store.live_samples
-    insert_samples, label_counts, sample = store.insert_samples, store.label_counts, store.sample
-    judged = store.counted_samples
+    insert_samples, sample, judged = store.insert_samples, store.sample, store.counted_samples
     head_columns, get_many = documents_store.head_columns, documents_store.get_many_by_uris
     readable, resolve = link_targets.readable_rows, item_links_read.resolve
 
@@ -1055,13 +1049,9 @@ def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         _statement(len(rows))
         await insert_samples(rows)
 
-    async def counted_labels(*audit: Any) -> tuple[int, int]:
+    async def counted_judged(*audit: Any, after: str, limit: int) -> list[dict[str, Any]]:
         _statement(len(world.rows))
-        return await label_counts(*audit)
-
-    async def counted_judged(*audit: Any, limit: int) -> list[dict[str, Any]]:
-        _statement(len(world.rows))
-        return await judged(*audit, limit=limit)
+        return await judged(*audit, after=after, limit=limit)
 
     async def counted_sample(*audit: Any) -> dict[str, Any] | None:
         found = await sample(*audit)
@@ -1096,7 +1086,6 @@ def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         ("candidates", counted_candidates),
         ("live_samples", counted_live),
         ("insert_samples", counted_insert),
-        ("label_counts", counted_labels),
         ("counted_samples", counted_judged),
         ("sample", counted_sample),
     ):
@@ -1225,20 +1214,21 @@ async def test_a_batch_of_samples_the_caller_cannot_read_moves_no_figure_of_the_
 # --- what an answer counts ----------------------------------------------------------------
 
 _COUNTS = ("labels", "correct", "incorrect", "unlabelled")
+# The fields that are the version's, whoever reads them.
+_VERSION_S = {"serving", "verdict"}
 
 
 @pytest.mark.parametrize("action", ["status", "label"])
 @pytest.mark.parametrize("how", ["owner", "end"])
-async def test_the_counts_are_the_samples_the_caller_reads_and_the_verdict_is_the_version_s(
+async def test_an_answer_is_the_same_whether_or_not_a_hidden_labelled_sample_is_stored(
     world: World, monkeypatch: pytest.MonkeyPatch, how: str, action: str
 ) -> None:
-    """Fails when an answer's counts take a sample whose owner or other end the caller
-    cannot read: a version that holds one labelled incorrect beside the caller's labelled
-    sample would answer `labels` 2 and `incorrect` 1 where a version without it answers 1
-    and 0, so a hidden label would show through the counts. The counts and the request's
-    figures are the same in both worlds, a status or a label alike. The serving verdict
-    is the version's: the hidden label lowers the interval and raises the labels to
-    promote."""
+    """Fails when an answer takes a sample whose owner or other end the caller cannot read:
+    a version that holds one labelled incorrect beside the caller's labelled sample would
+    answer `labels` 2 and `incorrect` 1 where a version without it answers 1 and 0, and an
+    interval or a count of labels to promote taken over both labels would invert to the
+    hidden one. Every field but the serving state and the verdict, and the request's
+    figures, are the same in both worlds, a status or a label alike."""
     _counting(world, monkeypatch)
     unread = "00000000000000b1" if how == "owner" else "00000000000000c1"
 
@@ -1255,10 +1245,69 @@ async def test_the_counts_are_the_samples_the_caller_reads_and_the_verdict_is_th
     without, got = await call(False), await call(True)
 
     assert [getattr(got.answer, f) for f in _COUNTS] == [1, 1, 0, 0]
-    assert [getattr(without.answer, f) for f in _COUNTS] == [1, 1, 0, 0]
+    assert got.answer.model_dump(exclude=_VERSION_S) == without.answer.model_dump(
+        exclude=_VERSION_S
+    )
+    assert (got.answer.labels_to_promote, got.answer.lower_bound) == (
+        72,
+        pytest.approx(0.2065, abs=1e-4),
+    )
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
-    assert got.answer.lower_bound < without.answer.lower_bound
-    assert got.answer.labels_to_promote > without.answer.labels_to_promote == 72
+
+
+async def test_a_hidden_sample_on_an_earlier_page_moves_no_field_of_the_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the samples the counts judge are cut at a bound before the check drops
+    the hidden ones: a hidden sample that sorts before a readable one would push it past
+    the bound. The version is read a page at a time to its last sample, so the caller's two
+    readable samples count whether or not a hidden one lies on the first page, and the
+    request's figures are the same."""
+    monkeypatch.setattr(link_audits, "COUNT_PAGE", 2)
+    _counting(world, monkeypatch)
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+
+    async def call(hidden: bool) -> _Figures:
+        # OPS-1's sample and, under `hidden`, OPS-2's, whose owner the caller cannot read.
+        _with_unreadable(world, "owner", "hidden" if hidden else "absent")
+        world.rows["00000000000000c1"] = _stored(_link(C, sample_id="00000000000000c1"), 4, span)
+        for row in world.rows.values():
+            row["label"] = "correct"
+        return await _figures(world, _input())
+
+    without, got = await call(False), await call(True)
+
+    assert [getattr(got.answer, f) for f in _COUNTS] == [2, 2, 0, 0]
+    assert got.answer.model_dump(exclude=_VERSION_S) == without.answer.model_dump(
+        exclude=_VERSION_S
+    )
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+    assert world.counted_pages[-2:] == [("", 2), ("00000000000000b1", 2)]
+
+
+async def test_the_serving_state_and_the_verdict_count_every_label_of_the_version(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the verdict leaves out the label of a sample the caller may not read:
+    the version's links serve at one authority for every reader. At two labels and a floor
+    of 0.3, a hidden correct label beside the caller's passes the version and serves its
+    links strong; the counts and the interval stay the caller's, and no label promotes
+    links that serve strong."""
+    monkeypatch.setattr(settings, "knowledge_extractor_audit_min_labels", 2)
+    monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 0.3)
+    _with_unreadable(world, "owner", "hidden")
+    for row in world.rows.values():
+        row["label"] = "correct"
+
+    hidden = await link_audits.handle_knowledge_links_audit(_input())
+    del world.rows["00000000000000b1"]
+    alone = await link_audits.handle_knowledge_links_audit(_input())
+
+    assert (hidden.serving, hidden.verdict) == ("strong", "passing")
+    assert (alone.serving, alone.verdict) == ("lead", "undecided")
+    shared = {*_COUNTS, "lower_bound", "upper_bound"}
+    assert hidden.model_dump(include=shared) == alone.model_dump(include=shared)
+    assert (hidden.labels_to_promote, alone.labels_to_promote) == (None, 1)
 
 
 def _labelled(world: World, owners: Sequence[str]) -> None:
@@ -1278,8 +1327,8 @@ async def test_a_sample_whose_check_cannot_verify_counts_for_no_caller_and_marks
 ) -> None:
     """Fails when the counts take a sample whose owner's check could not be verified, or
     when that check, which runs as private work, leaves the answer unmarked: the sample
-    counts in none of the answer's counts, the answer is the server's, and the serving
-    verdict still counts its label."""
+    counts in none of the answer's counts, nor in its interval, and the answer is the
+    server's."""
     _labelled(world, [A, B])
     readable = link_targets.readable_rows
 
@@ -1295,24 +1344,52 @@ async def test_a_sample_whose_check_cannot_verify_counts_for_no_caller_and_marks
         answer = await link_audits.handle_knowledge_links_audit(_input())
 
     assert [getattr(answer, f) for f in _COUNTS] == [1, 1, 0, 0]
-    assert answer.labels_to_promote == 71
+    assert answer.labels_to_promote == 72
     assert bag.answered_unverified is True
 
 
-async def test_the_counts_judge_the_version_s_first_samples_up_to_the_cap(
+async def test_the_counts_read_the_version_a_page_at_a_time_to_its_last_sample(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the counts read or judge more of the version's samples than the cap: the
-    first ones in sample-id order alone are judged, and one past them counts in none of
-    the answer's counts, while the serving verdict counts every label."""
-    monkeypatch.setattr(link_audits, "SAMPLES_COUNTED", 2)
+    """Fails when the counts stop at a bound short of the version's last sample, or read a
+    page past one that held fewer than a page: each page starts past the last sample of the
+    one before and is judged before the next is read."""
+    monkeypatch.setattr(link_audits, "COUNT_PAGE", 2)
     _labelled(world, [A, B, C])
 
     answer = await link_audits.handle_knowledge_links_audit(_input())
 
-    assert [getattr(answer, f) for f in _COUNTS] == [2, 2, 0, 0]
-    assert answer.labels_to_promote == 70
-    assert world.counted_limits == [2] and world.head_owners == [[A, B]]
+    assert [getattr(answer, f) for f in _COUNTS] == [3, 3, 0, 0]
+    assert world.counted_pages == [("", 2), ("0000000000000021", 2)]
+    assert world.head_owners == [[A, B], [C]]
+
+
+@pytest.mark.parametrize("how", ["no_items", "audience", "other_source"])
+async def test_a_mirrored_sample_counts_only_where_the_plan_binds_its_source(
+    world: World, how: str
+) -> None:
+    """Fails when the counts take a mirrored source's sample under a read plan that binds
+    none of its copies, which no sample or label of the call reads: under a per-item scope
+    that serves no item, for an audience, or with a plan that binds only another source of
+    the mirror, the sample counts in nothing and the mirror is not read. The same caller,
+    its source bound, counts it."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    copy = mirror_uri(A, MIRRORED.source_id)
+    tags = (source_id_tag(MIRRORED.source_id),)
+    world.docs = {
+        copy: _doc(copy, "Login fails", "Blocked by OPS-7.", tags=tags),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    row = _stored({**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}, 4, (0, 5))
+    world.rows[row["sample_id"]] = {**row, "owner_namespace": MIRROR, "label": "correct"}
+
+    with _left_out(world, how):
+        left_out = await link_audits.handle_knowledge_links_audit(_input())
+    assert [getattr(left_out, f) for f in _COUNTS] == [0, 0, 0, 0]
+    assert world.head_owners == []
+
+    counted = await link_audits.handle_knowledge_links_audit(_input())
+    assert [getattr(counted, f) for f in _COUNTS] == [1, 1, 0, 0]
 
 
 async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:

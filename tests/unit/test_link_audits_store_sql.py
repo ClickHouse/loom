@@ -10,8 +10,8 @@ that a sample drawn again replaces, a retired sample answered, labelled or count
 one a later draw cannot take again, counts read across extractor versions or from
 unlabelled samples, a removed source's label counted for a source added again under its
 name, a stopped version's label counted for a rule that takes its id and version, the
-samples an answer's counts judge read out of sample-id order, past their bound or with a
-retired sample, and an audit-table read that misses another replica's writes, or a draw
+samples an answer's counts judge read out of sample-id order, from before a page's start,
+past its limit or with a retired sample, and an audit-table read that misses another replica's writes, or a draw
 that waits on them."""
 
 from __future__ import annotations
@@ -157,13 +157,16 @@ def sample(
 
 
 async def version_counts(*audit: Any, ch: Any) -> tuple[int, int, int]:
-    """The version's (correct, incorrect) labels, as its serving verdict reads them, and
-    its samples waiting unlabelled among those an answer's counts judge, whose labels
-    agree with the first."""
-    correct, incorrect = await store.label_counts(*audit, ch=ch)
-    judged = [r["label"] for r in await store.counted_samples(*audit, limit=100, ch=ch)]
-    assert (judged.count("correct"), judged.count("incorrect")) == (correct, incorrect)
-    return correct, incorrect, judged.count("unlabelled")
+    """The version's (correct, incorrect, unlabelled) samples as an answer's counts read
+    them, a page of two at a time to its last sample."""
+    labels: list[str] = []
+    after = ""
+    while True:
+        page = await store.counted_samples(*audit, after=after, limit=2, ch=ch)
+        labels += [str(r["label"]) for r in page]
+        if len(page) < 2:
+            return labels.count("correct"), labels.count("incorrect"), labels.count("unlabelled")
+        after = str(page[-1]["sample_id"])
 
 
 async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
@@ -240,11 +243,13 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     assert await store.labelled_orgs(ch=ch) == [ORG]
 
 
-async def test_the_counts_judge_the_first_live_samples_of_the_version(tmp_path: Path) -> None:
-    """An answer's counts are judged over the version's first samples in sample-id order,
-    up to the bound, each with the owner and ends that decide whether a caller may read
-    it and its label as last written: a retired sample, or one of another version, is not
-    among them."""
+async def test_the_counts_read_the_live_samples_of_the_version_a_page_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """An answer's counts read the version's samples in pages in sample-id order, each
+    page after the last id of the one before and up to its limit, each sample with the
+    owner and ends that decide whether a caller may read it and its label as last
+    written: a retired sample, or one of another version, is not among them."""
     ch = item_link_rows.kept(tmp_path)
     audit = (ORG, NS, "tickets", "ticket_refs", 2)
     await store.insert_samples(
@@ -266,8 +271,11 @@ async def test_the_counts_judge_the_first_live_samples_of_the_version(tmp_path: 
     assert first is not None
     await store.insert_samples([store.retired_row(first)], ch=ch)
 
-    judged = await store.counted_samples(*audit, limit=10, ch=ch)
-    bounded = await store.counted_samples(*audit, limit=1, ch=ch)
+    judged = await store.counted_samples(*audit, after="", limit=10, ch=ch)
+    pages = [await store.counted_samples(*audit, after="", limit=1, ch=ch)]
+    for _ in range(2):
+        after = str(pages[-1][-1]["sample_id"])
+        pages.append(await store.counted_samples(*audit, after=after, limit=1, ch=ch))
 
     assert judged == [
         {
@@ -283,7 +291,7 @@ async def test_the_counts_judge_the_first_live_samples_of_the_version(tmp_path: 
             ("00000000000000a3", OWNERS[2], "unlabelled"),
         )
     ]
-    assert bounded == judged[:1]
+    assert pages == [judged[:1], judged[1:], []]
 
 
 async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> None:
@@ -376,10 +384,9 @@ async def test_the_audit_table_is_read_on_every_replica_s_writes() -> None:
     audit = (ORG, NS, "tickets", "ticket_refs", 2)
     await store.samples(*audit, ch=reads)  # type: ignore[arg-type]
     await store.sample(*audit, "0" * 16, ch=reads)  # type: ignore[arg-type]
-    await store.label_counts(*audit, ch=reads)  # type: ignore[arg-type]
-    await store.counted_samples(*audit, limit=10, ch=reads)  # type: ignore[arg-type]
+    await store.counted_samples(*audit, after="", limit=10, ch=reads)  # type: ignore[arg-type]
     await store.org_label_counts(ORG, ch=reads)  # type: ignore[arg-type]
     await store.labelled_orgs(ch=reads)  # type: ignore[arg-type]
     await store.audited_versions(ORG, NS, "tickets", ["ticket_refs"], ch=reads)  # type: ignore[arg-type]
     await store.candidates(ORG, NS, X, [store.Position(OWNERS[0])], [], per=4, ch=reads)  # type: ignore[arg-type]
-    assert reads.sequential == [True] * 7 + [False]
+    assert reads.sequential == [True] * 6 + [False]

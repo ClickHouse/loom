@@ -107,10 +107,9 @@ DRAW_ROUNDS: Final = 3
 # not a setting: the owners whose text one read takes, and the waiting samples a call
 # reads at a time
 _TEXT_BATCH: Final = 50
-# not a setting: the most samples of a version an answer's counts judge, the first in
-# sample-id order: twice the most labels a verdict can be set to wait for
-# (`knowledge_extractor_audit_min_labels`)
-SAMPLES_COUNTED: Final = 2_000
+# not a setting: the samples of a version one read of an answer's counts takes, and one
+# check judges
+COUNT_PAGE: Final = 2_000
 # A title and a body joined as the one text a sample's span counts characters in.
 _TITLE_GAP: Final = "\n\n"
 _EPOCH: Final = datetime(1970, 1, 1)
@@ -481,8 +480,9 @@ async def handle_knowledge_links_audit(
     and before any read, where a field class of the namespace is hidden from the request
     (`field_masking.refuse_hidden`). Only the version the profile runs now is sampled or
     labelled; sample and label wait for every live replica to run the link writers. The
-    counts are of the samples the caller may read (`_counted`); the serving verdict is
-    the version's, every label counted (docs/architecture/links.md#extractor-audits)."""
+    counts, the interval and the labels to promote are of the samples the caller may read
+    (`_counted`); the serving state and the verdict are the version's, every label
+    counted (docs/architecture/links.md#extractor-audits)."""
     _check_args(input)
     if input.action != "status":
         document_rules.require_person("link_audit")
@@ -512,12 +512,23 @@ async def handle_knowledge_links_audit(
             shown = await _sample(src, stored, spec, input, scope)
         elif input.action == "label":
             await _label(src, spec, input, audit, scope)
-        read, (correct, incorrect) = await item_links_read.uncounted(_counted(scope, src, audit))
+        mine, version_labels = await item_links_read.uncounted(_counted(scope, src, audit))
     floor = settings.knowledge_extractor_precision_floor
     min_labels = settings.knowledge_extractor_audit_min_labels
-    # The version's, every label counted: whatever the caller may read, its links serve
-    # at one authority wherever they are read.
-    s = serving_of(spec.origin, correct, incorrect, floor=floor, min_labels=min_labels)
+    # The version's, every label counted: its links serve at one authority for every
+    # reader, wherever they are read.
+    v = serving_of(
+        spec.origin,
+        version_labels["correct"],
+        version_labels["incorrect"],
+        floor=floor,
+        min_labels=min_labels,
+    )
+    # The caller's own: an interval over every label would give back the labels of the
+    # samples it may not read, which bounds and a count of labels to promote invert to.
+    own = serving_of(
+        spec.origin, mine["correct"], mine["incorrect"], floor=floor, min_labels=min_labels
+    )
     return KnowledgeLinksAuditOutput(
         source=src.name,
         extractor=spec.rule.id,
@@ -526,18 +537,19 @@ async def handle_knowledge_links_audit(
         # version's alone.
         origin=spec.origin if current else None,
         # An earlier version's rows read as leads until the backfill re-derives them.
-        serving=s.serving if current else "lead",
-        verdict=s.verdict.value,
-        labels=read["correct"] + read["incorrect"],
-        correct=read["correct"],
-        incorrect=read["incorrect"],
-        unlabelled=read["unlabelled"],
-        lower_bound=s.lower,
-        upper_bound=s.upper,
+        serving=v.serving if current else "lead",
+        verdict=v.verdict.value,
+        labels=own.labels,
+        correct=mine["correct"],
+        incorrect=mine["incorrect"],
+        unlabelled=mine["unlabelled"],
+        lower_bound=own.lower,
+        upper_bound=own.upper,
         floor=floor,
         min_labels=min_labels,
-        # No label promotes an earlier version: only the current one is labelled.
-        labels_to_promote=s.labels_to_promote if current else None,
+        # No label promotes an earlier version, only the current one is labelled, nor one
+        # whose links serve strong already.
+        labels_to_promote=own.labels_to_promote if current and v.serving == "lead" else None,
         samples=shown,
     )
 
@@ -602,27 +614,33 @@ async def _stored_sample(
 
 async def _counted(
     scope: LinkScope, src: KnowledgeSource, audit: tuple[str, str, str, str, int]
-) -> tuple[Counter[str], tuple[int, int]]:
-    """The version's samples the caller may read under `scope`, by label, and the
-    version's own (correct, incorrect) labels, which its serving verdict is computed
-    over. A sample counts when the caller's link scope reads the source's items where it
-    is stored (`_reads_owners`) and the caller may read its owner and both ends
+) -> tuple[Counter[str], Counter[str]]:
+    """The version's samples the caller may read under `scope`, by label, and every live
+    sample of the version by label, which its verdict is computed over. A sample counts
+    for the caller when the caller's link scope reads the source's items where it is
+    stored (`_reads_owners`) and the caller may read its owner and both ends
     (`_readable`), the check `label` and the samples answered pass; one whose check could
-    not verify counts for no caller, and the check marks the answer the server's. Only
-    the first `SAMPLES_COUNTED` samples in sample-id order are judged: one past them
-    counts in none of the counts. Both reads take every stored sample of the version and
-    the checks judge owners and ends the caller may not read, so the handler runs it as
+    not verify counts for no caller, and the check marks the answer the server's. The
+    samples are read `COUNT_PAGE` at a time in sample-id order, each page judged before
+    the next is read, to the version's last. The reads take every stored sample and the
+    checks judge owners and ends the caller may not read, so the handler runs it as
     private work (docs/architecture/links.md#extractor-audits)."""
-    version = await store.label_counts(*audit)
-    stored_in: dict[str, list[dict[str, Any]]] = {}
-    for r in await store.counted_samples(*audit, limit=SAMPLES_COUNTED):
-        stored_in.setdefault(str(r["owner_namespace"]), []).append(r)
-    counted: Counter[str] = Counter()
-    for owner_namespace, rows in sorted(stored_in.items()):
-        if _reads_owners(scope, src, owner_namespace):
-            read = await _readable(scope, owner_namespace, rows)
-            counted.update(str(r["label"]) for r in rows if read.shows(r))
-    return counted, version
+    mine: Counter[str] = Counter()
+    version_labels: Counter[str] = Counter()
+    after = ""
+    while True:
+        page = await store.counted_samples(*audit, after=after, limit=COUNT_PAGE)
+        version_labels.update(str(r["label"]) for r in page)
+        stored_in: dict[str, list[dict[str, Any]]] = {}
+        for r in page:
+            stored_in.setdefault(str(r["owner_namespace"]), []).append(r)
+        for owner_namespace, rows in sorted(stored_in.items()):
+            if _reads_owners(scope, src, owner_namespace):
+                read = await _readable(scope, owner_namespace, rows)
+                mine.update(str(r["label"]) for r in rows if read.shows(r))
+        if len(page) < COUNT_PAGE:
+            return mine, version_labels
+        after = str(page[-1]["sample_id"])
 
 
 async def _holds_labels(src: KnowledgeSource, spec: ExtractorSpec) -> bool:
