@@ -2494,16 +2494,16 @@ the reads a coding agent makes on its own: a `memory.for_file` with no hit or do
 `session.brief_get` that found no brief, a `context.pack` or `profile.render` with no
 section, a `memory.backlinks` that lists nothing, and an empty page of
 `session.brief_list`, `memory.proposals`, `conflicts.list` or `memory.suggestions`, whose
-counts and keys serve no row. A row a shared read serves beside the reply's own rows, as
-the citation check's document rows (`request_work.note_served_aside`), adds its label and
-its namespace as a noted row does but is not a row the handler noted, so a reply that
-noted none still takes the fallback above. A stored answer keeps the namespaces its
-handler noted as its own alone: its replay records such a row's namespace through the
-check that admitted the handler there, which the citation check's gate keeps for it
-(`authz.note_admitted`), with what any row of it could carry. A `memory.get` miss that
-names the user who holds the key records that row as served, since its hint is read from
-it, and a `memory.related` whose source holds no entities records that source row, since
-its reason says the row exists. An evidence export notes each chunk it serves with the
+counts and keys serve no row. A `memory.get` miss that names the user who holds the key
+records that row as served, since its hint is read from it, and a `memory.related` whose
+source holds no entities records that source row, since its reason says the row exists. A
+row a shared read serves beside the reply's own rows, as the citation check's document
+rows (`request_work.note_served_aside`), adds its label and its namespace as a noted row
+does but is not a row the handler noted, so a reply that noted none still takes the
+fallback above. A stored answer keeps the namespaces its handler noted as its own alone:
+its replay records such a row's namespace through the check that admitted the handler
+there, which the citation check's gate keeps for it (`authz.note_admitted`), with what any
+row of it could carry. An evidence export notes each chunk it serves with the
 label columns of its row, and a digest or a typed link as a row of its namespace, a link
 with the rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
 explanation from them. `memory.related` notes its source row, whose entities the answer
