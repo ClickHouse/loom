@@ -78,7 +78,9 @@ def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> N
     """Fails when `LIST_SCAN` changes and the card still takes a suggestions list that ends
     short of its limit as every row a read shows the caller up to the old count, or the
     dashboard page still gives the old count: past the scan a suggestion the caller may be
-    shown can wait unlisted, which the card's cut line says and its count line does not."""
+    shown can wait unlisted, which the card's cut line and its line on the newest
+    suggestions say and its count line does not. Each needle runs through the delimiter
+    after the number."""
     m = re.search(r"^const SUGGESTIONS_SCAN = (\d+);$", CARD_TSX, re.M)
     assert m, (
         f"{_CARD} has no line `const SUGGESTIONS_SCAN = <digits>;`, the one form this case "
@@ -87,4 +89,5 @@ def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> N
     assert int(m[1]) == LIST_SCAN
     page = _flat(PAGE)
     assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
-    assert f"fewer than 100 of a count of at most {LIST_SCAN}, or none of a larger one" in page
+    assert f"of a count of at most {LIST_SCAN}, the line on what the count includes" in page
+    assert f'the line is "The newest {LIST_SCAN} suggestions name memories' in page
