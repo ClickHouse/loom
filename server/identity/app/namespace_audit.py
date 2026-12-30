@@ -593,12 +593,21 @@ class _Audit:
         }
         # The memory tables' namespace condition, from the request's label scope `label`: a
         # row it leaves out is neither counted nor sampled. The call ledger keeps the plain
-        # namespace filter. Then the live rows and the live vector rows under it.
+        # namespace filter. Then the live rows and the live vector rows under it, each
+        # under its table's condition (the rows and their history name their writer, the
+        # vectors find it on their row).
         self.label = label
-        self.scope = f"org = {{org:String}} AND {label_scope.namespaces_sql(label, self.params)}"
+        rows = label_scope.namespaces_sql(label, self.params, table="loom.memory")
+        vectors = label_scope.namespaces_sql(
+            label, self.params, prefix="lv", table="loom.memory_embeddings"
+        )
+        self.scope = f"org = {{org:String}} AND {rows}"
         self.live_where = f"{self.scope} AND tombstoned_at IS NULL"
         self.live = f"FROM loom.memory FINAL WHERE {self.live_where}"
-        self.vectors = f"FROM loom.memory_embeddings FINAL WHERE {self.live_where}"
+        self.vectors = (
+            f"FROM loom.memory_embeddings FINAL WHERE org = {{org:String}} AND {vectors}"
+            " AND tombstoned_at IS NULL"
+        )
         self.summary = NamespaceAuditSummary()
         self.searchable_rows = 0
         self.episodic_rows = 0
@@ -1167,7 +1176,7 @@ async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
     # The ceiling is read once: the setting is live, and the code list and the check judge
     # one value.
     ceiling = int(settings.namespace_scan_ceiling_rows)
-    label = await label_scope.scope(inp.org, [inp.namespace])
+    label = label_scope.without_requested(await label_scope.scope(inp.org, [inp.namespace]))
     return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
 
 
@@ -1194,7 +1203,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     audit = await new_audit(input)
     published = pg_validation.published_reads(
         input.org,
-        label_scope.read_names(audit.label),
+        label_scope.read_names(audit.label, table="loom.memory"),
         lambda reason: audit.rules.skip(pg_validation.PROJECTION, reason),
     )
     async with published:

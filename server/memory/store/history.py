@@ -249,7 +249,9 @@ async def list_history(
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
     params: dict[str, Any] = {}
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where(
+        params, org=identity.org, targets=[identity.namespace], table="loom.memory_versions"
+    )
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
@@ -379,7 +381,9 @@ async def versions_by_hashes(
         "k": memory_key,
         "hashes": wanted,
     }
-    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where(
+        params, org=identity.org, targets=[identity.namespace], table="loom.memory_versions"
+    )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
@@ -403,7 +407,9 @@ async def key_versions(
     its own label columns, as `list_history` judges them, so one the namespace's label scope
     leaves out is absent."""
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     return await (ch or _default_client()).query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
         f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -1106,6 +1112,6 @@ async def earliest_readable_version(
         """
     scope = await label_scope.scope(org, [namespace])
     readable = label_scope.shadows_alone(label_scope.without_requested(scope))
-    sql = label_scope.fill(sql, readable, params, table="loom.memory")
+    sql = label_scope.fill(sql, readable, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)
