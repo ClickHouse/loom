@@ -1214,7 +1214,9 @@ With the block on, the chart refuses to render when `faultProxy.clickhousePort` 
 does. The cell's embedding base URL names the gate's Service, so the gate can take the
 embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
 `app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
-`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791. The gate refuses a cell
+that runs fewer than two web pods or whose autoscaler can leave fewer
+(`autoscaling.minReplicas` below 2).
 
 ## Checks
 
