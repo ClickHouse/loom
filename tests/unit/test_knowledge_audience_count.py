@@ -1042,7 +1042,7 @@ async def test_the_cut_read_reserves_slots_for_the_shadows_it_reads(
     assert slots <= Settings.model_fields["ch_pool_maxsize"].default // 2
 
 
-async def test_the_cut_read_keeps_to_the_slots_it_reserved(
+async def test_each_cut_read_keeps_its_own_query_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the count of a deep page over many namespaces has more statements in
@@ -1056,13 +1056,16 @@ async def test_the_cut_read_keeps_to_the_slots_it_reserved(
             most = max(most, flying)
             await asyncio.sleep(0)
             flying -= 1
-            return []
+            return [params["number"]]
 
     sent = 3 * search._CUT_AT_ONCE
 
     async def merged(_q: Any, ch: Any, *_: Any) -> tuple[list[Any], None, dict[str, Any]]:
-        pages = await asyncio.gather(*(ch.query_all("SELECT 1") for _ in range(sent)))
-        return [len(pages)], None, {}
+        pages = await asyncio.gather(
+            *(ch.query_all("SELECT {number:UInt32}", params={"number": i}) for i in range(sent))
+        )
+        assert pages == [[i] for i in range(sent)]
+        return [sum(map(len, pages))], None, {}
 
     async def plan(*_: Any, **__: Any) -> None:
         return None
@@ -1074,7 +1077,7 @@ async def test_the_cut_read_keeps_to_the_slots_it_reserved(
     assert await search._cut_nearest(query, client) == [sent]
     assert most == search._CUT_AT_ONCE
 
-    # Two counts on the same client each have their own reservation.
+    # Two counts on the same client each have their own limit.
     both = await asyncio.gather(*(search._cut_nearest(query, client) for _ in range(2)))
     assert both == [[sent], [sent]]
     assert most == 2 * search._CUT_AT_ONCE
