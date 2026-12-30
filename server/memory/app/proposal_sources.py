@@ -22,11 +22,12 @@ import server.memory.store as memory_repo
 from server.core import ch_params
 from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app import conversations, document_reads
+from server.knowledge.app import conversations, source_claims
 from server.knowledge.app.citations import MAX_NAMESPACES
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.memory.api.models_proposals import ProposalSource
 from server.memory.app.learning_access import candidate_visible
+from server.memory.app.read_receipts import note_served_rows_aside
 from server.memory.domain.provenance import SourceState, classify_trace, settled_state
 from server.memory.store import learnings as learnings_repo
 from server.observability import degradations
@@ -76,12 +77,20 @@ async def _contrasts(org: str, namespace: str, refs: list[str], scope: ReadFilte
 
 
 async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The addresses that hold a live document of the namespace, which every read scope
-    reads. An assigned source's copy is admitted for one reader by its access list,
-    which a listing does not check: its address is not looked up."""
+    """The addresses that hold a live document of the namespace that `knowledge.get`
+    serves the caller: under the namespace or its derived shadow, the newest head the
+    request's label scope admits (`source_claims.served_document_heads`), less what a read
+    of the namespace withholds (`copy_freshness.served`). The read scope (`ReadFilters`)
+    narrows no document; the label scope does. An assigned source's copy is admitted for
+    one reader by its access list, which a listing does not check: its address is not
+    looked up. Each head found is noted on the run's record beside the reply's own rows
+    (`read_receipts.note_served_rows_aside`), so the record takes its set whatever the
+    reply notes."""
     found: set[str] = set()
     for part in ch_params.chunks([r for r in refs if not is_copy_address(r)]):
-        found |= set(await document_reads.document_heads(org, namespace, part))
+        heads = await source_claims.served_document_heads(org, namespace, part)
+        note_served_rows_aside(heads.values())
+        found |= set(heads)
     return found
 
 
