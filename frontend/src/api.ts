@@ -1,7 +1,7 @@
-// Thin fetch wrapper. In proxy mode, an upstream reverse proxy adds
-// Authorization on every request; in paste mode, we use the token from
-// localStorage.
+// The proxy supplies Authorization in proxy mode. Otherwise the page reads its own session.
 
+import { KEY_TOKEN, KEY_SESSION, KEY_REFRESH, KEY_SIGNED_OUT, DASHBOARD_CLIENT } from "./lib/sessionKeys";
+export { signedOut } from "./lib/sessionKeys";
 import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken, tokenPayload } from "./lib/boot";
@@ -18,14 +18,7 @@ import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
-const KEY_TOKEN = "loom_token_v1";
-// A password sign-in's session keeps its refresh token beside its access token, with the id of
-// the session it refreshes (`refreshFor`): it replaces the access token before that ends
-// (`refreshSession`), and a sign-out ends the session with it.
-const KEY_REFRESH = "loom_refresh_v1";
 const KEY_NAMESPACE = "loom_namespace_v1";
-// The OAuth client the dashboard's session refreshes and signs out as.
-const DASHBOARD_CLIENT = "loom-dashboard";
 
 export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
@@ -102,9 +95,15 @@ export function authOffWhoami(): WhoAmI {
   };
 }
 
+// Pages using proxy or single-user auth need no session storage code.
+let vault: typeof import("./lib/sessionVault") | undefined;
+async function sessionVault() {
+  return (vault ??= await import("./lib/sessionVault"));
+}
+
 function token(): string | null {
   if (PROXY_MODE) return null;
-  return localStorage.getItem(KEY_TOKEN);
+  return vault?.current()?.access ?? localStorage.getItem(KEY_TOKEN);
 }
 
 export function authHeader(t: string | null = token()): Record<string, string> {
@@ -112,60 +111,30 @@ export function authHeader(t: string | null = token()): Record<string, string> {
   return t ? { Authorization: `Bearer ${t}` } : {};
 }
 
-export function setToken(jwt: string): void {
-  // Strip all whitespace before persisting — a pasted JWT can carry
-  // internal newlines/spaces that make the Authorization header invalid.
-  const cleaned = jwt.replace(/\s+/g, "");
-  localStorage.removeItem(KEY_SIGNED_OUT);
-  // A token stored on its own (a sign-in link's, a pasted one) refreshes with no other
-  // session's refresh token.
-  localStorage.removeItem(KEY_REFRESH);
-  localStorage.setItem(KEY_TOKEN, cleaned);
+export function setToken(jwt: string): Promise<boolean> {
+  return setSession(jwt, null);
 }
 
-/** Store a password sign-in's session: its access token, and the refresh token that
- *  replaces it (an older server answers none while an upgrade rolls). */
-export function setSession(access: string, refresh: string | null | undefined): void {
-  setToken(access);
-  const stored = token();
-  if (refresh && stored) holdRefresh(stored, refresh);
+export async function setSession(access: string, refresh: string | null | undefined): Promise<boolean> {
+  return (await sessionVault()).setSession(access, refresh);
 }
 
-/** Keep `refresh` as the refresh token of `access`'s session. A token naming no session
- *  keeps none, and one kept for another session refreshes nothing (`refreshFor`). */
-function holdRefresh(access: string, refresh: string): void {
-  const sid = claimsFromToken(access)?.session;
-  // Neither a session id nor a refresh token holds a space.
-  if (sid) localStorage.setItem(KEY_REFRESH, `${sid} ${refresh}`);
+export async function restoreSession(): Promise<void> {
+  if (!PROXY_MODE) await (await sessionVault()).restoreSession();
 }
 
-/** The refresh token held for `t`'s session, or null. It is kept with the id of its session,
- *  so one another sign-in left in this browser (an older dashboard's, which stores none of its
- *  own and leaves this one in place) never refreshes `t` into that other session. */
 function refreshFor(t: string | null): string | null {
-  const sid = claimsFromToken(t)?.session;
-  const [heldFor, refresh] = (localStorage.getItem(KEY_REFRESH) ?? "").split(" ");
-  return sid && heldFor === sid && refresh ? refresh : null;
-}
-
-// Set by a sign-out in this browser and cleared by the next sign-in: until then, a tab that
-// loses the token or reloads goes to a plain sign-in, not "your session ended", whose SSO
-// gate would sign the person back in.
-const KEY_SIGNED_OUT = "loom_signed_out_v1";
-
-/** Whether the person signed out in this browser (in any tab) and has not signed in since. */
-export function signedOut(): boolean {
-  return localStorage.getItem(KEY_SIGNED_OUT) !== null;
+  return vault?.refreshFor(t) ?? null;
 }
 
 export function clearToken(): void {
-  localStorage.removeItem(KEY_REFRESH);
-  localStorage.removeItem(KEY_TOKEN);
+  if (vault) vault.clearToken();
+  else {
+    localStorage.removeItem(KEY_TOKEN);
+    localStorage.removeItem(KEY_REFRESH);
+  }
 }
 
-// The server's clock less this browser's, in ms, as the last refreshed token's `iat` showed
-// it, so a token's end is judged on the server's time.
-let clockSkewMs = 0;
 // The refresh this tab has in flight: every call that needs one waits for it.
 let refreshing: Promise<Refreshed> | null = null;
 
@@ -179,7 +148,9 @@ export type Refreshed = "fresh" | "ended" | "unanswered";
 function nearItsEnd(t: string): boolean {
   const { iat, exp } = tokenPayload(t) ?? {};
   return (
-    typeof iat === "number" && typeof exp === "number" && exp - (Date.now() + clockSkewMs) / 1000 < (exp - iat) / 4
+    typeof iat === "number" &&
+    typeof exp === "number" &&
+    exp - (Date.now() + (vault?.clockSkewMs ?? 0)) / 1000 < (exp - iat) / 4
   );
 }
 
@@ -196,37 +167,14 @@ function dueForRefresh(): string | null {
  *  A refusal drops the refresh token. */
 export function refreshSession(stale: string): Promise<Refreshed> {
   refreshing ??= import("./lib/sessionRefresh")
-    .then((m) => m.oneTabAtATime(KEY_REFRESH, () => refreshOnce(stale, m.exchange)))
+    .then((m) =>
+      m.oneTabAtATime(KEY_REFRESH, async () => (await sessionVault()).refreshOnce(stale, m.exchange, boundedSignal())),
+    )
     .catch((): Refreshed => "unanswered")
     .finally(() => {
       refreshing = null;
     });
   return refreshing;
-}
-
-async function refreshOnce(
-  stale: string,
-  exchange: typeof import("./lib/sessionRefresh").exchange,
-): Promise<Refreshed> {
-  // Another tab refreshed while this one waited its turn: its token is the session's.
-  if (token() !== stale) return token() ? "fresh" : "ended";
-  const held = localStorage.getItem(KEY_REFRESH);
-  const refresh = refreshFor(stale);
-  if (!refresh) return "ended";
-  const got = await exchange(refresh, DASHBOARD_CLIENT, boundedSignal());
-  if (got === "unanswered") return got;
-  if (got === "refused") {
-    if (localStorage.getItem(KEY_REFRESH) === held) localStorage.removeItem(KEY_REFRESH);
-    return "ended";
-  }
-  // A sign-out or another sign-in here while the refresh ran: that change stands.
-  if (token() !== stale) return "ended";
-  const iat = tokenPayload(got.access)?.iat;
-  if (typeof iat === "number") clockSkewMs = iat * 1000 - Date.now();
-  localStorage.setItem(KEY_TOKEN, got.access);
-  if (got.refresh) holdRefresh(got.access, got.refresh);
-  else localStorage.removeItem(KEY_REFRESH);
-  return "fresh";
 }
 
 /** The error of a call whose refused token's refresh no one answered: the session may well
@@ -240,11 +188,9 @@ function refreshUnanswered(): ApiError {
  *  stops listening. */
 export function onTokenStored(fn: (token: string | null, before: string | null) => void): () => void {
   const listener = (e: StorageEvent) => {
-    // A browser fires it only on a change. A sign-out elsewhere counts even when this tab's
-    // token was already gone (its own removal, when there was one, follows as a token
-    // event), and so does a clear of the whole storage (no key), which drops the token.
-    if (e.key === KEY_TOKEN || e.key === null || (e.key === KEY_SIGNED_OUT && !!e.newValue && !token()))
-      fn(token(), e.oldValue);
+    if (e.key && e.key !== KEY_SESSION && e.key !== KEY_TOKEN && e.key !== KEY_SIGNED_OUT) return;
+    if (vault) vault.storageChanged(e, fn);
+    else void sessionVault().then((m) => m.storageChanged(e, fn));
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
@@ -291,7 +237,7 @@ export function forgetToken(): void {
  *  moment ago): it is not this page's to end, and the reload that follows opens their page. */
 export function signOut(): boolean {
   const t = token();
-  if (!ownsToken(t)) return false;
+  if ((!t && hasToken()) || !ownsToken(t)) return false;
   const refresh = refreshFor(t);
   forgetToken();
   const ending = refresh ?? (t && claimsFromToken(t)?.session ? t : null);
@@ -312,7 +258,9 @@ export function signOut(): boolean {
 // skip painting the login gate before whoami resolves (otherwise a refresh flashes
 // TokenGate, then snaps back to the app).
 export function hasToken(): boolean {
-  return typeof localStorage !== "undefined" && !!localStorage.getItem(KEY_TOKEN);
+  if (typeof localStorage === "undefined") return false;
+  const record = localStorage.getItem(KEY_SESSION);
+  return !!localStorage.getItem(KEY_TOKEN) || (!!record && (!record.startsWith("tab:") || !!vault?.current()));
 }
 
 /** The stored token itself, for boot to read its own claims; null in proxy mode or when
@@ -847,6 +795,7 @@ async function send(
 ): Promise<Response> {
   // Awaited only when due: any other call reaches fetch with no await before it. A call sent
   // as the page goes away waits for nothing: the refresh's answer would be lost with it.
+  if (!keepalive && !PROXY_MODE && !token() && hasToken()) await restoreSession();
   const due = keepalive ? null : dueForRefresh();
   if (due) await refreshSession(due);
   const sent = token();

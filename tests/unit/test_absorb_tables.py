@@ -2676,6 +2676,91 @@ def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}
 
 
+@pytest.mark.parametrize("table", ["decision_mining", "decision_mining_spend"])
+def test_mined_uploads_keep_their_queue_and_spend_under_the_same_id(table: str) -> None:
+    from uuid import uuid4
+
+    from server.knowledge.domain.mining import uploads_source_id
+
+    row = {"org": "west", "namespace": "team", "source_id": uploads_source_id("acme", "team")}
+    cc._rename_fields(table, row, "acme", {})
+    assert row["source_id"] == uploads_source_id("west", "team")
+    with pytest.raises(move_ch.MoveRefused, match="unknown upload"):
+        cc._rename_fields(table, row, "acme", {})
+    row["source_id"] = registered = str(uuid4())
+    cc._rename_fields(table, row, "acme", {})
+    assert row["source_id"] == registered
+
+
+@pytest.mark.parametrize("documents", [False, True])
+def test_reverse_links_need_the_matching_forward_address(documents: bool) -> None:
+    from types import SimpleNamespace
+
+    from server.knowledge.domain import addresses, document_links
+
+    def scoped(org: str) -> int:
+        if documents:
+            return document_links.target_key(org, "team", "doc")
+        return addresses.key(org, "doc")
+
+    required = {scoped("acme")}
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
+            assert parameters["org"] == "acme" and set(parameters["keys"]) <= required
+            assert len(parameters["keys"]) <= 1000
+            assert settings["select_sequential_consistency"] == 1
+            assert "IN {keys:Array(UInt64)}" in sql
+            return SimpleNamespace(result_rows=[(scoped("acme"), "team", "doc")])
+
+    args = Source(), "loom", "acme", "west", required
+    assert cc._link_ids(*args, documents=documents) == {scoped("acme"): scoped("west")}
+    required.update(range(1, 2002))
+    with pytest.raises(move_ch.MoveRefused, match="no matching forward"):
+        cc._link_ids(*args, documents=documents)
+
+
+def test_link_target_checks_validate_both_ends_before_the_copy() -> None:
+    from server.knowledge.domain import addresses
+
+    row = {"from_key": 0, "to_key": addresses.key("acme", "doc"), "to_address": "doc"}
+    cc._rewrite_links(None, "loom", "link_target_checks", "acme", "west", [row])
+    assert row["to_key"] == addresses.key("west", "doc")
+    with pytest.raises(move_ch.MoveRefused, match="mismatched destination"):
+        cc._rewrite_links(None, "loom", "link_target_checks", "acme", "west", [row])
+
+
+def test_category_links_follow_the_display_name_during_a_rename() -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    def digest(org: str, name: str) -> str:
+        return hashlib.sha256(f"{org}\x00team\x00{name}".encode()).hexdigest()[:32]
+
+    old = digest("acme", "summary")
+    categories = [("team", old, "Summary")]
+    links = [("team", old)]
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
+            assert parameters == {"org": "acme"}
+            assert settings["select_sequential_consistency"] == 1
+            return SimpleNamespace(result_rows=links if "memory_categories" in sql else categories)
+
+    args = Source(), "loom", "acme", "west"
+    cc.check_category_links(*args)
+    assert cc.category_ids(*args) == {("team", old): digest("west", "Summary")}
+    links.append(("another", old))
+    with pytest.raises(move_ch.MoveRefused, match="missing category"):
+        cc.check_category_links(*args)
+    categories.append(("team", old, "summary"))
+    with pytest.raises(move_ch.MoveRefused, match="ambiguous"):
+        cc.category_ids(*args)
+    categories[:] = [("team", "different", "Summary")]
+    with pytest.raises(move_ch.MoveRefused, match="does not match"):
+        cc.category_ids(*args)
+
+
 def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None:
     from server.observability import audit
 

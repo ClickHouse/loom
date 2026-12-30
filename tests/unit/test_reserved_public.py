@@ -31,7 +31,7 @@ from server.auth import (
 from server.auth.jwt import AuthInfo, mint_token
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app.index import maintainers
-from server.core import grant_cache, pg, principals
+from server.core import grant_cache, org_admins, pg, principals
 from server.core.errors import ValidationError
 from server.core.field_classes import EVERY, Held
 from server.identity.api.models import (
@@ -555,8 +555,8 @@ class _Reads:
 @pytest.fixture
 def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> Iterator[_Reads]:
     """The client the grant statements go to on a server with sign-in on, where every
-    route's caller is `_ADDRESS`, whom the `directory` ties to the handle `public`, and
-    the service account `sa:helper` inherits from them."""
+    route's caller is `_ADDRESS`, whom the `directory` ties to the handle `public`, the
+    service account `sa:helper` inherits from them, and nobody holds an org admin row."""
     ch = _Reads()
 
     async def caller(*_: Any, **__: Any) -> tuple[str, str]:
@@ -568,6 +568,9 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
     async def provisioned(*_: Any, **__: Any) -> None:
         return None
 
+    async def no_org_admin(*_: Any, **__: Any) -> bool:
+        return False
+
     for module in ("server.core.ch", registry.__name__, ns.__name__):
         monkeypatch.setattr(f"{module}.get_client", lambda: ch)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -577,6 +580,7 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
     monkeypatch.setattr(service_accounts, "inheriting_creator", creator)
     monkeypatch.setattr(service_accounts, "read_inheriting_creator", creator)
     monkeypatch.setattr(personal_namespace, "ensure_personal_namespace", provisioned)
+    monkeypatch.setattr(org_admins, "is_admin", no_org_admin)
     yield ch
     personal_namespace._seen.clear()
     delegation._account_active.clear()
@@ -1131,9 +1135,9 @@ async def test_an_invitation_stands_on_its_makers_own_grants_and_no_row_under_it
         return True
 
     monkeypatch.setattr(invites, "creator_account_active", active)
-    assert await invites._maker_admin("acme", "team", "public") is False
-    assert await invites._maker_admin("acme", "docs", "public") is True
-    assert await invites._maker_admin("acme", "wiki", "public") is False
+    assert await invites._maker_admin("acme", "team", "public") is None
+    assert await invites._maker_admin("acme", "docs", "public") == "grant"
+    assert await invites._maker_admin("acme", "wiki", "public") is None
 
 
 async def test_a_sources_owner_writes_on_its_own_grants_and_no_row_under_it(
@@ -1350,7 +1354,7 @@ async def test_no_reader_of_the_account_under_the_handle_counts_another_accounts
     src = SimpleNamespace(org="acme", namespace="lab", owner_subject="public")
     audience = reach.Audience("user", "public")
     at = datetime(2031, 5, 7, 12)
-    assert await invites._maker_admin("acme", "lab", "public") is False
+    assert await invites._maker_admin("acme", "lab", "public") is None
     assert await connections.owner_writes("acme", "lab", "public") is False
     assert await connections.team_owner_standing(cast(Any, src)) is False
     assert await copy_rule_standing.standing("acme", "public", "lab", "lab", at) == (
