@@ -1260,10 +1260,15 @@ async def _run_records(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The run-id field rows of `run_ids`' decision records, then those records' states.
     Under Postgres a record is current when a head holds it, and `departed` reads the keys
-    and made times of the others from ClickHouse."""
+    and made times of the others from ClickHouse. The field rows are read by the names
+    alone and name a record the request may not read too, whose state is then read and
+    dropped, so a scope that can leave a record out holds the request's store figures back
+    (`reads.hold_figures_under`)."""
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME}
     rids = list(run_ids)
-    fields_sql = await label_scope.filled(_RUN_FIELD_ROWS, params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await hold_figures_under(org, label)
+    fields_sql = label_scope.fill(_RUN_FIELD_ROWS, label, params)
     fields = await query_all_sliced(
         ch, fields_sql, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
     )
@@ -1271,7 +1276,7 @@ async def _run_records(
     if not pg.enabled():
         states = await query_all_sliced(
             ch,
-            await label_scope.filled(_RECORD_STATES, params, org=org, targets=[namespace]),
+            label_scope.fill(_RECORD_STATES, label, params),
             params | {"ids": ids, "lim": len(ids)},
             "ids",
         )
@@ -1285,7 +1290,7 @@ async def _run_records(
     if departed and gone:
         states += await query_all_sliced(
             ch,
-            await label_scope.filled(_DEPARTED_STATES, params, org=org, targets=[namespace]),
+            label_scope.fill(_DEPARTED_STATES, label, params),
             params | {"ids": gone, "lim": len(gone)},
             "ids",
         )

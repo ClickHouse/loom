@@ -7,9 +7,10 @@ and `Server-Timing` and the request's ledger row would tell that row from no row
 holds the request's store figures back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), and a caller that judges the rows by the
 request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at_keys`):
-one that can leave a row out holds them back whatever this replica knows yet of the org's
-labels (`reads.hold_figures_under`). A scope only adds a hold: a key of a target can share a
-granule with the first rows of its shadow, so the plain filter takes the org's check too.
+one whose condition reads a label column holds them back whatever this replica knows yet of
+the org's labels (`reads.hold_figures_under`). A scope only adds a hold: a key of a target
+can share a granule with the first rows of its shadow, so the plain filter takes the org's
+check too.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
@@ -17,8 +18,8 @@ authority; a reader that holds the figures back in an org that holds no labelled
 caller that judges the rows by a scope that reads a label set and keeps its figures where
 the org's check has not seen one; a caller whose keys are all of its scope's own names
 keeping them under the plain filter in an org that may hold a labelled row; and
-`heads_by_ids` under the plain filter, which judges its heads by its own scope, holding
-them back because the org may hold a labelled row.
+`heads_by_ids` under the plain filter deciding its figures otherwise than its scope's check
+of the org.
 """
 
 from __future__ import annotations
@@ -199,7 +200,8 @@ async def test_the_scope_a_caller_judges_by_decides_what_the_org_check_has_not_s
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """A scope that reads a label set can leave a row at the key out wherever this
-    replica's check of the org stands; a scope that hides nothing keeps the figures."""
+    replica's check of the org stands; the plain filter, and no scope, keep the figures
+    where that check has seen no labelled row."""
     org_labels(False)
     work = request_work.RequestWork()
     with request_work.bind(work):
@@ -240,7 +242,7 @@ async def test_keys_of_the_scopes_own_names_take_the_org_check_under_the_plain_f
             [(ORG, NS, *KEY[2:])], ch=_KeysCH(False), judged_under=judged_under
         )
     assert work.store_parts_withheld is withheld
-    assert asked == [ORG]
+    assert asked == ([] if judged_under is READS_A_SET else [ORG])
 
 
 # Other keys of the namespace and its shadow, another agent's, a part each, as a namespace
@@ -307,21 +309,25 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
-async def test_heads_by_ids_under_the_plain_filter_keeps_its_figures_where_labels_may_be(
-    org_labels: Callable[[bool], list[str]], scope_of: Callable[[LabelScope], None]
+@pytest.mark.parametrize("possible", [True, False], ids=["labels possible", "no label state"])
+async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
+    possible: bool,
+    org_labels: Callable[[bool], list[str]],
+    scope_of: Callable[[LabelScope], None],
 ) -> None:
     """`heads_by_ids` reads the heads of the ids it locates in the namespace it names and
     judges them by that namespace's scope (`reads.hold_figures_under`), which under the
-    plain filter leaves no row of the target out, so its key read, which runs here after
-    the locate finds the key, decides nothing more."""
-    org_labels(True)
+    plain filter holds the figures back where the org may hold a labelled row and keeps
+    them where it holds none. Its key read, which runs here after the locate finds the
+    key, decides nothing of its own."""
+    org_labels(possible)
     scope_of(PLAIN)
     ch = _KeysCH(True)
     work = request_work.RequestWork()
     with request_work.bind(work):
         await reads.heads_by_ids(ORG, NS, [MID], ch=ch)
     assert ch.statements == 2
-    assert not work.store_parts_withheld
+    assert work.store_parts_withheld is possible
 
 
 @pytest.mark.usefixtures("clickhouse_authority")

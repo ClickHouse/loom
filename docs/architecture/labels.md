@@ -1047,14 +1047,20 @@ key from a key with no version. So `reads.get_by_key`, `get_by_id`, `get_many_by
 the reads built from its locate (`head_versions_by_keys`, `label_heads_by_keys`),
 `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` and `live_heads` over named
 namespaces, which `served_heads_by_ids` finds the pair of `memory.dedup_resolve` by, hold
-the request's store figures back (`request_work.withhold_store_parts`) when the scope they
-read under can leave such a row out: its condition reads a label column
-(`LabelScope.reads_labels`), or it is the scope of a derived shadow's own name, which keeps
-every row there. Under either memory authority such a `memory.get`, `memory.get_by_id`,
+the request's store figures back (`request_work.withhold_store_parts`) when the condition
+of the scope they read under reads a label column (`LabelScope.reads_labels`), and under
+any other scope in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`). The scope of a derived shadow's own name keeps
+every row there. The plain filter of a target names no shadow, but a table sorts a
+namespace's derived shadow right after it, so once its parts merge, the granule that holds
+the target's last rows holds the shadow's first rows, and a read at a key there reads them
+too, their values' bytes included, whatever key it asks: no condition prunes inside a
+granule. In an org that holds no labelled row the shadow holds no row, and these reads keep
+their figures. Under either memory authority such a `memory.get`, `memory.get_by_id`,
 `memory.bulk_get`, `memory.statuses` or `memory.dedup_resolve` carries no `ch` or `pg` part
-in `Server-Timing`, and its ledger row no statement count, rows or bytes read. The scope
-decides before the read, whatever it finds. A read under the plain filter names no shadow
-and leaves out no row of its target, so it keeps them.
+in `Server-Timing`, and its ledger row no statement count, rows or bytes read; an operator
+reads its statements in `system.query_log` by the request id. The scope and the org decide
+before the read, whatever it finds.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
@@ -1070,18 +1076,23 @@ a past time (each statement `past_time.scope_filled` builds, which `versions_at`
 (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which the
 `upstream_changes` of `memory.get` and `memory.get_by_id`, search guidance and the worklist
 reach through `scope_filled`, and the rule's ladder and Postgres heads,
-`upstream_reads._ladder` and `pg_head_versions`), the decision rows and records that
-`decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts` and
-`decision_rows_in_scope`, through `records._in_scope`, and `active_decision_records`) and a
-render of working-memory blocks (`working_memory._render_rows`). A write that passes one of
-them the plain filter of the names it decides on, which leaves no row of them out whatever
-its caller reads, holds the figures back itself, as below.
+`upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
+that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
+and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
+`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
+a block not yet sent reads the same with and without hidden decisions) and a render of
+working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
+plain filter of the names it decides on has the figures held back where labels may be, as a
+read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
+lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and
+the rows and bytes it reads grow with the active decision records at the key that the
+caller's labels admit in namespaces the caller does not read.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
 addressed by id through, and `past_time.namespaces_of_id`, which a read by id at a past
-time looks in. It builds the label scope of each namespace found holding the id, a derived
+time looks in; an id that is no UUID, which no head carries, reads nothing. It builds the label scope of each namespace found holding the id, a derived
 shadow's target's among them, and the reach checks of the holders follow, so inside a
 request the lookup runs apart from it (`id_namespace._apart_read`,
 `id_namespace._holders_verdicts`). Its statements count in none of the request's figures
@@ -1092,12 +1103,23 @@ item load, an item's collection or the publication requests that a holder's scop
 makes no later read of the request skip a statement, and the item rows those scopes load
 are charged to the copies' `LABEL_ITEM_ROWS_LOADED_MAX`. It notes no shadow its scopes let
 in on the run's record (`request_work.uncollected`), and nothing its scopes count or leave
-out reaches the answer's per-item entry (`per_item_scope.bound` with `carries` False). What
-the scopes' builds note stays in the lookup too: no handler check, no platform grant and no
-audience cut (`request_work.handler_checks_unnoted`, `request_work.platform_access_held`,
-`reach.noted_apart`), and a check they could not verify is heard by neither the request nor
-its caller (`fail_closed.noting_unverified` with `apart`). The scope of the holder the
-caller reaches is built again, counted, by the read that serves its row. The reach checks
+out reaches the answer's per-item entry (`per_item_scope.bound` with `carries` False),
+while the collection limits their item checks read stay in a copy of the request's
+(`limits_apart`), so the read that serves the row reads them again, and a read that
+failed there fails nothing after it. What the scopes' builds note stays in the lookup too:
+no handler check, no platform grant, no audience cut, no mirror mark and no degraded read
+(`request_work.handler_checks_unnoted`, `request_work.platform_access_held`,
+`reach.noted_apart`, `request_work.mirror_marks_unnoted`, a `degradations.scoped` list
+that is dropped), and a check they could not verify is heard by neither the request nor
+its caller (`fail_closed.noting_unverified` with `apart`). Where the lookup left out a live
+head of a namespace the caller reaches with the op's role, and that namespace's scope
+could not verify a check or read its label state, its items or its removals, the miss may
+be the server's, so the request is marked answered unverified
+(`id_namespace._note_reached_unverified`), as a scope the request built would mark it: the
+reach check and the namespace's own scope are taken apart too, so a head the lookup left
+out of a namespace the caller does not reach marks nothing, even where one scope judged
+both heads. The scope of the holder the caller reaches is built again, counted, by the
+read that serves its row. The reach checks
 of the holders keep on the request what they note of the caller's handler checks, platform
 grants and audience, and one that answered as refused because a read it needed failed
 marks the request answered unverified once they end
@@ -1107,13 +1129,20 @@ in-process caller of an op by id names comes from no such lookup, and its check 
 (`id_namespace.namespace_named`). So a `memory.get_by_id` keeps its figures, its answer
 and its run's record the same with and without either row, and a miss whose only holder is
 a shadow the caller cannot reach records what a miss of an id no namespace holds records.
-The org-wide scope the lookup reads under and the open publication requests naming the
-caller follow the caller alone, so they are read counted before the lookup
-(`id_namespace._lookup_scope`): a gate check the scope's build could not verify, or
-requests that could not be read, mark the request answered unverified
-(`fail_closed.note_answered_unverified`) whatever the id's holders are. A failed read of
-the requests is not kept (`namespace_labels.requested`): the reads after it read them
-again.
+The org-wide scope the lookup reads under follows the caller alone, and so do the open
+publication requests naming the caller, which the scopes built inside read where they read
+the rows those requests let in (`namespace_labels.scopes_read_requested`: a request whose
+per-item scope serves admitted items and rows, as the transports bind an op of no census
+class, a write by id among them). So both are read counted before the lookup, the requests
+only there (`id_namespace._lookup_scope`): a gate check the scope's build could not
+verify, or requests that could not be read, mark the request answered unverified
+(`fail_closed.note_answered_unverified`) whatever the id's holders are. A caller named in
+no open request reads none (`namespace_labels.open_requests_for`); one named in some pays,
+once a request and whatever the id's holders, the statement that lists them and, for each,
+the check of its place (`publish_requests.still_holds`), whose writer check on the
+request's target notes a handler check and, under a platform grant, a
+`namespace.platform_access` row. A failed read of the requests is not kept
+(`namespace_labels.requested`): the reads after it read them again.
 
 A read of a key's or an id's heads whatever its caller reads holds the figures back in an
 org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
@@ -1136,13 +1165,13 @@ procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working
 block's rows under both names (`working_memory._block_rows`, and the block's Postgres
 transaction, `_pg_write`), a knowledge write's read of an address under both names
 (`source_claims.document_pair`), whose read of the target counts a document there that
-carries a removal its caller does not hold, the shadow's runs uncounted, and the writes that
-pass a keyed read the plain filter of the names they decide on: a copy rule's read of the
-destination's keys (`copy_rules._evaluate` through `rows_at_keys`), a user correction's team
-row (`user_corrections_ops._write_team`, the same) and a move's read of the source's move
-markers (`move._keeps_chain`, through `upstream_reads._ladder`); the copy rule's and the
-move's reads name the shadow too, so they hold the figures back in every org, as a read of a
-shadow's own name does.
+carries a removal its caller does not hold, the shadow's runs uncounted, and a copy rule's
+evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
+under the destination and its shadow (`copy_rules.copies`) reads them whatever its caller
+reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
+correction's team row (`user_corrections_ops._write_team`) and a move's read of the
+source's move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to
+the rule's ladder (`upstream_reads._ladder`), which hold them back.
 Under ClickHouse a record read under a scope that leaves removed rows out
 judges each record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres
@@ -1174,15 +1203,16 @@ answer takes a row's class or a count from heads it does not judge (`question.as
 a repair that `ops.projection_failures.retry` runs. A worker's pass binds a work bag of its
 own, which the check marks too; the pass's status row records its statements whatever the
 mark, and no caller is served from it. A caller that judges the rows by the request's scope
-passes that scope (`judged_under`), and a scope that can leave a row out holds the figures
-back whatever this replica knows yet of the org's labels (`reads.hold_figures_under`): the
-earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
-versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), and a
-read's check of a session digest's sources (`summary_sources.current_summary_sources`),
-under either authority. A scope only adds a hold: under the plain filter these callers take
-the org check as the others do. `namespace.rollback` reads and judges the shadow's rows in
-private work (`namespace_rollback._unseen`), which counts nothing. `heads_by_ids` reads its
-heads apart from these and decides by its own scope, as above.
+passes that scope (`judged_under`), which decides as a read under it does
+(`reads.hold_figures_under`), so a scope whose condition reads a label column holds the
+figures back whatever this replica knows yet of the org's labels: the earlier notes
+`memory.set` lists (`older_notes`), an instructions plan's heads and the versions a move
+left in the shadow (`instructions_plan.read_heads`, `read_moved`), and a read's check of a
+session digest's sources (`summary_sources.current_summary_sources`), under either
+authority. A scope only adds a hold: under the plain filter these callers take the org check
+as the others do. `namespace.rollback` reads and judges the shadow's rows in private work
+(`namespace_rollback._unseen`), which counts nothing. `heads_by_ids` reads its heads apart
+from these and decides by its own scope, as above.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -1441,12 +1471,12 @@ The other labelled tables follow the same placement:
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
   judge the version that decides whatever the caller may read, so a request whose scope
-  can leave one out holds its store figures back
-  ([reading labelled rows](#reading-labelled-rows)). A read by
-  key at a past time widens past the caller's own identity when that identity's newest
-  version at the bound under each of the namespace's names is one the condition leaves
-  out (`past_time._holds`), as `past_time.holders_at` judges every other identity and as
-  a read with no time field falls back past a hidden head of its own.
+  can leave one out holds its store figures back, and so does one under any scope in an
+  org that may hold a labelled row ([reading labelled rows](#reading-labelled-rows)). A
+  read by key at a past time widens past the caller's own identity when that identity's
+  newest version at the bound under each of the namespace's names is one the condition
+  leaves out (`past_time._holds`), as `past_time.holders_at` judges every other identity
+  and as a read with no time field falls back past a hidden head of its own.
   `namespace.rollback` is bounded by the oldest version of the namespace, read by its
   own name with no label condition (`history.earliest_version_in_namespace`), and the
   oldest version of its derived shadow the caller reads

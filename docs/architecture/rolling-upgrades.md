@@ -29313,9 +29313,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, `head_versions_by_keys`,
       `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` or
       `live_heads` over named namespaces reads under a scope whose condition reads a label
-      column or under a derived shadow's own name; and, in an org that may hold a labelled
-      row, of a request that reads with a write's own-writer clause or reads a key's or an
-      id's heads whatever its caller reads (`get_by_key_for_write`,
+      column; and, in an org that may hold a labelled row, of a request where one of them
+      reads under any other scope (the plain filter of its target, whose merged granule
+      holds the derived shadow's first rows beside the target's last, or a shadow's own
+      name), or that reads with a write's own-writer clause or reads a key's or an id's
+      heads whatever its caller reads (`get_by_key_for_write`,
       `heads_by_ids_for_write`, `kind_heads_for_write`, `live_heads_of_key`,
       `label_heads_by_identity_keys`, `records.active_records_of_key`, a Postgres keyed
       `memory.record.write`): `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
@@ -29331,12 +29333,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` among them)
       reports other statements, rows and bytes than N-1 does: fewer for the lookup's own,
       which `cost.summary` charges to no call, and more where N-1 took a gate check, an
-      item load or the publication requests from a scope the lookup built. N also leaves
-      out what such a scope noted, which N-1 keeps: a shadow it let in on the run's record
-      of reads, a failed count in the `include_per_item` entry, a platform grant's
-      `namespace.platform_access` audit row, a handler check on the stored answer and an
-      audience cut. N reads the publication requests naming the caller before the lookup,
-      so a failed read marks the answer the server's on N where N-1 may answer it whole.
+      item load, a collection's limits or the publication requests from a scope the lookup
+      built. N also leaves out what such a scope noted, which N-1 keeps: a shadow it let in
+      on the run's record of reads, a failed count in the `include_per_item` entry, a
+      platform grant's `namespace.platform_access` audit row, a handler check on the stored
+      answer, an audience cut, a mirror mark and a degraded read. N reads the publication
+      requests naming the caller before the lookup where the request's label scopes read
+      the rows those requests let in (a per-item scope that serves admitted items and rows,
+      as the transports bind an op of no census class, a write by id among them): a caller
+      named in no open request reads none, and one named in some reads them once a request
+      whatever the id's holders, one statement and, for each request, the check of its
+      place, whose writer check notes a handler check and, under a platform grant, a
+      `namespace.platform_access` row, where N-1 read them only when a scope the lookup
+      built or a later read did. So a failed read marks the answer the server's on N where
+      N-1 may answer it whole. N marks it the server's too where the lookup left out a head
+      of a namespace the caller reaches whose scope could not verify a check, as N-1 does,
+      and leaves it unmarked where each scope that could not is one of a namespace the
+      caller does not reach, which N-1 marks. N reads no head of an id that is no UUID.
       While both builds serve, what N-1 reports and records for such a request still
       follows a version at the key or a holder of the id that the caller is not served. A
       rollback needs no step.
@@ -29353,21 +29366,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       history read (`history.list_history`, `versions_by_hashes`, `key_versions`), past-time
       statement (`past_time.scope_filled`, `holders_at`, `key_of_id`), upstream read
       (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which
-      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row
-      or record read (`records.key_row_facts`, `decision_rows_in_scope`,
-      `active_decision_records`) or working-memory render reads under a scope whose
-      condition reads a label column or under a derived shadow's own name; and, in an org
-      that may hold a labelled row, of a request that reads the rows at a key whatever its
-      caller reads (`served_key_rows`, `pending_heads_by_keys`, `fact_ids_by_keys`,
-      `key_heads_across_sessions`, `_judged`, `judged_heads`, `procedure_fields`,
-      `working_memory._block_rows` and `_pg_write`, `source_claims.document_pair`, and a
-      copy rule's, a user correction's or a move's read of every row at a key):
-      `memory.search`, `memory.get` and `memory.get_by_id` at a past time or with their
-      `upstream_changes`, `memory.history`, `memory.chain`, `memory.delete`,
-      `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row,
+      record or run record read (`records.key_row_facts`, `decision_rows_in_scope`,
+      `active_decision_records`, `records._run_records`) or working-memory render reads
+      under a scope whose condition reads a label column; and, in an org that may hold a
+      labelled row, of a request where one of them reads under any other scope (the plain
+      filter or a derived shadow's own name; an org that holds no labelled row holds no
+      shadow row, so such a request keeps its figures there), or that reads the rows at a
+      key whatever its caller reads (`served_key_rows`,
+      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`,
+      `judged_heads`, `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
+      `source_claims.document_pair`, and a copy rule's, a user correction's or a move's read
+      of every row at a key): `memory.search`, `memory.get` and `memory.get_by_id` at a past
+      time or with their `upstream_changes`, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
       `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
-      `memory.move`, `decision.pr_block`, the knowledge reads with decision parts, the
-      `working_memory.*` ops and the knowledge writes by address among them. Its
+      `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
+      `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
+      reads but the org-wide lookup of a bare key's namespace hints
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with a
@@ -29385,12 +29403,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       to the authority directly and judges after (`bulk_set._keepers_on_the_authority`,
       `conflicts._peer_heads`, `retrieval.pool._row_values`, the promotion, shared-copy and
       embedding source checks), in an org that may hold a labelled row, and of a request
-      whose caller judges those rows by a scope whose condition reads a label column or that
-      names a derived shadow (`older_notes`, `instructions_plan.read_heads` and
-      `read_moved`, `summary_sources.current_summary_sources`): `memory.set`,
-      `memory.bulk_set`, `memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`,
-      `memory.promote`, `memory.search`, `memory.clean_up`, `memory.instructions_plan`,
-      `namespace.restore`, `question.ask`, `decision.precedents`, `knowledge.inspect` and
+      whose caller judges those rows by a scope whose condition reads a label column
+      (`older_notes`, `instructions_plan.read_heads` and `read_moved`,
+      `summary_sources.current_summary_sources`): `memory.set`, `memory.bulk_set`,
+      `memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`,
+      `memory.search`, `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`,
+      `question.ask`, `decision.precedents`, `knowledge.inspect` and
       `ops.projection_failures.retry` among them. Its `Server-Timing` carries no `ch` or
       `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms`
       or `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1

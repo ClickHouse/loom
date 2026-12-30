@@ -1813,6 +1813,15 @@ async def scope_with_items(
         return LabelScope(targets=names)
 
 
+def scopes_read_requested() -> bool:
+    """Whether a label scope `request_scope` builds here may read the rows open publication
+    requests naming the caller let it read, as `_with_shadows` decides: one that checks
+    items to serve rows, its reads rendering under the `admitted` mode. The request's
+    per-item scope alone decides it, whatever namespaces or label sets the scope covers."""
+    mode = label_scope.request_mode()
+    return mode is Rows.ADMITTED and _checks_items(mode)
+
+
 def _checks_items(mode: Rows) -> bool:
     """Whether a scope built here, its reads rendering under `mode`
     (`label_scope.request_mode`), checks the items of its label sets to serve their rows:
@@ -2452,9 +2461,10 @@ def _apart_from_request() -> Iterator[None]:
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
     (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
     (`request_work.memos_apart`), those binding its principal binds
-    (`context.request_memos_apart`) and the login handles its reach reads
-    (`reach.login_handle`), so no later read of the request takes an answer the block
-    read."""
+    (`context.request_memos_apart`), the login handles its reach reads
+    (`reach.login_handle`) and the collection limits its item checks read
+    (`per_item_scope.limits_apart`), so no later read of the request takes an answer the
+    block read."""
     from server.auth import context
 
     with (
@@ -2464,6 +2474,7 @@ def _apart_from_request() -> Iterator[None]:
         request_work.memos_apart(),
         context.request_memos_apart(),
         reach.noted_apart(reads_apart=True),
+        per_item_scope.limits_apart(),
     ):
         yield
 
