@@ -1,8 +1,8 @@
 """An erasure receipt names every store its saga reached: each census key with what is
 left there, the server's caches with when they are gone, the mirrors it reached and,
 for a document bucket, its earlier versions. The status repeats the request's answer, a
-caller of another org reads no receipt, and a mirror's receipt names its stores to a
-platform admin only. A failed erasure and one in progress past a day raise the gauges
+caller of another org reads no receipt, and a mirror's receipt names its stores to no
+one. A failed erasure and one in progress past a day raise the gauges
 `LoomErasureBehind` reads, until the recovery pass completes them."""
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from server.core.naming import new_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusInput
 from server.erasure.app import saga
 from server.erasure.app.handlers import handle_erasure_status
-from server.erasure.domain.receipts import MIRRORS
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
@@ -190,9 +189,7 @@ async def _erase(org: str, ns: str) -> str:
     return erasure_id
 
 
-async def test_a_mirror_receipt_names_its_stores_to_a_platform_admin_only(
-    ch_client: Any, ch: Any
-) -> None:
+async def test_a_mirror_receipt_names_its_stores_to_no_one(ch_client: Any, ch: Any) -> None:
     org, ns = unique_org("erasure-reach-mirror"), "docs"
     ch_client.insert(
         "loom.knowledge_mirrors",
@@ -201,26 +198,17 @@ async def test_a_mirror_receipt_names_its_stores_to_a_platform_admin_only(
     )
     erasure_id = await _erase(org, ns)
     status = ErasureStatusInput(erasure_id=erasure_id)
-    roles = (Role.ORG_ADMIN, Role.ADMIN)
-    token = _as(
-        AuthInfo(subject="ops", org=org, namespaces=("*",), roles=roles, is_service_account=True)
-    )
-    try:
-        assert (await handle_erasure_status(status)).copies_reached == []
-    finally:
-        current_auth_var.reset(token)
-    # The platform role adds the mirror counts to a member's read; it reads no saga alone.
-    platform = (*roles, Role.PLATFORM_ADMIN)
-    token = _as(
-        AuthInfo(subject="ops", org=org, namespaces=("*",), roles=platform, is_service_account=True)
-    )
-    try:
-        reached = (await handle_erasure_status(status)).copies_reached
-    finally:
-        current_auth_var.reset(token)
-    assert reached is not None
-    [mirrors] = [c for c in reached if c.store == MIRRORS]
-    assert mirrors.rows is not None and mirrors.rows >= 1 and mirrors.note == "codes_only"
+    admin = (Role.ORG_ADMIN, Role.ADMIN)
+    for roles in (admin, (*admin, Role.PLATFORM_ADMIN)):
+        caller = AuthInfo(
+            subject="ops", org=org, namespaces=("*",), roles=roles, is_service_account=True
+        )
+        token = _as(caller)
+        try:
+            assert (await handle_erasure_status(status)).copies_reached == [], roles
+        finally:
+            current_auth_var.reset(token)
+    assert (await handle_erasure_status(status)).copies_reached == []  # auth off
 
 
 @pytest.fixture

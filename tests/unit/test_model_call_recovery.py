@@ -177,6 +177,53 @@ def test_chunk_repair_uses_the_sources_session(writers):
     assert asyncio.run(projection_failures._writer(failure)) == AGENT_8
 
 
+def test_a_chunk_repair_whose_source_name_holds_no_exact_session_reads_no_writer(
+    writers, monkeypatch
+):
+    """Fails when the writer of a chunk failure that names no session is read under a
+    session taken from part of its source name: `proj:42` read as `proj`, whose two writers'
+    heads hold the key, so the failure would wait as ambiguous on every pass. No head is
+    read, and the retry gives the failure up as `unread_session`."""
+    from server.memory.app import projection_failures
+    from server.memory.store import conflict_resolver
+
+    writers.writers[("acme", AGENT_NS, "a", "u1", "proj", "k1")] = f"process:{AGENT_8}"
+    writers.writers[("acme", AGENT_NS, "a", "u2", "proj", "k1")] = "process:another-writer"
+    reads, marked = [], []
+
+    async def actors_by_key(*args, **kwargs):
+        reads.append(args)
+        return await writers.actors_by_key(*args, **kwargs)
+
+    class CH:
+        async def execute(self, sql, params=None):
+            marked.append((params["failure_ids"], params["reason"]))
+
+    async def not_erasing(org, **kwargs):
+        return False
+
+    monkeypatch.setattr("server.memory.store.actors_by_key", actors_by_key)
+    monkeypatch.setattr(conflict_resolver, "under_erasure", not_erasing)
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="repair",
+        org="acme",
+        namespace=AGENT_NS,
+        agent="a",
+        projection="memory_chunks",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:proj:42:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="",
+        payload={},
+    )
+    assert asyncio.run(projection_failures._writer(failure)) == ""
+    assert reads == []
+    (result,) = asyncio.run(projection_failures.retry_failures([failure], ch=CH()))
+    assert (result.abandoned, result.reason) == (True, projection_failures.UNREAD_SESSION)
+    assert reads == [] and marked == [(["repair"], projection_failures.UNREAD_SESSION)]
+
+
 def test_ambiguous_repairs_leave_room_for_other_failures(monkeypatch, clock):
     from server.llm.identity import IdentityUnread
     from server.memory.app import projection_failures
@@ -405,6 +452,7 @@ def test_chunk_repairs_use_the_user_recorded_in_the_source_evidence(writers, mon
         projection="memory_chunks",
         memory_keys=["k"],
         source_resource_id="memory.set_from_messages:s1:source",
+        payload={},
     )
     with customer.for_org("acme", namespace=AGENT_NS, subject=AGENT_8):
         asyncio.run(projection_failures._retry_memory_chunks(failure, ch=CH()))

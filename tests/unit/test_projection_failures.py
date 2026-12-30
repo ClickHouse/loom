@@ -20,8 +20,21 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_session_from_source_resource_id_parses_message_ingest_id() -> None:
+    """A capture's source name gives its session only when it splits into exactly the
+    operation, the session and the run: a session or run id that holds `:` leaves no part
+    to read as the session, and a failure's retry then reads and writes nothing."""
     assert _session_from_source_resource_id("memory.set_from_messages:s-1:r-1") == "s-1"
-    assert _session_from_source_resource_id("other") == "-"
+    assert _session_from_source_resource_id("memory.set_from_messages:-:-") == "-"
+    for unread in (
+        "other",
+        "",
+        "memory.set_from_messages:s-1",
+        "memory.set_from_messages:proj:42:-",
+        "memory.set_from_messages::42:-",
+        "memory.set_from_messages::-",
+        "memory.bulk_set:s-1:r-1",
+    ):
+        assert _session_from_source_resource_id(unread) is None, unread
 
 
 async def test_a_retry_reports_an_unsupported_projection() -> None:

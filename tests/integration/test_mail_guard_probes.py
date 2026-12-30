@@ -70,7 +70,8 @@ def _box(local: str) -> str:
 
 def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: str) -> Any:
     """A fresh org whose agent home holds the worker subject's grant: the org, the host's
-    admin token (a service account's), the worker's token and a writer's token."""
+    admin token (a person's, who declares the upstream's rights), the worker's token
+    and a writer's token."""
     org = worker_source_org(unique_org(label))
     seed_namespaces(
         ch_client,
@@ -81,7 +82,7 @@ def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: s
         [[org, HOME, WORKER, "admin", WORKER, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False)
     worker = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     writer = mint(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     return org, host, worker, writer
@@ -99,6 +100,7 @@ def _assignment(
         "namespace": HOME,
         "name": NAME,
         "worker_subject": WORKER,
+        **({"upstream_rights": "none"} if access == "namespace" else {}),
         "reader": "pages",
         "ref": "help-1",
         "generation": 1,
@@ -114,10 +116,16 @@ def _assignment(
 
 def _confirmed(base: str, host: str, assignment: dict[str, Any]) -> dict[str, Any]:
     """`assignment` with the preview_sha256 its preview answers, which a new mail source
-    every reader of the namespace reads is confirmed by."""
+    every reader of the namespace reads is confirmed by, and the acknowledgement of who
+    reads it."""
     preview = _post(base, host, "knowledge.source.worker_assign_preview", assignment)
     assert preview.status_code == 200, preview.text[:400]
-    return {**assignment, "preview_sha256": preview.json()["preview_sha256"]}
+    shown = preview.json()
+    return {
+        **assignment,
+        "preview_sha256": shown["preview_sha256"],
+        "collection_wide_ack": shown["ack_hash"],
+    }
 
 
 def _assigned(base: str, host: str, org: str, *boxes: str) -> list[dict[str, Any]]:
@@ -547,8 +555,8 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
     assert _kept(base, worker, org, turn) == ["conv-1"]
     rows = ch_client.query(
         "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND JSONExtractString(metadata, 'mailbox') = {box:String} AND superseded_at IS NULL",
-        parameters={"org": org, "box": shared},
+        " AND JSONExtractString(metadata, 'thread_key') != '' AND superseded_at IS NULL",
+        parameters={"org": org},
     ).result_rows
     assert [json.loads(row[0])["emails"] for row in rows] == [list(members)]
     _end(base, worker, org, turn)
@@ -597,6 +605,7 @@ def test_an_attestation_only_a_person_gives_over_http(
     _assigned(base, host, org, shared)
     before = _card_mail(ch_client, org)
     attest = {"address": shared, "purpose": "Support queue", "owner": "Support team"}
+    bot = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="sa:attester")
     acts: list[dict[str, Any]] = [
         {"mailbox_attestations": [attest]},
         {"mailbox_attestations": [{"address": shared, "withdraw": True}]},
@@ -608,7 +617,7 @@ def test_an_attestation_only_a_person_gives_over_http(
             ("knowledge.source.worker_assign", _assignment(org, shared, **act)),
             ("knowledge.source.update", {**at, **act}),
         ):
-            answer = _post(base, host, op, body)
+            answer = _post(base, bot, op, body)
             assert answer.status_code == 403, (op, act, answer.text[:400])
             detail = answer.json()["detail"]
             assert (detail["reason"], detail["refused_action"]) == (
@@ -625,7 +634,7 @@ def test_an_attestation_only_a_person_gives_over_http(
         assert "--attest-mailbox" in str(result), (act, result)
     assert _card_mail(ch_client, org) == before
 
-    # The preview takes an attestation from any admin and writes nothing.
+    # The preview takes the registrant's attestation and writes nothing.
     preview = _post(
         base,
         host,
@@ -730,7 +739,10 @@ def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
 
 
 def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, Any]:
-    """The status of the ingestion `asked` queued, once it stops running."""
+    """The status of the ingestion `asked` queued, once it stops running. The ingest
+    worker's pass runs here, a due job each: the server under test runs no worker."""
+    from server.knowledge.workers import ingest
+
     assert asked.status_code == 200, asked.text[:400]
     job = asked.json()["ingestion_id"]
     status: dict[str, Any] = {}
@@ -745,6 +757,7 @@ def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, 
         status = polled.json()
         if status["state"] not in ("pending", "processing"):
             break
+        _in_process.run(ingest.run_pass)
         time.sleep(0.5)
     return status
 

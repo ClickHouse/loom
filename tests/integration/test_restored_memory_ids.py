@@ -21,8 +21,13 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def call(control_plane_url: str, mint_test_token: Any) -> Any:
-    org = unique_org("restids")
+def restored_org() -> str:
+    return unique_org("restids")
+
+
+@pytest.fixture
+def call(control_plane_url: str, mint_test_token: Any, restored_org: str) -> Any:
+    org = restored_org
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
     async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
@@ -45,6 +50,7 @@ def _set(ns: str, value: str) -> dict[str, Any]:
         "memory_key": "k",
         "memory_type": "semantic",
         "value": value,
+        "labels": [],
     }
 
 
@@ -59,6 +65,221 @@ async def _restored_copy(call: Any, source: str) -> str:
     return copy
 
 
+async def test_a_restored_id_follows_the_newest_live_key(call: Any) -> None:
+    """A restore can carry a different creation time for the same ID and a new key."""
+    ns = f"src-{uuid.uuid4().hex[:8]}"
+    value = "The backup runs each Tuesday."
+    saved = await call("memory.set", {**_set(ns, value), "wait_for_verdict": True})
+    assert saved.status_code == 200, saved.text
+    by_id = {"memory_id": saved.json()["memory_id"]}
+
+    async def restore(key: str, created: str) -> None:
+        snapshot = await call("namespace.snapshot", {"namespace": ns})
+        assert snapshot.status_code == 200, snapshot.text
+        payload = snapshot.json()
+        (memory,) = payload["memories"]
+        memory.update(memory_key=key, created_at=created)
+        restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+        assert restored.status_code == 200 and restored.json()["restored"], restored.text
+        head = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert head.status_code == 200 and head.json()["memory_id"] == by_id["memory_id"], head.text
+        got = await call("memory.get_by_id", by_id)
+        assert got.status_code == 200 and got.json()["found"], got.text
+        row = got.json()
+        assert row["memory_key"] == key and row["value"] == value, got.text
+        assert row["created_at"].startswith(created) and row["version"] == head.json()["version"]
+
+    await restore("k", "2025-08-12T09:00:00")
+    await restore("schedule", "2025-08-05T09:00:00")
+    gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "schedule"})
+    assert gone.status_code == 200, gone.text
+    remaining = await call("memory.get_by_id", by_id)
+    assert remaining.json()["found"] and remaining.json()["memory_key"] == "k", remaining.text
+
+
+@pytest.mark.parametrize("action", ["update", "guarded", "amend", "unpin", "apply_everywhere"])
+@pytest.mark.parametrize("axis", ["memory_key", "agent", "user_id", "session_id"])
+async def test_a_keyed_write_updates_only_the_requested_copy(
+    call: Any, action: str, axis: str
+) -> None:
+    """A newer copy with the same ID and text must not receive the first key's write."""
+    ns = f"src-{uuid.uuid4().hex[:8]}"
+    first = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "a-reader",
+        "session_id": "first",
+        "memory_key": "k",
+    }
+    value = "Run the backup after lunch."
+    wanted = {**_set(ns, value), **first, "wait_for_verdict": True}
+    if action == "apply_everywhere":
+        wanted["tags"] = ["scope:session"]
+    saved = await call("memory.pin" if action == "unpin" else "memory.set", wanted)
+    assert saved.status_code == 200, saved.text
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    payload = snapshot.json()
+    (memory,) = payload["memories"]
+    second = {**first, axis: "second"}
+    memory[axis] = second[axis]
+    restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+    assert restored.status_code == 200 and restored.json()["restored"], restored.text
+
+    async def read(key: dict[str, str]) -> dict[str, Any]:
+        got = await call("memory.get", key)
+        assert got.status_code == 200 and got.json()["found"], got.text
+        return dict(got.json())
+
+    requested, other = await read(first), await read(second)
+    assert requested["memory_id"] == other["memory_id"] == saved.json()["memory_id"]
+    assert requested["version"] < other["version"]
+    assert requested["content_sha256"] == other["content_sha256"]
+    fields: dict[str, Any] = {}
+    if action in ("update", "guarded"):
+        fields["tags"] = ["revised"]
+    elif action == "amend":
+        fields.update(
+            valid_from="2025-08-01T00:00:00Z",
+            valid_to="2025-08-03T00:00:00Z",
+            value="Run it on Monday.",
+        )
+    if action in ("guarded", "apply_everywhere"):
+        fields["if_match_sha256"] = requested["content_sha256"]
+    op = "memory.update" if action == "guarded" else f"memory.{action}"
+    result = await call(op, {**first, **fields})
+    assert result.status_code == 200, result.text
+    done = {"unpin": "unpinned", "apply_everywhere": "applied", "amend": "amended"}.get(
+        action, "updated"
+    )
+    assert result.json()[done], result.text
+    assert (await read(second))["version"] == other["version"], result.text
+    newer = await read(first)
+    assert newer["version"] > requested["version"]
+    if action == "unpin":
+        assert not newer["pinned"] and (await read(second))["pinned"]
+    else:
+        assert result.json()["memory_key"] == first["memory_key"]
+
+
+async def test_the_extractor_tags_only_the_decision_its_document_named(
+    call: Any, restored_org: str, ch_client: Any
+) -> None:
+    """The other writer's newer copy has both the id and the hash the extractor read."""
+    from server.core.ch import get_client
+    from server.memory.app import decision_extract as extract
+    from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import memory_rows_by_identity_keys
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org, ns, uri = restored_org, "decisions", "storage.md"
+    claim = "Readers fetch one page of rows at a time."
+    key = await lineage.record_as_extractor(
+        org, ns, f"knowledge:{ns}/{uri}#Reads", "Page reads", claim
+    )
+    await lineage.record_mined(org, ns, key, ns, uri, "Reads", claim)
+    first = (org, ns, EXTRACTOR_AGENT, "-", "-", key)
+    second = (org, ns, "another", "-", "-", key)
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    payload = snapshot.json()
+    (memory,) = payload["memories"]
+    memory["agent"] = second[2]
+    restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+    assert restored.status_code == 200 and restored.json()["restored"], restored.text
+    ((row, _),) = await extract._edge_rows(org, ns, ns, uri, extract._OWN_EDGE_STATES)
+    before = await memory_rows_by_identity_keys([first, second], sequential=True)
+    assert row.memory_id == before[first].memory_id == before[second].memory_id
+    assert row.content_sha256 == before[second].content_sha256
+    assert row.version == before[first].version < before[second].version
+    assert SOURCE_CHANGED_TAG not in row.tags
+    with pipeline_actor(cli_actor("decisions")):
+        assert await extract._set_tags(row, [*row.tags, SOURCE_CHANGED_TAG]) == ""
+    after = await memory_rows_by_identity_keys([first, second], sequential=True)
+    assert after[second] == before[second]
+    assert SOURCE_CHANGED_TAG in after[first].tags
+    assert after[first].value == row.value and after[first].version > row.version
+
+
+async def test_curator_does_not_use_a_private_copy_of_a_reported_fact(
+    call: Any, restored_org: str, ch_client: Any
+) -> None:
+    """Only the writer and key on the report may supply the text of a correction."""
+    from server.core.ch import get_client
+    from server.memory.app import curator_corrections as corrections
+    from server.memory.app.curator_opinions import ModelWork
+    from server.memory.domain import curator as codes
+    from server.memory.domain.provenance import CURATOR_ACTOR, pipeline_actor
+
+    await get_client().connect()
+    org, ns = restored_org, "team"
+    value = "The upload limit is ten files."
+    saved = await call("memory.set", {**_set(ns, value), "wait_for_verdict": True})
+    assert saved.status_code == 200, saved.text
+    reported = await call(
+        "knowledge.reports.submit",
+        {
+            "namespace": ns,
+            "kind": "outdated",
+            "agent": "a",
+            "target_kind": "memory",
+            "target_key": "k",
+            "problem": "The upload limit changed.",
+        },
+    )
+    assert reported.status_code == 200, reported.text
+
+    async def flagged() -> dict[str, Any]:
+        response = await call("curator.status", {"namespace": ns, "sections": ["flagged"]})
+        assert response.status_code == 200, response.text
+        return dict(response.json()["flagged"])
+
+    # Let the namespace publish the report's target before the worker reads it.
+    (item,) = (await flagged())["items"]
+    assert item["memory_id"] == saved.json()["memory_id"]
+    assert item["ref"] == reported.json()["report_id"]
+    assert item["apply"]["op"] == "memory.update_by_id"
+    step = corrections._Pass(org, ns, 0.0, "review", "off", True)
+    with pipeline_actor(CURATOR_ACTOR):
+        (prior,) = await corrections._reported(org, ns, corrections.CorrectionWork())
+        fact = await corrections._fact(step, *prior)
+    assert not isinstance(fact, str) and fact.text == value
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    payload = snapshot.json()
+    (memory,) = payload["memories"]
+    memory["user_id"] = "private"
+    restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+    assert restored.status_code == 200 and restored.json()["restored"], restored.text
+    changed = await call(
+        "memory.update",
+        {
+            "namespace": ns,
+            "memory_key": "k",
+            "agent": "a",
+            "user_id": "private",
+            "value": "I uploaded the second file.",
+        },
+    )
+    assert changed.status_code == 200 and changed.json()["updated"], changed.text
+    with pipeline_actor(CURATOR_ACTOR):
+        (current,) = await corrections._reported(org, ns, corrections.CorrectionWork())
+        assert current[0].user_id == "-" and current[2] == fact.memory_id
+        copy = await corrections.live_row_by_id(org, ns, fact.memory_id)
+        assert copy is not None and copy.user_id == "private" and copy.value != value
+        work = ModelWork()
+        result = await corrections._one(step, *current, work)
+    assert result.code == codes.CORRECTION_REPORT_CLOSED and not result.opened
+    assert work.llm_calls == 0
+    visible = await flagged()
+    assert visible["reports"]["outdated"] == 1
+    assert visible["items"] == []
+    assert visible["reports"]["not_listed"] == 1
+
+
 async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> None:
     source = f"src-{uuid.uuid4().hex[:8]}"
     out = (await call("memory.set", _set(source, "the deploy window is tuesday"))).json()
@@ -70,7 +291,7 @@ async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> 
     assert got.json()["found"] is True and got.json()["namespace"] == source, got.text
     updated = await call(
         "memory.update_by_id",
-        {"memory_id": out["memory_id"], "value": "the deploy window is wednesday"},
+        {"memory_id": out["memory_id"], "value": "the deploy window is wednesday", "labels": []},
     )
     assert updated.json()["updated"] is True, updated.text
     head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
@@ -111,7 +332,7 @@ async def test_a_soft_deleted_copy_leaves_the_source_addressable_by_id(call: Any
 
     got = await _answers(call, "memory.get_by_id", by_id, "found", True)
     assert got["namespace"] == source, got
-    revised = {**by_id, "value": "the release train leaves on tuesday"}
+    revised = {**by_id, "value": "the release train leaves on tuesday", "labels": []}
     await _answers(call, "memory.update_by_id", revised, "updated", True)
     head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
     assert head.json()["value"] == "the release train leaves on tuesday", head.text

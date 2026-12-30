@@ -36,6 +36,7 @@ from server.memory.domain.probation import UNHELD_TURN_SQL
 from server.memory.domain.prompt_fence import printed_key
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.question_literals import question_literals
+from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
 
@@ -65,14 +66,18 @@ async def fetch_turns_with_literal(
     limit: int,
     held_out: bool,
     reach: Reach,
+    session_id: str | None,
+    session_ids: list[str],
     user_id: str | None = None,
     ch: Any | None = None,
 ) -> list[dict[str, Any]]:
     """The oldest `limit` live user turns of the namespace that hold `literal` and that
     the caller may read, each with the class its latest version stores: the turns inside
-    `reach` and the request's read scope, of `user_id` when the ask names a user. When
-    `held_out` (the ask's pool holds probationary rows out), less the turns probation
-    holds."""
+    `reach` and the request's read scope, of `user_id` when the ask names a user, and of
+    the session and the set of sessions the ask is bounded to (`user_session_bounds`;
+    None / empty = every session). Both session bounds are required, so no caller reads
+    every session's turns by leaving them out. When `held_out` (the ask's pool holds
+    probationary rows out), less the turns probation holds."""
     from contextlib import nullcontext
 
     from server.core.ch import get_client, sequential_reads
@@ -81,9 +86,8 @@ async def fetch_turns_with_literal(
     client = ch or get_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lit": literal, "lim": int(limit)}
     in_scope = scope_and(request_scope(), params)
-    if user_id is not None:
-        params["uid"] = user_id
-        in_scope += " AND user_id = {uid:String}"
+    bounds = user_session_bounds(user_id, session_id, session_ids, params, alias="")
+    in_scope += "".join(f" AND {bound}" for bound in bounds)
     # Versioned, not FINAL. The reach and the hold are predicates of the outer query:
     # outside the version pick, where either would let an older version stand in for a
     # turn's latest one, and before the LIMIT, so a turn the caller does not read takes
@@ -165,8 +169,9 @@ async def literal_complete(
 ) -> list[Any]:
     """Extra hits for the turns naming the question's literals; [] when the
     question names none or on any failure. The turns are those inside the caller's
-    session reach, of the user `search_input` names; a reach that cannot be read reads
-    no turn. When `held_out` (the ask's pool holds probationary rows out), the read
+    session reach, of the user, the session and the session set `search_input` names; a
+    reach that cannot be read reads no turn, and neither does an input that holds no
+    session field. When `held_out` (the ask's pool holds probationary rows out), the read
     returns no turn whose evidence row stores `external`: such a turn is no statement
     of the count and no hit, and takes the place of no kept turn of the same words."""
     LAST_LITERAL_STATEMENTS.set(0)
@@ -192,6 +197,8 @@ async def literal_complete(
                 limit=max_hits * 2,
                 held_out=held_out,
                 reach=reach,
+                session_id=search_input.session_id,
+                session_ids=list(search_input.session_ids),
                 user_id=user_id,
             )
         except Exception as e:  # noqa: BLE001 — additive, never fatal

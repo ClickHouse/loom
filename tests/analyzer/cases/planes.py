@@ -567,7 +567,6 @@ _MEMORY_ROW = {
 }
 _MEMORY_LOOKUPS = rows_by_substring(
     {
-        "SELECT created_at, memory_key": [_MEMORY_ROW],
         "value AS value_text": [_MEMORY_ROW],
     }
 )
@@ -1672,7 +1671,7 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await conversation_search.vector_search(query, ch=ch)  # type: ignore[arg-type]
         summary: dict[str, Any] = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": None}
         summary.update(query_vec=SMALL_VEC, embedding_model=MODEL)
-        await fetch_session_summaries(ch, **summary)
+        await fetch_session_summaries(ch, **summary, session_id=None, session_ids=[])
         await fetch_entity_summaries(ch, **summary, entity_filter=["nate"])
         await _ann_entity_boosts(
             org=ORG,
@@ -1949,9 +1948,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
-    the sync states' copies are read from Postgres, which this drive answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
+    one document's purges in a namespace's mirrors, the ids of the sources whose copies
+    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
+    the source rows and the sync states' copies are read from Postgres, which this drive
+    answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1962,13 +1963,25 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
-    await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
+    document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
+    await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    mirrors = {
+        "scope_where": " AND namespace IN {mirrors:Array(String)}",
+        "scope_params": {"mirrors": ["acl-" + "a" * 24]},
+    }
+    purged = "knowledge.document.purged"
+    await A.list_page(ORG, **mirrors, event_type=purged, purged=document, limit=101, ch=ch)
     real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
     pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
+    real_ids = pg_sources.registered_source_ids
+    pg_sources.registered_source_ids = _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
+        for kind in ("gdrive", ""):
+            await S.registered_source_ids(ORG, NS, kind, limit=1001, ch=ch)
     finally:
         pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
+        pg_sources.registered_source_ids = real_ids  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1976,6 +1989,34 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflicts as C
 
     await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
+async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The repair's read of the rows a failed evidence link names: a capture's, under its
+    user and session or adopted by id, or those stored apart, by id (the case answers the
+    read, so the retry goes on to link them)."""
+    from server.memory.app import projection_failures as PF
+
+    failure = PF.ProjectionFailureRow(
+        failure_id=_UUID,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        projection=PF.BELIEF_SOURCES_APART if c["apart"] else "memory_belief_sources",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": [_UUID],
+            "user_id": "alice",
+            "session_id": "s1",
+            "memory_ids": [_UUID],
+            "adopted": [["k2", _UUID]],
+        },
+    )
+    await PF._retry_belief_sources(failure, ch=ch)
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2084,8 +2125,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # marks before retrieval: by memory key, and by id for a record that names no key.
     await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
-    await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
-    await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
+    await R.delete_llm_response_cache_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_ask_precedents_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_code_answers_by_key(ORG, "k1", namespace=NS, ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
     await R.redact_versions(
@@ -3709,11 +3751,28 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
     pin = "00000000-0000-0000-0000-000000000001"
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    revision = {
+        "id": pin,
+        "version": 1,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k1",
+    }
+    await store.shown_chars(ORG, NS, [revision], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.cited_evidence(ORG, NS, [revision], ch=ch)
     # The worklist's ranking with the facts whose cited document changed among its kinds.
-    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    await worklist.ranked(
+        ORG,
+        NS,
+        _DT.date(),
+        20,
+        scope=WHOLE_NAMESPACE,
+        evidence_rows=[(pin, NS, "agent", "-", "-", "fact")],
+        ch=ch,
+    )
     # The ranking outside the caller's own namespace: the captures of others left out.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
@@ -4006,7 +4065,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
     the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, any other by its start."""
+    decision schema picks the record that applied by its interval, a requirement's in each
+    writer's line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4028,8 +4088,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
 
-# The decision schema and one other: `query_at` picks each one's decider by its schema.
-_RECORD_SCHEMAS = ("decision", "vendor")
+# The decision schema, a per-writer kind's and one other: `query_at` picks each one's
+# decider by its schema.
+_RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
@@ -6287,6 +6348,19 @@ def cases() -> list[Case]:
             {},
             rows=lambda sql, _p: (
                 [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
+        ),
+        Case(
+            "belief_source_retry",
+            "server.memory.app.projection_failures",
+            _belief_source_retry,
+            {"apart": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.memory FINAL": [
+                        {"memory_key": "k1", "memory_id": _UUID, "session_id": "s1"}
+                    ]
+                }
             ),
         ),
         Case(

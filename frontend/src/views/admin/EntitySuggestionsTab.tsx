@@ -43,6 +43,8 @@ export const SAME = "Same entity…";
 export const DIFFERENT = "Different…";
 export const REVOKE = "Revoke…";
 export const NO_EXAMPLE = "no example you can read";
+export const EXAMPLE_UNREAD = "example not read";
+export const PREVIEW_UNREAD = "The mentions this decision changes could not be read in time.";
 export const KIND_FILTER = "Entity kind";
 export const KEEP_LABEL = "Show the pair as";
 export const PAIR_CHANGED = "This pair changed; refresh the list.";
@@ -54,6 +56,10 @@ const PAGE = 50;
 const SHOWN = 5;
 // The kind filter's value for every kind: no entity kind is named `*`.
 const ALL_KINDS = "*";
+// The `degraded` notes of a page whose example read, and of a dry run whose read of the
+// mentions, ran out of time.
+const EXAMPLES_UNREAD = "identity: mention_examples_unread";
+const MENTIONS_UNREAD = "identity: mention_preview_unread";
 
 const STATES: { value: SuggestionState; label: string }[] = [
   { value: "open", label: "Open" },
@@ -74,14 +80,15 @@ export function endLine(address: string, v: PairEnd): string {
 }
 
 /** One end of a pair: what it is first, with a link to the Library document of an item
- *  that mentions a name-only end (in that item's own namespace), then its address. */
-function End({ address, view }: { address: string; view: PairEnd }) {
+ *  that mentions a name-only end (in that item's own namespace), then its address. A
+ *  name-only end with no example says so, or, when `unread`, that its example was not read. */
+function End({ address, view, unread }: { address: string; view: PairEnd; unread: boolean }) {
   const example = view.end === "mention" && view.example_item && view.example_namespace;
   return (
     <div>
       <p className="m-0 [overflow-wrap:anywhere]">
         {endLine(address, view)}
-        {view.end === "mention" && !example && `, ${NO_EXAMPLE}`}
+        {view.end === "mention" && !example && `, ${unread ? EXAMPLE_UNREAD : NO_EXAMPLE}`}
         {example && (
           <>
             , mentioned in {view.example_namespace}:{" "}
@@ -114,8 +121,16 @@ const targets = (r: ReResolved["before"]) => (r.targets.length ? r.targets.join(
 /** A re-resolved mention in words: the item, then what it resolves to now and after. */
 export const movedLine = (r: ReResolved) => `${r.namespace}: ${r.item}: ${targets(r.before)} → ${targets(r.after)}`;
 
-/** How many mentions a decision resolves differently, in words. */
+const pairKey = (p: SuggestedPair) => `${p.kind}/${p.left}/${p.right}`;
+
+/** The pairs of a page whose example read ran out of time: the page does not say which
+ *  end's read it left, so each of its name-only ends with no example says it was not read. */
+const unreadOn = (page: SuggestionsAnswer) => (page.degraded?.includes(EXAMPLES_UNREAD) ? page.pairs.map(pairKey) : []);
+
+/** How many mentions a decision resolves differently, in words, or that they could not be
+ *  read in time. A repeat of a decision in force reads none and answers no count either. */
 export function previewLine(a: DecideAnswer): string {
+  if (a.re_resolved_total == null && a.degraded?.includes(MENTIONS_UNREAD)) return PREVIEW_UNREAD;
   const n = a.re_resolved_total ?? 0;
   const more = a.re_resolved_capped ? " or more" : "";
   return `${n}${more} mention${n === 1 && !more ? "" : "s"} you can read resolve${n === 1 && !more ? "s" : ""} differently.`;
@@ -154,6 +169,8 @@ export function EntitySuggestionsPanel() {
   // The namespace's entity kinds; null until read, or when they could not be read.
   const [kinds, setKinds] = useState<string[] | null>(null);
   const [page, setPage] = useState<SuggestionsAnswer | null>(null);
+  // The pairs of the pages read whose example read ran out of time (`unreadOn`).
+  const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<unknown>(null);
   const [absent, setAbsent] = useState(false);
   const [reads, setReads] = useState(0);
@@ -186,7 +203,11 @@ export function EntitySuggestionsPanel() {
       setPage(null);
       setError(null);
       listEntitySuggestions({ org, namespace }, filters, { signal })
-        .then((p) => live() && setPage(p))
+        .then((p) => {
+          if (!live()) return;
+          setPage(p);
+          setUnread(new Set(unreadOn(p)));
+        })
         .catch((e: unknown) => {
           if (!live()) return;
           if (isOpAbsent(e)) setAbsent(true);
@@ -212,6 +233,7 @@ export function EntitySuggestionsPanel() {
       );
       if (read.signal.aborted) return;
       setPage({ ...next, pairs: [...page.pairs, ...next.pairs] });
+      setUnread((u) => new Set([...u, ...unreadOn(next)]));
       setMore({ reading: false, error: null });
     } catch (e) {
       if (!read.signal.aborted) setMore({ reading: false, error: e });
@@ -273,13 +295,10 @@ export function EntitySuggestionsPanel() {
           )}
           <ol className="m-0 list-none space-y-3 p-0">
             {page.pairs.map((p, i) => (
-              <li
-                key={`${p.kind}/${p.left}/${p.right}`}
-                className="space-y-1 rounded-md border border-border p-3 text-sm"
-              >
+              <li key={pairKey(p)} className="space-y-1 rounded-md border border-border p-3 text-sm">
                 <p className="m-0 font-medium">{p.kind}</p>
-                <End address={p.left} view={p.left_view} />
-                <End address={p.right} view={p.right_view} />
+                <End address={p.left} view={p.left_view} unread={unread.has(pairKey(p))} />
+                <End address={p.right} view={p.right_view} unread={unread.has(pairKey(p))} />
                 <p className="m-0 text-text-muted">{evidenceLine(p)}</p>
                 <p className="m-0 text-text-muted">
                   Opened <ListTime time={p.opened_at} quiet />

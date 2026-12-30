@@ -37,6 +37,7 @@ import { Bots } from "./Bots";
 import { OperatorAccess } from "./OperatorAccess";
 import { OwnerAddress } from "./OwnerAddress";
 import { DeleteOrg } from "./DeleteOrg";
+import { isPerson, RemovePersonAction } from "./RemovePerson";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -615,7 +616,8 @@ function UserListTable({
 }: {
   rows: AdminUserRow[];
   filter: Filter;
-  /** The org whose org admins the reader may change, or null. */
+  /** The org whose org admins the reader may change and whose people it may remove, or
+   *  null. */
   adminsOf: string | null;
   /** How many org admins the org has, or null where the server does not say. */
   orgAdminCount: number | null;
@@ -708,7 +710,17 @@ function UserListTable({
             ? [
                 {
                   label: (
-                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onUsersChanged} />
+                    <div className="flex flex-wrap gap-2">
+                      <OrgAdminAction
+                        org={adminsOf}
+                        user={u}
+                        orgAdminCount={orgAdminCount}
+                        onChanged={onUsersChanged}
+                      />
+                      {u.is_service_account !== true && isPerson(u.subject) && (
+                        <RemovePersonAction org={adminsOf} subject={u.subject} onRemoved={onUsersChanged} />
+                      )}
+                    </div>
                   ),
                 },
               ]

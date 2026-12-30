@@ -19,7 +19,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, label_scope
+from server.core import audit_label, ch_params, governance_journal, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -27,6 +27,7 @@ from server.core.ch import (
     plain_reads,
     query_step_tag,
     sequential_reads,
+    uncounted_in_request,
 )
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import (
@@ -38,7 +39,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, key_names, target_of
+from server.core.naming import is_mirror_name, is_shadow, key_names, target_of, target_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -478,10 +479,11 @@ async def known_uris(
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
     and head is all it reads, and the label columns too while the label condition leaves
-    rows of the namespace out, so a head it leaves out is unknown."""
+    rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
+    is judged under its target's scope (`label_hidden`)."""
     if not source_uris:
         return set()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await label_scope.scope(org, [target_of(namespace)])
     return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
 
 
@@ -653,12 +655,14 @@ async def admitted_heads(
     """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
     `columns` and the label columns, less the heads the label condition leaves out: what a
     read that serves a head's existence, revision or labels without its text answers
-    from."""
+    from. A derived shadow's head is judged under its target's scope with its entries too,
+    which a capped shadow's head is judged by (`label_scope.admits`)."""
     if not source_uris:
         return {}
-    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    entries = ("input_namespaces",) if is_shadow(namespace) else ()
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS, *entries)
     heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
-    return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
+    return _admitted(heads, namespace, await label_scope.scope(org, [target_of(namespace)]))
 
 
 def _admitted(
@@ -680,14 +684,22 @@ async def label_hidden(
     *,
     own_write: bool = False,
     ch: _CHClient | None = None,
+    scope: label_scope.LabelScope | None = None,
 ) -> set[str]:
     """The sources among `source_uris` whose newest row, a deleted one included, the label
     condition leaves out: each answers as missing, at every time. Empty, with no read,
-    while the condition leaves no row of the namespace out. `own_write` is as in
-    `get_many_by_uris`."""
+    while the condition leaves no row of the namespace out; a derived shadow is always
+    read, its rows judged by label set under its target's scope (`label_scope.scope`).
+    Outside a request (a worker, auth off, a process with no loader) that scope is the
+    plain filter of the target, which reads no set of its shadow, so every shadow source
+    answers as missing there, as it does from `revision_heads`, `known_uris` and
+    `admitted_heads`: a worker that reads a shadow's heads does not call them.
+    `own_write` is as in `get_many_by_uris`. `scope` is the request's scope of
+    `namespace`'s target when the caller took it already."""
     if not source_uris:
         return set()
-    scope = await label_scope.scope(org, [namespace])
+    if scope is None:
+        scope = await label_scope.scope(org, [target_of(namespace)])
     if not scope.leaves_out(namespace):
         return set()
     return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
@@ -734,17 +746,18 @@ async def _by_label(
     into the rows `scope` keeps of those each is judged by, by address, and the sources
     whose judged rows it keeps none of. Under `namespace` alone a source is judged by its
     newest row, whose label columns are read only while `scope` leaves rows of the
-    namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
-    under its derived shadow (`label_scope.judged_rows`). Each name is read apart, the
-    reads sent at once (`_newest`): one statement of `loom.documents`, and under the
-    Postgres authority a read of the name's committed heads too, for a head still owed
-    above ClickHouse's row a read of the `purged` privacy removal records at its address
-    (`_of_purged_documents`), and a second statement of `loom.documents` at sequential
-    consistency for a published head newer than the row ClickHouse showed, for a head at
-    such a record's address that is matched, gone or at another version, or, with
-    `own_write`, for a row no head answers for."""
+    namespace out, and under a derived shadow with its entries, which a capped shadow's
+    row is judged by; with `both_names`, by its newest rows under `namespace`, a target, and
+    under its derived shadow (`label_scope.judged_rows`), read uncounted in a request.
+    Each name is read apart, the reads sent at once (`_newest`): one statement of
+    `loom.documents`, and under the Postgres authority a read of the name's committed
+    heads too, for a head still owed above ClickHouse's row a read of the `purged` privacy
+    removal records at its address (`_of_purged_documents`), and a second statement of
+    `loom.documents` at sequential consistency for a published head newer than the row
+    ClickHouse showed, for a head at such a record's address that is matched, gone or at
+    another version, or, with `own_write`, for a row no head answers for."""
     names = key_names(namespace) if both_names else [namespace]
-    if both_names:
+    if both_names or is_shadow(namespace):
         columns = _SOURCE_JUDGED
     else:
         columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
@@ -891,6 +904,30 @@ async def _newest(
     ch: _CHClient | None,
     columns: tuple[str, ...] = (),
     own_write: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it (`_newest_rows`). Inside a
+    request a derived shadow's is read uncounted (`ch.uncounted_in_request`): in no `ch` or
+    `pg` part of `Server-Timing`, the request's ledger row or its write trace, its
+    statements under the op in `log_comment`. Its rows are read under every label
+    and judged after the read, and what the read costs depends on what the shadow holds at
+    the addresses (the bytes of the first statement, and under the Postgres authority the
+    statements a head owed, unbacked or headless takes), so a row the caller's labels hide
+    there must add nothing to the request's counted work. A row the caller is served there
+    adds nothing either. A worker pass reads for no caller, and counts the read."""
+    with uncounted_in_request(is_shadow(namespace)):
+        return await _newest_rows(
+            org, namespace, source_uris, include_superseded, ch, columns, own_write
+        )
+
+
+async def _newest_rows(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    include_superseded: bool,
+    ch: _CHClient | None,
+    columns: tuple[str, ...],
+    own_write: bool,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
     those columns alone (`source_uri` and `version` among them). A head still owed above
@@ -1721,30 +1758,41 @@ async def revision_heads(
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
     it is. A head is not confirmed against ClickHouse here: one that owes nothing
-    answers though ClickHouse holds no row at its version."""
+    answers though ClickHouse holds no row at its version. Inside a request a derived
+    shadow's are read uncounted, as `_newest` reads them, and the label scope
+    `label_hidden` judges them by, their target's, is taken first, whatever the shadow
+    holds: built inside the read, which takes it only for a live head, it would fill the
+    request's memo of scopes only where the shadow holds one."""
     from server.core import pg
 
     if not source_uris:
         return {}
+    shadow = is_shadow(namespace)
+    scope = (
+        await label_scope.scope(org, [target_of(namespace)]) if shadow and hidden is None else None
+    )
     ch = ch or _default_client()
     authority = pg.enabled()
-    newest = await _revision_rows(ch, org, namespace, source_uris, authority)
-    if authority:
-        from server.knowledge.store import pg_documents
+    with uncounted_in_request(shadow):
+        newest = await _revision_rows(ch, org, namespace, source_uris, authority)
+        if authority:
+            from server.knowledge.store import pg_documents
 
-        heads = await pg_documents.head_revisions(
-            org, namespace, {u: newest[u][0].version if u in newest else 0 for u in source_uris}
-        )
-        for uri, head in heads.items():
-            # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
-            if uri not in newest or newest[uri][0].version < head.version:
-                newest[uri] = (
-                    RevisionHead(head.revision, head.version, head.text_bytes),
-                    head.deleted,
-                )
-    found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
-    if hidden is None:
-        hidden = await label_hidden(org, namespace, list(found), ch=ch)
+            heads = await pg_documents.head_revisions(
+                org,
+                namespace,
+                {u: newest[u][0].version if u in newest else 0 for u in source_uris},
+            )
+            for uri, head in heads.items():
+                # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
+                if uri not in newest or newest[uri][0].version < head.version:
+                    newest[uri] = (
+                        RevisionHead(head.revision, head.version, head.text_bytes),
+                        head.deleted,
+                    )
+        found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+        if hidden is None:
+            hidden = await label_hidden(org, namespace, list(found), ch=ch, scope=scope)
     return {uri: head for uri, head in found.items() if uri not in hidden}
 
 
@@ -1906,38 +1954,42 @@ async def document_heads(
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
     have yet counts, and Postgres reads the row of such a head alone. A head is not
     confirmed against ClickHouse here: one that owes nothing answers though ClickHouse
-    holds no row at its version. `own_write` is as in `get_many_by_uris`."""
+    holds no row at its version. `own_write` is as in `get_many_by_uris`. Inside a request
+    a derived shadow's are read uncounted, as `_newest` reads them."""
     from server.core import pg
 
     if not source_uris:
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with _first_read(own_write, postgres=authority):
-        newest = await _head_rows(ch, org, namespace, source_uris, authority or deleted)
-    if authority:
-        from server.knowledge.store import pg_documents
+    with uncounted_in_request(is_shadow(namespace)):
+        with _first_read(own_write, postgres=authority):
+            newest = await _head_rows(ch, org, namespace, source_uris, authority or deleted)
+        if authority:
+            from server.knowledge.store import pg_documents
 
-        heads = await pg_documents.head_hashes(
-            org, namespace, {u: newest[u].version if u in newest else 0 for u in source_uris}
-        )
-        for uri, head in heads.items():
-            # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
-            if uri not in newest or newest[uri].version < head.version:
-                newest[uri] = DocumentHead(
-                    head.version,
-                    head.content_sha256,
-                    head.user_id,
-                    head.revision,
-                    head.deleted,
-                    head.reach_removed,
-                )
-        live = (u for u, head in newest.items() if not head.deleted)
-        headless = _headless(own_write, live, heads)
-        if headless:
-            with sequential_reads():
-                confirmed = await _head_rows(ch, org, namespace, headless, True)
-            _adopt(newest, headless, confirmed)
+            heads = await pg_documents.head_hashes(
+                org,
+                namespace,
+                {u: newest[u].version if u in newest else 0 for u in source_uris},
+            )
+            for uri, head in heads.items():
+                # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
+                if uri not in newest or newest[uri].version < head.version:
+                    newest[uri] = DocumentHead(
+                        head.version,
+                        head.content_sha256,
+                        head.user_id,
+                        head.revision,
+                        head.deleted,
+                        head.reach_removed,
+                    )
+            live = (u for u, head in newest.items() if not head.deleted)
+            headless = _headless(own_write, live, heads)
+            if headless:
+                with sequential_reads():
+                    confirmed = await _head_rows(ch, org, namespace, headless, True)
+                _adopt(newest, headless, confirmed)
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 
 
@@ -2333,16 +2385,18 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
 
 
 def not_replaced_sql(
-    params: dict[str, Any], org: str, namespaces: Sequence[str], exclude_replaced: bool
+    params: dict[str, Any], org: str, scope: label_scope.LabelScope, exclude_replaced: bool
 ) -> str:
-    """' AND …' leaving out the documents a live replaces edge names when
-    `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else ''."""
+    """' AND …' leaving out the documents, under every name the read's label `scope`
+    reads, that a live replaces edge names whose declaring document no label hides from
+    the caller, when `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else
+    ''."""
     if not exclude_replaced:
         return ""
     # Imported here: the links store imports this module.
     from server.knowledge.store.document_links import replaced_targets_sql
 
-    return replaced_targets_sql(params, org, namespaces)
+    return replaced_targets_sql(params, org, scope)
 
 
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
@@ -2355,16 +2409,18 @@ def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str
 def property_equals_sql(
     params: dict[str, Any],
     org: str,
-    namespaces: Sequence[str],
+    names: Sequence[str],
     pairs: Mapping[str, str] | None,
 ) -> str:
     """' AND …' keeping the documents whose current parse record holds every pair of
-    `pairs` (`property_equals`), read from the records alone; '' for none."""
+    `pairs` (`property_equals`), read from the records alone; '' for none. `names`: every
+    name the statement reads documents under (`label_scope.read_names`), since a labelled
+    document's record is stored under its target's shadow."""
     if not pairs:
         return ""
     held = document_parses.property_terms(pairs, params)
     return " AND " + document_parses.current_semi_join(
-        params, org=org, namespaces=namespaces, where=held
+        params, org=org, namespaces=names, where=held
     )
 
 
@@ -2414,8 +2470,8 @@ async def documents_term(
             tags_none=tags_none,
             dated=dated,
         )
-        where += property_equals_sql(params, org, namespaces, property_equals)
-        where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+        where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
+        where += not_replaced_sql(params, org, scope, exclude_replaced)
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
@@ -2428,11 +2484,12 @@ async def documents_term(
 def protected_term(params: dict[str, Any], prefixes: Sequence[tuple[str, str]]) -> str:
     """A list term keeping the protected documents: those a person protected one by one,
     and those under one of `prefixes`, (namespace, prefix) pairs ('' covers a whole
-    namespace); sets its parameters in `params`."""
+    namespace), a prefix covering its namespace's derived shadow too, whose writes the
+    namespace's rules judge; sets its parameters in `params`."""
     params["protected_prefixes"] = sorted(set(prefixes))
     return (
-        "(protected_by != '' OR arrayExists(p -> namespace = p.1 AND startsWith(source_uri,"
-        " p.2), {protected_prefixes:Array(Tuple(String, String))}))"
+        f"(protected_by != '' OR arrayExists(p -> {target_sql()} = p.1"
+        " AND startsWith(source_uri, p.2), {protected_prefixes:Array(Tuple(String, String))}))"
     )
 
 
@@ -2475,7 +2532,8 @@ async def list_with_chunk_counts(
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
         include_superseded=include_superseded,
@@ -2486,8 +2544,8 @@ async def list_with_chunk_counts(
     extra_where += prefixes_sql(params, uri_prefixes or (), contains=uri_contains)
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
-    extra_where += property_equals_sql(params, org, namespaces, property_equals)
-    extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    extra_where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
+    extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -2634,7 +2692,8 @@ async def directory_entries(
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
     where += list_filters_sql(
@@ -2644,7 +2703,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
-    where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.
@@ -3108,7 +3167,12 @@ async def insert_many(
     refused (503) before anything is written, under either authority; a tombstone and
     a retired row store no text and need no name. The argument has no default, so no
     writer reaches the store unchecked. Rows a Postgres commit admitted are published
-    by the delivery worker without a second admission."""
+    by the delivery worker without a second admission.
+
+    Inside a removal its store records (`governance_journal.removal` with
+    `at_store_write`), the removal's governance record goes once the refusals above
+    passed: under the ClickHouse authority right before the first write, under the
+    Postgres authority in the heads' commit. A refused tombstone leaves no record."""
     from server.core import pg
 
     if not rows:
@@ -3118,6 +3182,7 @@ async def insert_many(
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
+        await governance_journal.record_pending()
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
         except asyncio.CancelledError as e:  # its row may land: the writer keeps its chunks

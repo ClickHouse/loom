@@ -615,10 +615,11 @@ async def test_a_failed_retirements_repair_retires_only_the_links_written_before
 async def test_a_claimed_retirements_repair_retires_by_the_bound_its_payload_carries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bounded: bool
 ) -> None:
-    """Under the Postgres authority the repair runs a claimed job, whose failure has no
-    creation time (`_claimed`). Fails when the repair, with no time to bound it, retires
-    the link a later capture wrote of a version that stands; or when a failure that
-    records no bound retires anything rather than being given up."""
+    """Under the Postgres authority the repair runs a claimed job (`_claimed`), created
+    once the failure was recorded. Fails when the repair bounds the retirement by that
+    time rather than the payload's, and retires the link a later capture wrote of a
+    version that stands; or when a failure that records no bound retires anything rather
+    than being given up."""
     ch = _world(tmp_path, monkeypatch)
     await ch.execute(_turn(SHADOW, TURN_NEXT, "the next capture turn"))
     await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
@@ -655,7 +656,7 @@ async def test_a_claimed_retirements_repair_retires_by_the_bound_its_payload_car
         summary=dict(new.summary),
     )
     claimed = pf._claimed(job)
-    assert claimed.created_at is None and claimed.job is job
+    assert claimed.created_at == NOW and claimed.job is job
     result = await _retried(monkeypatch, ch, claimed)
     if bounded:
         assert (result.retried, result.resolved, result.abandoned) == (True, True, False)

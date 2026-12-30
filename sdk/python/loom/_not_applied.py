@@ -114,9 +114,9 @@ def check_applied(
 ) -> None:
     """Raise when the answer shows a field of `loom.ops.APPLIED_FIELDS[op]` the request
     sent was not applied (`missing_fields`); `headers` are the headers the request went
-    out with. `stored` is True for an op that is not read-only. A private save stored where
-    others read it raises `PrivateNotKept`. The error carries the answer's `request_id` and
-    HTTP `status`."""
+    out with. An acknowledged decision preview, like a read, stores nothing. A private
+    save stored where others read it raises `PrivateNotKept`. The error carries the
+    answer's `request_id` and HTTP `status`."""
     from loom.ops import APPLIED_FIELDS, OPS  # generated; imported lazily to keep import time low
 
     asked = op in _PRIVATE_SAVES and payload.get("private") and not payload.get("dry_run")
@@ -134,7 +134,14 @@ def check_applied(
     missing = missing_fields(checked, payload, answer, audience_header=audience_sent(headers))
     if missing:
         fields = [f.removeprefix(_EACH) for f in missing]
-        _raise(not_applied_error(op, fields, not OPS[op].read_only), request_id, status)
+        preview = (
+            op == "decision.review"
+            and payload.get("dry_run") is True
+            and answer.get("dry_run") is True
+            and "dry_run" not in missing
+        )
+        stored = not OPS[op].read_only and not preview
+        _raise(not_applied_error(op, fields, stored), request_id, status)
 
 
 def check_download_audience(

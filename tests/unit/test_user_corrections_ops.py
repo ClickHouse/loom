@@ -422,6 +422,7 @@ class _Writes:
     id, the rows at the team key, and every pin and set with the answer each gives."""
 
     def __init__(self) -> None:
+        self.keys: list[Any] = []
         self.live: list[dict[str, Any]] = []
         self.row: MemoryRow | None = None
         self.held: list[dict[str, Any]] = []
@@ -436,6 +437,7 @@ class _Writes:
         return self.live
 
     async def get_by_id(self, memory_id: str, **kw: Any) -> MemoryRow | None:
+        self.keys.append(kw.get("at_key"))
         return self.row if self.row is not None and self.row.memory_id == memory_id else None
 
     async def rows_at_keys(
@@ -496,7 +498,7 @@ def _held(sha: str, status: str = "active", duplicate_of: str = "") -> dict[str,
 
 def _stated(table: _Store, writes: _Writes, row: MemoryRow) -> None:
     table.groups[DANA] = [_group(stated_key=row.memory_key)]
-    writes.live = [{"memory_id": row.memory_id}]
+    writes.live = [row.model_dump()]
     writes.row = row
 
 
@@ -507,6 +509,7 @@ async def test_stated_offer_team_pins_no_second_row(
     _stated(table, writes, _row("package manager", []))
     out = await _accept("team")
     (pin,) = writes.pins
+    assert writes.keys == [("claude-code", "-", "S-1", "package manager")]
     # Pinned at its own identity, refused if it changed since it was read.
     assert (pin.memory_key, pin.session_id, pin.pinned, pin.if_match_sha256) == (
         "package manager",

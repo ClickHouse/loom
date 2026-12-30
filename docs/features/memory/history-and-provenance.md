@@ -46,9 +46,10 @@ rules' reasons. It changes no step: the label a printed line carries says the me
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
 maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
-lists only when it serves the people fields or a field of the review, and a decision with a
-check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
-person kept it reads `source_removed` instead of a source recheck
+lists only when it serves the people fields or a field of the review and never for a `high`
+decision it serves without its value, and a decision with a check flag nobody reviewed
+`check_flags_open`; a decision whose document was removed while a person kept it reads
+`source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -759,7 +760,10 @@ recorded, was deleted or is out of reach.
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
   `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
-- A session digest lists the keys it compressed (`derived_from` on a `summary` hit).
+- A session digest lists the keys it compressed, a current-state observation the key of the
+  memory row it repeats and a derived aggregate the keys of the memories whose derived
+  facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an
+  `observation` and a `derived` hit).
 - `memory.lineage` (`scope="shared"`) walks a shared memory's promotion: the event, who
   promoted it, the supporting rows, the learnings candidate it came from when one matches
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
@@ -948,7 +952,19 @@ and a reviewer's `note` are served only to writers of the namespace. `loom revie
 `decision.review` is a person's review of one decision, by its `memory_id`. `confirm`,
 `correct`, `reject` and `accept` name the `content_sha256` the person read in
 `if_match_sha256`; a review of other content than that hash answers 409 and writes
-nothing.
+nothing. The hash covers the statement. An edit to the owner, due date or decision maker
+can leave it unchanged. Read `memory.get_by_id` with `include_review_text` set to
+`true`. Send both versions from the same answer when you preview or save a review.
+
+- `if_version` takes `version_text` and checks the memory row.
+- `if_record_version` takes `review_record_version` and checks the assignment record.
+  Send the string unchanged. It identifies both the record and its version.
+  A record write or restoring an earlier revision can change who owns the decision
+  while the memory row stays the same. The value `absent` checks that the writer
+  still has no active record.
+
+A mismatch returns 409 without writing a review. Reload the decision and check the new
+details before trying again.
 
 - `action=confirm` says the decision is right as written. A confirm of a decision mined
   from a discussion (a meeting, a chat conversation, an email thread or an issue) says the
@@ -1250,11 +1266,19 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
   ranked rows the window leaves out: a memory's key is listed also when those rows hold
   only a chunk of its long value, its current-state observation, a session digest that
-  compressed it, or a session passage whose extraction served that memory first. A
-  precedent lists the key when its window held the memory's row. For a profile key it
-  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
-  every cached answer and precedent in the org whose window held that key, in every
-  namespace.
+  compressed it, a derived aggregate that lists a fact derived from it, or a session
+  passage whose extraction served that memory first. No answer is cached from an entity
+  summary, which restates memories and carries none of their keys. A precedent lists the
+  key when a hit of its window had the memory's key, and none is stored for a window that
+  holds an entity summary, or a hit that quotes a memory under another key (a chunk with a
+  parent memory, a digest of memories it names, an observation, a derived aggregate) while
+  no hit of the window has that memory's key. For a profile key it reaches, the deletion is
+  org-wide: every user's profile has the same key, so it clears every cached answer and
+  precedent in the org whose window held that key, in every namespace. `cache_rows_deleted`
+  and `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone
+  (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
+  from its memory): a row of another namespace that listed the key is deleted and not
+  counted.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.

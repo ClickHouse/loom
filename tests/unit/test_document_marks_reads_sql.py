@@ -201,7 +201,13 @@ async def test_the_stale_page_leaves_out_a_document_a_live_replaces_edge_names(
             f" content_sha256) VALUES ('acme', 'docs', '{uri}', 'text', 1, 'h{n}')"
         )
         await _mark(ch, n, uri)
-    # A document of another namespace replaces a.md; its edge naming b.md has ended.
+    # A document of another namespace replaces a.md; its edge naming b.md has ended. The
+    # replacer is a live plain document with no removal entry: an edge counts only when no
+    # label hides its declaring document from the caller.
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " content_sha256) VALUES ('acme', 'drafts', 'doc://new.md', 'text', 1, 'h0')"
+    )
     edges = [(1, "doc://a.md", 1, False), (2, "doc://b.md", 1, False), (2, "doc://b.md", 2, True)]
     for n, uri, version, ended in edges:
         tomb = f"toDateTime64('{T0}', 3)" if ended else "NULL"

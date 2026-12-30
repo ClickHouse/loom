@@ -216,7 +216,21 @@ def test_a_user_erasure_reads_the_users_keys_before_their_memory_rows_go(tmp_pat
 
 def test_a_redact_deletes_the_answers_that_quoted_the_key(tmp_path) -> None:
     ch = _LocalCH(tmp_path)
-    assert asyncio.run(redaction.delete_code_answers_by_key("o", "bob_decision", ch=ch)) == 1
+    deleted = redaction.delete_code_answers_by_key(
+        "o", "bob_decision", namespace="decisions", ch=ch
+    )
+    assert asyncio.run(deleted) == 1
+    assert ch.left() == ["answer 1", "answer 3", "answer 4", "answer 5"]
+
+
+def test_a_redact_counts_the_answers_written_from_its_own_namespaces_memory(tmp_path) -> None:
+    """The answer that quoted the key was written from the memory of `decisions`. A redact
+    of a key of that name in another namespace deletes it, as the delete matches the key
+    across the org, and counts none: its count is of the answers written from the redacted
+    memory's own namespace. Fails when the count covers the org."""
+    ch = _LocalCH(tmp_path)
+    deleted = redaction.delete_code_answers_by_key("o", "bob_decision", namespace="other", ch=ch)
+    assert asyncio.run(deleted) == 0
     assert ch.left() == ["answer 1", "answer 3", "answer 4", "answer 5"]
 
 
@@ -295,7 +309,9 @@ def test_the_reads_that_decide_a_code_answer_delete_are_sequential() -> None:
             return []
 
     asyncio.run(redaction.keys_redacted("o", "decisions", ["alice_decision"], ch=_CH()))
-    asyncio.run(redaction.delete_code_answers_by_key("o", "alice_decision", ch=_CH()))
+    asyncio.run(
+        redaction.delete_code_answers_by_key("o", "alice_decision", namespace="decisions", ch=_CH())
+    )
     asyncio.run(graph_steps.delete_code_answers_by_namespace("o", "decisions", ch=_CH()))
     asyncio.run(graph_steps.delete_code_answers_by_user("o", "alice", ch=_CH()))
     assert len(seen) >= 4

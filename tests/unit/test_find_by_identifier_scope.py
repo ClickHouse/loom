@@ -24,7 +24,15 @@ class _FakeCH:
 def _run(**kw):
     ch = _FakeCH()
     asyncio.run(
-        memory_repo.find_by_identifier(org="o", namespace="n", identifiers=["117585"], ch=ch, **kw)
+        memory_repo.find_by_identifier(
+            org="o",
+            namespace="n",
+            identifiers=["117585"],
+            session_id=None,
+            session_ids=[],
+            ch=ch,
+            **kw,
+        )
     )
     return ch
 
@@ -80,7 +88,12 @@ def test_long_numbers_match_on_digits_alone() -> None:
 
     asyncio.run(
         memory_repo.find_by_identifier(
-            org="o", namespace="ns", identifiers=["20202201042", "SamRivera"], ch=_CH()
+            org="o",
+            namespace="ns",
+            identifiers=["20202201042", "SamRivera"],
+            ch=_CH(),
+            session_id=None,
+            session_ids=[],
         )
     )
     assert "replaceRegexpAll(content_excerpt, '[^0-9]', '')" in seen["sql"]

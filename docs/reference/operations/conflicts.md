@@ -73,7 +73,7 @@ Accept reviewed update suggestions, each on its own.
 
 ## `conflicts.list`
 
-List unresolved conflicts: memories flagged as contradicting another, each with its peers' ids in `conflict_with`.
+List unresolved conflicts and the memory IDs in each row's `conflict_with`.
 
 `POST /v1/conflicts.list` · MCP `loom_conflicts_list` · role `viewer` · read · stable
 
@@ -108,9 +108,9 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 
 ## `conflicts.propose_revision`
 
-Return non-destructive revise/contract/allow suggestions.
+Get a suggestion for `memory_id` and `peer_id` without changing memory and check both sources and dates before deciding.
 
-`POST /v1/conflicts.propose_revision` · not served over MCP · role `viewer` · read · experimental
+`POST /v1/conflicts.propose_revision` · MCP `loom_conflicts_propose_revision` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

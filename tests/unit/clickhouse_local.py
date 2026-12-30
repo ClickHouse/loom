@@ -294,6 +294,11 @@ class RecordedCH(LocalCH):
         self.answers.append((sql, dict(params or {}), rows))
         return rows
 
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        """The first row of `sql`, kept as `query_all` keeps each statement."""
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
+
 
 # The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
 FACT_READ = "{internal_limit:UInt32}"

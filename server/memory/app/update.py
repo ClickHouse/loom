@@ -104,9 +104,11 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
+    KeyInNamespace,
     identity_key,
     identity_of,
     json_column,
+    key_in_namespace,
     row_field,
     serves_unread_text,
     version_over,
@@ -245,7 +247,10 @@ async def _supersede_and_probe(
 
 
 async def handle_memory_update_by_id(
-    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+    input: MemoryUpdateByIdInput,
+    *,
+    in_namespace: str | None = None,
+    at_key: KeyInNamespace | None = None,
 ) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
@@ -254,6 +259,7 @@ async def handle_memory_update_by_id(
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
+    `at_key` also restricts the read to the selected writer and key within that namespace.
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
     after its checks, with updated=False, and stores nothing.
@@ -295,12 +301,13 @@ async def handle_memory_update_by_id(
     existing = await memory_repo.get_by_id(
         input.memory_id,
         org=input.org,
-        namespace=namespace,
+        namespace=in_namespace if at_key is not None and in_namespace is not None else namespace,
         fresh=True,
         # With a hash precondition the read must be of the latest version.
         strong=True,  # always — the head feeds a write
         scope=WHOLE_NAMESPACE,
         own_actor=own,
+        at_key=at_key,
     )
     if existing is None:
         return _no_live_row()
@@ -324,6 +331,7 @@ async def handle_memory_update_by_id(
             existing,
             ch,
             op="memory.update_by_id",
+            own_actor=own,
             relabel=None if shared is None else shared.columns,
         )
     if not out.updated:
@@ -372,7 +380,9 @@ async def revise_fetched_row(
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
-        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+        return await _update_live_row(
+            input, existing, get_client(), op=op, if_match_version=existing.version
+        )
 
 
 @contextmanager
@@ -393,22 +403,23 @@ async def revise_as_pipeline(
     memory_id: str,
     value: str,
     *,
+    at_key: KeyInNamespace,
     if_match_sha256: str,
     if_match_files: Sequence[str],
+    if_match_version: int | None = None,
     files: Sequence[str] | None = None,
     tags: Sequence[str] | None = None,
     owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
-    """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
-    namespace itself, so no caller is authorized: `value` over the head that hashes
-    `if_match_sha256` and holds the files `if_match_files` (409 PRECONDITION_FAILED once
-    either moved: what the pipeline derived from them is of another head), the row's
-    cap kept, and `files` and `tags` in place of the row's when given (a caller's
-    revision keeps the files). Nobody asked for the revision, so it is refused (409) over
-    a head someone stands behind or that is not `active` (`_refuse_stood_behind`), and it
-    changes this row alone: it is refused (409) where a caller's would mark the row a
-    duplicate, flag or retire a peer, or, unless `owed_ok`, queue the pair for the
-    conflict resolver (`_refuse_unsettled`), and it retires no same-key row. With
+    """Revise the writer and key a Loom pipeline read in this namespace.
+    The pipeline has no caller to authorize. Its inputs must still match the head's
+    hash, files and any version supplied, or the write fails with 409 PRECONDITION_FAILED.
+    An adoption supplies the version because it replaces the row's tags. It keeps the
+    row's cap and replaces `files` and `tags` when supplied. The write requires an
+    active head that nobody stands behind (`_refuse_stood_behind`). It changes only
+    this row and retires no other row at the same key. It fails with 409 if it would
+    mark a duplicate, flag or retire a peer, or, unless `owed_ok`, queue a pair for
+    the conflict resolver (`_refuse_unsettled`). With
     `owed_ok` (an extraction adopting an undecided memory a user decided) a `clear`
     revision that owes the resolver a judgement is written with its owed mark, so the
     resolver judges it as any decided write. The version stays its writer's row and is
@@ -416,7 +427,13 @@ async def revise_as_pipeline(
     import server.memory.store as memory_repo
 
     existing = await memory_repo.get_by_id(
-        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        memory_id,
+        org=org,
+        namespace=namespace,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+        at_key=at_key,
     )
     if existing is None:
         return MemoryUpdateByIdOutput(updated=False)
@@ -434,6 +451,7 @@ async def revise_as_pipeline(
         get_client(),
         op="memory.update_by_id",
         pipeline=True,
+        if_match_version=if_match_version,
         if_match_files=if_match_files,
         files=files,
         owed_ok=owed_ok,
@@ -462,7 +480,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     existing = await memory_repo.get_by_id(
         memory_id,
         org=input.org,
-        namespace=input.namespace,
+        namespace=str(candidates[0]["namespace"]),
+        at_key=candidate_key(candidates[0], input.memory_key),
         fresh=True,
         strong=True,  # always — the head feeds a write
         scope=WHOLE_NAMESPACE,
@@ -534,6 +553,12 @@ def ambiguous_key(
     )
 
 
+def candidate_key(candidate: Mapping[str, Any], memory_key: str) -> KeyInNamespace:
+    """The exact writer and key chosen from `live_rows_for_key`. A restore can
+    leave the same ID under several writers and keys in one namespace."""
+    return key_in_namespace({**candidate, "memory_key": memory_key})
+
+
 async def live_rows_for_key(
     input: MemoryUpdateInput | MemoryAmendInput, ch: Any
 ) -> list[dict[str, Any]]:
@@ -574,7 +599,7 @@ async def live_rows_for_key(
             where.append(f"{col} = {{{col}:String}}")
             params[col] = val
     sql = f"""
-        SELECT memory_id, agent, user_id, session_id, version, status
+        SELECT memory_id, namespace, agent, user_id, session_id, version, status
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
@@ -1098,14 +1123,15 @@ async def _update_live_row(
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
-    same_head: bool = False,
+    if_match_version: int | None = None,
+    own_actor: str = "",
     relabel: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`. With `same_head` the update is conditional on
-    `existing`'s version: a revision since, of the tags alone included (which keeps the
-    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
+    whose `files` are not `if_match_files`. With `if_match_version` a revision since
+    the caller's read refuses the update, even a change to tags alone that keeps
+    the content hash. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
     `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
     the revision its key recorded (`_replayed_revision`), before any precondition that
     revision has since moved."""
@@ -1113,7 +1139,7 @@ async def _update_live_row(
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
             return replayed
-    if not (input.if_match_sha256 or same_head):
+    if not input.if_match_sha256 and if_match_version is None:
         with review_policy.known():
             return await _write_revision(
                 input, existing, ch, op=op, pipeline=pipeline, relabel=relabel
@@ -1132,13 +1158,15 @@ async def _update_live_row(
             str(existing.memory_id),
             org=input.org,
             namespace=existing.namespace,
+            at_key=key_in_namespace(existing),
             fresh=True,
             strong=True,
             scope=WHOLE_NAMESPACE,
+            own_actor=own_actor,
         )
-        if head is None:
+        if head is None or head.namespace != existing.namespace:
             return MemoryUpdateByIdOutput(updated=False)
-        if same_head and head.version != existing.version:
+        if if_match_version is not None and head.version != if_match_version:
             raise PreconditionFailedError(
                 "the memory changed since it was read",
                 # A refusal leaves no audit row, so it carries no hash of a `high` row.

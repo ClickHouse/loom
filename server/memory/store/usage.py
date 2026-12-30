@@ -576,7 +576,9 @@ async def live_memories_by_key(
     condition admits take credit."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

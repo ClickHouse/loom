@@ -579,6 +579,7 @@ async def _insert_clickhouse_copies(
     refuse_values: bool,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     reinstates: bool,
+    before_write: Callable[[], Awaitable[None]] | None,
 ) -> int:
     inserted = not rows
     count = 0
@@ -608,6 +609,7 @@ async def _insert_clickhouse_copies(
                 on_send=on_send,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
+                before_write=before_write,
             )
     finally:
         try:
@@ -641,6 +643,7 @@ async def insert_versions_over_heads(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     caused: Sequence[jobs.Spec] = (),
     reinstates: bool = False,
+    before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -672,9 +675,11 @@ async def insert_versions_over_heads(
     is sent, past every refusal before it on ClickHouse, and `on_commit` once
     the rows are in, before holder cleanup or publication can fail. A commit whose
     publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
-    commit, so both land or neither does. `reinstates`: the rows bring back older versions
-    whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
-    its old version even over a live head.
+    commit, so both land or neither does. `before_write`, on ClickHouse: awaited inside the
+    fences once their checks passed, before anything is sent (`write_fence.checked_write`).
+    `reinstates`: the rows bring back older versions whole (`namespace.rollback`), so a
+    hypothesis row among them holds the status tags of its old version even over a live
+    head.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -698,42 +703,24 @@ async def insert_versions_over_heads(
             refuse_values=refuse_values,
             guard_heads=guard_heads,
             reinstates=reinstates,
+            before_write=before_write,
         )
-    check_memory_rows(rows)
-    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
-    heads.update(guard_heads or {})
-    admission = pg_memory.Admission(
-        generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads),
-        head_keys=tuple(heads),
+    if before_write is not None:
+        raise ValueError("only a ClickHouse write runs a step inside its fences")
+    committed = await _commit_over_heads(
+        rows,
+        read,
+        guard_heads=guard_heads,
+        policy=policy,
         sources=sources,
         live_source_matches=live_source_matches,
-        copies={
-            identity_key(r): e
-            for r, e in zip(rows, read, strict=True)
-            if e is not None and r.get("tombstoned_at") is None
-        },
+        documented=documented,
+        documents=documents,
+        follow_ups=then is not None,
+        refuse_values=refuse_values,
+        caused=caused,
+        on_send=on_send,
     )
-    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
-    if on_send is not None:
-        on_send()
-    try:
-        committed = await pg_publish.commit(
-            rows,
-            targets=owed,
-            admission=admission,
-            documents=documents,
-            follow_ups=then is not None,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
-    except pg_memory.HeadMoved:
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
-    except pg_memory.AdmissionMoved:
-        raise pg_memory.AdmissionContendedError(
-            "the write policy changed while it was checked"
-        ) from None
     answer, failed, returned = 0, None, False
     try:
         if on_commit is not None:
@@ -764,6 +751,62 @@ async def insert_versions_over_heads(
     if failed is not None:
         raise failed
     return answer
+
+
+async def _commit_over_heads(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    *,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    policy: Mapping[tuple[str, str], int] | None,
+    sources: Sequence[tuple[str, int]],
+    live_source_matches: Callable[[MemoryRow], bool] | None,
+    documented: Sequence[bool] | None,
+    documents: Sequence[Mapping[str, Any]],
+    follow_ups: bool,
+    refuse_values: bool,
+    caused: Sequence[jobs.Spec],
+    on_send: Callable[[], None] | None,
+) -> pg_memory.Committed:
+    """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
+    beside them and `guard_heads`, admitted only over those very versions, with the
+    targets each row owes, `on_send` called right before it is sent. A moved head or
+    write policy is 503 `ADMISSION_CONTENDED`."""
+    check_memory_rows(rows)
+    heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
+    heads.update(guard_heads or {})
+    admission = pg_memory.Admission(
+        generations=dict(policy or {}),
+        recheck=pg_memory.heads_unchanged(heads),
+        head_keys=tuple(heads),
+        sources=sources,
+        live_source_matches=live_source_matches,
+        copies={
+            identity_key(r): e
+            for r, e in zip(rows, read, strict=True)
+            if e is not None and r.get("tombstoned_at") is None
+        },
+    )
+    plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
+    owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
+    if on_send is not None:
+        on_send()
+    try:
+        return await pg_publish.commit(
+            rows,
+            targets=owed,
+            admission=admission,
+            documents=documents,
+            follow_ups=follow_ups,
+            refuse_values=refuse_values,
+            caused=caused,
+        )
+    except pg_memory.HeadMoved:
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
+    except pg_memory.AdmissionMoved:
+        raise pg_memory.AdmissionContendedError(
+            "the write policy changed while it was checked"
+        ) from None
 
 
 async def _hear_evidence(

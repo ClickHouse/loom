@@ -83,7 +83,7 @@ async def _link(org: str, receipt: str) -> httpx.Response:
     app = FastAPI()
     org_deletion_receipt.attach(app)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://loom.test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         return await client.post("/org/deletion", json={"org": org, "receipt": receipt})
 
 

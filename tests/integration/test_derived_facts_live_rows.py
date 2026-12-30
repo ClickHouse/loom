@@ -79,7 +79,13 @@ async def _aggregate(ch: Any, ns: str) -> dict[str, Any] | None:
     from server.memory.app.retrieval import fetch_derived_aggregate
 
     return await fetch_derived_aggregate(
-        ch, org=ORG, namespace=ns, subject="user", predicate="spent"
+        ch,
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
     )
 
 
@@ -175,7 +181,13 @@ async def test_a_failed_liveness_read_returns_no_aggregate(ch: Any, ns: str) -> 
     from server.memory.app.retrieval import fetch_derived_aggregate
 
     out = await fetch_derived_aggregate(
-        failing, org=ORG, namespace=ns, subject="user", predicate="spent"
+        failing,
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
     )
     assert out is None
     assert failing.statements, "the aggregate issued no statement"
@@ -261,7 +273,13 @@ async def test_the_liveness_read_is_bounded_by_the_matched_keys(ch: Any) -> None
     set_query_tag(tag)
     try:
         out = await fetch_derived_aggregate(
-            ch, org=org, namespace=ns, subject="user", predicate="spent"
+            ch,
+            org=org,
+            namespace=ns,
+            subject="user",
+            predicate="spent",
+            session_id=None,
+            session_ids=[],
         )
     finally:
         set_query_tag("")
@@ -282,9 +300,12 @@ async def test_the_liveness_read_is_bounded_by_the_matched_keys(ch: Any) -> None
     )
     assert len(logged) == 2, logged  # the scalars, then the items
     # Each statement reads the matched operands twice (to aggregate them and to name
-    # their keys) and the versions of the memories at those keys.
+    # their keys) and the versions of the memories at those keys. The scalars name the
+    # source classes of the memories they aggregate too: the operands' keys and the
+    # versions at them once more.
     versions = _OPERANDS + _OPERANDS // _DELETED_EVERY
-    bound = 2 * _OPERANDS + versions + _ROUNDING
-    assert bound < 2 * _OPERANDS + _OTHER_ROWS  # a read of the namespace is over it
-    for statement in logged:
+    items = 2 * _OPERANDS + versions
+    for statement, reads in zip(logged, (items + _OPERANDS + versions, items), strict=True):
+        bound = reads + _ROUNDING
+        assert bound < reads + _OTHER_ROWS  # a read of the namespace is over it
         assert int(statement["read_rows"]) <= bound, (statement, bound)

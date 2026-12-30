@@ -2726,6 +2726,10 @@
             "alias_remove": [
               "body",
               "options"
+            ],
+            "remove": [
+              "body",
+              "options"
             ]
           }
         },
@@ -3815,6 +3819,8 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "if_version",
+          "if_record_version",
           "outcome",
           "reasoning",
           "alternatives",

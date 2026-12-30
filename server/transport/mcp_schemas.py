@@ -31,10 +31,11 @@ if TYPE_CHECKING:
     from server.operations.base import Operation
 
 # The fields an MCP answer fences under any key: on a record copied from outside Loom, or
-# on any. A field fenced only on a record under one key or pair of keys
-# (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
-# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`) shares its name with fields that are not, so it
-# keeps its schema here and sets no length bound (`tests/unit/test_untrusted_fence.py`).
+# on any. A field fenced only on a record under one key or pair of keys, or beside a field
+# its record is told by (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`) shares its
+# name with fields that are not, so it keeps its schema here and sets no length bound
+# (`tests/unit/test_untrusted_fence.py`).
 _FENCED_NAMES = frozenset({*UNTRUSTED_TEXT_FIELDS, *UNTRUSTED_ANY_CLASS_FIELDS})
 
 
