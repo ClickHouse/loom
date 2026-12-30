@@ -633,6 +633,9 @@ async def reextract_paths(
         finally:
             if size > 0:
                 await reads.flush()
+        if size > 0:
+            # a dropped write fails the batch rather than count its paths re-derived
+            reads.check_landed()
     return out
 
 
