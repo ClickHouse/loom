@@ -1141,6 +1141,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.pg_records:writer_heads": (
+        "a redaction's and the decision purge's read of the heads one writer (agent, user, "
+        "session) wrote at named keys, with the removal entries of that writer's memory row "
+        "at the key (`_WRITER_LABEL`): it serves no row, and the redaction judges each head "
+        "by those entries before it changes it (`redaction._postgres_records`)"
+    ),
     "server.memory.store.pg_records:write": (
         "a Postgres record write's reads, under the key's record lock, of the head it replaces "
         "with its writer's label fields and of its own writer's row at the key: it folds onto "

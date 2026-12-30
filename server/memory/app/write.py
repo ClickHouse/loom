@@ -1476,9 +1476,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # so is a type memory.search leaves out: the answer says so once per line, a dry run
     # included, by the type the classify hook resolved or a held row keeps, so the agent can
     # fix its side.
-    advice = value_shape_advisories(input.value, resolved_memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
-        advice.append(unsearchable)
+    advice = _shape_advice(input.value, resolved_memory_type)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -1492,13 +1490,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if held and existing is not None:
         input = _as_held(input, existing)
     if not input._kind_row and not kind_judged:
-        # A held restatement takes the head's type, after `_set_fetch_existing` judged the
-        # write by its own: a caller's write it makes a kind's row is judged again. A write
-        # of a kind's type was judged there, or is an in-process copy of a stored row.
-        input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
-        if input._kind_row and stored_label is not None and stored_label.stored_apart:
-            text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
-            raise labels.not_carried(text, stored_label.names, cause="record")
+        _judge_kind_again(input, stored_label)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1536,6 +1528,26 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
     return out
+
+
+def _shape_advice(value: Any, memory_type: str) -> list[str]:
+    """The advisories of a value stored as given (base64, double-encoded, over the cap) and
+    of a type memory.search leaves out, once per line, by the type the write resolved."""
+    advice = value_shape_advisories(value, memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
+        advice.append(unsearchable)
+    return advice
+
+
+def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+    """A held restatement takes the head's type, after `_set_fetch_existing` judged the
+    write by its own: a caller's write it makes a kind's row is judged again, and refused
+    when its label stores it apart. A write of a kind's type was judged there, or is an
+    in-process copy of a stored row."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
+    if input._kind_row and stored_label is not None and stored_label.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:

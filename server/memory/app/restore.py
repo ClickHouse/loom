@@ -746,6 +746,56 @@ def _deleted(tombstoned_at: Any, status: Any) -> bool:
     return tombstoned_at is not None or str(status or "") == "tombstoned"
 
 
+async def _record_erasure_reversal(
+    input: MemoryRestoreInput, memory_id: str, tombstoned_at: datetime, ch: Any
+) -> None:
+    """The audit rows of a restore that reverses an erasure: one per erasure request of the
+    namespace or the user, requested before the row was tombstoned and not completed an hour
+    before it. A failed insert leaves the restore standing."""
+    try:
+        scope_match = (
+            "(scope_type = 'namespace' AND scope_value = {ns:String})"
+            " OR (scope_type = 'user_id' AND scope_value = {uid:String})"
+        )
+        matching = await ch.query_all(
+            f"""
+            SELECT id AS erasure_id, scope_type, scope_value
+            FROM loom.erasure_requests FINAL
+            WHERE org = {{org:String}}
+              AND ({scope_match})
+              AND requested_at <= {{tombstoned_at:DateTime}}
+              AND (completed_at IS NULL
+                   OR completed_at >= {{tombstoned_at:DateTime}} - INTERVAL 1 HOUR)
+            ORDER BY requested_at DESC
+            LIMIT 5
+            """,
+            params={
+                "org": input.org,
+                "ns": input.namespace,
+                "uid": input.user_id,
+                "tombstoned_at": tombstoned_at.replace(tzinfo=None),
+            },
+        )
+        if matching:
+            await ch.insert(
+                "loom.erasure_reversals",
+                [
+                    {
+                        "erasure_id": str(m["erasure_id"]),
+                        "org": input.org,
+                        "scope_type": str(m["scope_type"]),
+                        "scope_value": str(m["scope_value"]),
+                        "memory_id": memory_id,
+                        "memory_key": input.memory_key,
+                        "restored_by": writer_actor(),
+                    }
+                    for m in matching
+                ],
+            )
+    except Exception as e:  # noqa: BLE001 — audit insert failure must not undo the restore
+        log.warning("erasure-reversal audit insert failed (non-fatal): %s", error_summary(e))
+
+
 async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutput:
     """Reverse an automatic tombstone, a withdrawal or a supersession when consent permits
     it.
@@ -893,48 +943,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     # than to silently lie in the audit trail. A head with no delete time had its
     # delete undone, and recorded, by the restore that left it `tombstoned`.
     if tombstoned_at is not None:
-        try:
-            scope_match = (
-                "(scope_type = 'namespace' AND scope_value = {ns:String})"
-                " OR (scope_type = 'user_id' AND scope_value = {uid:String})"
-            )
-            matching = await ch.query_all(
-                f"""
-                SELECT id AS erasure_id, scope_type, scope_value
-                FROM loom.erasure_requests FINAL
-                WHERE org = {{org:String}}
-                  AND ({scope_match})
-                  AND requested_at <= {{tombstoned_at:DateTime}}
-                  AND (completed_at IS NULL
-                       OR completed_at >= {{tombstoned_at:DateTime}} - INTERVAL 1 HOUR)
-                ORDER BY requested_at DESC
-                LIMIT 5
-                """,
-                params={
-                    "org": input.org,
-                    "ns": input.namespace,
-                    "uid": input.user_id,
-                    "tombstoned_at": tombstoned_at.replace(tzinfo=None),
-                },
-            )
-            if matching:
-                await ch.insert(
-                    "loom.erasure_reversals",
-                    [
-                        {
-                            "erasure_id": str(m["erasure_id"]),
-                            "org": input.org,
-                            "scope_type": str(m["scope_type"]),
-                            "scope_value": str(m["scope_value"]),
-                            "memory_id": memory_id,
-                            "memory_key": input.memory_key,
-                            "restored_by": writer_actor(),
-                        }
-                        for m in matching
-                    ],
-                )
-        except Exception as e:  # noqa: BLE001 — audit insert failure must not undo the restore
-            log.warning("erasure-reversal audit insert failed (non-fatal): %s", error_summary(e))
+        await _record_erasure_reversal(input, memory_id, tombstoned_at, ch)
 
     return MemoryRestoreOutput(
         restored=True,
