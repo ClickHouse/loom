@@ -28181,7 +28181,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
       gate does not check this rule.
 
-1100. **A decision's or another kind's row is never stored apart from its namespace, and
+1100. **A write of a decision's or another kind's row refuses a label stored apart, and
       `memory.redact` pairs a kind's records with the key's versions under the target**
       (no migration; no wire field removed). N refuses 422 `label_too_wide`,
       `detail.cause` `record`, before anything is stored, a write of a decision's,
@@ -28192,12 +28192,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.import_curated`), and a revision or a restore of such a row stored in the
       derived shadow (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
       `memory.restore`). N-1 stores such a write's row in the shadow and its typed record
-      in the namespace, and revises and restores such a row there. So during the upgrade the same write lands on N-1 and is refused on N, by the
-      replica that answers; a client that reads the refusal saves the text under a type
-      of no kind, or from a call that reads none of the label. A row N-1 stored in the
-      shadow stays: N serves, deletes and redacts it and refuses to revise or restore it,
-      and `memory.move`, which keeps its source's label on both builds, still stores one
-      there. N's `memory.redact` reads a kind's records under the target, whichever name
+      in the namespace, and revises and restores such a row there. So during the upgrade
+      the same write lands on N-1 and is refused on N, by the replica that answers; a
+      client that reads the refusal saves the text under a type of no kind, or from a call
+      that reads none of the label. A row N-1 stored in the shadow stays: N serves,
+      deletes and redacts it and refuses to revise or restore it, and `memory.move` and
+      the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) still store
+      one there on both builds. N's `memory.redact` reads a kind's records under the target, whichever name
       holds the redacted version, and pairs them with the target's versions alone, so a
       record N-1 wrote beside a shadow row goes when the target version it was written
       with is redacted, or the shadow version whose text it alone states; N-1 reads

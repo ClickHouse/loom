@@ -977,8 +977,8 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 async def _in_shadow(value: Any, memory_type: str) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
-    that sets no `_kind_row`, as a previous build or memory.move stored a kind's row
-    there."""
+    that sets no `_kind_row`, as a previous build, memory.move or a copy stored a kind's
+    row there."""
     await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
 
 
@@ -1138,6 +1138,62 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
 
 
 @pytest.mark.parametrize(
+    ("sent_type", "classified", "refused"),
+    [("semantic", "decision", True), ("decision", "semantic", False)],
+    ids=["classified_a_decision", "classified_a_fact"],
+)
+async def test_a_classified_write_is_judged_by_the_type_it_is_stored_under(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    sent_type: str,
+    classified: str,
+    refused: bool,
+) -> None:
+    """A namespace may register a kind's type for its classify hook, so memory.set with
+    `classify` is refused a label stored apart when the hook types the row a decision,
+    whatever type the caller sent, and a row the hook types a fact is stored in the
+    shadow. Fails when the flag is judged by the type the caller sent."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.app import classify, namespace_types
+
+    async def configured(*_a: Any) -> tuple[str, str]:
+        return "https://classify.example", ""
+
+    async def registered(*_a: Any) -> list[dict[str, Any]]:
+        return [{"memory_type": "decision"}, {"memory_type": "semantic"}]
+
+    async def typed(**_kw: Any) -> str:
+        return classified
+
+    monkeypatch.setattr(classify, "get_namespace_classify_config", configured)
+    monkeypatch.setattr(namespace_types, "list_type_configs", registered)
+    monkeypatch.setattr(classify, "classify", typed)
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(write, "_write_label", _labelled)
+    sent = MemorySetInput(
+        org=ORG,
+        namespace=NS,
+        memory_key=KEY,
+        value="we chose the queue",
+        memory_type=sent_type,
+        classify=True,
+        **WHO,
+    )
+    if refused:
+        with pytest.raises(LabelTooWideError) as refusal:
+            await write.handle_memory_set_op(sent)
+        assert (refusal.value.extra["cause"], refusal.value.extra["namespaces"]) == (
+            "record",
+            ["r1"],
+        )
+        assert store.versions == []
+        return
+    await write.handle_memory_set_op(sent)
+    (row,) = _live(store).values()
+    assert (row["namespace"], row["memory_type"]) == (SHADOW, "semantic")
+
+
+@pytest.mark.parametrize(
     ("memory_type", "tags"),
     [("decision", None), ("semantic", ["decision"])],
     ids=["decision", "tagged_now"],
@@ -1147,8 +1203,9 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
 ) -> None:
     """memory.update_by_id of a decision's row stored in the shadow, or of a shadow row it
     would tag a decision, is refused 422 `label_too_wide`, cause `record`, naming no
-    namespace, with nothing stored: no write stores a kind's row there now. Fails when the
-    revision stores a decision version in the shadow, apart from the namespace's record."""
+    namespace, with nothing stored: a previous build, memory.move or a copy stored such a
+    row there. Fails when the revision stores a decision version in the shadow, apart from
+    the namespace's record."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)

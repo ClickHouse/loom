@@ -1719,11 +1719,16 @@ it, so the write stores only what such a record can carry:
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
   `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, each setting `MemorySetInput._kind_row`) is refused 422
-  `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
-  (`write._set_fetch_existing`), and so is a revision or a restore of one stored in the
-  shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. Only
-  `memory.move`, which keeps its source's label, still stores one there.
+  curated document's import, each setting `MemorySetInput._kind_row`, judged by the type
+  a classify hook gives) is refused 422 `label_too_wide` with `cause: record` and
+  `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`), and so is a
+  revision or a restore of one stored in the shadow, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. `memory.move` and the copies
+  (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) set no flag and still
+  store one there, until they refuse it too. Such a row pairs with no record, and the
+  key's records stay paired with its versions under the target, so a redaction of the
+  target version a record was written with purges the record even while the row in the
+  shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -3960,12 +3965,14 @@ tombstoned one included.
   is filed under the name of the head it was refused on or under the target a caller
   names, so the key's requests are purged under both names. A definition's drafts and
   plans are filed under the target and scrubbed there, unless the key's live head stored
-  under the target still serves the text, or the head in the shadow serves it and the
-  caller's label scope admits that head. A head in the shadow the caller is not served
-  spares none, since drafts kept for it would tell the caller that a version it does not
-  read still holds the text. A head stored under the target spares them even when a
-  removal the caller lacks hides it, as for a key with no shadow, so the drafts kept then
-  show that a version the caller is not served holds the text.
+  under the target still serves the text. A head in the shadow spares none, whoever
+  calls: drafts kept for it would stay listed to every reader of the target while the
+  only live version of their text is one those readers are not served, and what the
+  redaction leaves does not depend on the caller's labels. A reader of the label who
+  redacts an older copy of the shadow head's text therefore loses that text's drafts and
+  plan item, where a key with no shadow keeps them. A head stored under the target spares
+  them even when a removal the caller lacks hides it, as for a key with no shadow, so the
+  drafts kept then show that a version the caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

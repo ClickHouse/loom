@@ -116,13 +116,12 @@ def records_of_versions(
     older version of the run. A version no redaction scrubbed keeps its record, whatever
     text the record states. A record that could be either of two versions' (one before
     its stamp and a later one with the same text) goes only when both are scrubbed and
-    neither is of the head's run. A version stored under
-    the key's other name is never paired with a record. One redacted now there names its
-    text in `apart_texts`, and a record that states it and no text of `history` goes with
-    it: no version of the record's own name was written with it. With `stated_only` a
-    record goes only when it also states a redacted version's text: a person erasure
-    judged each record by its own texts. The ids come back in the order of `records`,
-    each once."""
+    neither is of the head's run. A version stored under the key's other name is never
+    paired with a record. One redacted now there names its text in `apart_texts`, and a
+    record that states it and no text of `history` goes with it: no version of the
+    record's own name was written with it. With `stated_only` a record goes only when it
+    also states a redacted version's text: a person erasure judged each record by its own
+    texts. The ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
     scrubbed = set(redacted)

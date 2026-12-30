@@ -373,32 +373,23 @@ async def test_a_hidden_versions_scrub_adds_no_note_to_the_answer(
     assert degradations.current() == (["memory.webhook: not_announced (down)"] if admitted else [])
 
 
-async def test_drafts_are_judged_by_the_target_head_or_a_shadow_head_the_caller_reads() -> None:
-    """Of the key's live heads under its two names (`KeyHeads`, stored and other), the one
-    stored under the target spares the drafts, unless it is redacted; a head of the shadow
-    spares them only when it holds the text, the target's head does not, and the caller's
-    label scope admits it. Fails when a shadow head the caller reads leaves the drafts of
-    the text it serves scrubbed, or when one the caller is not served spares them, which
-    tells the caller a version it does not read holds the text."""
+def test_drafts_are_judged_by_the_keys_live_head_stored_under_the_target() -> None:
+    """Of the key's live heads under its two names (`KeyHeads`, stored and other), only
+    the one stored under the target spares the drafts, unless it is redacted: a head of
+    the shadow, which only its label's readers are served, never does, whoever calls, so
+    what the redaction leaves listed under the target does not depend on the caller."""
     shadow_version = HistoryTarget.from_row(_version())
     target_version = HistoryTarget.from_row(_version(TARGET))
     shadow_head = _locked(SHADOW, READ_SET, content_sha256="h1")
-    hidden_head = _locked(SHADOW, OTHER_SET, content_sha256="h1")
     target_head = _locked(TARGET, 0, content_sha256="h1")
-    other_text = _locked(TARGET, 0, content_sha256="h2")
 
-    async def judged(version: HistoryTarget, stored: Any, other: Any) -> Any:
-        heads = curation.KeyHeads(stored, other).by_name()
-        return await curation._drafts_head(ORG, version, heads)
+    def judged(version: HistoryTarget, stored: Any, other: Any) -> Any:
+        return curation._drafts_head(version, curation.KeyHeads(stored, other).by_name())
 
-    assert await judged(shadow_version, shadow_head, target_head) is target_head
-    assert await judged(shadow_version, None, target_head) is target_head
-    assert await judged(shadow_version, shadow_head, None) is shadow_head
-    assert await judged(shadow_version, hidden_head, None) is None
-    assert await judged(shadow_version, shadow_head, other_text) is shadow_head
-    assert await judged(shadow_version, hidden_head, other_text) is other_text
-    assert await judged(target_version, target_head, shadow_head) is target_head
-    assert await judged(target_version, None, shadow_head) is shadow_head
-    assert await judged(target_version, None, hidden_head) is None
+    assert judged(shadow_version, shadow_head, target_head) is target_head
+    assert judged(shadow_version, None, target_head) is target_head
+    assert judged(shadow_version, shadow_head, None) is None
+    assert judged(target_version, target_head, shadow_head) is target_head
+    assert judged(target_version, None, shadow_head) is None
     scrubbed = _locked(TARGET, 0, content_sha256="h1", redacted_at=datetime(2030, 1, 1))
-    assert await judged(shadow_version, None, scrubbed) is None
+    assert judged(shadow_version, None, scrubbed) is None

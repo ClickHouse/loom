@@ -1207,6 +1207,86 @@ async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
 
 
+@pytest.mark.parametrize(
+    ("in_clickhouse", "in_postgres", "unheld", "counted"),
+    [
+        ((), ("user:pat",), ("user:pat",), 0),
+        (("user:sam",), ("user:pat",), ("user:sam",), 0),
+        (("user:sam",), ("user:pat",), (), 1),
+    ],
+    ids=["postgres_removal", "clickhouse_removal", "both_held"],
+)
+async def test_under_postgres_the_count_takes_the_removals_of_every_copy_of_a_record(
+    monkeypatch: pytest.MonkeyPatch,
+    in_clickhouse: tuple[str, ...],
+    in_postgres: tuple[str, ...],
+    unheld: tuple[str, ...],
+    counted: int,
+) -> None:
+    """The record written with the redacted version 10 has a Postgres head stamped 11,
+    which `pg_records.writer_heads` reads with the removal entries of its writer's memory
+    row at the key, and a ClickHouse copy stamped 12. The record is purged whatever the
+    admin reads, and `records_deleted` counts it only when the admin holds the removals
+    of every copy. Fails when the head's removals are dropped from the read
+    (`postgres_removal`), or when the copy written first stands for the record
+    (`clickhouse_removal`): 1 for an admin who lacks one of them."""
+    ch = RecordingCH()
+    old = {
+        "rid": _OLD,
+        "schema": "decision",
+        "first_version": 12,
+        "last_version": 12,
+        "fields": json.dumps(_fields("old")),
+        "removed": list(in_clickhouse),
+    }
+    ch.on("argMin(record_json, version)", [old])
+    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old"), "tomb": 0, "red": 0}])
+    ch.on("SELECT count() AS n", [{"n": 1}])
+    ch.install(monkeypatch)
+
+    async def journal(key: Any, memory_ids: Any) -> list[Version]:
+        return [Version(10, _sha("old")), Version(20, _sha("new"))]
+
+    async def bump(*_a: Any) -> None:
+        return None
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "w.reach_removed" in sql and args[:3] == ("acme", "team", [_KEY])
+        row = {"schema_name": "decision", "memory_key": _KEY, "record_id": _OLD}
+        return [
+            {
+                **row,
+                "memory_id": None,
+                "version": 11,
+                "record_json": json.dumps(_fields("old")),
+                "reach_removed": list(in_postgres),
+            }
+        ]
+
+    async def nothing_pending(*_a: Any) -> list[dict[str, Any]]:
+        return []
+
+    purged: list[list[str]] = []
+
+    async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any) -> None:
+        purged.append(list(ids))
+
+    async def scope(_org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(targets), unheld={"team": unheld} if unheld else {})
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "key_versions", journal)
+    monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_records, "pending_records", nothing_pending)
+    monkeypatch.setattr(pg_records, "purge_records", purge)
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+    assert await curation._purge_kind_records("acme", _target(), [10], _live()) == counted
+    assert purged == [[_OLD]]
+    assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
+
+
 async def test_the_record_stamps_keep_each_record_once_at_its_first_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

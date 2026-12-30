@@ -572,6 +572,10 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
                     )
                 if classified:
                     input = input.model_copy(update={"memory_type": classified})
+                    # A namespace may register a kind's type, so the classified type
+                    # decides whether the row is a kind's: only a caller's write asks for
+                    # classify, and its flag is computed from its type.
+                    input._kind_row = labels.is_kind_row(classified, input.tags)
         except customer.HOLDS:
             raise  # a refusal or an unread switch, not a classifier fault
         except Exception as e:  # noqa: BLE001 — classify failure keeps the caller-supplied type

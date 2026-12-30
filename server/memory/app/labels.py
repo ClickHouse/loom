@@ -1972,8 +1972,9 @@ KIND_ROW_SHADOW_TEXT: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
     "namespace's versions of the key. This row is stored apart from the namespace, under a "
-    "label, so {op} writes no version of it. Nothing was written. Save the content with "
-    "memory.set under another type, or delete the row."
+    "label, so a version {op} wrote from it would be stored apart too. Nothing was written. "
+    "Write the content again from a call that reads none of the label and is served no "
+    "labelled version of the key, or save it with memory.set under another type."
 )
 
 
@@ -1988,8 +1989,9 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
     a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    or memory.move stored there. The refusal names none of its label, which the caller
-    may not read."""
+    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
+    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
+    label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 

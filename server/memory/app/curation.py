@@ -1416,7 +1416,7 @@ async def _scrub_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    await redact_candidates(org, target, await _drafts_head(org, target, live), copies)
+    await redact_candidates(org, target, _drafts_head(target, live), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
@@ -1691,31 +1691,20 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
-async def _drafts_head(
-    org: str, target: HistoryTarget, heads: Mapping[str, MemoryRow]
-) -> MemoryRow | None:
+def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:
     """The live head `redact_candidates` judges the drafts of `target`'s text by: of the
     key's unredacted heads by the name each is stored under (`KeyHeads.by_name`), the one
-    stored under the target, whichever name holds the version, unless it holds other text
-    and the head in the shadow holds this text and is one the caller's label scope admits
-    (`label_scope.admits_row`); None when there is none. Drafts and plans are filed under
-    the target, so a head in the shadow the caller is not served spares none: kept for it,
-    they would tell the caller that a version it is not served still holds the text. A
+    stored under the target, whichever name holds the version; None when there is none.
+    Drafts and plans are filed under the target, where every reader of the target lists
+    them, so a head in the shadow, served only to its label's readers, spares none: kept
+    for it, they would stay listed to every reader of the target while the only live
+    version of their text is one those readers are not served. They are scrubbed as with
+    no such head, for a reader of the label too, who then loses the drafts of a text the
+    shadow's head still serves: what the redaction leaves does not depend on who calls. A
     head stored under the target spares them even when a removal the caller lacks hides
     it from the caller, as for a key that has no shadow: the drafts kept then show that a
     version the caller is not served holds the text."""
-    home = naming.target_of(target.namespace)
-    head = heads.get(home)
-    if head is not None and head.content_sha256 == target.content_sha256:
-        return head
-    shadow = heads.get(naming.shadow_of(home))
-    if (
-        shadow is not None
-        and shadow.content_sha256 == target.content_sha256
-        and await label_scope.admits_row(org, home, shadow)
-    ):
-        return shadow
-    return head
+    return heads.get(naming.target_of(target.namespace))
 
 
 async def _kept_set_chunks(
