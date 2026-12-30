@@ -14,8 +14,21 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
@@ -33,7 +46,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather
-from server.core.ch import own_write_reads
+from server.core.ch import WriteAttempts, own_write_reads, write_attempts
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -42,6 +55,7 @@ from server.core.errors import (
     ChecksRequiredError,
     DocumentLockedError,
     DraftLimitError,
+    ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     LoomServerError,
@@ -57,6 +71,7 @@ from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending, answered
 from server.core.principals import PROCESS_PREFIX
+from server.core.shielded import finish_cleanup
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import EmbedderInputTooLarge, get_embedder, length_refusal
@@ -157,7 +172,7 @@ from server.knowledge.domain.text_owner import owned_outside_loom
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import held_items
+from server.knowledge.store import erasure_hold, held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved, HeadUnpublished
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.memory.app import labels as write_labels
@@ -311,6 +326,22 @@ def published_anyway(e: BaseException) -> bool:
     return isinstance(e, PublicationPending | OlderNotRetired) or pg.may_have_committed(e)
 
 
+@dataclass
+class _RowSent:
+    """The client's attempts at sending a text write's document row (`ch.write_attempts`),
+    None until its insert starts."""
+
+    attempts: WriteAttempts | None = None
+
+    def none_landed(self, e: BaseException) -> bool:
+        """Whether the row is known not to have landed once its store raised `e`: neither
+        committed nor in (`published_anyway`), and no attempt of its insert that may have
+        written. Under the ClickHouse authority an insert sent and answered by a failure
+        may have landed; under the Postgres authority the commit is no ClickHouse attempt,
+        and what may have committed `published_anyway` already says."""
+        return not published_anyway(e) and (self.attempts is None or self.attempts.none_may_land())
+
+
 async def _drop_own_chunks(
     org: str,
     namespace: str,
@@ -323,10 +354,12 @@ async def _drop_own_chunks(
     this write inserted, embedded with `embedding_model`) serve no published version and
     go before the error answers: retired, by rows that also cover chunks of an insert
     still to land, and deleted when an erasure removed the document the write was built
-    from, so its text and author do not outlive the erasure. The index rows the write
-    put in first are then removed: a namespace whose method is `hnsw` is asked to build
-    its index again, and one with no index loses its partitions of the index table."""
-    if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
+    from, or an unfinished erasure of the namespace held the document back after its
+    chunks went in (`ErasureUnfinished`), so its text and author do not outlive the
+    erasure. The index rows the write put in first are then removed: a namespace whose
+    method is `hnsw` is asked to build its index again, and one with no index loses its
+    partitions of the index table."""
+    if isinstance(refusal, DocumentErased | ErasureUnfinished):  # first, whatever else
         try:
             with governance_journal.not_journalled("erasure.fence"):
                 await knowledge_repo.delete_versions(org, namespace, own)
@@ -2063,8 +2096,12 @@ async def commit_text(
     keeps its own, and nothing is read. A head the request is not served under its label
     scope (`p.scope`) is decided over as none (`_seen_under_claim`); once the write is
     decided, a live one is removed under the claim, unannounced, and the row lands above
-    what the address then holds, its revision numbered past it. A write with a scope
-    reads the target's holds again under the claim, whatever the address holds
+    what the address then holds, its revision numbered past it. Right before the store,
+    what the deleted document then at the address left there ends
+    (`document_effects.end_left_behind`); a store known not to have landed, and whose
+    head did not move, takes its derived_from edges back (`EndedLineage.take_back`), as
+    a failed end does, so a restore of that document observes them again. A write with a
+    scope reads the target's holds again under the claim, whatever the address holds
     (`_holds_under_claim`): the hold checks over such a head and its removal decide from
     them. A removal that cannot finish stores nothing (`_head_after_removing_unserved`):
     a hold keeping the document refuses the write 422 `row_key_held`, and a head moved
@@ -2167,17 +2204,18 @@ async def commit_text(
         )
     )
     try:
-        await _store_text(
+        await _store_without_hidden_lineage(
             p,
             p.admission,
             doc_row,
             chunk_rows,
             head,
+            seen,
             commit_guard,
             built_from=_live_id(replaced or seen),
             held=held,
         )
-    except HeadMoved:  # `_store_text` dropped its chunks
+    except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
@@ -2195,6 +2233,52 @@ async def commit_text(
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
         anchors=anchors,
     )
+
+
+async def _store_without_hidden_lineage(
+    p: PreparedText,
+    admission: DocumentAdmission,
+    doc_row: DocumentInsertRow,
+    chunk_rows: list[ChunkInsertRow],
+    head: DocumentRow | None,
+    seen: DocumentRow | None,
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+    *,
+    built_from: str,
+    held: screening.HeldWrite,
+) -> None:
+    """`_store_text` over `head`, the row taking none of what a deleted document there left
+    when the write decided over it as none (`seen` None): that ends just before the store,
+    so a write refused before it ends nothing (`document_effects.end_left_behind`), and a
+    store known not to have landed (`_RowSent.none_landed`) takes its derived_from edges
+    back (`EndedLineage.take_back`). A store a moved head refused (HeadMoved), or whose
+    row is in (PublicationPending, OlderNotRetired), leaves them ended. Each failure
+    raises as `_store_text` raised it."""
+    ended = (
+        await document_effects.end_left_behind(head, actor=writer_actor())
+        if seen is None and head is not None and not _live_id(head)
+        else document_effects.NOTHING_ENDED
+    )
+    row = _RowSent()
+    try:
+        await _store_text(
+            p,
+            admission,
+            doc_row,
+            chunk_rows,
+            head,
+            commit_guard,
+            built_from=built_from,
+            held=held,
+            row=row,
+        )
+    except (HeadMoved, PublicationPending, documents_repo.OlderNotRetired):
+        raise  # another version holds the address, or the row is in: they stay ended
+    except BaseException as e:  # re-raised: a row known not to have landed gives them back
+        if ended.edges and row.none_landed(e):
+            # Under the claim to its end, however often the request is cancelled.
+            await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
+        raise
 
 
 async def _after_text_row_in(
@@ -2276,6 +2360,7 @@ async def _store_text(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
     *,
     built_from: str,
+    row: _RowSent,
     held: screening.HeldWrite = screening.NO_HELD,
 ) -> None:
     """The new version's chunks and `held` rows first, then its document row over `head`,
@@ -2283,7 +2368,7 @@ async def _store_text(
     the current version searchable, not its chunks retired with no new version. The
     chunks of a row that did not land go before the error answers, and its held rows are
     taken back (`HeldWrite.undo`). `built_from`: the `doc_id` of the live document the row
-    carries columns from, '' for none."""
+    carries columns from, '' for none. `row` takes the attempts of the row's insert."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -2292,7 +2377,8 @@ async def _store_text(
                 await chunk_writes.insert_chunks(chunk_rows, lists=_lists([doc_row]))
             # Before the document row: a person's list of held values joins on its revision.
             await held.insert()
-            with traced("ch.insert.documents", table="loom.documents"):
+            with traced("ch.insert.documents", table="loom.documents"), write_attempts() as sent:
+                row.attempts = sent
                 await documents_repo.insert_one(
                     doc_row,
                     admission=admission,
@@ -3304,29 +3390,42 @@ async def _remove_document(
 
 
 # What the document store raises when it refuses a tombstone before it writes anything: a
-# head that moved since its read, an erasure of the document, a legal hold placed since the
-# call's check, or holds it could not read. Such a removal removed nothing, so its
-# governance record, which the store writes only once its refusals passed, is dropped
-# (`removed_nothing`).
-STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
+# head that moved since its read, an erasure of the document, an unfinished erasure that
+# may reach the namespace (`ErasureUnfinished`), a legal hold placed since the call's
+# check, or holds it could not read. Such a removal removed nothing, so its governance
+# record, which the store writes only once its refusals passed, is dropped
+# (`removed_nothing`), and a move that met it takes its copy back.
+STORE_REFUSALS: Final = (
+    HeadMoved,
+    DocumentErased,
+    ErasureUnfinished,
+    LegalHoldError,
+    HoldsUnreadableError,
+)
 
 
-def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
+@asynccontextmanager
+async def _removal(path: str, org: str, namespace: str, uris: list[str]) -> AsyncIterator[None]:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them), filed under `namespace`'s target, the name the caller asked
     for whichever name the documents are stored under. The document store writes its
     records with the tombstone, once its refusals passed: in the head's commit under the
     Postgres authority, right before the write under the ClickHouse one. A removal that
     writes before the tombstone, or makes none, writes them first
-    (`governance_journal.record_pending`)."""
-    return governance_journal.removal(
+    (`governance_journal.record_pending`). An unfinished erasure that may reach the
+    namespace refuses before the block (`ErasureUnfinished`), as the store refuses the
+    tombstone: a delete that retires chunks before its tombstone records first, and a
+    refusal at the tombstone would leave the record of a removal whose documents stayed."""
+    await erasure_hold.hold(org, namespace, what="A document delete")
+    async with governance_journal.removal(
         path,
         org=org,
         namespace=naming.target_of(namespace),
         body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
         actor=writer_actor(),
         at_store_write=True,
-    )
+    ):
+        yield
 
 
 def _delete_answer(

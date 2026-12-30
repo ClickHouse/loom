@@ -56,7 +56,7 @@ from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY, PARTS_INLINE_KEY
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
-from server.knowledge.store import document_parses, document_removals
+from server.knowledge.store import document_parses, document_removals, erasure_hold
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.settings import settings
@@ -3182,6 +3182,11 @@ async def insert_many(
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
+        # Right before the insert: a row an unfinished erasure may reach could land after
+        # its documents step (`erasure_hold`). Under the Postgres authority the commit
+        # reads it on its transaction. A removal's records go once this passed.
+        for org, ns in dict.fromkeys((str(r["org"]), str(r["namespace"])) for r in rows):
+            await erasure_hold.hold(org, ns, what="A document write", ch=ch)
         await governance_journal.record_pending()
         try:
             await publish(rows, ch=ch, retire_older=retire_older)

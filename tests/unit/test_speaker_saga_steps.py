@@ -26,10 +26,17 @@ import pytest
 
 from server.core import keyed_hash
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.errors import ErasureUnfinished, PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.api.erasure import ErasureStatusOutput
-from server.erasure.app import handlers, hold_waits, saga_steps, speaker_entries, speaker_saga
+from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusOutput
+from server.erasure.app import (
+    handlers,
+    hold_waits,
+    saga,
+    saga_steps,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import hash_prefix, person_hash
 from server.erasure.domain.receipts import HELD_OUTSIDE
@@ -37,7 +44,13 @@ from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_
 from server.erasure.domain.scopes import in_reach, read_speaker_scope
 from server.erasure.store import census, pg_ledger, speaker_items, steps_pg
 from server.erasure.store import mutations as erasure_mutations
-from server.knowledge.app import document_state, legal_holds, speaker_documents, suppression
+from server.knowledge.app import (
+    document_state,
+    legal_holds,
+    speaker_documents,
+    suppression,
+    writes,
+)
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
@@ -57,6 +70,8 @@ INTERVIEW = "zoom://acme/meetings/interview"
 STANDUP = "zoom://acme/meetings/standup"
 # The hold read by address itself, kept before the world stands it in.
 _HELD_DOCUMENTS = legal_holds.held_documents
+# The rewrite through the document funnel, kept before the world stands it in.
+_REWRITE_DOCUMENT = speaker_documents.rewrite_document
 
 
 @pytest.fixture
@@ -1284,6 +1299,67 @@ async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_
     assert inside.is_set()
     waiting = {u for wait in world.waits for u in wait["docs"]}
     assert set(world.recorded("held", NS)) <= waiting
+
+
+async def _nothing(**_: Any) -> None:
+    return None
+
+
+# Fails when a speaker run whose rewrite the document funnel holds back for another
+# erasure of the namespace counts its attempt: five such runs abandon the speaker erasure
+# while the other one, which writes through no held path, is still finishing.
+async def test_a_rewrite_an_unfinished_erasure_holds_back_gives_its_attempt_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning())
+    sent: list[str] = []
+
+    async def held(body: Any, **kw: Any) -> Any:
+        sent.append(body.source_uri)
+        raise ErasureUnfinished("An unfinished erasure of the namespace holds the write")
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", _REWRITE_DOCUMENT)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    run = _run(world, selection=_selected(PLANNING))
+    completed: set[str] = set()
+    row = {"id": "e1", "org": sw.ORG, "actor": "human:ada", "attempts": 1}
+    with pytest.raises(saga_steps.ErasureStepError) as failed:
+        await saga._do_step(
+            step_name="speaker.rewrite",
+            step_fn=lambda: speaker_saga.step_rewrite(run),
+            completed=completed,
+            row=row,  # type: ignore[arg-type]
+        )
+    assert sent == [PLANNING]
+    assert failed.value.step == "speaker.rewrite"
+    assert isinstance(failed.value.cause, ErasureUnfinished)
+    assert isinstance(failed.value.cause, saga._TRANSIENT_FAILURES)  # one warning line
+    assert completed == set()
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    # The failed row the run records gives back the attempt the recovery pass counted.
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(dict(kw, attempts=kw["row"]["attempts"]))
+
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit", _nothing)
+    saga_run = saga._Run(
+        input=ErasureRequestInput.model_construct(
+            org=sw.ORG, scope_type="speaker", scope_value="{}", requester="ci"
+        ),
+        row=row,  # type: ignore[arg-type]
+        erasure_id="e1",
+        requested_at=naive_utc_now(),
+        completed=completed,
+        scope_value="{}",
+    )
+    out = await saga._record_failed(saga_run, failed.value)
+    assert out.status == "failed"
+    [recorded] = checkpoints
+    assert (recorded["status"], recorded["attempts"]) == ("failed", 0)
+    assert recorded["failure_reason"].startswith("speaker.rewrite: ")
 
 
 async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:

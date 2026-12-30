@@ -644,13 +644,16 @@ def test_run_list_answers_its_lists_unread_when_its_wait_for_postgres_fails(
     assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
 
 
+@pytest.mark.parametrize("spent", [False, True], ids=["left", "floor"])
 def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget(
-    ledger, monkeypatch
+    ledger, monkeypatch, spent
 ) -> None:
     """Fails when run.list's wait for Postgres is not capped at what is left of the op's
-    judged budget less `_STORED_KEYS_WAIT_RESERVE_S`: the request's deadline would cut a
-    wait that runs past it, and `loom.pg.search_wait_ms` records only a wait that ends on
-    its own."""
+    judged budget less `_STORED_KEYS_WAIT_RESERVE_S`, or at `_STORED_KEYS_WAIT_MIN_S` once
+    that leaves less (the budget spent, what is left `_STORED_KEYS_MIN_S`): the request's
+    deadline would cut a wait that runs past it, and `loom.pg.search_wait_ms` records only
+    a wait that ends on its own; a cap the reserve took to nothing would only check what is
+    owed."""
     from server.core import request_work
     from server.memory.app.search import pg_validation
 
@@ -663,10 +666,58 @@ def test_run_list_caps_its_wait_for_postgres_short_of_what_is_left_of_its_budget
 
     monkeypatch.setattr(pg_validation, "admit", admit)
     monkeypatch.setattr(h, "judged_budget_ms", lambda op, declared: 1_000)
-    monkeypatch.setattr(request_work, "age_s", lambda: 0.4)
+    monkeypatch.setattr(request_work, "age_s", lambda: 5.0 if spent else 0.4)
     _page(fake, _listed_rows(False))
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
-    assert caps == [pytest.approx(0.6 - h._STORED_KEYS_WAIT_RESERVE_S)]
+    left = h._STORED_KEYS_MIN_S if spent else 0.6
+    assert (left - h._STORED_KEYS_WAIT_RESERVE_S < h._STORED_KEYS_WAIT_MIN_S) is spent
+    cap = h._STORED_KEYS_WAIT_MIN_S if spent else left - h._STORED_KEYS_WAIT_RESERVE_S
+    assert caps == [pytest.approx(cap)]
+
+
+def test_run_list_records_a_wait_for_postgres_that_ends_at_its_cap(ledger, monkeypatch) -> None:
+    """Fails when a wait for Postgres that ClickHouse never catches up with runs on to the
+    request's deadline, which cuts it unrecorded, rather than ending at its cap: past the
+    barrier's statement, which saw a revision of the namespace owed, `admit_seen` runs as
+    it is and records the wait in `loom.pg.search_wait_ms` as "deadline", and the page
+    answers its lists unread with one note. The reserve is widened here, so a loaded
+    machine's late timer cannot let the deadline cut first; its own size is a timing bound
+    a unit test cannot prove."""
+    from server.core import request_work
+    from server.memory.app import pg_delivery
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+    from server.observability import pg_pipeline
+
+    fake, _, h = ledger
+    recorded: list[tuple[str, float]] = []
+    seen_as_is = pg_validation.admit_seen
+
+    async def admit(org: str, namespaces: Any, cap_s: float | None = None, **_: Any) -> bool:
+        barrier = pg_memory.Barrier(behind={namespaces[0]: 5})
+        return await seen_as_is(org, namespaces, barrier, None, cap_s)
+
+    async def owed(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def delivered(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(pg_memory, "search_backlog", owed)
+    monkeypatch.setattr(pg_delivery, "deliver_namespace", delivered)
+    monkeypatch.setattr(
+        pg_pipeline, "record_search_wait", lambda outcome, ms: recorded.append((outcome, ms))
+    )
+    monkeypatch.setattr(h, "judged_budget_ms", lambda op, declared: 400)
+    monkeypatch.setattr(request_work, "age_s", lambda: 0.0)
+    monkeypatch.setattr(h, "_STORED_KEYS_WAIT_RESERVE_S", 0.2)
+    _page(fake, _listed_rows(False))
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
+    assert [outcome for outcome, _ in recorded] == ["deadline"]
+    assert 200 <= recorded[0][1] < 400
+    assert not [k for run in out["runs"] for k in run["memories_used"]]
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
 
 
 @pytest.mark.parametrize("sequential", [True, False], ids=["sequential", "plain"])

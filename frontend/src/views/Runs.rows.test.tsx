@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunListOptions, RunListPage, RunRow } from "../api";
 import { useStore } from "../lib/state";
-import { EMPTY_WHY, Runs } from "./Runs";
+import { EMPTY_WHY, FOLD_UNREAD, Runs } from "./Runs";
 
 // Under 769 px Click UI's Table stacks seven label/value pairs per run (~240 px each);
 // there the runs are list rows of two lines: the goal and its status, then agent ·
@@ -290,9 +290,9 @@ describe("Runs rows", () => {
   });
 
   // Fails when the default, folded page that the server answered with its lists unread, and
-  // so with every closed run folded away, says its hidden runs used no memory: while
+  // so perhaps with closed runs folded away, says its hidden runs used no memory: while
   // ClickHouse lags the server cannot tell which of them did.
-  it("says a folded page whose lists were not read hides closed runs, not that they used none", async () => {
+  it("says a folded page whose lists were not read may hide closed runs, not that they used none", async () => {
     listRunsPage.mockImplementation(async (_id, opts) =>
       opts?.memoryActivity === "with"
         ? { runs: [], total: 0, paged: true, listsUnread: true }
@@ -303,8 +303,49 @@ describe("Runs rows", () => {
     expect(screen.queryByText("No runs with reported memory use or writes")).toBeNull();
     expect(screen.queryByText(/A hidden run saved no memories/)).toBeNull();
     expect(screen.queryByText("No runs yet")).toBeNull();
+    expect(screen.getByText(/so closed runs may not be shown/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
     expect(await screen.findByRole("button", { name: "first" })).toBeInTheDocument();
+  });
+
+  // Fails when a folded page whose lists were not read lists the runs it kept (an active
+  // one) as if they were all, with nothing saying closed runs may be left out.
+  it("says over a folded page whose lists were not read that closed runs may not be shown", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true }
+        : {
+            runs: [run("r-1", "still going", "s-1", { status: "active" }), run("r-2", "closed one", "s-1")],
+            total: 2,
+            paged: true,
+          },
+    );
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    expect(screen.getByText(FOLD_UNREAD).closest('[role="status"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "closed one" })).toBeInTheDocument();
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
+  // Fails when a search over a folded page whose lists were not read says no run with
+  // reported memory use or writes matches it: a closed run that did may be left out.
+  it("says a search over a folded page whose lists were not read may miss closed runs", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      const closed = run("r-2", "closed lane", "s-1");
+      if (opts?.memoryActivity !== "with") return { runs: [closed], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true, listsUnread: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "lane" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    expect(screen.queryByText(/No runs with reported memory use or writes match/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
+    expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
   });
 
   it("put each session under its own heading when grouped", async () => {

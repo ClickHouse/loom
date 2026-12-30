@@ -2074,14 +2074,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
   key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
   read would not serve, and keeps one whose parent has none. A chunk whose session has no
-  digest takes the newest dates over the live heads of its parent's key under any identity
+  digest takes the newest dates over the live heads of its parent's key inside the read's
+  agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user and session, the evidence
-  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head; a head read for set chunks that fails beside the chunk
-  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
-  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
-  ClickHouse read does.
+  keys' live heads by namespace and key, inside the reader's user, session and set of
+  sessions, the evidence count the greater of the head's and its
+  `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
+  read for set chunks that fails beside the chunk leg's stage 2 is made again after the
+  legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
+  it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
   assembler's per-key, session and token limits. If a match by name goes stale, the
@@ -2719,7 +2720,7 @@ answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuse
 of a memory the erasure removed, and a verdict in flight that links one is reached again.
 A ClickHouse send is refused at once the same way: a lane's pass releases that namespace's
 claims and sends the rest, and the embedding worker leaves that namespace's stubs for its
-next pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is held back
+next pass. A send the open ledger row refuses (`errors.ErasureUnfinished`) is held back
 with no attempt counted: a delivery pass and the embedding worker hold back a namespace the
 row reaches whole, as for the refusal lock. A namespace that only session erasures refuse is
 held back in part: a delivery pass releases each claim the row refuses and publishes the
@@ -3754,8 +3755,11 @@ of its own in one transaction:
    document's original or author names it (`built_from`), so a commit built from a
    removed one is refused (`DocumentErased`, 404), read after the heads' locks the
    erasure holds. A write built from a version a later write replaced before the erasure
-   keeps that version's id and is refused too; one that reads after the erasure carries
-   none (a new version takes a fresh id, and a deleted document lends none) and commits.
+   keeps that version's id and is refused too. Any commit while an erasure that may reach
+   the namespace is unfinished is refused with the retryable 503 `ErasureUnfinished`
+   (`stored_hold`), read after the namespace's document lock, which the step holds alone;
+   one after the erasure completed carries no erased id (a new version takes a fresh id,
+   and a deleted document lends none) and commits.
    A version a merge folded away before the erasure leaves no id.
 3. It waits out the leases of the deliveries it removed, and of an earlier run's
    (`quiet_at`). A parked delivery has no lease of its own: the wait covers the send
@@ -3765,8 +3769,9 @@ of its own in one transaction:
    covers it too, by its own `user_id` for a user's scope, as for memory.
 
 The ClickHouse steps then remove the documents and chunks. A source written before its
-namespace had heads has no head to lock: a write of it racing the erasure is the race it
-is under the ClickHouse authority. The knowledge retention worker sweeps expired
+namespace had heads has no head to lock: its commit reads the erasure ledger after the
+namespace's document lock, so a commit the step does not wait for meets the erasure's
+ledger row and is refused. The knowledge retention worker sweeps expired
 evidence.
 
 A privacy removal's purge (`knowledge_document_purge`,
