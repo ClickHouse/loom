@@ -1,6 +1,12 @@
 """The key axis: whether the fact leg also ranks by the memory-key
 embedding. A deployment setting, a request override, or an automatic
 per-namespace probe of key reuse cached per process here.
+
+The probe reads every live row of the target namespace, whatever the caller who started it
+may read: the share is a property of how the namespace names its keys, decided once for
+every reader of it. It runs in a context of its own, so it counts in no figure of the
+search that waits on it, and the reply names the decision, never the share
+(docs/architecture/labels.md#the-key-axis-probe).
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ def key_axis_from_reuse(reused_share: float, threshold: float) -> bool:
 _Entry = tuple[float, float | None, str]
 # (org, namespace) -> its entry. The share is cached, not the decision, so a changed
 # threshold applies at once. An entry past its TTL stays: it decides searches until the
-# probe that replaces it lands, and the handler's ledger reads it.
+# probe that replaces it lands, and the reply's `retrieval_work.key_axis` reads it.
 _KEY_AXIS_AUTO: TtlCache[tuple[str, str], _Entry] = TtlCache(
     math.inf, name="memory.key_axis_shares", maxsize=50_000
 )
@@ -48,17 +54,15 @@ def _decide(share: float | None, settings_obj: Any) -> bool:
     return key_axis_from_reuse(share, float(settings_obj.memory_search_key_axis_auto_reuse_share))
 
 
-def key_axis_auto_cached(
-    org: str, namespace: str, settings_obj: Any | None = None
-) -> tuple[bool, float] | None:
-    """The auto decision for a namespace from its cached share, for the handler's ledger."""
+def key_axis_auto_cached(org: str, namespace: str, settings_obj: Any | None = None) -> bool | None:
+    """The auto decision for a namespace from its cached share, for the reply's
+    `retrieval_work`; None when no probe has answered yet."""
     from server.settings import settings as _default_settings
 
     hit = _KEY_AXIS_AUTO.get((str(org), str(namespace)))
     if hit is None:
         return None
-    _s = _default_settings if settings_obj is None else settings_obj
-    return _decide(hit[1], _s), hit[1] or 0.0
+    return _decide(hit[1], _default_settings if settings_obj is None else settings_obj)
 
 
 async def key_axis_auto(

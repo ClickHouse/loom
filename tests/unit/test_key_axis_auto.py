@@ -84,7 +84,7 @@ async def test_auto_decides_per_namespace_and_caches() -> None:
     assert ch.calls == 1  # cached
     ch2 = _CH(0.03)  # extractor keys
     assert await resolve_key_axis(_q("kcurve"), ch=ch2, settings_obj=s) is False
-    assert ms.key_axis_auto_cached("clickhouse", "kcurve", s) == (False, 0.03)
+    assert ms.key_axis_auto_cached("clickhouse", "kcurve", s) is False
     # the request wins over auto both ways
     assert await resolve_key_axis(_q("kcurve", key_axis=True), ch=ch2, settings_obj=s) is True
     assert await resolve_key_axis(_q("supportbot", key_axis=False), ch=ch, settings_obj=s) is False
@@ -106,7 +106,7 @@ async def test_failed_probe_reads_off_and_is_cached() -> None:
     # A threshold every share meets still leaves a failed probe off.
     s.memory_search_key_axis_auto_reuse_share = 0.0
     assert await key_axis_auto("clickhouse", "bad", ch=ch, settings_obj=s) is False
-    assert ms.key_axis_auto_cached("clickhouse", "bad", s) == (False, 0.0)
+    assert ms.key_axis_auto_cached("clickhouse", "bad", s) is False
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_a_changed_threshold_applies_to_the_cached_share() -> None:
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is False
     s.memory_search_key_axis_auto_reuse_share = 0.05
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
-    assert ms.key_axis_auto_cached("clickhouse", "ns", s) == (True, 0.06)
+    assert ms.key_axis_auto_cached("clickhouse", "ns", s) is True
     assert ch.calls == 1
 
 
@@ -184,7 +184,7 @@ async def test_a_stale_share_decides_at_once_while_one_probe_refreshes_it() -> N
     assert ch.calls == 1
     ch.release.set()
     await asyncio.gather(*ms._PROBES._running.values())
-    assert ms.key_axis_auto_cached("clickhouse", "ns", s) == (True, 0.5)
+    assert ms.key_axis_auto_cached("clickhouse", "ns", s) is True
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
     assert ch.calls == 1
 
@@ -269,3 +269,60 @@ async def test_a_failed_refresh_keeps_the_share_it_was_to_replace() -> None:
     degradations.begin()
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
     assert degradations.current() == [] and ch.calls == 1
+
+
+def test_the_reply_names_the_decision_and_never_the_share() -> None:
+    """The probe's share counts every live row of the namespace, rows the caller is not
+    served included (another user's under an `own_user` token, a row its labels hide). The
+    reply's `retrieval_work` names which way the key axis went and not the share, which
+    a caller who writes keys could read to count the keys it may not read. Fails when the
+    reply carries the share."""
+    from server.memory.app.search.assemble import _ledger_key_axis
+
+    s = _settings()
+    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic(), 0.0613, ""), fresh_s=600)
+    ctx = SimpleNamespace(all_hits=[], actual_work={}, namespaces=["ns"])
+    _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    assert ctx.actual_work == {"key_axis": "off"}
+    s.memory_search_key_axis_auto_reuse_share = 0.05
+    _ledger_key_axis(ctx, SimpleNamespace(key_axis=None, org="clickhouse"), s)
+    assert ctx.actual_work == {"key_axis": "on"}
+
+
+@pytest.mark.asyncio
+async def test_the_probe_counts_in_no_figure_of_the_search_that_waits_on_it() -> None:
+    """The first search of a namespace waits on the probe, which reads rows its caller may
+    not be served. The probe's statement counts in no `ch` part of that search's
+    `Server-Timing` (the bound bag) and carries no request id, in `log_comment` or
+    `query_id`, that would join it to the request's ledger row. The same summary noted by
+    the search itself does count. Fails when the probe runs in the search's context."""
+    from server.core import ch as ch_mod
+    from server.core import ch_request_cost
+    from server.core.request_work import RequestWork, bind, http_owner
+    from server.transport.http import server_timing_header
+
+    sent: list[dict[str, Any]] = []
+    summary = SimpleNamespace(
+        summary={"read_rows": 30204, "read_bytes": 462696, "elapsed_ns": 25_000_000}
+    )
+
+    class _Summed(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            sent.append(ch_mod.statement_settings(sql))
+            ch_request_cost.note_result_summary(summary)  # as the client does per statement
+            return await super().query_all(sql, params)
+
+    bag = RequestWork()
+    with http_owner({}), bind(bag), ch_mod.query_tag("memory.search req-123"):
+        ch = _Summed(0.5)
+        assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=_settings()) is True
+        assert ch.calls == 1
+        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_elapsed_ms) == (0, 0, 0.0)
+        assert "ch;" not in server_timing_header(40, narrowed=False)
+        ch_request_cost.note_result_summary(summary)
+        assert bag.ch_statements == 1 and "ch;" in server_timing_header(40, narrowed=False)
+    ((settings_sent,),) = [sent]
+    assert settings_sent["log_comment"] == "memory.key_axis_probe"
+    assert "req-123" not in str(settings_sent.get("query_id") or "")

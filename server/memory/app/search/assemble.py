@@ -164,8 +164,9 @@ async def _trim_pool(
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
-    """The chunk rows the bounded lift moved, and which way the key axis went and why, on the
-    ledger."""
+    """The chunk rows the bounded lift moved, and which way the key axis went, in the reply's
+    `retrieval_work`. An automatic decision is named without the share that decided it: the
+    share counts rows of the namespace its caller may not be served."""
     # How many chunk rows the assembler's bounded lift moved
     # (`chunk_parent_lift` in score_components); absent when none.
     _bounded = sum(1 for h in ctx.all_hits if "chunk_parent_lift" in (h.score_components or {}))
@@ -182,8 +183,7 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
             first_ns = str(list(ctx.namespaces)[0]) if ctx.namespaces else ""
             decided = key_axis_auto_cached(input.org, first_ns, settings_obj)
             if decided is not None:
-                ctx.actual_work["key_axis"] = "on" if decided[0] else "off"
-                ctx.actual_work["key_axis_reused_share"] = round(float(decided[1]), 3)
+                ctx.actual_work["key_axis"] = "on" if decided else "off"
         else:
             ctx.actual_work["key_axis"] = ka_mode
 
@@ -329,10 +329,10 @@ async def _assemble_final_hits(
                     pass
     if per_session_cap > 0:
         ctx.actual_work["diversify_session_cap"] = int(per_session_cap)
-    # The key axis and the chunk lift on the ledger.
+    # The key axis and the chunk lift in `retrieval_work`.
     try:
         _ledger_key_axis(ctx, input, _asm_settings)
-    except Exception:  # noqa: BLE001 — ledger only
+    except Exception:  # noqa: BLE001 — diagnostics only
         pass
     ctx.actual_work["summary_cap"] = summary_cap
     ctx.final_hits = final_hits

@@ -70,7 +70,9 @@ tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 **The key axis** is on per namespace when its keys are reused (`LOOM_MEMORY_SEARCH_KEY_AXIS=auto`,
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
-costs roughly twice the bytes, and it only helps where keys carry meaning.
+costs roughly twice the bytes, and it only helps where keys carry meaning. The share counts
+every live row of the namespace, whoever searches, and `retrieval_work.key_axis` names the
+decision without the share ([the key-axis probe](../architecture/labels.md#the-key-axis-probe)).
 
 **Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
 rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):

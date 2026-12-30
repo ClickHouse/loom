@@ -1417,6 +1417,49 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
 `LabelScope` by hand.
 
+### The key-axis probe
+
+Under `LOOM_MEMORY_SEARCH_KEY_AXIS=auto` a memory search also ranks its fact leg by the key
+embedding when the namespace reuses its keys: when the share of its keys held by more than
+one live row, import keys left out, is at or above
+`LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE` (`retrieval.key_axis.key_axis_auto`). One
+statement over the target's live rows in `memory_embeddings` computes the share without the
+condition, whatever the caller whose search started it may read. Rows of another user or
+session under a token or read scope bound below the namespace (`own_user`, `own_session`)
+count, as do the target's rows that carry a removal entry the request does not hold
+([lapsed removals](#lapsed-removals)); no row of the shadow counts. The process caches the
+share per org and namespace and reads it again in the background once
+`LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_TTL_SECONDS` old. Only a namespace with no share yet makes
+a search wait on the statement.
+
+The share is a corpus statistic of the namespace, kept once for every reader of it
+(`LABEL_SCOPE_EXEMPT`):
+
+- It says how the namespace names its keys, which is what the key axis serves. Over one
+  reader's rows it reads otherwise: in a namespace of 30,000 rows whose keys are reused
+  across 100 users at a share of 0.062, which turns the axis on, no user's own rows reach
+  0.05 (median 0.003). A share kept per label scope and read bounds would turn the axis off
+  for those readers, rank the same rows differently for two readers, and run the statement
+  once per scope and TTL, in a cache of 50,000 entries.
+- The statement runs as a task with an empty context (`contextvars.Context()`). It carries
+  its own query tag and the org's quota key, and no request id in `log_comment` or
+  `query_id`. It counts in no `ch` part of the waiting search's `Server-Timing` and in no
+  figure of its ledger row, and none of its spans is under the search's trace.
+- The reply's `retrieval_work.key_axis` names the decision, `on` or `off`, and never the
+  share: a caller who writes keys could read the share before and after its writes and count
+  the keys it does not read.
+
+Two things still depend on rows the caller is not served:
+
+- The first search of a namespace in a process waits on the statement, so its time (`app`
+  in `Server-Timing`, the ledger row's latency) grows with all the namespace's rows. Later
+  searches read the cached share and wait on nothing.
+- The decision, which the ranking shows. One row moves the share by at most one over the
+  number of keys, so a row the caller does not read turns the axis on or off only while the
+  share sits that close to the threshold: in a namespace of a few dozen keys, or one whose
+  share a writer holds at the threshold. What a reader learns is then one bit per probe
+  about the namespace's key counts, never a row's key or content.
+
 ### Lapsed removals
 
 A grant or setting change hides rows in place: no row is rewritten, moved or embedded
