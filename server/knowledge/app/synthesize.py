@@ -192,8 +192,10 @@ async def _synthesize(
     }
     if calculation is not None:
         read[(ap.CALCULATION_SOURCE, 1)] = None
-    answer, cited, unsupported, named = _grounded(
-        answer, read, _sources(input, every), input.max_answer_chars
+    # Grounding reads the answer and each source whole, so it runs in a thread, off the
+    # event loop.
+    answer, cited, unsupported, named = await asyncio.to_thread(
+        _grounded, answer, read, _sources(input, every), input.max_answer_chars
     )
     located = await _discussed(input, _located(input.namespace, by_key, named, code_states))
     from server.knowledge.app import source_publication
@@ -239,15 +241,19 @@ def _grounded(
 ) -> tuple[str, list[str], list[str], list[tuple[str, int]]]:
     """`answer` grounded (`corpus_synthesis.ground_citations`): it keeps its citations
     of chunks read, a bracket that reads as one written as that citation, and holds no
-    other bracket that reads as a citation; `sources` are the sources a bracket written
-    with blanks between an item's parts can name. Each kept citation is then written by
-    its document's address as stored (`corpus_synthesis.stored_citations`) and the
-    answer cut to `max_chars`. Returned with the citations it keeps, in that form; what
-    was removed, as the model wrote it; and the chunks the kept ones name. Grounded
-    before the cut, so what is removed takes no room, and written by the stored
-    addresses before it too, so the bound holds for what is returned; a kept citation
-    the cut halves is no longer one, so the kept ones are read again from what is
-    returned. Punctuation or list markers left by what was removed are no answer, and
+    other bracket that reads as a citation. `sources` are the sources of the call
+    (`_sources`) beside those of `read`: by them a bracket written with blanks between
+    an item's parts is told from prose, and a source that reads as two documents of
+    the call names neither in a bracket that only reads as a citation, one in
+    full-width brackets too. Each kept citation is then written by its document's
+    address as stored (`corpus_synthesis.stored_citations`) and the answer cut to
+    `max_chars`. Returned with the citations it keeps, in that form; what was removed,
+    as the model wrote it; and the chunks the kept ones name. Grounded before the cut,
+    so what is removed takes no room, and written by the stored addresses before it
+    too, so the bound holds for what is returned; a kept citation the cut halves is no
+    longer one, so the kept ones are read again from what is returned. That read takes
+    no `sources`: the cut adds no bracket, and every bracket it leaves was judged with
+    them. Punctuation or list markers left by what was removed are no answer, and
     neither is one that still changes on the last pass that grounds it
     (`corpus_synthesis.ground_citations` returns it empty)."""
     from server.memory.domain import corpus_synthesis as cs

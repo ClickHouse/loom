@@ -16,15 +16,19 @@ pass cites a chunk by its label, so its citations are read against the printed a
 (`printed_chunks`), and the answer then names each kept one by the address as stored
 (`stored_citations`). No citation is kept of an address that cannot stand in one
 (`citable`) or that reads as another address of the call (`cited_addresses`). A bracket
-that is no citation as written is judged as the citation it reads as (`ground_citations`)
-in three readings: in its compatibility form (NFKC), without the characters a reader
-does not see, and, where an item names a source of the call, without the blanks between
-the item's parts. Each item of it that names chunks the passes read is written as their
-label's citation and every other item is removed. Any other bracket is prose and stays
-as written: a range written with an en dash or a minus sign, an item with no source
-(`[guide#3, #4]`, `[guide#3,4]`), digits of another script, a bracket of another shape.
-So a served answer holds no bracket that reads as a citation other than a citation of
-chunks the call read, in its canonical form, by the stored address of their document.
+that is no citation as written, and an item of a citation as written that names no
+chunk read by its label, is judged as the citation it reads as (`ground_citations`) in
+three readings: with its compatibility forms folded (NFKC, superscript and subscript
+characters left as written), without the characters a reader does not see, and, where an
+item names a source of the call, without the blanks between the item's parts. Each item
+that so names chunks the passes read is written as their label's citation and every
+other item is removed. Any other bracket is prose and stays as written: a range written
+with an en dash or a minus sign, an item with no source (`[guide#3, #4]`, `[guide#3,4]`),
+an index that holds a superscript or subscript digit or digits of another script, a
+bracket of another shape. So a served answer holds no bracket that reads as a citation
+other than a citation of chunks the call read, by the stored address of their document:
+a citation as written keeps its padding, and a bracket that only reads as one is written
+in the canonical form, `[`, its items joined by `, `, and `]`.
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, Final
 
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
+from server.knowledge.domain.citations import folded_text
 from server.memory.domain.prompt_fence import (
     BLANK_LETTERS,
     BLOCK_END_NOTE,
@@ -67,9 +73,6 @@ _SOURCE_MAX_CHARS: Final = LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS
 # What a citation's source holds: no blank, comma, semicolon or bracket, which end it.
 _SOURCE: Final = r"[^\s,;\[\]]+"
 _SOURCE_TEXT: Final = re.compile(_SOURCE)
-# The characters that split a citation wherever they stand in the compatibility form
-# (NFKC) of its source: a client that normalizes text reads them there.
-_SPLITS: Final = re.compile(r"[,;\[\]]")
 # The characters a reader does not see that `str.isprintable` takes as printable: the
 # letters that render as a blank, the marks that print nothing by default (the grapheme
 # joiner, the Khmer inherent vowels, the variation selectors), the marks that only ask
@@ -82,8 +85,6 @@ _UNSEEN: Final = re.compile(
     rf"[{BLANK_LETTERS}\u034f\u17b4\u17b5\u180b-\u180d\u180f\u2800\u2d7f\ufe00-\ufe0f"
     r"\U0001107f\U00016fe4\U0001d159\U000e0100-\U000e01ef]"
 )
-# A blank, where a reader splits text into the words it holds.
-_BLANK: Final = re.compile(r"\s")
 # not a setting: the hex characters of its SHA-256 that end the printed form of an address
 # that prints with them (`printed_source`), so that two such addresses print apart; two
 # addresses that print alike are cited by neither form (`printed_chunks`)
@@ -100,27 +101,19 @@ def citable(source_uri: str) -> bool:
     """Whether an address can stand in a citation as stored: text a citation's source
     can hold (`_SOURCE`), every character of it one a reader sees. A blank, a comma, a
     semicolon or a bracket ends a citation's source, and so does a character whose
-    compatibility form (NFKC) holds a comma, a semicolon or a bracket (`_SPLITS`), where
-    a client that normalizes text splits the citation: a full-width comma or bracket,
-    the Greek question mark. A blank that only the compatibility form holds ends
-    nothing as written, so a character that is no blank itself stays: a spacing accent
-    such as `´`. It stays after the first character only: a blank that starts the
-    compatibility form is skipped where a citation is read, so a client that normalizes
-    text would read a citation of the rest of the address. A character that prints
-    nothing (a control, format, private-use or unassigned one, which `str.isprintable`
-    refuses, and one of `_UNSEEN`) is lost when the citation is read or copied, and the
-    address then names another document. A mark that only asks for two signs to be drawn
-    as one is refused so, as the format joiners are: the Tifinagh consonant joiner and
-    the Brahmi number joiner. A mark that puts the next consonant under the one before
-    it is seen and stays (a virama, the Zanabazar Square and Soyombo subjoiners, the
-    Kawi conjoiner), and so does every other combining mark, composed or not. An item's
-    index or range is its last `#` field, so `[guide#3#0]` names chunk 0 of the address
-    `guide#3`."""
-    form = _compatibility_form(source_uri)
+    compatibility form (NFKC) holds one of them, as a client that normalizes text reads
+    it: a full-width comma or bracket, the Greek question mark, a spacing accent. A
+    character that prints nothing (a control, format, private-use or unassigned one,
+    which `str.isprintable` refuses, and one of `_UNSEEN`) is lost when the citation is
+    read or copied, and the address then names another document. A mark that only asks
+    for two signs to be drawn as one is refused so, as the format joiners are: the
+    Tifinagh consonant joiner and the Brahmi number joiner. A mark that puts the next
+    consonant under the one before it is seen and stays (a virama, the Zanabazar Square
+    and Soyombo subjoiners, the Kawi conjoiner), and so does every other combining mark,
+    composed or not. An item's index or range is its last `#` field, so `[guide#3#0]`
+    names chunk 0 of the address `guide#3`."""
     return (
-        _SOURCE_TEXT.fullmatch(source_uri) is not None
-        and _SPLITS.search(form) is None
-        and not form[:1].isspace()
+        _SOURCE_TEXT.fullmatch(_compatibility_form(source_uri)) is not None
         and source_uri.isprintable()
         and _UNSEEN.search(source_uri) is None
     )
@@ -251,26 +244,15 @@ def cited_addresses(printed: Mapping[str, str]) -> set[str]:
     normalized. Both are counted over compatibility forms (NFKC): of the printed forms,
     which the model reads and cites, and of the addresses, which the answer serves. Two
     addresses equal in any Unicode normalization share that form, so a client that
-    normalizes a citation reads neither as the other document's. An address that can
-    stand in a citation may hold a blank in its compatibility form, after its first
-    character (a spacing accent, an Arabic ligature of several words). A client that
-    normalizes a citation of it and splits the text at blanks reads the part after the
-    last blank as the citation's source, so the address is not cited where that part is
-    the compatibility form of another address of the call or of the form one prints as."""
+    normalizes a citation reads neither as the other document's."""
     forms = Counter(_compatibility_form(form) for form in printed.values())
     stored = Counter(_compatibility_form(uri) for uri in printed)
-
-    def last_word_is_another(uri: str) -> bool:
-        words = _BLANK.split(_compatibility_form(uri))
-        return len(words) > 1 and (words[-1] in stored or words[-1] in forms)
-
     return {
         uri
         for uri, form in printed.items()
         if forms[_compatibility_form(form)] == 1
         and stored[_compatibility_form(uri)] == 1
         and citable(uri)
-        and not last_word_is_another(uri)
     }
 
 
@@ -494,16 +476,14 @@ def _reads_whole(source: str, item: re.Match[str], ends: Mapping[tuple[str, int]
 
 
 def _names_chunks_read(tag: str, ends: Mapping[tuple[str, int], int]) -> bool:
-    """Whether `source#idx` (or `source#a-b`, a <= b, or a `,`/`;` list of them) names
-    only chunks read, by the run ends of the chunks the passes were shown under their
-    printed address (`_run_ends` of `printed_chunks`), which a caller that reads many
-    tags against the same chunks computes once. A range needs every chunk from its
-    first index to its last read, since a document's served chunks can skip an index,
-    and a list every item (`ground_citations` keeps the read items of a list); a tag
-    that is not such a list names nothing read."""
-    return _ITEMS.fullmatch(tag) is not None and all(
-        _reads_whole(item.group(1), item, ends) for item in _ITEM_PARTS.finditer(tag)
-    )
+    """Whether the list of a citation as written (`_CITATION`'s `tag`: `source#idx` or
+    `source#a-b`, a <= b, items separated by `,` or `;`) names only chunks read, by the
+    run ends of the chunks the passes were shown under their printed address
+    (`_run_ends` of `printed_chunks`), which a caller that reads many tags against the
+    same chunks computes once. A range needs every chunk from its first index to its
+    last read, since a document's served chunks can skip an index, and a list every
+    item."""
+    return all(_reads_whole(item.group(1), item, ends) for item in _ITEM_PARTS.finditer(tag))
 
 
 def _next_unlisted(after: dict[tuple[str, int], int], source: str, idx: int) -> int:
@@ -542,51 +522,35 @@ def cited_chunks(tags: Sequence[str], read: ReadChunks) -> list[tuple[str, int]]
     return list(out)
 
 
-def _stays_as_written(ch: str) -> bool:
-    """Whether `ch` is no blank and holds one in its compatibility form (NFKC): a
-    spacing accent, which an address that can stand in a citation holds (`citable`)."""
-    if ch.isascii() or ch.isspace():
-        return False
-    return any(part.isspace() for part in _compatibility_form(ch))
-
-
-def _compatibility_runs(text: str) -> str:
-    """`text` in its compatibility form (NFKC), each character that is no blank and
-    holds one in that form left as written (`_stays_as_written`)."""
-    return "".join(
-        "".join(run) if written else _compatibility_form("".join(run))
-        for written, run in groupby(text, key=_stays_as_written)
-    )
-
-
 def _as_read(text: str) -> str:
-    """`text` as a reader takes it: in its compatibility form (NFKC), less the
-    characters a reader does not see (`citable`). A character that is no blank and
-    holds one in that form stays as written (`_stays_as_written`), as a citation of an
-    address that holds it does, so the blank of its form ends no source. The form is
-    taken again of what is left, since a character that is not seen can stand between
-    a letter and the mark that composes with it: `cafe`, a zero-width joiner and a
-    combining acute accent read as `caf\u00e9`."""
+    """`text` as a reader takes it: with its compatibility forms folded (NFKC), less
+    the characters a reader does not see (`citable`). The fold is the one a quote is
+    compared in (`citations.folded_text`): a superscript or subscript character stays
+    as written, since folding one changes a number, so such a digit is no index. The
+    fold is taken again of what is left, since a character that is not seen can stand
+    between a letter and the mark that composes with it: `cafe`, a zero-width joiner
+    and a combining acute accent read as `caf\u00e9`."""
     if text.isascii() and text.isprintable():
-        return text  # its own compatibility form, every character seen
-    form = _compatibility_runs(text)
+        return text  # its own folded form, every character seen
+    form = folded_text(text)
     seen = "".join(
         ch for ch in form if ch.isspace() or (ch.isprintable() and _UNSEEN.match(ch) is None)
     )
-    return form if len(seen) == len(form) else _compatibility_runs(seen)
+    return form if len(seen) == len(form) else folded_text(seen)
 
 
 def _items_read(written: str, named: Collection[str]) -> list[tuple[str, re.Match[str]]] | None:
-    """The items of a bracket's text that is no citation as written (`_CITATION`) and
-    reads as one, each as (the item as written, its parts as a reader takes them,
-    `_ITEM_READ`); None for a bracket of prose. Three readings are covered. Every item
-    is one in its compatibility form (NFKC: full-width brackets, `#`, `-`, digits or
-    separators) and without the characters a reader does not see (`_as_read`); or so
-    with blanks between its parts, where an item of the bracket names a source of
-    `named`, each as a reader takes it. A blank alone tells nothing: `[PR #42]` is prose
-    unless a document of the call is `PR`. The text is split where an item ends as
-    written (`_ENDS_ITEM`) and each part is read on its own: no separator composes with
-    the character beside it, so the parts read as the whole text does."""
+    """The items of text that reads as a citation, each as (the item as written, its
+    parts as a reader takes them, `_ITEM_READ`); None for text that reads as none. The
+    text is that of a bracket that is no citation as written (`_CITATION`), or an item
+    of one. Three readings are covered. Every item is one with its compatibility forms
+    folded (such as a full-width `#`, `-`, digit or separator) and without the
+    characters a reader does not see (`_as_read`); or so with blanks between its parts,
+    where an item of the text names a source of `named`, each as a reader takes it. A
+    blank alone tells nothing: `[PR #42]` is prose unless a document of the call is
+    `PR`. The text is split where an item ends as written (`_ENDS_ITEM`) and each part
+    is read on its own: no separator composes with the character beside it, so the
+    parts read as the whole text does."""
     items = []
     for piece in _ENDS_ITEM.split(written):
         # The comma of a digit written with one ended the item.
@@ -616,14 +580,20 @@ def _labels(read: ReadChunks, sources: Collection[str]) -> dict[str, set[str]]:
     printed source of a document of `read`, by its own text and by its document's
     address as stored; and each of `sources` that is neither, which stands for a
     document of the call that `read` holds no chunk of. A source that is the form of
-    more than one of them names none: a reader cannot tell which document it is."""
+    more than one of them names none: a reader cannot tell which document it is. A
+    source longer than the address a link, an alias or a finding can name
+    (`ADDRESS_CHARS_MAX`) is read in no form, so what is read here grows with the count
+    of the sources and not with their length: its document is cited by its label as
+    written, and by no bracket that only reads as its citation."""
     served = _served_sources(read)
     labels: dict[str, set[str]] = {}
     for label, stored in served.items():
         for form in {label, stored}:
-            labels.setdefault(_as_read(form), set()).add(label)
+            if len(form) <= ADDRESS_CHARS_MAX:
+                labels.setdefault(_as_read(form), set()).add(label)
     for source in {*sources} - {*served, *served.values()}:
-        labels.setdefault(_as_read(source), set()).add(source)
+        if len(source) <= ADDRESS_CHARS_MAX:
+            labels.setdefault(_as_read(source), set()).add(source)
     return labels
 
 
@@ -644,29 +614,73 @@ def _as_cited(
     return f"{label}#{first}" + (f"-{last}" if last else "")
 
 
+# What a bracket's items are judged as: for each, (the item as written, the citation it
+# is kept as or None).
+_Judged = list[tuple[str, str | None]]
+
+
+def _judged_as_read(
+    written: str, labels: Mapping[str, set[str]], ends: Mapping[tuple[str, int], int]
+) -> _Judged | None:
+    """Text judged as the citation it reads as (`_items_read`): each of its items with
+    the citation a reader takes it for (`_as_cited`); None for text that reads as no
+    citation."""
+    items = _items_read(written, labels)
+    if items is None:
+        return None
+    return [(piece, _as_cited(item, labels, ends)) for piece, item in items]
+
+
+def _judged_as_written(
+    tag: str, labels: Mapping[str, set[str]], ends: Mapping[tuple[str, int], int]
+) -> _Judged | None:
+    """The list of a citation as written (`_CITATION`'s `tag`) judged, its items parsed
+    once; None where every item names chunks read by its label, so the citation stays
+    as written. In any other list such an item is kept as written, and every other
+    item is judged as the citation it reads as (`_judged_as_read`), as the same text
+    in a bracket that is no citation as written is. So a citation gets one verdict in
+    every spelling: one that names a document by its stored address, or holds a
+    character a reader does not see or a full-width separator, is kept as its label's
+    citation of the chunks read. An item that reads as no citation is kept as none."""
+    parts = [(item, _reads_whole(item.group(1), item, ends)) for item in _ITEM_PARTS.finditer(tag)]
+    if all(read for _, read in parts):
+        return None
+    judged: _Judged = []
+    for item, read in parts:
+        written = item.group(0)
+        if read:
+            judged.append((written, written))
+        else:
+            judged += _judged_as_read(written, labels, ends) or [(written, None)]
+    return judged
+
+
 def ground_citations(
     answer: str, read: ReadChunks, sources: Collection[str] = ()
 ) -> tuple[str, list[str], list[str]]:
     """(the answer with each bracket that reads as a citation judged, the citations
     kept, the ones removed). A model can cite a part it was never shown; a caller that
     follows it would read something the answer did not come from. A citation as written
-    is read item by item: the items that name chunks read stay, joined by `, `, and the
-    others are removed and listed each on its own, so a list a fold writes over the
-    notes of several parts keeps its citations of the chunks that were read. A list none
-    of whose items names a chunk read is removed and listed whole.
+    is read item by item (`_judged_as_written`): a citation every item of which names
+    chunks read by its label stays as written, and of any other the items kept stay,
+    joined by `, `, within the padding as written, and the others are removed and
+    listed each on its own, so a list a fold writes over the notes of several parts
+    keeps its citations of the chunks that were read. A list none of whose items is
+    kept is removed and listed whole.
     A bracket that is no citation as written and reads as one (`_items_read`) is judged
-    as the citation it reads as, by the same rule. An item whose source, as a reader
+    as the citation it reads as, by the same rule, and so is an item of a citation as
+    written that names no chunk read by its label. An item whose source, as a reader
     takes it, names one document of the call (`_labels`), by the label or the stored
     address of a document of `read`, and that names only chunks read is written as that
-    label's item (`_as_cited`), and the bracket as `[`, those items joined by `, `, and
-    `]`: a citation as written, kept, which the next pass reads as any other. Every
-    other item is removed and listed as the model wrote it, each on its own, or the
-    text of the bracket whole when it keeps no item. `sources` are the sources such a
-    bracket can name a document of the call by beside the labels of `read` and their
-    stored addresses: each address the call names, each as printed, and the
-    calculation's source. A source that reads as two documents of the call names
-    neither. So a served answer holds no bracket that reads as a citation other than a
-    citation of chunks the call read, in its canonical form.
+    label's item (`_as_cited`), and a bracket that only reads as a citation as `[`,
+    those items joined by `, `, and `]`, the canonical form: a citation as written,
+    kept, which the next pass reads as any other. Every other item is removed and
+    listed as the model wrote it, each on its own, or the text of the bracket whole
+    when it keeps no item. `sources` are the sources such an item can name a document
+    of the call by beside the labels of `read` and their stored addresses: each address
+    the call names, each as printed, and the calculation's source. A source that reads
+    as two documents of the call names neither. So a served answer holds no bracket
+    that reads as a citation other than a citation of chunks the call read.
     Each list is in the order found: a pass reads each innermost bracket once, from the
     start of the answer to its end, and a later pass finds what the one before formed.
     A citation is listed once in what is kept and once in what is removed. A text can
@@ -689,19 +703,17 @@ def ground_citations(
         tag = m.group("tag")
         if tag is None:  # no citation as written
             whole = m.group("text").strip()
-            read_as = _items_read(whole, labels)
+            read_as = _judged_as_read(whole, labels, ends)
             if read_as is None:
                 return m.group(0)  # prose
-            items = [(written, _as_cited(item, labels, ends)) for written, item in read_as]
-        elif _names_chunks_read(tag, ends):
-            note(tag, kept)
-            return m.group(0)
+            items = read_as
         else:
             whole = tag
-            items = [
-                (item.group(0), item.group(0) if _reads_whole(item.group(1), item, ends) else None)
-                for item in _ITEM_PARTS.finditer(tag)
-            ]
+            as_written = _judged_as_written(tag, labels, ends)
+            if as_written is None:  # every item names chunks read by its label
+                note(tag, kept)
+                return m.group(0)
+            items = as_written
         held = ", ".join(cited for _, cited in items if cited is not None)
         if not held:
             note(whole, removed)
