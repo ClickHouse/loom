@@ -21,6 +21,8 @@ from server.memory.app import evidence_reads as evidence_reads
 from server.memory.app import link_ends, proposal_sources
 from server.memory.store.reads import HiddenKeys
 from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.memory_store import seed_summary_sources
 from tests.unit.session_reach_fakes import everyone, mine_only
 
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
@@ -340,8 +342,8 @@ def _link(other: str, day: int, *, out: bool = True) -> dict[str, Any]:
 
 class _Judge:
     """The label judge's answer for some link ends (`reads.hidden_keys`): it hides
-    `hidden`, and live rows hold `live`; and the session digest read
-    (`link_ends.withheld_digests`): the digests of `withheld`'s sessions are not proved
+    `hidden`, and live rows hold `live`; and, unless `digests` is False, the session digest
+    read (`link_ends.withheld_digests`): the digests of `withheld`'s sessions are not proved
     inside the read scope it names, which `scopes` records. `fail` raises from the label
     judge, as a read past its row bound does."""
 
@@ -352,12 +354,14 @@ class _Judge:
         hidden: tuple[str, ...] = (),
         live: tuple[str, ...] = (),
         withheld: tuple[str, ...] = (),
+        digests: bool = True,
     ) -> None:
         self.hidden, self.live, self.withheld = set(hidden), set(live), set(withheld)
         self.scopes: list[ReadFilters] = []
         self.fail: Exception | None = None
         monkeypatch.setattr("server.memory.store.hidden_keys", self.hidden_keys)
-        monkeypatch.setattr(link_ends, "withheld_digests", self.withheld_digests)
+        if digests:
+            monkeypatch.setattr(link_ends, "withheld_digests", self.withheld_digests)
 
     async def hidden_keys(self, _org: str, _ns: str, keys: Any, **_: Any) -> HiddenKeys:
         if self.fail is not None:
@@ -374,19 +378,18 @@ class _Judge:
 def _held_in_scope(
     monkeypatch: pytest.MonkeyPatch, holders: dict[str, str]
 ) -> list[tuple[list[str], ReadFilters]]:
-    """The read of the live rows in a narrowed read scope (`reads.kind_heads`): a key holds a
-    row of the user `holders` names. Answers the keys and scope each read names."""
+    """The read of the keys a live row inside a narrowed read scope holds
+    (`reads.keys_held_in_scope`): a key is held by a row of the user `holders` names.
+    Answers the keys and scope each read names."""
     asked: list[tuple[list[str], ReadFilters]] = []
 
-    async def kind_heads(_org: str, _ns: str, keys: list[str], *, scope: ReadFilters) -> Any:
-        asked.append((keys, scope))
-        return [
-            SimpleNamespace(memory_key=k)
-            for k in keys
-            if not scope.narrowed or holders.get(k) == scope.user_id
-        ]
+    async def keys_held_in_scope(
+        _org: str, _ns: str, keys: Any, *, scope: ReadFilters, **_: Any
+    ) -> set[str]:
+        asked.append((sorted(keys), scope))
+        return {k for k in keys if holders.get(k) == scope.user_id}
 
-    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads)
+    monkeypatch.setattr("server.memory.store.keys_held_in_scope", keys_held_in_scope)
     return asked
 
 
@@ -455,8 +458,9 @@ async def test_a_link_to_a_session_digest_is_listed_while_the_digest_is_served(
     """A link to a session digest key no live memory row holds (`summary:<session>`) names
     the session's digest. Fails when a narrowed caller is not listed such a link while the
     session's latest digest is proved inside its read scope, since no memory row holds the
-    key; or when the digest is proved outside the caller's read scope, whose digests
-    `memory.digests` does not list it. A digest key a live row holds is judged as any key."""
+    key, or when the digest read is not handed the caller's read scope (the digest read
+    itself: `test_a_narrowed_caller_is_listed_the_digests_of_its_own_sessions_alone`). A
+    digest key a live row holds is judged as any key."""
     rows = [
         _link("summary:s1", 14),
         _link("summary:s2", 13),
@@ -489,3 +493,120 @@ async def test_links_past_a_scan_budget_are_left_out_and_noted(
     out = await provenance(_Linked(rows), "conversation:t-1")
     assert out.found and out.source_kind == "conversation" and out.links == []
     assert [n.split(" (")[0] for n in degradations.current()] == ["memory.provenance: links_unread"]
+
+
+@pytest.mark.parametrize(
+    ("scope", "kept"),
+    [
+        (NARROWED[0], ["summary:s1", "summary:s2"]),
+        (NARROWED[1], ["summary:s1"]),
+        (WHOLE_NAMESPACE, ["summary:s1", "summary:s2", "summary:s3"]),
+    ],
+)
+async def test_a_narrowed_caller_is_listed_the_digests_of_its_own_sessions_alone(
+    provenance: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    no_blacklisted_values: None,
+    scope: ReadFilters,
+    kept: list[str],
+) -> None:
+    """The digest read itself (`link_ends.withheld_digests`) over u1's sessions s1 and s2
+    and u2's session s3, each with a proved digest. Fails when the read leaves out the
+    caller's read scope: a token narrowed to u1 would be listed the link to u2's session,
+    and one narrowed to u1's session s1 the link to u1's other session too, each naming a
+    session whose digest `memory.digests` does not list it."""
+    digests = [
+        {"org": "o", "namespace": "n", "agent": "a", "user_id": user, "session_id": session}
+        | {"summary_text": f"what {session} settled", "derived_from": [f"source-{session}"]}
+        for user, session in (("u1", "s1"), ("u1", "s2"), ("u2", "s3"))
+    ]
+    seed_summary_sources(monkeypatch, digests)
+    _Judge(monkeypatch, digests=False)
+    _held_in_scope(monkeypatch, {})
+
+    class _Digests(_Linked):
+        """Answers the digest read with the digests of the sessions it names, inside the
+        read scope its parameters bind (`scope_uid`, `scope_sid`)."""
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if "loom.session_summaries" not in sql:
+                return await super().query_all(sql, params, **kw)
+            named = {
+                s for name, part in params.items() if name.startswith("sessions") for s in part
+            }
+            return [
+                d
+                for d in digests
+                if d["session_id"] in named
+                and ("scope_uid" not in params or d["user_id"] == params["scope_uid"])
+                and ("scope_sid" not in params or d["session_id"] == params["scope_sid"])
+            ]
+
+    ch = _Digests([_link(f"summary:s{i}", 20 - i) for i in (1, 2, 3)])
+    monkeypatch.setattr(link_ends, "get_client", lambda: ch)
+    out = await provenance(ch, "", scope)
+    assert [link.memory_key for link in out.links] == kept
+
+
+_ROW_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
+    " content_sha256, version, created_at, tombstoned_at, status"
+)
+
+
+def _stored(key: str, user: str, *, status: str = "active", deleted: bool = False) -> str:
+    """A row of `n` at `key` that `user` wrote, of `status`, deleted or live."""
+    gone = "'2026-09-02 08:00:00'" if deleted else "NULL"
+    return (
+        f"('o', 'n', 'a', '{user}', '-', '{key}', generateUUIDv4(), 'semantic', '\"{key}\"',"
+        f" '{'0' * 64}', 1, '2026-09-01 08:00:00', {gone}, '{status}')"
+    )
+
+
+class _OnMemory(_Linked):
+    """`_Linked`, whose reads of the memory table run on clickhouse-local over `memory`."""
+
+    def __init__(self, rows: list[dict[str, Any]], memory: LocalCH) -> None:
+        super().__init__(rows)
+        self.memory = memory
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if "FROM loom.memory FINAL" in sql:
+            return list(await self.memory.query_all(sql, params))
+        return await super().query_all(sql, params, **kw)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("scope", "listed"),
+    [
+        (NARROWED[0], ["old", "mine"]),
+        (WHOLE_NAMESPACE, ["old", "theirs", "gone", "mine"]),
+    ],
+)
+async def test_a_narrowed_caller_is_listed_the_link_to_its_own_superseded_key(
+    provenance: Any, scope: ReadFilters, listed: list[str]
+) -> None:
+    """`k` supersedes u1's earlier key `old`, whose row is live and superseded. Fails when
+    the read of the keys a row inside a narrowed read scope holds counts only the rows a
+    read serves (active or conflicted, current): a token narrowed to u1 would not be
+    listed the `supersedes` link to its own row, which a whole-namespace token is listed,
+    since the label judge reads a key as live whatever its status. A key only u2 holds, and
+    one whose only row of u1's is deleted, are listed to the whole namespace alone. On
+    clickhouse-local against the production table."""
+    memory = LocalCH(
+        ddl("memory"),
+        f"INSERT INTO loom.memory ({_ROW_COLUMNS}) VALUES "
+        + ", ".join(
+            [
+                _stored("old", "u1", status="superseded"),
+                _stored("theirs", "u2"),
+                _stored("gone", "u1", deleted=True),
+                _stored("mine", "u1"),
+            ]
+        ),
+    )
+    rows = [_link("old", 14), _link("theirs", 13), _link("gone", 12), _link("mine", 11)]
+    rows[0]["relation"] = "supersedes"
+    out = await provenance(_OnMemory(rows, memory), "", scope)
+    assert [link.memory_key for link in out.links] == listed

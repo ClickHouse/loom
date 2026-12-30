@@ -591,8 +591,9 @@ is the writer of the version it removed, not who removed it.
 - the newest 50 authored links (`memory.link`) touching the key, both ways, leaving out a
   link whose other end is a key the caller is not served, as `memory.backlinks` does. A
   token narrowed to one user or one session is listed only the links whose other end holds
-  a row it is served, or is a session digest it is served. When the links cannot all be
-  judged, none are listed and `degraded` names `links_unread`;
+  a live row of its own that it may read, whatever the row's status, or is a session digest
+  it is served. When the links cannot all be judged, none are listed and `degraded` names
+  `links_unread`;
 - for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
   `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
   `copied_from_key`, the source's key while it is live there. Later writes to the key keep

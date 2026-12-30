@@ -6,12 +6,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
-from server.core.ch import decision_reads
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -34,7 +33,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store import operator_edges
-from server.memory.store.reads import WILDCARD_KEY_ORDER, kind_heads
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -394,42 +393,25 @@ def _link_row_at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
     )
 
 
-async def _ends_in_scope(
-    org: str, namespace: str, ends: Collection[str], scope: ReadFilters
-) -> set[str]:
-    """Of `ends`, the keys with a live row in the read `scope` that the request's label
-    scope admits (`reads.kind_heads`), all in one read: the label condition is the
-    statement's own, so the read is the same whichever of them the label judge hides. A
-    decision read: it picks the links a narrowed request is served."""
-    with decision_reads():
-        heads = await kind_heads(org, namespace, sorted(ends), scope=scope)
-    return {h.memory_key for h in heads}
-
-
 async def _served_links(
     org: str, namespace: str, key: str, scope: ReadFilters
 ) -> list[dict[str, Any]]:
     """The newest `PROVENANCE_LINKS` authored links (`memory.link`) touching `key`, both
     ways, that the request is served. The link table is read by namespace name alone, so a
-    link is listed only beside the item at its other end: not at a key the request's label
-    scope hides, nor at a session digest key no live row holds whose session's digest it is
-    not served (`link_ends.judged_ends`), as `memory.backlinks` lists one. For a request
-    bound below the namespace, which `memory.backlinks` refuses, the other end also holds a
-    row it is served in its read `scope` (`reads.kind_heads`), as `memory.chain` keeps the
-    keys of a hop, since the label judge reads every writer's rows; a digest key no live row
-    holds is judged by its session's digest in that scope. The list reads on past the links
-    it leaves out (`filled_pages.filled`): its length says nothing of them."""
+    link is listed only beside the item at its other end (`link_ends.judged_ends`): not at
+    a key the request's label scope hides, nor at a session digest key no live row holds
+    whose session's digest it is not served, as `memory.backlinks` lists one. A request
+    bound below the namespace, which `memory.backlinks` refuses, is listed only the links
+    whose other end a live row inside its read `scope` holds, or a digest it is served
+    there. The list reads on past the links it leaves out (`filled_pages.filled`): its
+    length says nothing of them."""
 
     async def read(after: tuple[str, str, str, str, str] | None, size: int) -> list[dict[str, Any]]:
         return await operator_edges.touching_rows(org, namespace, key, limit=size, after=after)
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ends = {_other_end(r, key) for r in rows}
-        judged = await judged_ends(org, namespace, ends, scope=scope)
-        unserved = set(judged.unserved)
-        if scope.narrowed:
-            unserved |= ends - judged.digests - await _ends_in_scope(org, namespace, ends, scope)
-        return [r for r in rows if _other_end(r, key) not in unserved]
+        ends = await judged_ends(org, namespace, {_other_end(r, key) for r in rows}, scope=scope)
+        return [r for r in rows if _other_end(r, key) not in ends.unserved]
 
     listed, _ = await filled(
         read, served, _link_row_at, None, PROVENANCE_LINKS, op="memory.provenance"

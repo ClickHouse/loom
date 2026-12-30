@@ -20,13 +20,11 @@ from server.memory.store.reads import HiddenKeys
 
 
 class Ends(NamedTuple):
-    """Of some link ends, those the request is not served (`unserved`), of each other end a
-    row holds, the rows of it the request reads (`HiddenKeys.read`), and the session digest
-    keys no live row holds that it is served by their session's digest (`digests`)."""
+    """Of some link ends, those the request is not served (`unserved`), and of each other
+    end a row holds, the rows of it the request reads (`HiddenKeys.read`, of every writer)."""
 
     unserved: set[str]
     read: Mapping[str, list[dict[str, Any]]]
-    digests: frozenset[str] = frozenset()
 
 
 async def unserved_ends(org: str, namespace: str, keys: Iterable[str]) -> set[str]:
@@ -41,25 +39,31 @@ async def judged_ends(
     others: a key whose rows the request's label scope hides (`hidden_keys`) is not served,
     nor is a session digest key no live row holds whose session's latest digest the request
     is not served inside the read `scope` (`withheld_digests`), since a link to it names the
-    session and its place in the chain of digests. Both reads run side by side. The label
-    judge does not test `scope`: a caller that answers a request bound below the namespace
-    judges the ends a row holds in its read scope itself."""
+    session and its place in the chain of digests. The label judge reads every writer's
+    rows, so under a `scope` bound below the namespace a key is served only while a live
+    row inside it holds the key (`keys_held_in_scope`), whatever ends the label judge
+    hides, a digest key no live row holds aside. The reads run side by side."""
     asked = {k for k in keys if k}
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
         memory_repo.hidden_keys(org, namespace, asked),
         withheld_digests(org, namespace, asked, scope=scope),
+        memory_repo.keys_held_in_scope(org, namespace, asked, scope=scope)
+        if scope.narrowed
+        else _every(asked),
     )
     found: HiddenKeys
     withheld: set[str]
-    found, withheld = await gather_or_cancel(*reads)
+    held: set[str]
+    found, withheld, held = await gather_or_cancel(*reads)
     # A `summary:` key names a session's digest only when no live row holds it.
     digests = {k for k in asked if k.startswith(DIGEST_KEY_PREFIX)} - found.live
-    return Ends(
-        found.hidden | (withheld & digests),
-        found.read,
-        frozenset(digests - withheld - found.hidden),
-    )
+    return Ends(found.hidden | (withheld & digests) | (asked - digests - held), found.read)
+
+
+async def _every(keys: set[str]) -> set[str]:
+    """`keys`: a request that reads the whole namespace is bound by no read scope."""
+    return keys
 
 
 async def withheld_digests(

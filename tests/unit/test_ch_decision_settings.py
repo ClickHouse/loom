@@ -301,7 +301,6 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
-    evidence_reads,
     items_gone,
     labels,
     link_ends,
@@ -323,6 +322,7 @@ from server.memory.store import (
     entity_records,
     hidden_keys,
     history,
+    keys_held_in_scope,
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
@@ -4784,8 +4784,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
     ),
     # The live rows in a narrowed read scope pick the links memory.provenance serves it.
-    "link ends in a narrowed read scope": lambda c: evidence_reads._ends_in_scope(
-        "acme", "team", ["k1", "k2"], ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    "link ends in a narrowed read scope": lambda c: keys_held_in_scope(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        scope=ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",

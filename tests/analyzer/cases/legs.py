@@ -1044,6 +1044,9 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
+    # memory.provenance's read of the link ends a live row inside one user's read scope holds
+    held_by = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await M.keys_held_in_scope(ORG, NS, ["k1", "k2"], scope=held_by, ch=ch)
     parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
     # the check of the session digests the links of an export page or of memory.backlinks

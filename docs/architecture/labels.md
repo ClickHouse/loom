@@ -940,10 +940,12 @@ so does the list of the newest 50 links `memory.provenance` serves beside a key,
 these reads find a labelled row's links under its target, and judge each by its other end.
 `memory.provenance` answers a request bound below the namespace, which the other two
 refuse. The label checks that follow judge a key by every writer's rows, so such a
-request is listed only the links whose other end holds a row it is served in its read
-scope, all ends in one read (`reads.kind_heads`), as `memory.chain` keeps the keys of a
-hop, or is a session digest key no live row holds whose session's latest digest is proved
-inside that scope, as `memory.digests` lists one (`link_ends.judged_ends`). A
+request is listed only the links whose other end a live row inside its read scope holds,
+whatever the row's status, that the label checks admit (`reads.keys_held_in_scope`, every
+end in one read), or is a session digest key no live row holds whose session's latest
+digest is proved inside that scope, as `memory.digests` lists one
+(`link_ends.judged_ends`). Under the Postgres authority both read ClickHouse's copy, as
+the label checks do, so a row it has not received yet holds no key there. A
 `memory.provenance` whose links cannot all be judged, past a scan budget, answers with
 none and names `links_unread` in `degraded`, and never lists a link unjudged.
 A link with an end at a key the caller reads no row of is left out, and a chunk's links
