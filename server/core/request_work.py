@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import secrets
 import time
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
@@ -1093,12 +1094,38 @@ def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
 
 def memo(name: str) -> dict[Any, Any]:
     """The request's memo `name`: one dict shared by every read of the request that names
-    it, so a fact read once is not read again. Outside a request, a fresh dict kept
-    nowhere."""
+    it, so a fact read once is not read again. Inside `memos_apart`, the block's copy of
+    it. Outside a request, a fresh dict kept nowhere."""
     bag = _current.get()
     if bag is None:
         return {}
-    return bag.memos.setdefault(name, {})
+    apart = _memos_apart.get()
+    if apart is None:
+        return bag.memos.setdefault(name, {})
+    if name not in apart:
+        apart[name] = copy.deepcopy(bag.memos.get(name, {}))
+    return apart[name]
+
+
+# Inside `memos_apart`: by name, the block's copies of the request's memos.
+_memos_apart: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = contextvars.ContextVar(
+    "loom_request_memos_apart", default=None
+)
+
+
+@contextmanager
+def memos_apart() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, each memo of the request
+    (`memo`) is a copy of the request's, taken whole the first time the block asks for it:
+    a read inside takes the answers the request's reads learned, and what it learns stays
+    in the block. For work whose reads the rows a caller may not read decide (a write's
+    citation, `namespace_labels.citing`): a later read of the request runs the statements
+    it would have run had the block not run."""
+    token = _memos_apart.set({})
+    try:
+        yield
+    finally:
+        _memos_apart.reset(token)
 
 
 def note_live_legs(legs: Iterable[Any]) -> None:
