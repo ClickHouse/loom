@@ -1074,7 +1074,9 @@ read): a write's head read (`get_by_key_for_write`, `heads_by_ids_for_write`,
 `label_heads_by_identity_keys`, which `labels.key_pairs` reads for `memory.bulk_set`;
 `records.active_records_of_key`) and a Postgres `memory.record.write` of a key, whose
 transaction reads the key's head. What the write does next follows a version its caller is
-not served too. In an org with no label set and no removal entry no row is hidden from any
+not served too. A record read under a scope that leaves removed rows out judges each record
+by its writer's row through `label_heads_by_identity_keys` (`record_query.hidden_records`),
+so it holds them back as well. In an org with no label set and no removal entry no row is hidden from any
 reader, and those requests keep their figures. Whether a write's answer carries them then
 tells one fact of the org, that it has held a labelled row, which does not clear, as a
 keyed call's ledger row arguments tell it (`gates.note_key_org`). Private work counts no
