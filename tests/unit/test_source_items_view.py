@@ -347,7 +347,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
         assert await source_items_view.update_view(attested, channels) == alone
         assert source_items_view.audience_channels(channels, narrowed) == channels
-        assert source_items_view.audience_ids([WAITING, SECRET], narrowed) == [WAITING, SECRET]
+        # Not narrowed: every id sent, one the view does not hold too.
+        sent = [WAITING, "C0NOTHELD1", SECRET]
+        assert source_items_view.audience_ids(sent, narrowed) == sent
 
     proposing = KnowledgeSource(
         ORG, NS, "chat", "slack", SID, items=[{"type": "propose", "include": ["seeded-*"]}]

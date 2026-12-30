@@ -31,6 +31,7 @@ from server.settings import settings
 from tests.unit.slack_fake import refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
+    LINK,
     MIGRATIONS,
     _add,
     _added,
@@ -684,11 +685,12 @@ def test_the_update_audit_row_names_the_proposed_channels_by_id(
 def test_a_confirmation_narrowed_to_an_audience_names_the_channels_its_view_shows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A source of a follow item and a propose item, a waiting channel and an offer
-    confirmed in one call narrowed to an audience: both confirmations are stored,
-    `confirmed` names the waiting channel, which that view shows, `proposed_channels`
-    names none, and the audit row names the channels the answer names. The admin who
-    confirms an offer for itself is answered it in both fields."""
+    """A source of a channel item, a follow item and a propose item, a waiting channel,
+    an offer and a read channel waiting for the mining notice confirmed in one call
+    narrowed to an audience: every confirmation is stored, `confirmed` names in the
+    order sent the waiting channel and the read channel, which that view shows,
+    `proposed_channels` names none, and the audit row names the channels the answer
+    names. The admin who confirms an offer for itself is answered it in both fields."""
 
     async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
         return frozenset({NS})
@@ -699,9 +701,12 @@ def test_a_confirmation_narrowed_to_an_audience_names_the_channels_its_view_show
     ops_api = "C0000OPS1"
     world.slack.channel(ops_api, "ops-api")
     follow = FOLLOW | {"include": ["ops-*"], "exclude": []}
-    _turn(world, _proposing(world, items=[follow, PROPOSE]), monkeypatch)
+    # #design is read under a notice that did not name mining, then mining is turned on.
+    src = _proposing(world, items=[follow, PROPOSE], links=[LINK], mine_decisions=False)
+    _turn(world, src, monkeypatch)
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
     assert _states(world) == {ops_api: "pending_notice", ENG_API: "proposed", ENG_WEB: "proposed"}
-    body = _update(confirm_channels=[ops_api, ENG_API], members_notified=True)
+    body = _update(confirm_channels=[ops_api, ENG_API, DESIGN], members_notified=True)
     audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
 
     async def narrowed() -> tuple[Any, dict[str, Any]]:
@@ -711,11 +716,14 @@ def test_a_confirmation_narrowed_to_an_audience_names_the_channels_its_view_show
             return out, app.source_update_audit_subject(body, out.model_dump())
 
     out, subject = asyncio.run(narrowed())
+    at, digest = slack_domain.iso_second(world.now[0]), sha256_text(_notice())
     assert set(_detail(world)["follow_confirmed"]) == {ops_api, ENG_API}
-    assert (out.confirmed, out.proposed_channels) == ([ops_api], [])
-    assert [c.id for c in out.channels] == [ops_api]
-    assert subject["confirmed_channels"] == [ops_api] and "proposed_channels" not in subject
-    assert (subject["members_notified"], subject["notice_sha256"]) == (True, sha256_text(_notice()))
+    mined = _detail(world)[slack_domain.MINING_CONFIRMED]
+    assert mined == {DESIGN: {"at": at, "notice_sha256": digest}}
+    assert (out.confirmed, out.proposed_channels) == ([ops_api, DESIGN], [])
+    assert [c.id for c in out.channels] == [DESIGN, ops_api]
+    assert subject["confirmed_channels"] == [ops_api, DESIGN] and "proposed_channels" not in subject
+    assert (subject["members_notified"], subject["notice_sha256"]) == (True, digest)
     out = _confirm(world, monkeypatch, ENG_WEB)
     assert (out.confirmed, out.proposed_channels) == ([ENG_WEB], [ENG_WEB])
 
