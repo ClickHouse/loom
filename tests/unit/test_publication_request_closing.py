@@ -17,6 +17,9 @@ reading the rows of one shadow in one read and their items in one read. The Requ
 the worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
 worklist leaves out a declined request whose row has no live head kept for its person. A
+request reads that head too, as its caller reads it, so a disclosure's copy stored in the
+row's target under the row's id leaves the kept row its person's to ask about, and the read
+of the declined requests says when it stopped at its cap, whatever namespace those name. A
 check of a holder whose facts cannot be read admits no one and marks the reply the server's.
 A request ClickHouse stores carries every column of its table but the version a close leaves
 to the table."""
@@ -857,6 +860,99 @@ async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
     monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
     n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
     assert (n, [e.ref for e in entries]) == (1, ["r1"])
+
+
+# Fails when the worklist's `capped` is counted over the requests of the namespace asked
+# for, or over those whose row is kept, in place of the read: a read cut at
+# `DECLINED_READ_MAX` may have left out requests of that namespace, so the count is a floor
+# even when it lists none. A read one short of the cap read every request.
+async def test_a_declined_read_at_its_cap_says_so_whatever_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elsewhere = [
+        replace(_request(f"r{n}", "t", store.DECLINED), namespace="u~derived", closed_at=OPENED)
+        for n in range(publish_requests.DECLINED_READ_MAX)
+    ]
+    now = {"declined": elsewhere}
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        assert limit == publish_requests.DECLINED_READ_MAX
+        return now["declined"]
+
+    _serve(monkeypatch, {})
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    assert await publish_requests.declined_waiting("acme", "t", 10, None) == (0, True, [])
+    now["declined"] = elsewhere[1:]
+    assert await publish_requests.declined_waiting("acme", "t", 10, None) == (0, False, [])
+
+
+def _asking(monkeypatch: pytest.MonkeyPatch, heads: dict[str, Any]) -> dict[str, list[Any]]:
+    """A call of the person `X` on a row of `t` that `X` reaches, over the live heads
+    `heads` of `t`'s shadow, each admitted by the caller's label scope (`_serve`)."""
+
+    async def namespace_for_id(org: str, memory_id: str, role: Role, *, strong: bool) -> str:
+        return "t"
+
+    seen = _serve(monkeypatch, heads)
+    monkeypatch.setattr(publish_requests, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    return seen
+
+
+# Fails when memory.publish_request reads the newest row of the id under the target and its
+# shadow in place of the row's live head in its shadow. The person's own disclosure of a kept
+# row whose label names no namespace stores its copy in the row's target, under the row's id
+# and beside the kept row, so that read finds the copy and the call answers as for a missing
+# row, while the worklist lists a declined request of the row to another target, which only
+# a new request settles.
+async def test_a_request_reads_the_kept_head_beside_its_disclosures_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept = _head(input_namespaces=[f"user:{X}#kept"])
+    copy = _head(namespace="t", label_set_id=0, input_namespaces=[])
+    declined = [replace(_request("r1", "u", store.DECLINED), closed_at=OPENED)]
+
+    async def get_by_id(memory_id: str, **kw: Any) -> Any:
+        return copy  # the newest row of the id under `t` and its shadow
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        return declined
+
+    seen = _asking(monkeypatch, {ROW: kept})
+    monkeypatch.setattr(publish_requests.memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
+    assert (n, [e.ref for e in entries]) == (1, ["r1"])
+    assert await publish_requests._own_kept_row("acme", ROW) is kept
+    assert seen["strong"] == [("t~derived", [ROW])]
+
+
+# Fails when memory.publish_request answers a row whose live head in its shadow is not the
+# caller's own kept row as the caller reads it: no head, one kept for another person or for
+# a writer identity, one a share left without the kept entry, one of no label set, or one the
+# caller's label scope or read scope leaves out. Each is answered as a missing row.
+@pytest.mark.parametrize(
+    ("head", "admitted", "in_scope"),
+    [
+        pytest.param(None, True, True, id="gone"),
+        pytest.param(_head(input_namespaces=["user:y@acme.example#kept"]), True, True, id="theirs"),
+        pytest.param(_head(input_namespaces=["user:bot:sa:helper#kept"]), True, True, id="a-bots"),
+        pytest.param(_head(input_namespaces=["t"]), True, True, id="shared"),
+        pytest.param(_head(label_set_id=0), True, True, id="no-label-set"),
+        pytest.param(_head(), False, True, id="unadmitted"),
+        pytest.param(_head(), True, False, id="out-of-read-scope"),
+    ],
+)
+async def test_a_request_answers_only_the_callers_own_kept_head(
+    monkeypatch: pytest.MonkeyPatch, head: Any, admitted: bool, in_scope: bool
+) -> None:
+    _asking(monkeypatch, {} if head is None else {ROW: head})
+    monkeypatch.setattr(publish_requests.label_scope, "admits", lambda row, label, **kw: admitted)
+    monkeypatch.setattr(publish_requests, "row_in_read_scope", lambda scope, u, s: in_scope)
+    assert await publish_requests._own_kept_row("acme", ROW) is None
 
 
 # Fails when the Requests view reads a row or a label set once per request, lists a request

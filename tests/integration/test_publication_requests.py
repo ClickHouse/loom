@@ -12,7 +12,9 @@ leaves the request open. A row kept in x's personal collection, which l holds no
 on, is read by id and published by l through the request alone, while every other op l
 sends by its id answers as for a missing row; once x could publish it, x's own request
 names x, and x publishes it to the request's target alone. Once x shares the kept row, its
-declined request leaves x's worklist, since no request can name the row.
+declined request leaves x's worklist, since no request can name the row. Once x publishes
+the kept row to `eng`, it stays x's beside the copy stored under its id: x's request names
+it, and a new request takes the declined one off x's worklist.
 """
 
 from __future__ import annotations
@@ -183,6 +185,30 @@ async def test_a_declined_request_leaves_the_worklist_once_its_row_is_shared(
     assert (await d.read("xw", memory_id))["found"]
     asked = await d.request(memory_id, ENG, dry_run=True)
     assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
+    assert await _declined(d) == 0
+
+
+async def test_a_declined_request_is_asked_again_once_the_person_published_the_row(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """x's own disclosure of the kept row to `eng` stores its copy in `eng` under the row's
+    id and leaves the kept row beside it, x's as before: `memory.publish_request` answers
+    the kept row with its declined request, and a new request settles the one x's worklist
+    lists."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    request = await d.opened(memory_id)
+    assert await d.decline(request["request_id"])
+    # x now holds `eng`'s declassify role and writes it, as l does.
+    await d.grant("x", ENG, "admin", version=3)
+    await d.disclose(memory_id)
+    heads = await d.writes.heads("kept-plan")
+    assert sorted(len(kept_entries(h["entries"])) for h in heads) == [0, 1], heads
+    assert await _declined(d) == 1
+    asked = await d.request(memory_id, ENG, dry_run=True)
+    assert asked.status_code == 200 and asked.json()["found"] is True, asked.text
+    assert asked.json()["request"]["state"] == "declined", asked.text
+    await d.opened(memory_id)
     assert await _declined(d) == 0
 
 

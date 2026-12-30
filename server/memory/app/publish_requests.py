@@ -358,7 +358,9 @@ async def declined_waiting(
 ) -> tuple[int, bool, list[Entry]]:
     """The `publication_declined` entries of `namespace`: the caller's requests of rows
     kept there that were declined and not asked again, the newest close first. A request
-    whose row is not kept there for the caller is not listed: no new request can settle it."""
+    whose row is not kept there for the caller is not listed: no new request can settle it.
+    The second value says the read of the declined requests stopped at `DECLINED_READ_MAX`,
+    whatever namespace they name: the count is then a floor."""
     del caller  # the requests read the request's caller
     person = labels.request_person()
     if is_bot() or not person:
@@ -377,16 +379,23 @@ async def declined_waiting(
 
 async def _with_kept_row(org: str, requests: Sequence[Request], person: str) -> list[Request]:
     """Those of `requests` whose row's live head in the shadow it was requested in
-    (`_heads_by_shadow`) is kept for `person`, as the row of a new request is
+    (`_heads_by_shadow`) is kept for `person` (`_is_kept_for`), the head a new request reads
     (`_own_kept_row`). A share, or a disclosure's copy stored in that shadow, is the row's
     next version under its id, without the kept entry."""
     live = await _heads_by_shadow(org, requests)
     return [
         r
         for r in requests
-        if (head := live.get(r.memory_id)) is not None
-        and label_rules.kept_person(label_rules.row_label(head)[0]) == person
+        if (head := live.get(r.memory_id)) is not None and _is_kept_for(head, person)
     ]
+
+
+def _is_kept_for(head: Any, person: str) -> bool:
+    """Whether `head`, a row's live head in its shadow, is kept for `person`: its label
+    holds a kept entry, and that entry's person is `person` ('' for a writer identity's
+    entry, which names no person, and for the caller with auth off)."""
+    entries = label_rules.row_label(head)[0]
+    return label_scope.holds_kept(entries) and label_rules.kept_person(entries) == person
 
 
 def _entry(kind: str, memory_id: str, request_id: str, label: str, since: Any) -> Entry:
@@ -425,22 +434,34 @@ def state_of(requests: Sequence[Request], target: str | None) -> Request | None:
 
 
 async def _own_kept_row(org: str, memory_id: str) -> MemoryRow | None:
-    """The row `memory_id` as the caller reads it, when it is kept for the caller; None for
-    any other."""
+    """The live head of the row `memory_id` in its shadow as the caller reads it, when it is
+    kept for the caller (`_is_kept_for`); None for any other, and for a head the caller's
+    label scope of the row's target or its read scope leaves out, as a read by id leaves it
+    out. The worklist lists a declined request by the same head (`_with_kept_row`), so a new
+    request settles what it lists.
+
+    A read by id (`memory_repo.get_by_id`) answers the newest row of the id under the target
+    and its shadow. The person's own disclosure of a kept row whose label names no namespace
+    stores its copy in the row's target under the row's id, beside the kept row, so that
+    read finds the copy, while the kept row stays its person's to ask about."""
     namespace = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     if namespace is None:
         return None
-    row = await memory_repo.get_by_id(
-        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=request_scope()
-    )
-    if row is None or not naming.is_shadow(str(row.namespace)) or not row.label_set_id:
+    shadow = naming.shadow_of(namespace)
+    heads = await memory_repo.heads_by_ids_for_write(org, shadow, [memory_id], strong=True)
+    head = heads.get(memory_id)
+    if head is None:
         return None
-    entries = list(row.input_namespaces)
-    if not any(label_scope.is_kept_entry(e) for e in entries):
+    # The heads read applies no label condition: the row is judged here, as `_served` does.
+    label = await label_scope.scope(org, [namespace])
+    if not label_scope.admits(head, label, table="loom.memory"):
         return None
-    if label_rules.kept_person(entries) != labels.request_person():
+    if not row_in_read_scope(request_scope(), head.user_id, head.session_id):
         return None
-    return row
+    audit_label.note(head)
+    if not head.label_set_id or not _is_kept_for(head, labels.request_person()):
+        return None
+    return head
 
 
 def _request_id(
