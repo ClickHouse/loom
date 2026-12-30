@@ -786,7 +786,9 @@ revision they share from it, which keeps its text. A share or a relabel writes t
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
 version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
 `decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
-one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. A mark that
+one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
+where the attestation columns still name them too: the confirmation readers fold from those columns is stored as no
+record, so it is no repeat, and their withdraw takes back the record behind it. A mark that
 folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected`
 with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a namespace admin can reopen it.
 When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`

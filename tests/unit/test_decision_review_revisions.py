@@ -664,6 +664,34 @@ async def test_an_accept_sent_again_answers_no_record_its_readers_do_not_fold(
     assert people.rewrites == [] and people.states == []
 
 
+async def test_an_accept_sent_again_answers_no_record_only_the_columns_stand_for(
+    people: _People,
+) -> None:
+    """As above, but Ben's record is a confirm on a version the caller does not read, and
+    the head's attestation columns, carried by the write that stored the row in the shadow,
+    still name him: the answer folds a confirmation of his built from those columns, stored
+    nowhere. His accept sent again answers no record of his. Fails when an accept's
+    repeat names that unstored record, whose id no record holds."""
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={
+            "namespace": shadow_of("ns"),
+            "label_set_id": 21,
+            "verified_by": BEN,
+            "verified_sha256": head.content_sha256,
+            "verified_at": T0,
+        }
+    )
+    named = ("ns", head.agent, head.user_id, head.session_id, head.memory_key)
+    people.propose(key=named, state="accepted")
+    mine = people.m.op.world.add("confirm", BEN, 0)
+    people.m.op.world.hidden.add(mine.review_id)
+    again = await _decide(BEN, "accept")
+    assert (again.changed, again.review_id) == (False, "")
+    assert people.rewrites == [] and people.states == []
+
+
 async def test_a_decided_revision_is_settled_only_as_it_was_decided(people: _People) -> None:
     people.propose(state="declined")
     # A decline of a declined revision, a retry or another person's, writes nothing.

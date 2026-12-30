@@ -28446,14 +28446,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stores no version, so a record N-1 writes reads 0: on a decision of a namespace's own
       name both builds fold it, and on one stored in a shadow N folds it for no reader,
       while N-1 folds every record of the decision's id, N's included. The record stays. A
-      confirmation N-1 recorded on a shadow-stored decision reads on N as not made until
-      that person confirms again: N decides a repeat on the records it folds
-      (`decision_review._answered`), so that confirm records anew rather than finding the
-      record N-1 wrote. A mark N-1 recorded on such a decision leaves it `rejected`, since
-      N-1 wrote its status and N's write path reads every record: on N it reads `rejected`
-      with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a
-      namespace admin can reopen it. A decision move N-1 runs copies
-      the records whole (`INSERT ... SELECT *`), the column included. After a rollback the
+      confirmation N-1 recorded on a shadow-stored decision folds on N only through the
+      attestation columns N-1 wrote for it, which readers fold as that person's confirmation
+      while no record they fold is newer. Those columns are no record of theirs: N decides a
+      repeat on the stored records it folds (`decision_review._answered`,
+      `decision_review._held`), so when that person confirms again on N the confirm records
+      anew rather than finding the record N-1 wrote or the columns, and their withdraw takes
+      back the record N-1 wrote. A mark N-1 recorded on such a decision leaves it
+      `rejected`, since N-1 wrote its status and N's write path reads every record: on N it
+      reads `rejected` with no `marked_wrong`, its marker's withdraw finds no mark of
+      theirs, and only a namespace admin can reopen it. A decision move N-1 runs copies the
+      records whole (`INSERT ... SELECT *`), the column included. After a rollback the
       column stays and N-1 writes and reads beside it; once N serves again, the records N-1
       wrote meanwhile fold on no shadow-stored decision until reviewed again. No operator
       step is needed. `tests/unit/test_decision_trust_reviews.py`,

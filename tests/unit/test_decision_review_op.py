@@ -655,17 +655,41 @@ async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
     op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
 ) -> None:
     """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
-    the caller does not read, or through a build that stored no version: the answer folds
-    no confirmation, so his confirm again records a new one, made on the version he
-    reviews, and the answer folds it. Fails when the repeat is decided on every record of
-    the id, which finds the earlier confirm, records nothing and answers unchanged."""
-    head, kept = await shadow_decision(monkeypatch, tmp_path, (earlier, BEN, "confirm", T0))
+    the caller does not read, or through a build that stored no version, and the head's
+    attestation columns still name him: the answer folds no record of his, only the
+    columns, so his confirm again records a new one, made on the version he reviews, and
+    the answer folds it. Fails when the repeat is decided on every record of the id, which
+    finds the earlier confirm, or on the upgrade record the answer adopts for the columns,
+    which is stored nowhere: either records nothing and answers unchanged."""
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0), attested_by=BEN
+    )
     op.held[MID] = head.namespace
     op.world.heads[MID] = head
     out = await _review(BEN)
     assert out.changed and out.confirmation.state == "confirmed"
     assert [b.actor for b in out.confirmation.by] == [BEN]
     assert await stored_records(kept) == [("confirm", BEN, earlier), ("confirm", BEN, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_withdraw_takes_back_the_confirm_only_the_columns_stand_for(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """As above, Ben's confirm is folded from the head's attestation columns alone, the
+    record behind them on a version he does not read or with no version. His withdraw is
+    offered, as the answer shows him confirming, and takes back that record. Fails when
+    the withdraw is judged, like a confirm, without the confirmation the columns stand
+    for, which leaves him nothing to withdraw."""
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, BEN, "confirm", T0), attested_by=BEN
+    )
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    out = await _review(BEN, "withdraw")
+    assert out.changed
+    assert await stored_records(kept) == [("confirm", BEN, earlier), ("withdraw", BEN, 200)]
 
 
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:

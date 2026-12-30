@@ -266,6 +266,39 @@ async def test_a_shadow_row_s_records_are_read_beside_its_head_and_again_only_on
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("head", "statements"), [(7, 1), (9, 2)], ids=["current", "moved"])
+async def test_a_search_hit_stored_in_the_shadow_reads_its_records_again_only_once_it_moved(
+    reads, head, statements
+):
+    """A search page holding a confirmed decision stored in the derived shadow, its
+    document built from version 7, whose head is version `head`: its records are read
+    once with the document's version, and again with the head's only when the head is
+    another version, and the confirmation folds. Fails when the hit's trust row carries no
+    version, which reads the records with none and every such hit as moved."""
+    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.app.search import guidance
+
+    row = _decision(namespace=naming.shadow_of("team"))
+    reads.head_rows[(ORG, *decision_trust._key(row))] = {**_HEAD_COLUMNS, "version": head}
+    reads.records[row["memory_id"]] = [_record(row["memory_id"], "confirm")]
+    hit = _MemorySearchHit(
+        memory_key=row["memory_key"],
+        memory_type="decision",
+        content_excerpt="Ship on Monday.",
+        distance=0.1,
+        similarity=0.9,
+        version=7,
+    )
+    hit._row_identity = (row["agent"], row["user_id"], row["session_id"])
+    hit._row_namespace = row["namespace"]
+    hit._memory_id = row["memory_id"]
+    body = MemorySearchInput(org=ORG, namespace="team", query="q")
+    out = await guidance._hit_trust(body, [hit], set(), 1.0, parked=False)
+    assert len(reads.record_calls) == statements
+    assert out[0].confirmation is not None and out[0].confirmation.state == "confirmed"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("again", ["failing", "slow"])
 async def test_a_moved_row_whose_records_are_not_read_again_alone_reads_unconfirmed(
     reads, monkeypatch, again

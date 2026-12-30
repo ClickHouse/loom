@@ -586,8 +586,8 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     repeat: ReviewRecord | None = None
     # Under `via` with no repeat, the confirm the op just wrote is what a repeat would find.
     if not revoke and via_repeat is not False:
-        answered = await _answered(row, facts, records)
-        repeat = repeat_of(answered, actor=actor, current_sha256=sha, mark=mark)
+        held = _held(await _answered(row, facts, records), records)
+        repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark)
     new: ReviewRecord | None = None
     if via_repeat is None:
         if revoke and stands_at(records, sha):
@@ -660,8 +660,8 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
             )
 
         if result == "confirmed":
-            answered = await _answered(head, facts, records)
-            repeat = repeat_of(answered, actor=actor, current_sha256=sha, mark=mark) is not None
+            held = _held(await _answered(head, facts, records), records)
+            repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark) is not None
             if not repeat:
                 record("confirm", (AS_AGENT,) if mark else ())
         else:
@@ -764,9 +764,10 @@ async def _answered(
     the answer about `row` folds them (`_reread`'s `served`): for a decision stored in a
     derived shadow, its records read again where made on `row`'s version or on one of its
     versions the request's label scope admits, an upgrade record just stored among them,
-    and adopted. A repeat and the actions offered are decided on these, so a record the
-    answer does not fold leaves the caller's action to store one of its own; the
-    projection, the upgrade record and a new record's time take every record."""
+    and adopted. The actions offered are decided on these, and a repeat on those of them
+    `records` hold (`_held`), so a record the answer does not fold leaves the caller's
+    action to store one of its own; the projection, the upgrade record and a new record's
+    time take every record."""
     apart = _apart(row)
     if not apart:
         return records
@@ -774,6 +775,17 @@ async def _answered(
     with own_write_reads():
         read = await store.records_of(row.org, [(row.namespace, mid)], apart=apart)
     return adopted(_decision_records(read, mid), facts)
+
+
+def _held(answered: Sequence[ReviewRecord], records: Sequence[ReviewRecord]) -> list[ReviewRecord]:
+    """`answered` (`_answered`) without an upgrade record `records`, the stored records of
+    the decision, do not hold: one `adopted` built for attestation columns that only a
+    record the answer does not fold explains (an older build's, or one made on a version
+    the caller does not read before a share or relabel carried its columns). It stands as
+    no record, so it is no one's repeat or standing review, and its actor's confirm
+    records anew."""
+    stored = {r.review_id for r in records}
+    return [r for r in answered if r.via != "upgrade" or r.review_id in stored]
 
 
 async def sync_projection(
@@ -1015,8 +1027,9 @@ async def _review(
     input: DecisionReviewInput, row: MemoryRow, actor: str, collection: str
 ) -> tuple[DecisionReviewOutput, decision_review_rights.ReviewRule]:
     """The review, under the lease except for a correction's dry run: decide on the head
-    and records read now, a repeat and the actions offered on the records its answer folds
-    (`_answered`), record the action (none for a repeat: a person's repeated confirm
+    and records read now, the actions offered on the records its answer folds
+    (`_answered`) and a repeat on those of them stored (`_held`), record the action (none
+    for a repeat: a person's repeated confirm
     restamps the people fields its record names that are still unconfirmed, where a new
     confirm would be offered), converge the status, edges and attestation, and
     answer: a correction whose version's publication is pending answers that instead. A
@@ -1054,7 +1067,10 @@ async def _review(
             revision=revision.out if revision is not None else None,
         )
 
-    offer = offer_over(answered)
+    held = _held(answered, stored)
+    # A confirmation only the row's columns stand for (`_held`) does not close its actor's
+    # confirm; their withdraw still takes back the record behind it.
+    offer = offer_over(held if action == "confirm" else answered)
     reason = offer.refusals.get(action)
     if reason == PERSON_REQUIRED:
         raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
@@ -1068,7 +1084,7 @@ async def _review(
             reads,
             stored,
             records,
-            answered,
+            held,
             revision,
             actor,
             sha,
@@ -1077,7 +1093,7 @@ async def _review(
             mark=mark,
         )
         return decided, rule
-    record = _repeated(action, answered, actor, facts, offer.actions, mark=mark)
+    record = _repeated(action, held, actor, facts, offer.actions, mark=mark)
     changed = record is None
     before = derive_confirmation(answered, current_sha256=sha, head_actor=facts.head_actor)
     after: MemoryRow | None = head
@@ -1770,7 +1786,7 @@ async def _review_revision(
     reads: _ReviewReads,
     stored: list[ReviewRecord],
     records: Sequence[ReviewRecord],
-    answered: Sequence[ReviewRecord],
+    held: Sequence[ReviewRecord],
     revision: _Revision,
     actor: str,
     sha: str,
@@ -1780,7 +1796,8 @@ async def _review_revision(
     mark: str,
 ) -> DecisionReviewOutput:
     """Accept or decline the proposed revision `revision`, over the decision's `stored`
-    review records as `records` reads them and as its answer folds them (`answered`). A
+    review records as `records` reads them and as its answer folds them, those `records`
+    hold (`held`, `_held`). A
     revision already in the state the action asks for (another person's decision first, a
     decline sent again, or an accept sent again with the decision's current content_sha256)
     is a repeat, answered with nothing written, an accept with the caller's own standing
@@ -1804,7 +1821,7 @@ async def _review_revision(
     if not revision.pending:
         if p.state != decided:
             raise _no_revision()
-        record = own_standing(answered, actor) if action == "accept" else None
+        record = own_standing(held, actor) if action == "accept" else None
         return await _answer(head, stored, record, changed=False, sha=sha, action=action)
     if reason == PROPOSED_REVISION_STALE:
         raise PreconditionFailedError(ERROR_COPY[reason], reason=reason)
