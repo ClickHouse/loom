@@ -7,13 +7,15 @@ produces the stored columns.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi import HTTPException
 
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
-from server.memory.api.models_records import SchemaFieldInput
-from server.memory.app.records import _validate_schema_fields
+from server.memory.api.models_records import MemorySchemaRegisterInput, SchemaFieldInput
+from server.memory.app.records import _validate_schema_fields, handle_memory_schema_register
 from server.memory.domain import record_constraints as rc
 from server.memory.domain.record_values import coerce_record_value
 
@@ -77,6 +79,34 @@ def test_a_field_name_with_a_final_newline_is_refused_at_register() -> None:
         _validate_schema_fields([SchemaFieldInput(name="amount\n", type="number")])
     assert exc.value.status_code == 400
     assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        pytest.param("bad-name!", "'bad-name!'", id="ordinary"),
+        pytest.param("amount\n", r"'amount\n'", id="final-newline"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("amount\ufe0f", r"'amount\ufe0f'", id="variation-selector"),
+        pytest.param("", "(name not shown)", id="empty"),
+        pytest.param("f" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_a_refused_field_name_is_written_as_one_quoted_name(name: str, written: str) -> None:
+    """Fails when `memory_schema.register` writes a field name it refuses outside
+    `quoted_name`: the message holds it whole between single quotes with a quote mark and
+    a character that renders as nothing written as its escape, or says the name is not
+    shown, so its length does not follow the name's."""
+    schema = MemorySchemaRegisterInput(
+        org="o", namespace="n", name="deploy", fields=[SchemaFieldInput(name=name)]
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(handle_memory_schema_register(schema))
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {
+        "code": "BAD_FIELD_NAME",
+        "message": f"invalid field name {written}",
+    }
 
 
 def test_a_declared_pattern_is_compiled_and_not_kept() -> None:

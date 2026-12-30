@@ -1463,8 +1463,8 @@ class _Scored:
     # holds a decision recall counts, or, for one left out by its own copy, whose names are
     # not read, would hold one were every name its labels compare one person's. The copy
     # is their own (`_Adding.unchecked`), for an item not marked drifted, or the one a
-    # per-item decision that quotes them governs from (`PerItemOn.unchecked_on`). None in
-    # the stored half.
+    # per-item decision that quotes them governs from (`PerItemOn.unchecked`), one the
+    # caller's read of the namespace does not keep too. None in the stored half.
     unchecked: int = 0
 
 
@@ -1520,20 +1520,22 @@ async def _scored(
     per-item items whose copies the caller's list admits (`adding`) and the items that
     carry a label the caller's label condition admits, the per-item decisions of its
     mirror that quote them and that the caller is admitted to
-    (`decision_sample.per_item_on_items`), and the decisions whose judged record carries
-    a label and is the one the caller reads (`decision_sample.mined_on_items`); it is the
-    first when it adds none. A per-item item is a set of its own and the scope of its own
-    gold, so adding it changes no other item's pairs; an item that carries a label may
-    share a set, so its names settle that set in the second half alone. A per-item item
-    the caller's list refuses, or an item whose label the caller's condition leaves out,
-    has no head here, so neither its turn map nor its text is read. A per-item item that a
-    per-item decision quotes whose governing item's copy could not be checked now is left
-    out of the second half, its gold read neither as found nor as missed. Such an item is
-    counted in the second half's `unchecked` when its settled gold holds a decision recall
-    counts. So is a per-item item whose own copy could not be checked now and that is not
-    marked drifted, whose names are not read: when its gold holds such a decision as it
-    settles, or as it would settle were every name its labels compare the same person's
-    (`ds.anyone`)."""
+    (`decision_sample.per_item_on_items`), but none the caller's read of the namespace
+    keeps under its key and memory id (`decision_sample.not_held`). It also adds the
+    decisions whose judged record carries a label and is the one the caller reads
+    (`decision_sample.mined_on_items`); it is the first when it adds none. A per-item
+    item is a set of its own and the scope of its own gold, so adding it changes no other
+    item's pairs; an item that carries a label may share a set, so its names settle that
+    set in the second half alone. A per-item item the caller's list refuses, or an item
+    whose label the caller's condition leaves out, has no head here, so neither its turn
+    map nor its text is read. A per-item item that a per-item decision quotes whose
+    governing item's copy could not be checked now is left out of the second half, its
+    gold read neither as found nor as missed, unless the caller's read of the namespace
+    keeps that decision too. Such an item is counted in the second half's `unchecked`
+    when its settled gold holds a decision recall counts. So is a per-item item whose own
+    copy could not be checked now and that is not marked drifted, whose names are not
+    read: when its gold holds such a decision as it settles, or as it would settle were
+    every name its labels compare the same person's (`ds.anyone`)."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
@@ -1657,12 +1659,18 @@ async def _scored(
         else decision_sample.PerItemOn()
     )
     # A per-item decision left out unchecked might pair with the gold of an item it quotes,
-    # so such an item's gold is read neither as found nor as missed.
-    quoted_unchecked = {i for i in per_item if ds.item_address(by_item[i]) in mirrored.unchecked_on}
+    # so such an item's gold is read neither as found nor as missed; one the caller's read
+    # of the namespace keeps too is the namespace's, and pairs there.
+    unchecked_on = {
+        (ns, uri)
+        for d in decision_sample.not_held(found, mirrored.unchecked)
+        for ns, uri, _, _ in d.quotes
+    }
+    quoted_unchecked = {i for i in per_item if ds.item_address(by_item[i]) in unchecked_on}
     checked = {i: item for i, item in caller_items.items() if i not in quoted_unchecked}
     added_found = [
         *_placed(labelled_found, by_item, checked, names),
-        *_placed(mirrored.found, by_item, checked, names),
+        *_placed(decision_sample.not_held(found, mirrored.found), by_item, checked, names),
     ]
     caller_half = await half(
         caller_settled,

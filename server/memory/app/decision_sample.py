@@ -78,6 +78,8 @@ class MinedOn:
 
     namespace: str
     memory_key: str
+    # The memory id of its newest edge on the items read; a move copies the edges with it.
+    memory_id: str
     # (doc_namespace, source_uri, char_start, char_end) of each located quote on a sampled
     # document, the offsets in the document's whole text at its pinned revision
     quotes: tuple[tuple[str, str, int, int], ...]
@@ -94,13 +96,13 @@ class MinedOn:
 @dataclass(frozen=True, slots=True)
 class PerItemOn:
     """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
-    the (namespace, source URI) of each item quoted by one it left out because the copy of
-    the item that one governs from could not be checked now
-    (`decision_mirror.CountedRecords.unchecked`): whether such an item's gold is found is
-    not known."""
+    those it left out because the copy of the item each governs from could not be checked
+    now (`decision_mirror.CountedRecords.unchecked`), with their quotes and memory ids but
+    no people fields, which are not read: whether the gold of an item one quotes is found
+    is not known."""
 
     found: list[MinedOn] = field(default_factory=list)
-    unchecked_on: frozenset[tuple[str, str]] = frozenset()
+    unchecked: list[MinedOn] = field(default_factory=list)
 
 
 async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
@@ -180,7 +182,8 @@ async def mined_on_items(
     other record would tell that admin the hidden record exists and carries a label. A
     record that carries no label every admin reads, so each one's people fields come
     from it."""
-    quotes = _located(await edges_on_items(org, [namespace], items))
+    edges = await edges_on_items(org, [namespace], items)
+    quotes = _located(edges)
     held = await _active(org, quotes)
     with private_work():
         judged = await records.judged_record_labels(
@@ -193,7 +196,9 @@ async def mined_on_items(
     }
     return [
         replace(d, carries_label=judged[d.memory_key].carries_label)
-        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in kept.items()})
+        for d in _mined_on(
+            quotes, {ref: _people_of(r) for ref, r in kept.items()}, _newest_ids(edges)
+        )
     ]
 
 
@@ -216,9 +221,8 @@ async def per_item_on_items(
     marks nothing, so the request's statements and answer are the same whether refused
     per-item decisions quote `items` or not. A decision whose governing item's copy is
     past its source's recheck age with no live answer from the source is left out, not
-    refused, and the items it quotes are named in `unchecked_on`. Raises
-    BackendUnavailableError when the check's read failed: a count under it was never
-    taken."""
+    refused, and answered in `PerItemOn.unchecked`. Raises BackendUnavailableError when
+    the check's read failed: a count under it was never taken."""
     if not mirror or not items or plan is None:
         return PerItemOn()
     with private_work():
@@ -229,14 +233,19 @@ async def per_item_on_items(
     counted = await decision_mirror.counted_records(
         plan, org, collection, mirror, sorted({key for _, key in quotes})
     )
+    ids = _newest_ids(edges)
     people = {(mirror, r.memory_key): _people_of(r) for r in counted.admitted}
-    unchecked_on = frozenset(
-        (ns, uri)
-        for (_, key), located in quotes.items()
-        if key in counted.unchecked
-        for ns, uri, _, _ in located
-    )
-    return PerItemOn(_mined_on(quotes, people), unchecked_on)
+    unread = {(mirror, key): People() for key in counted.unchecked}
+    return PerItemOn(_mined_on(quotes, people, ids), _mined_on(quotes, unread, ids))
+
+
+def not_held(own: Sequence[MinedOn], mirrored: Sequence[MinedOn]) -> list[MinedOn]:
+    """The decisions of `mirrored` that no decision of `own` (the namespace's decisions
+    the caller's read keeps) holds under the same key and memory id: a decision a move
+    holds in both, from its copy into the namespace until the mirror's rows are purged, is
+    one, the namespace's, as a draw takes it (`mined_candidates`)."""
+    held = {(d.memory_key, d.memory_id) for d in own}
+    return [d for d in mirrored if (d.memory_key, d.memory_id) not in held]
 
 
 def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, str, int, int]]]:
@@ -252,11 +261,25 @@ def _located(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, list[tuple[str, s
     return quotes
 
 
+def _newest_ids(edges: Iterable[Mapping[str, Any]]) -> dict[_Ref, str]:
+    """The memory id of each decision's newest edge by version of `edges`, its edges on
+    the items read; a move copies the edges with it."""
+    newest: dict[_Ref, tuple[int, str]] = {}
+    for r in edges:
+        ref = (str(r["namespace"]), str(r["memory_key"]))
+        found = (int(r["version"]), str(r["memory_id"]))
+        newest[ref] = max(newest.get(ref, found), found)
+    return {ref: memory_id for ref, (_, memory_id) in newest.items()}
+
+
 def _mined_on(
-    quotes: Mapping[_Ref, Sequence[tuple[str, str, int, int]]], people: Mapping[_Ref, People]
+    quotes: Mapping[_Ref, Sequence[tuple[str, str, int, int]]],
+    people: Mapping[_Ref, People],
+    ids: Mapping[_Ref, str],
 ) -> list[MinedOn]:
-    """Each decision of `quotes` with its located quotes and the people fields `people`
-    gives it under a stated basis; one `people` holds no fields for is left out."""
+    """Each decision of `quotes` with its located quotes, its memory id of `ids` and the
+    people fields `people` gives it under a stated basis; one `people` holds no fields for
+    is left out."""
     out: list[MinedOn] = []
     for (held, key), located in quotes.items():
         if (p := people.get((held, key))) is None:
@@ -265,6 +288,7 @@ def _mined_on(
             MinedOn(
                 held,
                 key,
+                ids[(held, key)],
                 tuple(located),
                 maker=p.decision_maker.name
                 if p.decision_maker and p.decision_maker_basis in STATED_BASES
@@ -439,6 +463,7 @@ __all__ = [
     "item_reviews",
     "mined_candidates",
     "mined_on_items",
+    "not_held",
     "people_stated",
     "per_item_on_items",
     "reviews",
