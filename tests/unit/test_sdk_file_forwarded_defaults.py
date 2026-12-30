@@ -1539,7 +1539,8 @@ def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
         )
     if reverse:
         source = source.replace(
-            "if enabled:", "if order.reversed: enabled = not enabled\n    if enabled:"
+            "if enabled:",
+            "active = enabled\n    if order.reversed: active = not active\n    if active:",
         )
     _check_bindings(source, expected=expected)
 
@@ -1840,17 +1841,20 @@ def test_a_forwarded_alias_keeps_the_boolean_result_of_negation(
 
 
 @pytest.mark.parametrize(
-    "argument,condition,guard,expected",
+    "argument,branch,guard",
     [
-        ("not order.active", "enabled", "enabled is False", ()),
-        ("not order.active", "not enabled", "enabled", ()),
-        ("order.active", "enabled is None", "enabled is not None", ()),
-        ("not order.active", "order.reversed", "enabled is False", _PAIR),
-        ("order.active", "order.reversed", "enabled is not None", _PAIR),
+        ("not order.active", "if enabled", "enabled is False"),
+        ("not order.active", "if not enabled", "enabled"),
+        ("order.active", "if enabled is None", "enabled is not None"),
+        ("not order.active", "flipped = enabled\n    if flipped", "enabled is False"),
+        ("not order.active", "flipped = not enabled\n    if flipped", "enabled"),
+        ("not order.active", "flipped = enabled is True\n    if flipped", "enabled is False"),
+        ("not order.active", "if order.reversed", "enabled is False"),
+        ("order.active", "if order.reversed", "enabled is not None"),
     ],
 )
-def test_a_conditional_negation_can_force_a_forwarded_value(
-    argument: str, condition: str, guard: str, expected: tuple[str, ...]
+def test_a_reassigned_parameter_cannot_supply_its_own_input(
+    argument: str, branch: str, guard: str
 ) -> None:
     source = (
         _SOURCE.replace("return ship_order", f"inactive = {argument}\n    return ship_order")
@@ -1858,10 +1862,23 @@ def test_a_conditional_negation_can_force_a_forwarded_value(
         .replace("verify=False", "verify=False, *, enabled")
         .replace(
             "if verify:",
-            f"if {condition}: enabled = not enabled\n    if {guard}: raise RuntimeError\n    if verify:",
+            f"{branch}: enabled = not enabled\n    if {guard}: raise RuntimeError\n    if verify:",
         )
     )
-    _check_bindings(source, expected=expected)
+    _check_bindings(source)
+
+
+def test_two_parameters_can_receive_the_same_boolean() -> None:
+    source = (
+        _SOURCE.replace("return ship_order", "inactive = not order.active\n    return ship_order")
+        .replace("verify=verify)", "verify=verify, enabled=inactive, flipped=inactive)")
+        .replace("verify=False", "verify=False, *, enabled, flipped")
+        .replace(
+            "if verify:",
+            "if flipped: enabled = not enabled\n    if enabled is False: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source)
 
 
 @pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
@@ -1869,6 +1886,24 @@ def test_a_conditional_negation_can_force_a_forwarded_value(
     "setup,guard,expected",
     [
         ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
+        ("enabled = not order.active\n    if enabled: enabled = not enabled", "enabled", _PAIR),
+        ("enabled = not order.active\n    if enabled: enabled = order.other", "enabled", _PAIR),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        ("enabled = not order.active\n    if not enabled: enabled = not enabled", "enabled", ()),
+        (
+            "enabled = not order.active\n    if order.reversed: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
+        (
+            "enabled = order.active\n    if order.reversed: enabled = not enabled",
+            "enabled is not None",
+            _PAIR,
+        ),
         (
             "if order.reversed: enabled = order.active\n    else: enabled = not order.suspended",
             "enabled is not None",

@@ -258,11 +258,8 @@ def _exit_inputs(reads: _ExitReads, needed: set[str], multiple: bool) -> set[str
                 value = value.value
             if not isinstance(value, ast.Call):
                 return None
-        inputs = set(_inputs(value))
-        # A conditional update such as x = not x still reads the incoming x.
-        if multiple or name not in inputs:
-            bound.add(name)
-        needed.update(inputs)
+        bound.add(name)
+        needed.update(_inputs(value))
     return needed - bound if results.keys() <= bound else None
 
 
@@ -345,6 +342,26 @@ def _runtime_expression(
     return _Runtime.INPUT if _runtime_read(value, known) else None
 
 
+def _fixed_boolean(step: ast.If, name: str) -> bool | None:
+    """A single assignment to the tested boolean can force both paths to agree."""
+    test, positive = step.test, True
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        test, positive = test.operand, False
+    if _name(test) != name:
+        return None
+
+    def result(body: list[ast.stmt], initial: bool) -> bool | None:
+        if not body:
+            return initial
+        key, value = _assigned(body[0])
+        if len(body) != 1 or key != name or value is None:
+            return None
+        return _truth(value, {name: initial})
+
+    left = result(step.body, positive)
+    return left if left is result(step.orelse, not positive) else None
+
+
 def _branch_value(left: object, right: object, entry: object, test: ast.expr) -> object:
     """A runtime choice needs a usable value on both branches."""
     if type(left) is type(right) and left == right:
@@ -418,16 +435,11 @@ def _blocked(
         for key in yes.keys() | no.keys():
             if key not in yes or key not in no:
                 known[key] = step.test
+            elif known.get(key) is yes[key] is no[key] is _Runtime.BOOLEAN:
+                if (fixed := _fixed_boolean(step, key)) is not None:
+                    known[key] = fixed
             else:
                 known[key] = _branch_value(yes[key], no[key], known.get(key, step.test), step.test)
-        # A test can force the value it updates, even when both branches return
-        # a boolean. For example, "if x: x = not x" leaves a boolean x false.
-        writes = {
-            n.id for n in ast.walk(step) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-        }
-        for key in writes.intersection(_inputs(step.test)):
-            if isinstance(known.get(key), _Runtime):
-                known[key] = step.test
     return False
 
 
