@@ -28872,7 +28872,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1122. **`namespace.rollback` reports and audits the keys of the derived shadow as its caller
-      sees them, writes the keys with a row it does not read after the answer, and plans no
+      sees them, writes the keys whose head it does not read after the answer, and plans no
       key whose head already holds its version then** (no migration, no setting, no wire
       field; no stored row changes shape). On N the plan of the shadow holds the keys whose
       head and version as of the instant the caller's label scope admits, and those of which
@@ -28882,26 +28882,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       audit row the caller is served leave out a key at which the caller sees nothing
       change, and such a key takes no place in `max_keys`. A key that comes into the
       caller's reads takes none either and is counted past the bound; one that goes out of
-      them takes its place, sorts and is counted as a key created since is, and `sample` is
-      in key order. N writes the keys with a row the caller does not read in a task after
-      the answer, without the bound of `max_keys`, a range of 5,000 heads at a time to the
-      last key, as their heads stood when the call was made, and one such task of a
-      namespace at a time under a lease named for the org and the namespace. A task whose
-      call is older than that of a task of a call without `memory_keys` already spawned
-      writes nothing, and a running task stops at its next page once the task of such a
-      later call is spawned, which each reads from a mark of its own, taken as the task of a
-      call without `memory_keys` is spawned, a lease row the keeper sweep deletes an hour
-      after it was taken, and a task leaves every head written since its call. It writes a
-      key that goes out of the caller's reads only when the call counted it, and leaves one
-      that a required suite holds, a blacklist pattern or a deletion refuses, or the
-      protection keeps. The task audits what it wrote, the keys its checks left (`left`) and
-      those whose heads turned protected since its read (`skipped_protected`) on a
-      `namespace.rollback` row of its own (`apart: true`) that carries the label of every
-      row it wrote, left or kept and every head under them, so only a reader who reads all
-      of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
-      `Server-Timing` and the statement figures out of its ledger row, notes for its ledger
-      and audit rows the row the caller reads of each key it counts that the task writes,
-      the version then of a named key that comes into its reads past the bound too, and logs
+      them takes its place, sorts and is counted as a key created since is, `sample` is in
+      key order, and the call tombstones its head under the head's label as it tombstones a
+      key created since, with no write of its version then. N writes the keys whose head the
+      caller does not read in a task after the answer, without the bound of `max_keys`, a
+      range of 5,000 heads at a time to the last key, as their heads stood when the call was
+      made, and one such task of a namespace at a time under a lease named for the org and
+      the namespace. A task whose call is older than that of a task of a call without
+      `memory_keys` already spawned writes nothing, and a running task stops at its next
+      page once the task of such a later call is spawned, which each reads from a mark of
+      its own, taken as the task of a call without `memory_keys` is spawned, a lease row the
+      keeper sweep deletes an hour after it was taken, and a task leaves every head written
+      since its call. It writes a version then that is a delete the caller reads as a
+      tombstone of the head under the head's label, and leaves a key that a required suite
+      holds, a blacklist pattern or a deletion refuses, or the protection keeps. The task
+      audits what it wrote, the keys its checks left (`left`) and those whose heads turned
+      protected since its read (`skipped_protected`) on a `namespace.rollback` row of its
+      own (`apart: true`) that carries the label of every row it wrote, left or kept and
+      every head under them, so only a reader who reads all of them is served it. An applied
+      rollback on N leaves the `ch` and `pg` parts out of `Server-Timing` and the statement
+      figures out of its ledger row, notes for its ledger and audit rows the version then of
+      each key that comes into the caller's reads, a named one past the bound too, and logs
       one line with the counts it answers. N leaves out of the plan a key whose head holds
       what its version then held, compared as a reinstatement writes each column, so a
       rollback sent again goes on past the keys an earlier one returned, where N-1 plans
@@ -28913,11 +28914,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       since its call, and sets back to its earlier instant those N-1 left because they
       already stood as of the later one, until the N-1 rollback is sent again once the task
       has ended. Each build writes a key over the head it read. While both builds serve, the
-      same rollback can answer other counts and refusals by the replica that served it. Both
-      builds write each key by the shadow's own history, so the rows written are alike, and
-      N-1 reads what N wrote, its audit rows too. No operator step is needed and a rollback
-      needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      same rollback can answer other counts and refusals by the replica that served it, and
+      write other rows: N-1 writes a key that goes out of the caller's reads back to its
+      version then, and a delete the caller reads under a head it does not read as that
+      delete, where N writes a tombstone under the head's label in both cases. The rows of
+      either build are rows of the other's shape, so N-1 reads what N wrote, its audit rows
+      too, and a reader of such a version then whom an N rollback left the key deleted
+      returns it with a rollback of its own. No operator step is needed and a rollback needs
+      none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
