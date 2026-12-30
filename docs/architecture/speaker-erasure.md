@@ -925,9 +925,9 @@ then and kept whatever `include_naming_decisions` asks, the person removed from 
 confirmation deletes no decision its preview could not list, and removing the person's
 keys and words is what the request asks of every decision in its reach. The receipt
 counts it in `decisions_person_removed`, or on the mirror's line.
-A record whose text is not valid JSON, such as one holding a `NaN`, is found by a key in
-its text, where its refs hold one: ClickHouse's JSON functions read no field of such a
-text, and the rewrite reads it as Python parses it.
+A record whose text is not valid JSON is found by a key in its text, where its refs hold
+one: ClickHouse's JSON functions read no field of such a text, and the rewrite reads it as
+Python parses it.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
