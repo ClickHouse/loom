@@ -1202,19 +1202,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 56. **Mirror erasure receipts** (migrations `101_erasure_mirror_mark.sql` and
     Postgres `013_erasure_mirror_mark.sql`): N adds a Boolean `mirror_marked`, false
     for ordinary receipts, to both erasure ledgers. Before a namespace step or its
-    failure census reaches mirrors, N persists true. Request replies and namespace
-    audit rows then carry codes only; status and list expose counts only to a freshly
-    authorized flat platform admin. Recovery, reverify resume and restore replay
-    preserve the mark; cross-store copies promote it without replacing terminal
-    state. A replay promotion changes no receipt or pending fence. Marked versions
-    reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint cannot
-    replace one; timestamps order marked writes. N-1 ignores the column and cannot
-    advance a marked saga. Mirrored sources remain refused
-    until every process implements this protection and the later read and session
-    protections. Before N-1 may serve after enablement, the enablement and rollback
-    procedure must settle outstanding marked sagas, remove mirrored content and scrub
-    marked receipts and audit counts while preserving their mark and version priority;
-    a schema downgrade alone provides no privacy protection.
+    failure census reaches mirrors, N persists true. Request, status and list replies
+    and namespace audit rows then carry codes only. Recovery, reverify resume and
+    restore replay preserve the mark; cross-store copies promote it without replacing
+    terminal state. A replay promotion changes no receipt or pending fence. Marked
+    versions reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint
+    cannot replace one; timestamps order marked writes. N-1 ignores the column and
+    cannot advance a marked saga. Mirrored sources remain refused until every process
+    implements this protection and the later read and session protections. Before N-1
+    may serve after enablement, the enablement and rollback procedure must settle
+    outstanding marked sagas, remove mirrored content and scrub marked receipts and
+    audit counts while preserving their mark and version priority; a schema downgrade
+    alone provides no privacy protection.
 
 57. **Stopped mirrored sources retain their retirement requests**: N writes a
     `knowledge_source_retire:<source id>` key under the mirror in `code_index_state`
@@ -2803,9 +2802,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
      An unaddressed `all_mine` search from such a token stays on N's default unless the
      same check admits the caller's own namespace among its fan-out, where N-1 moves it
-     there (the page park and the ledger row follow it). Where its claims and grants open
-     nothing in an org this cell holds, N tells it to name a namespace on each call, which
-     the gate admits by name, and N-1 that it reads no namespace of its org here.
+     there (the page park and the ledger row follow it).
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
@@ -26915,40 +26912,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       pair of handle and address the directory ties to a subject, each once and at most
       1,000, and records a subject revocation (`/v1/admin/revoke_subject`, a
       session-revoked security event) under each spelling, in one order: the subject, an
-      email's lower case, the tied spellings sorted. A user erasure and the other callers
-      of `aliases.spellings` take their spellings from the same list. A subject that more
+      email's lower case, the tied spellings sorted. A subject revocation on N also
+      records each stored handle that is the subject in another case, with or without an
+      address, the first 1,000 in sort order (`aliases.account_handles`), where N-1
+      records the spellings alone. A user erasure and the other callers of
+      `aliases.spellings` take their spellings from the same list. A subject that more
       than 1,000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
-      records the subject as written, an email under its lower case too, each stored
-      handle that is the subject in another case and, unless more than 1,000 pairs with a
-      verified email name it, each stored spelling of the accounts that hold it as their
-      handle or verified email, and then fails (409 `PRECONDITION_FAILED` with
-      `reason: "too_many_spellings"` on the route; a security event revokes in each of its
-      orgs, answers 503 and is delivered again). `audit.reads` answers that 409 to a
-      `person` filter, `erasure.request` and `erasure.export` to such a user id with
-      nothing recorded, a review of a decision to the store of such a person's earlier
-      confirmation, and `grants.revoke` to an address that no verified account holds and
-      that never held a grant of its own in the namespace. A `grants.revoke` that takes
-      the address's own row reaches the tokens made under that row and the address as
-      written alone, a check of whether a user erasure names the person answers that it
-      does, the first boot's task copy under the Postgres authority leaves out the tasks
-      under such a user id alone, and no other caller acts on a part of the spellings.
-      N-1, as each build before it, reads eight of the accounts that name the subject, in
-      no order, and its change reaches the spellings of those eight. Both builds store a
-      revocation as one row a spelling, and the token check of either build reads it by
-      the exact subject, so the rows of one build hold on the other. A revocation a build
-      before N recorded for a subject that more than eight accounts name, during the
-      upgrade or earlier, holds under the spellings that build read: send
-      `/v1/admin/revoke_subject` again once every replica runs N, which records the
-      remaining spellings and keeps the rows already there. A session-revoked event such a
-      build handled is not delivered again: send `/v1/admin/revoke_subject` for its email
-      with `issued_before` at the event's time. A user erasure such a build ran for a user
-      id that more than eight accounts name selected among the spellings it read: request
-      it again once N serves alone. A rollback restores N-1's read, and the rows N wrote
-      stay in force. `tests/unit/test_auth_aliases.py`,
-      `tests/unit/test_admin_revoke_subject.py`, `tests/unit/test_erasure_holds.py`,
-      `tests/unit/test_erasure_export_pages.py`, `tests/unit/test_decision_review.py` and
-      `tests/unit/test_tasks_boot.py` check N's side; the mixed-version gate does not
-      check this rule.
+      records the subject as written, an email under its lower case too, those handles
+      and, unless more than 1,000 pairs with a verified email name it, each stored
+      spelling of the accounts that hold it as their handle or verified email, and then
+      fails (409 `PRECONDITION_FAILED` with `reason: "too_many_spellings"` on the route; a
+      security event revokes in each of its orgs, answers 503 and is delivered again). A
+      subject that more than 1,000 stored handles are in another case fails the same way,
+      with its spellings and the first 1,000 of those handles recorded. `audit.reads`
+      answers that 409 to a `person` filter, `erasure.request` and `erasure.export` to
+      such a user id with nothing recorded (a person's export to an org-wide requester;
+      any other requester gets a retryable 503), a review of a decision to the store of
+      such a person's earlier confirmation while the erasure ledger holds a user erasure
+      of the org (to a caller with the admin role on the decision's namespace; any other
+      caller gets a retryable 503, and with no user erasure in the ledger the record is
+      stored), and `grants.revoke` to an address that no verified account holds and that
+      never held a grant of its own in the namespace. A `grants.revoke` that takes the
+      address's own row reaches the tokens made under that row and the address as written
+      alone, a check of whether a user erasure names the person answers that it does, the
+      first boot's task copy under the Postgres authority leaves out the tasks under such
+      a user id alone, and no other caller acts on a part of the spellings. N-1, as each
+      build before it, reads eight of the accounts that name the subject, in no order, and
+      its change reaches the spellings of those eight. Both builds store a revocation as
+      one row a spelling, and the token check of either build reads it by the exact
+      subject, so the rows of one build hold on the other. A revocation a build before N
+      recorded for a subject that more than eight accounts name, or that a stored handle
+      with no address, or one that differs from the subject in a letter outside ASCII, is
+      in another case, during the upgrade or earlier, holds under the spellings that build
+      read: send `/v1/admin/revoke_subject` again once every replica runs N, which records
+      the remaining spellings and handles and keeps the rows already there. A
+      session-revoked event such a build handled is not delivered again: send
+      `/v1/admin/revoke_subject` for its email with `issued_before` at the event's time. A
+      user erasure such a build ran for a user id that more than eight accounts name
+      selected among the spellings it read: request it again once N serves alone. A
+      rollback restores N-1's read, and the rows N wrote stay in force.
+      `tests/unit/test_auth_aliases.py`, `tests/unit/test_admin_revoke_subject.py`,
+      `tests/unit/test_erasure_holds.py`, `tests/unit/test_erasure_export_pages.py`,
+      `tests/unit/test_decision_review.py` and `tests/unit/test_tasks_boot.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 1068. **A write that keeps a live document's text stores the copied class its writer
       declares, a draft from code stores the class of the repository prose it prints, and
@@ -27393,9 +27399,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
       resolved. Over a head at the outcome's version, and over another writer's row, the
       two builds store the same line. Both builds store an item's outcome with the
-      version its write answered, and N stores nothing N-1 does not read: after a
-      rollback N-1 serves a report N resolved on a copy's version as any resolved report
-      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      version its write answered, or with the head's version where the resume read
+      records the item as the plan's own write, and N stores nothing N-1 does not read:
+      after a rollback N-1 serves a report N resolved on a copy's version as any
+      resolved report and keeps its line. `tests/unit/test_knowledge_reports.py` and
       `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
       gate does not check this rule.
 
@@ -27718,10 +27725,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       none of the memories sorted after it, and the same ask on N opens turns of those
       memories too, inside the character bounds, so its answer and its `deep_chars` can
       differ between the two builds while both serve. Where the memories an ask opens hold
-      400 such rows or fewer between them, both builds keep every row and open the same
-      turns. The read writes nothing, so a rollback needs no step, and no operator step is
-      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
-      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      400 such rows or fewer between them and none of them is labelled, both builds keep
+      every row and open the same turns. The read writes nothing, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_memory_ask_deep_evidence.py`
+      and `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
       mixed-version gate does not check this rule.
 
 1088. **`curator.status` says when it did not count the proposal decisions** (no
@@ -27767,6 +27774,131 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1090. **The erasure fence's bound is its reader's start less the clock margin, never below
+      the epoch, on N only** (no migration, no stored form, no wire field; the text of
+      `ledger_sql.UNFINISHED_SINCE`, which every ClickHouse statement that carries the
+      fence takes): N compares a completion with
+      `fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0))`, the margin
+      subtracted in seconds before the conversion to a `DateTime`, where N-1 converts the
+      start and subtracts the margin as an interval. For a start at or past the margin,
+      which a reader's clock start or stored server time is, the two bounds are one
+      instant, so a fence read returns the same rows on either build. The Postgres
+      ledger's read subtracts in Python (`pg_ledger._since`) and is one on both builds. A
+      decision review's first read of the org's user erasures
+      (`decision_review._stored_or_forbidden`) starts at 0: under the ClickHouse authority
+      N takes every user erasure the ledger holds there, a completed one too, and N-1
+      those that have not completed. A build with no decision review records (rule 318)
+      sends no such read. A review record a build before N stored under the ClickHouse
+      authority for a confirmer whose user erasure had completed names the confirmer as
+      the decision's attestation does: once every replica runs N, file that user's erasure
+      again, a request that runs every step of a user erasure. Its census counts
+      `loom.decision_reviews`, and its `decision_reviews.scrub` step replaces the user as
+      the reviewer of the records it finds. A rollback restores N-1's read.
+      `tests/unit/test_erasure_session_scope.py` and `tests/unit/test_decision_review.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1091. **`platform_admin` is an operations role** (`530_org_owner_claim_opens_at.sql` adds
+      `owner_claim_opens_at` to `loom.org_directory`; wire change: the op
+      `audit.mirror_purges` and the routes `/v1/admin/credentials.list`,
+      `/v1/admin/vector_search.report` and `/v1/admin/model_calls.set` are new, `audit.list`
+      no longer takes `mirror_purges` and `org.set_model_calls` no longer takes `locked`,
+      both named in `ignored_args`, `credentials.list` refuses `scope: deployment`,
+      `knowledge.vector_search_report` refuses a call that names no org, and
+      `compliance.export` answers 422 to `sections` naming `canaries`; authorization answers
+      change). On N the role counts only where a check asks for it, so it reaches no
+      namespace, collection, repository or org-level role; another org's namespace opens
+      only through a platform grant, and a check there that names no namespace admits only
+      the platform ops and `gates.OTHER_ORG_OPS`; a platform admin adds an org admin only in
+      an open org, and a claim redeems only in an org open to the redeeming account unless
+      the host issued it. N-1 admits a platform admin in every namespace, so beside N an
+      operator's request would pass or fail by the replica that served it. N is the first
+      release after 1.4, whose upgrade is a full stop, so no N-1 process serves on
+      migration 530. A rollback is the full stop's restore: N-1 reads no
+      `owner_claim_opens_at`, and a claim the host issued on N redeems there as any claim
+      does. No gate holds the rollout. `tests/unit/test_platform_operations_role.py`,
+      `tests/unit/test_other_org_ops.py`, `tests/unit/test_platform_grants.py` and
+      `tests/unit/test_org_owner_claims.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1092. **A labelled memory's source turns open from the names its links are stored in**
+      (no migration; no wire field added or removed; no stored row changes shape). A
+      capture stores a labelled fact, its links and its turns in the namespace's derived
+      shadow; a fact captured unlabelled and then revised under a label keeps its memory
+      id in the shadow while its links and turns stay in the namespace; and a capture no
+      per-item read attributes that restates a key whose live version is labelled stores
+      the fact and its link in the shadow and its turns in the namespace. In
+      `memory.ask`'s deep pass and in search's source passages (`bodies: "source"`), N
+      reads a hit's memory under the name it is stored in and renders the caller's label
+      condition on the memory rows, so a shadow's label set the caller reads on its own
+      rows alone admits the rows it wrote there. N reads the memory's links under that
+      name and, for a shadow, under the namespace too, where it follows them by the
+      memory's id alone. It joins a link to a turn stored under the link's own name and,
+      for a link of the shadow, under the namespace, and a link of the namespace only to a
+      turn of the namespace; the deep pass counts the rows of every name toward its one
+      cap of 400. N-1's deep pass reads links and turns in the namespace alone: it opens
+      the namespace's turns of a labelled memory that kept its id, no turn a link of the
+      shadow names, and can open the turns of the namespace's row of the same key in place
+      of a labelled memory's own. N-1's source passages join a labelled hit to its links
+      in the shadow alone, so a labelled memory that kept its id is served no passage from
+      the namespace, and read the turns under every name of the page, matched to a link by
+      its id alone: a link of the shadow opens its turn in the namespace only beside a hit
+      of the namespace, and beside a labelled hit a fact of the namespace can be served a
+      turn stored in the shadow under a label set the caller does not read. On both paths
+      N-1 opens no turn of a row read on the caller's own rows alone. While both serve,
+      the same ask or search can answer from different turns. The reads write nothing, so
+      a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_labelled_source_turns.py` and
+      `tests/unit/test_memory_ask_deep_evidence.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1093. **`knowledge.synthesize` cites a document only when no other address of the call
+      equals its own once normalized, removes a range that holds a chunk the call did not
+      serve, serves a bracket that reads as a citation only as a citation of chunks the
+      call read, and reads an address named twice once** (no migration, setting or wire
+      field; the values of `answer`, `citations`, `cited_chunks`, `unsupported_citations`,
+      `documents`, `chunks_read`, `windows`, `hidden_omitted`, `truncated` and
+      `reduce_rounds` differ by build). On N two documents of one call whose addresses, as
+      stored or as the model reads them, are equal once text is normalized (NFKC) are
+      cited by neither: a citation of either is removed from `answer` and listed in
+      `unsupported_citations`, where N-1 does so only for two addresses the model reads
+      alike as written, and keeps a citation of each of any other pair by its stored
+      address. N removes a citation of an address that holds a mark that only asks for two
+      signs to be drawn as one (U+2D7F or U+1107F), where N-1 keeps it. N removes and
+      lists a range that holds an index the call did not serve, such as a chunk hidden
+      from the caller between two it read, and names a window's part in its prompt by one
+      range for each run of indexes that follow one another; N-1 keeps a range whose two
+      ends were read and names such a part by its first and last index. N judges as the
+      citation it reads as a bracket that is no citation as written and reads as one with
+      its compatibility forms folded (such as full-width or vertical brackets, or a
+      full-width `#`, `-`, digit, comma or semicolon; a superscript or subscript character
+      stays as written), without the characters a reader does not see, or, where an item
+      names a document of the call or the calculation, without the blanks between the
+      item's parts: an item that names chunks the call read is written as their citation,
+      so the bracket is served as one and counts in `citations` and `cited_chunks`, and
+      every other item is removed from `answer` and listed as the model wrote it. N-1
+      leaves such a bracket in the answer as prose, and any other bracket is prose on
+      both. N judges the same way an item of a citation as written that names no chunk
+      read by the label the model was shown: one that names its document by the address as
+      stored, or holds a character a reader does not see, is kept as that document's
+      citation where its chunks were read, where N-1 removes it. So on N a served answer
+      holds no bracket that reads as a citation other than a citation of chunks the call
+      read: a citation as written keeps its padding, and a bracket that only reads as one
+      is written in the canonical form, `[`, its items joined by `, `, and `]`. N refuses
+      a call that names an address longer than 2,048 characters in `source_uris` (422),
+      where N-1 reads the document; an ask that `memory.ask` would route to a synthesis
+      over such a document is answered from memory on N, with `synthesize_route_dropped`
+      noted. N reads an address named more than once in `source_uris` once, where it is
+      first named, and `documents`, `chunks_read`, `windows` and `hidden_omitted` count it
+      once; N-1 reads its chunks once for each time it is named and counts them, and the
+      chunks it left out as hidden, each time, so `truncated`, `reduce_rounds` and the
+      documents a `max_windows` cut reaches can differ too. With `datasets`, N refuses a
+      call that names a document whose address is `knowledge.query` in its compatibility
+      form, where N-1 refuses that exact address alone. No stored row changes, so an
+      answer depends on the replica that served the call, and a rollback needs no step.
+      `tests/unit/test_corpus_synthesis.py` and
+      `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

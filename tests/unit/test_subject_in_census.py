@@ -426,7 +426,7 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
             pipeline._forget_actor,
             namespace_membership._taker,
             lambda org: link_audits._labeller(org)["user_id"],
-            lambda org: org_admin.caller(org)[0],
+            org_admin.caller,
             lambda org: _admin_actor(OPERATOR, org),
             lambda org: "".join(schema_checks._callers(org)),
         ):
@@ -983,6 +983,10 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         2,
         "a new namespace's owner, only for a token of the org (`claims_org`)",
     ),
+    "server/identity/app/namespace_snapshot.py::handle_namespace_snapshot": (
+        1,
+        "an audit tail row's `subject` column (`namespace_tail`), no token",
+    ),
     "server/identity/app/registration.py::admin_grantee": (
         1,
         "a delegated token's own subject (its creator set), which wields no platform grant "
@@ -1066,7 +1070,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a source worker's own, in its own org alone (`auth.org != org` answers '')",
     ),
-    "server/knowledge/app/vector_search_report.py::handle_vector_search_report": (
+    "server/knowledge/app/vector_search_report.py::paged": (
         1,
         "a cursor's caller key, for a report a platform admin reads across orgs",
     ),
@@ -1241,7 +1245,7 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
     "server/knowledge/app/gaps.py::record_miss": (1, "a gap's asker"),
     "server/knowledge/app/ingest.py::_mail_options": (
         1,
-        "whose own threads of an uploaded mail file are written; `platform:` spelled in the org",
+        "whose own threads an `own_mail` upload writes; a token that acts for no person is refused",
     ),
     "server/knowledge/app/live_search.py::_refusal": (
         2,

@@ -24,6 +24,7 @@ import {
   REASON_DRAWN_FROM_ITEMS_LINE,
   REOPENED,
   REOPENED_AS_ADMIN,
+  RECORD_UNREAD,
   WITHDRAWN_EDIT_STAYS,
   WITHDRAW_EDIT_STAYS,
   changedFields,
@@ -45,8 +46,8 @@ vi.mock("../api/decisionReview", async (importOriginal) => ({
   reviewDecision: vi.fn(),
   previewCorrection: vi.fn(),
 }));
-vi.mock("../api/decisions", () => ({ readDecision: vi.fn() }));
-import { readDecision } from "../api/decisions";
+vi.mock("../api/decisions", () => ({ readDecisionForReview: vi.fn() }));
+import { readDecisionForReview } from "../api/decisions";
 import { previewCorrection, reviewDecision } from "../api/decisionReview";
 import { toast, toastErrorLine } from "./Toast";
 
@@ -346,7 +347,7 @@ describe("DecisionReviewActions", () => {
       message: "Save it with memory.set.",
       detail: { reason: "derived_from_mirror" },
     });
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(reviewDecision).mockRejectedValue(drawn);
     show({ review_actions: ["confirm", "correct", "reject"] });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
@@ -363,7 +364,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("sends the correction's dry run once, on the first change, and says nothing when it passes", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(previewCorrection).mockResolvedValue({ ...result(false), changed: false, dry_run: true });
     vi.mocked(reviewDecision).mockResolvedValue(result(false));
     show({ review_actions: ["confirm", "correct"] });
@@ -388,7 +389,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("says before the save that the text may draw on restricted documents, naming them only when served", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(previewCorrection).mockRejectedValue(drawn([PLAN]));
     vi.mocked(reviewDecision).mockRejectedValue(drawn([PLAN]));
     show({ review_actions: ["confirm", "correct"] });
@@ -412,7 +413,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("aborts the dry run when the editor closes", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(previewCorrection).mockReturnValueOnce(new Promise<ReviewResult>(() => {}));
     show({ review_actions: ["confirm", "correct"] });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
@@ -426,7 +427,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("says nothing of a refused dry run once a save that sent a person succeeds, nor of one answered after it", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(previewCorrection).mockRejectedValue(drawn([PLAN]));
     vi.mocked(reviewDecision).mockResolvedValue({
       ...result(false),
@@ -467,7 +468,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("says nothing before the save for a dry run refused otherwise, as by a server a release behind", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(previewCorrection).mockRejectedValue(
       new ApiError({
         status: 422,
@@ -488,14 +489,11 @@ describe("DecisionReviewActions", () => {
   });
 
   it("sends only the fields the editor changed, at the text it shows", async () => {
-    vi.mocked(readDecision).mockResolvedValue({
-      memory_key: "decision:redis",
-      scenario: "Session cache",
+    vi.mocked(readDecisionForReview).mockResolvedValue({
       outcome: "Drop the Redis session cache",
       reasoning: "One cache is enough",
       alternatives: ["Keep both"],
       decision_maker: "",
-      made_at: "2026-11-03T14:12:00Z",
     });
     vi.mocked(reviewDecision).mockResolvedValue(result(false));
     show({ review_actions: ["confirm", "correct", "reject"] });
@@ -533,7 +531,7 @@ describe("DecisionReviewActions", () => {
   });
 
   it("edits the people fields with a Clear control each, the helper text and what saving does", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     vi.mocked(reviewDecision).mockResolvedValue({
       ...result(false),
       stored_people: { owner: "carl@acme.com", owner_basis: "reviewed", decision_maker: "Ana", unlinked: [] },
@@ -545,6 +543,7 @@ describe("DecisionReviewActions", () => {
     expect(screen.getByLabelText("Decision maker")).toHaveValue("Ana");
     expect(screen.getByLabelText("Due")).toHaveValue("2026-12-01");
     // The helper text describes each person field.
+    expect(screen.getAllByText(PERSON_HELP)).toHaveLength(1);
     expect(owner).toHaveAccessibleDescription(PERSON_HELP);
     expect(screen.getByLabelText("Decision maker")).toHaveAccessibleDescription(PERSON_HELP);
     expect(screen.getByRole("dialog")).toHaveTextContent(CONFIRMS_LINE);
@@ -570,8 +569,26 @@ describe("DecisionReviewActions", () => {
     expect(linkedWords({}, "owner")).toBe("");
   });
 
+  it("keeps a changed or unavailable record out of the editor", async () => {
+    vi.mocked(readDecisionForReview).mockResolvedValue(null);
+    show({ review_actions: ["correct"] });
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(RECORD_UNREAD);
+    expect(readDecisionForReview).toHaveBeenCalledWith({
+      org: "dev",
+      namespace: "team",
+      memoryId: "m1",
+      memoryKey: "decision:redis",
+      contentSha256: SHA,
+    });
+    expect(screen.getByRole("button", { name: "Save and confirm" })).toBeDisabled();
+    expect(screen.queryByLabelText("Owner")).toBeNull();
+    expect(previewCorrection).not.toHaveBeenCalled();
+    expect(reviewDecision).not.toHaveBeenCalled();
+  });
+
   it("opens Edit and confirm… on Owner for a decision whose owner left", async () => {
-    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(readDecisionForReview).mockResolvedValue(RECORD);
     show({ review_actions: ["correct"] }, "meeting", () => {}, "active", { editFocus: "owner" });
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
     await waitFor(() => expect(screen.getByLabelText("Owner")).toHaveFocus());

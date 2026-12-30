@@ -25,8 +25,8 @@ revokes only what was issued before it. The receiver acts on no caller's org and
 bearer. It logs no subject and no event: it counts outcomes in `loom.auth.security_events`.
 An unset setting answers 404; keys or stores that cannot be read answer 503 with
 `Retry-After`, which a transmitter retries, and so does an email that more pairs of handle
-and address name than the directory read takes (`aliases.TooManySpellings`), once every
-listed org was revoked in.
+and address name, or more stored handles are in another case, than a revocation reads
+(`aliases.TooManySpellings`), once every listed org was revoked in.
 """
 
 from __future__ import annotations
@@ -187,9 +187,10 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     one handled before. Raises BackendUnavailableError when whether an org is held, its
     directory or the revocations cannot be read or written, revoking what it could, and
     Busy when the mark of handled events cannot. Raises `aliases.TooManySpellings` when
-    more pairs name the email in an org than its directory read takes: every listed org
-    is revoked in first, that org under what a revocation reaches past that bound
-    (`subject_revocation.revoke_in_org`), and the event is not marked handled."""
+    more pairs name the email in an org, or more stored handles are the email in another
+    letter case, than a revocation reads: every listed org is revoked in first, that org
+    under what a revocation reaches past that bound (`subject_revocation.revoke_in_org`),
+    and the event is not marked handled."""
     from server.auth.oauth import store
 
     event = session_revoked(claims)
@@ -266,7 +267,8 @@ async def receive(request: Request) -> Response:
         metrics.record_security_event(outcome="unavailable")
         log.warning(
             "security event applied in part, the transmitter retries: more pairs of handle"
-            " and address name its email in a listed org than a revocation reads"
+            " and address name its email in a listed org, or more stored handles are the"
+            " email in another letter case, than a revocation reads"
         )
         return Response(status_code=503, headers={"Retry-After": str(OVER_BOUND_RETRY_S)})
     metrics.record_security_event(outcome=outcome)

@@ -177,18 +177,22 @@ async def test_a_reader_runs_the_approved_composite_with_a_live_part(
 
     # What the parts served is receipted under the reader, as the call's own reads: the
     # issue the search found, the change the fixes fetch started from and the live op. A
-    # platform admin reads both stores: a search over the corpus files its rows privately.
-    platform = mint_test_token(
-        org=org, namespaces=["*"], roles=["platform_admin"], subject="platform@example.com"
-    )
+    # search over the corpus files its rows privately, which no token reads through
+    # `audit.reads`: both stores are read here directly.
     served = {corpus.ISSUES[0], corpus.CHANGES[0], "count_by_service"}
 
     async def receipts() -> list[dict[str, Any]]:
         # In a task of its own: it tags the statements of its context as the server's.
         await asyncio.create_task(read_batch._send_queued())
-        r = await post(live_app, platform, "audit.reads", {"org": org, "request_id": request_id})
-        assert r.status_code == 200, r.text[:500]
-        rows: list[dict[str, Any]] = r.json()["rows"]
+        rows = [
+            {"item_key": key, "actor": actor, "operation": operation}
+            for table in ("loom.read_receipts", "loom.read_receipts_private")
+            for key, actor, operation in ch_client.query(
+                f"SELECT item_key, actor, operation FROM {table} "
+                "WHERE org = {org:String} AND request_id = {rid:String}",
+                parameters={"org": org, "rid": request_id},
+            ).result_rows
+        ]
         return rows if served <= {row["item_key"] for row in rows} else []
 
     filed = await eventually(receipts, description="the parts' read receipts")

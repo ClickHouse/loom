@@ -490,12 +490,14 @@ async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> No
 
 # A record is current for the live document when it holds the same text: the same
 # content_sha256, or for a record stored without one the same version (`is_current`).
-# `p` is the record, `d` the document row.
+# `p` is the record, `d` the document row, matched by namespace and address: a target and
+# its derived shadow may each hold a document at one address, and the request may read
+# only one of them.
 CURRENT_SQL = (
     "if(p.content_sha256 != '', p.content_sha256 = d.content_sha256, p.doc_version = d.version)"
 )
 _LIVE_DOCUMENTS = (
-    "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
+    "SELECT namespace, source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
     " AND {names}{one} AND superseded_at IS NULL{checked}"
 )
 
@@ -516,7 +518,7 @@ async def _scoped(
     return names, label_scope.key_sql(scope, params, alias=alias)
 
 
-def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
+def current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
     """CURRENT_SQL as a semi-join on `p`, the records current for the live documents
     `names` (the label scope's condition) keeps, or for the one at `source_uri` (with
     `checked`, only those the content checks measure: `check_off` unset): two key-prefix
@@ -527,9 +529,9 @@ def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> s
         "checked": " AND check_off = 0" if checked else "",
     }
     return (
-        "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
+        "((p.content_sha256 != '' AND (p.namespace, p.source_uri, p.content_sha256) IN ("
         + _LIVE_DOCUMENTS.format(cols="content_sha256", **kw)
-        + ")) OR (p.content_sha256 = '' AND (p.source_uri, p.doc_version) IN ("
+        + ")) OR (p.content_sha256 = '' AND (p.namespace, p.source_uri, p.doc_version) IN ("
         + _LIVE_DOCUMENTS.format(cols="version", **kw)
         + f"))){_one('p.source_uri', source_uri)}"
     )
@@ -572,14 +574,15 @@ async def parse_coverage(
                countIf({current} AND p.parse_version >= {{since:UInt16}}
                        AND p.md_links_cut = 1) AS links_cut,
                countIf({current} AND p.parse_version < {{bytes_since:UInt16}}) AS before_bytes
-        FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
+        FROM (SELECT namespace, source_uri, version, content_sha256 FROM loom.documents FINAL
               WHERE org = {{org:String}} AND {names}
                 AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
-        LEFT JOIN (SELECT source_uri, doc_version, content_sha256, parse_version, md_links_cut
+        LEFT JOIN (SELECT namespace, source_uri, doc_version, content_sha256, parse_version,
+                          md_links_cut
                    FROM {TABLE} FINAL
                    WHERE org = {{org:String}} AND {keys}
                      AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
-        ON p.source_uri = d.source_uri
+        ON p.namespace = d.namespace AND p.source_uri = d.source_uri
         """,
         params,
     )
@@ -615,7 +618,7 @@ async def warned(
         SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri, names)}
+          AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
@@ -667,7 +670,7 @@ def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
         FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
               WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
-                AND {_current_of_live(source_uri, names)}) AS p
+                AND {current_of_live(source_uri, names)}) AS p
         ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
         WHERE {where}"""
 
@@ -801,12 +804,12 @@ async def over_budget(
                toString(d.format) AS format, d.ingestion_id AS ingestion_id
         FROM {TABLE} AS p FINAL
         INNER JOIN (
-            SELECT source_uri, version, content_sha256, tags, metadata, actor, format,
-                   ingestion_id
+            SELECT namespace, source_uri, version, content_sha256, tags, metadata, actor,
+                   format, ingestion_id
             FROM loom.documents FINAL
             WHERE org = {{org:String}} AND {names}{_one("source_uri", source_uri)}
               AND superseded_at IS NULL AND check_off = 0 AND ingestion_id = '' AND format = ''
-        ) AS d ON d.source_uri = p.source_uri
+        ) AS d ON d.namespace = p.namespace AND d.source_uri = p.source_uri
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND {CURRENT_SQL} AND p.parse_version >= {{bytes_since:UInt16}} AND p.fm_check != 0
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
@@ -885,15 +888,16 @@ async def identical_bodies(
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
-               arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                                    groupArray((p.source_uri, tupleElement(s, 'key')))),
+               arraySlice(arrayDistinct(arraySort(
+                              x -> (tupleElement(x, 1) != {{uri:String}}, x),
+                              groupArray((p.source_uri, tupleElement(s, 'key'))))),
                           1, {{places:UInt32}}) AS places
         FROM {TABLE} AS p FINAL
         ARRAY JOIN p.sections AS s
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
           AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {_current_of_live("", names, checked=True)}{own}
+          AND {current_of_live("", names, checked=True)}{own}
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body

@@ -303,9 +303,9 @@ verified reads the viewer's status.
 A namespace with a live access mirror lists the documents scope `mirror` last, read only
 ([access mirrors](#access-mirrors)): `configured` and `serving` `codes_first`, `source`
 `default`, phase `ready`, reason `mirror_remedy` with its sentence, and for an admin
-`refused` naming `hnsw` and `ivf`. The status gives its live chunk rows to a platform
-admin alone: the count includes copies whose access lists may leave the namespace's
-admin out. An org admin still learns the size of a mirror near or past a threshold:
+`refused` naming `hnsw` and `ivf`. The status gives its live chunk rows only with auth
+off: the count includes copies whose access lists may leave the caller out. An org admin
+still learns the size of a mirror near or past a threshold:
 `knowledge.vector_search_report` gives its vectors, and a `vector_method_threshold`
 incident of `ops.incidents` that names this scope gives its share of the threshold. A
 viewer reads the scope without rows or refusals, and no answer names the mirror itself.

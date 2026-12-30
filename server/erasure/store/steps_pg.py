@@ -5352,8 +5352,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_deletions": (
         "the org_delete job's record of each org it erases: its step, its place in each "
-        "step, the time its stop wait started and the org's final usage sums; no memory "
-        "content, kept after the org is deleted. Move class: fenced."
+        "step, the time its stop wait started, the org's final usage sums, its numeric "
+        "content id, the names and endpoints of the dedicated warehouses it dropped and "
+        "when its content became unreadable, its shards' rows were dropped and its last "
+        "backup expires; no memory content, kept after the org is deleted. Move class: "
+        "fenced."
     ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "

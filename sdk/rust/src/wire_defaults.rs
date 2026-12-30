@@ -16598,6 +16598,9 @@ fn default_origin_progress_precision_drawn() -> Integer {
 fn default_origin_progress_precision_reviewed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_origin_progress_precision_unread() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_origin_progress_documents_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -16698,6 +16701,9 @@ fn default_decision_sample_output_reported_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_sample_output_caller_counted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_sample_output_caller_unchecked() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_sample_output_public_default_origins() -> Vec<String> {
@@ -19503,6 +19509,9 @@ fn default_memory_get_by_id_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_review_text() -> Option<DecisionReviewText> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_memory_id() -> String {

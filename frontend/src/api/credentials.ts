@@ -93,18 +93,19 @@ export interface CredentialsQuery {
   cursor?: string | null;
 }
 
-/** One page of the caller's credentials in `org`. A field left unset is not sent. */
+/** One page of the caller's credentials in `org`. A field left unset is not sent. The
+ * deployment's list is a platform admin's route of its own. */
 export function listCredentials(
   org: string,
   query: CredentialsQuery = {},
   opts: RequestOpts = {},
 ): Promise<CredentialsList> {
   const body: Record<string, unknown> = { org };
-  if (query.scope && query.scope !== "org") body["scope"] = query.scope;
   if (query.kinds?.length) body["kinds"] = query.kinds;
   if (query.holders?.length) body["holders"] = query.holders;
   if (query.overdue_only) body["overdue_only"] = true;
   if (query.limit) body["limit"] = query.limit;
   if (query.cursor) body["cursor"] = query.cursor;
-  return post("/v1/credentials.list", body, opts.signal);
+  const route = query.scope === "deployment" ? "/v1/admin/credentials.list" : "/v1/credentials.list";
+  return post(route, body, opts.signal);
 }

@@ -1,8 +1,10 @@
 /**
  * Users → Credentials: every stored credential the caller answers for, cut to its view,
  * with each one's owner, holder, verified scope, last verification, age and uses, and how
- * it goes. For org and platform admins; a platform admin also lists the whole deployment's.
- * Mounted only while its tab is open, so the Users page's first paint reads nothing more.
+ * it goes. The org's list is an admin's (`credentials.list` asks admin); a platform admin
+ * lists the deployment's own (`/v1/admin/credentials.list`), and one with no admin role
+ * that alone. Mounted only while its tab is open, so the Users page's first paint reads
+ * nothing more.
  */
 import { useRef, useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -16,7 +18,7 @@ import { toastError } from "../../components/Toast";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { KIND_LABEL } from "../../lib/credentialRemoval";
-import { hasPlatformAdminClaim } from "../../lib/role";
+import { hasAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import type { WhoAmI } from "../../api";
 
 type Scope = "org" | "deployment";
@@ -28,7 +30,9 @@ export const NOT_SERVED = "This server does not list stored credentials yet.";
 
 export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
   const platform = hasPlatformAdminClaim(whoami);
-  const [scope, setScope] = useState<Scope>("org");
+  // platform_admin counts at no tenant check: without an admin role the org's list refuses.
+  const orgList = hasAdminClaim(whoami);
+  const [scope, setScope] = useState<Scope>(orgList ? "org" : "deployment");
   const [kind, setKind] = useState<string>(ALL);
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [data, setData] = useState<CredentialsList | null>(null);
@@ -95,7 +99,7 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        {platform && (
+        {platform && orgList && (
           <ButtonGroup
             aria-label="Which credentials"
             selected={scope}

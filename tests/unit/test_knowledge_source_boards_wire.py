@@ -266,11 +266,7 @@ def test_an_approval_by_a_writer_is_refused(
     async def writer_only(org: str, namespace: str, role: Role) -> bool:
         return role <= Role.WRITER
 
-    async def refusal(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(app.authz, "row_in_scope", writer_only)
-    monkeypatch.setattr(app.authz, "scope_refusal", refusal)
     refused = _refusal(
         app.handle_knowledge_source_update(_update(add_items=[_repo(API, boards=[7])]))
     )

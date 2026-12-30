@@ -69,7 +69,8 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.catalog_admin": (
         _NONE,
-        "collection_wide_ack's due stamp of a mail source's mailboxes, from its own rows",
+        "collection_wide_ack.stamp_mailboxes: a due stamp judged on the card's mailboxes and "
+        "the fleet's builds, written to the source's own row",
     ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
@@ -100,7 +101,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.mail_ingest": (
         _NONE,
-        "collection_wide_ack.withheld, judged on the registration of the mailbox's source",
+        "collection_wide_ack.withheld, judged on the registration of the upload's source",
     ),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
