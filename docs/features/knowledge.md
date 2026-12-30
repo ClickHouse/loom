@@ -12526,7 +12526,10 @@ bound has (`rmt_carry.unanswered_over`). A send answered with code 319
 version, and cleans up when no server holds it:
 
 - On a single server or on SharedMergeTree, one read with sequential consistency, which
-  sees every insert acknowledged before it.
+  sees every insert acknowledged before it. On SharedMergeTree the wait before it asks
+  every replica, so `LOOM_CH_CLUSTER` must name a cluster of one shard listing every
+  replica (ClickHouse Cloud's default, `default`, does). With a name the server does not
+  know, `''` or one of more than one shard, the write keeps its chunks with a warning.
 - On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
   lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
   row another replica acknowledged. A replica that does not answer fails the read, and

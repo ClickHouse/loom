@@ -136,6 +136,11 @@ def add_statement_guard(fn: StatementGuard) -> None:
         _STATEMENT_GUARDS.append(fn)
 
 
+def has_statement_guard(fn: StatementGuard) -> bool:
+    """Whether `fn` is registered."""
+    return fn in _STATEMENT_GUARDS
+
+
 async def _guard_statement(
     sql: str, table: str | None, extra: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -200,7 +205,7 @@ def _private_comment() -> str:
 
 
 @contextmanager
-def uncounted_in_request(when: bool = True) -> Iterator[None]:
+def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
     """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
     work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
     `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
@@ -209,17 +214,22 @@ def uncounted_in_request(when: bool = True) -> Iterator[None]:
     logs are logged once it ends (`logs_after`). The request's time still includes it. For
     a read whose cost depends on rows the request's caller may not read, such as a derived
     shadow's rows read by address under every label and judged after the read. It keeps
-    apart only what the request counts: the request's memos, its notes of what it served
-    and of the handler checks a repeat must pass, and the audience cut's notes are the
-    request's inside it too (`namespace_labels._apart_from_request` keeps those apart). A
-    block already inside private work runs as that work does, so its statements send the
-    `log_comment` the enclosing work chose. Outside a request (a worker pass, a CLI) the
-    read is for no caller and the block runs as written, counted where its pass counts
-    work."""
+    apart only what the request counts: the request's notes of what it served and of the
+    handler checks a repeat must pass, and the audience cut's notes, are the request's
+    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    memos unless `memos_apart`. A block already inside private work runs as that work
+    does, so its statements send the `log_comment` the enclosing work chose. Outside a
+    request (a worker pass, a CLI) the read is for no caller and the block runs as
+    written, counted where its pass counts work. With `memos_apart`, a block that runs
+    private also reads and fills copies of the request's memos, those every block of the
+    request under that name shares (`request_work.memos_apart`): a fact it learns, which
+    rows the caller may not read can decide, makes no later read of the request skip a
+    statement."""
     if not (when and request_work.in_request()) or diagnostics.codes_only():
         yield
         return
-    with diagnostics.private_work(logs_after=True), op_named():
+    apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
+    with diagnostics.private_work(logs_after=True), op_named(), apart:
         yield
 
 
@@ -1047,9 +1057,9 @@ def _note_answered(
     query_id: str, handed: Sequence[_GuardedBatch], e: BaseException | None = None
 ) -> None:
     """A guarded send `query_id` answered with its rows, or with `e`: ended
-    (`rmt_carry.note_ended`) unless `e` proves no end (no code, or `_NOT_ENDED_CODES`),
-    resent when the driver may have sent a batch of `handed` twice, and unsettled for
-    `_UNKNOWN_STATUS_OF_INSERT`."""
+    (`rmt_carry.note_ended`) unless `e` is not the server's own answer (no exception code)
+    or does not end the query (`_NOT_ENDED_CODES`); resent when the driver may have sent a
+    batch of `handed` twice, and unsettled for `_UNKNOWN_STATUS_OF_INSERT`."""
     from server.core import rmt_carry
 
     code = None if e is None else error_code(e)

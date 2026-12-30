@@ -20,8 +20,11 @@ replicas (`require_listing`): a confirm through it would ask too few.
 
 Under the ClickHouse authority the listing tells a failed knowledge write's settle how
 to read whether its document row landed (`server.knowledge.app.writes._live_versions`):
-on a self-hosted replicated ClickHouse it asks every replica the cluster lists
-(`server.core.replica_versions`), and with no such cluster it keeps the write's chunks.
+on SharedMergeTree one read with sequential consistency, and on a self-hosted
+replicated ClickHouse each replica the cluster lists (`server.core.replica_versions`).
+On either engine its wait for the write's unanswered sends asks every replica the
+cluster lists (`rmt_carry.unanswered_over`), so with no such cluster it keeps the
+write's chunks.
 """
 
 from __future__ import annotations
@@ -115,8 +118,9 @@ class Listing:
 
 
 class ListingMissing(RuntimeError):
-    """A replicated `loom.memory` with no cluster listing its replicas: boot refuses under
-    the Postgres authority, and a failed knowledge write's settle keeps its chunks."""
+    """A replicated or Shared `loom.memory` with no cluster listing its replicas: boot
+    refuses under the Postgres authority, and a failed knowledge write's settle, which
+    cannot ask every replica, keeps its chunks."""
 
 
 class _Unread:
@@ -173,8 +177,8 @@ async def read_listing(ch: Any) -> Listing | None | _Unread:
         f"loom.memory is {engine}, and LOOM_CH_CLUSTER ({cluster or 'unset'}) {why}: under "
         "the Postgres authority a write is published once every replica shows it, and "
         "under the ClickHouse authority a failed knowledge write keeps its chunks unless "
-        "every replica is read, so set LOOM_CH_CLUSTER to a cluster of one shard listing "
-        f"each of them{await _hint(ch)}"
+        "it can ask every replica, so set LOOM_CH_CLUSTER to a cluster of one shard "
+        f"listing each of them{await _hint(ch)}"
     )
 
 

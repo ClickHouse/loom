@@ -1,8 +1,8 @@
 """Confirmed publication under the Postgres authority on a replicated ClickHouse
 (`server.core.unconfirmed`): the confirm, one statement through `clusterAllReplicas`
 asking every replica the cluster lists what its plain read shows of given rows
-(`server.core.replica_versions`, a block per table), and the settling of unconfirmed
-markers, by a lane's sweep or a search's wait.
+(`replica_versions.versions_on_replicas`, a block per table), and the settling of
+unconfirmed markers, by a lane's sweep or a search's wait.
 
 An answer from fewer distinct servers (host name and TCP port) than the cluster lists
 confirms nothing. The read is a replica's plain one: no FINAL, no sequential
@@ -68,7 +68,7 @@ async def shown(
             )
         )
     with query_tag(TAG):
-        answers = await replica_versions.held(
+        answers = await replica_versions.versions_on_replicas(
             ch or _default_client(), listing.cluster, reads, params
         )
     if answers is None:

@@ -1263,7 +1263,11 @@ class ClickHouseSettings(BaseModel):
     # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
-    # every graph cold.
+    # every graph cold. A failed knowledge write waits for its unanswered sends on every
+    # replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its
+    # document landed on each of them: on a replicated or Shared ClickHouse it must be one
+    # shard listing every replica (`default` on ClickHouse Cloud), or the write keeps its
+    # chunks with a warning.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -4524,8 +4528,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_content_lexical_completion_more_namespaces: Annotated[int, LIVE] = Field(
         default=1600, ge=1, le=10_000
     )
-    # How many of each leg's best a content search fuses by reciprocal rank, whatever the
-    # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
+    # The least of each leg's best a content search fuses by reciprocal rank, whatever the
+    # number of rescoring rounds: it fuses three times the page, at least 20, when that is
+    # more, as knowledge.search does. The vector leg sends at least as many to rescoring, up
+    # to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it
+    # completes (docs/architecture/content-shards.md#a-content-search).
     knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Share of an org's code rows the caller's readable namespaces must hold for a whole-org
     # content search to scan the org's lists, not each namespace's: below it the org's lists

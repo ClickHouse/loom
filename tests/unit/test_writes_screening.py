@@ -1009,15 +1009,23 @@ async def test_a_cleanup_past_its_blocks_end_still_sends_before_the_claims_last_
 
 
 class _Replicas:
-    """A replicated cluster as `replica_versions.held` reads it: the row of how many
-    servers the cluster lists, then a row per replica that answers with the (index,
-    version) of each source asked whose live version it holds."""
+    """A replicated cluster as `replica_versions.versions_on_replicas` reads it: the row of
+    how many servers the cluster lists, then a row per replica that answers with the
+    (index, version) of each source asked whose live version it holds. With `engine`,
+    `loom.memory`'s, it answers the listing's reads too (`unconfirmed.read_listing`), as a
+    deployment whose `LOOM_CH_CLUSTER` lists no host."""
 
-    def __init__(self, listed: int, held: list[dict[str, int]]) -> None:
-        self.listed, self.held = listed, held
+    def __init__(self, listed: int, held: list[dict[str, int]], engine: str = "") -> None:
+        self.listed, self.held, self.engine = listed, held, engine
         self.sent: list[tuple[str, dict[str, Any], bool, bool]] = []
+        self.listing_reads = 0
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        if self.engine and "FROM system." in sql:
+            self.listing_reads += 1
+            if "system.tables" in sql:
+                return [{"name": "memory", "engine": self.engine, "partition_key": ""}]
+            return []  # system.clusters lists no host; system.databases names no cluster
         self.sent.append((sql, params, ch.sequential_reads_active(), ch.decision_reads_var.get()))
         uris = list(params["uris"])
         out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]
@@ -1037,6 +1045,7 @@ class _Replicas:
         pytest.param("replicated", [{_URI: 3}, {_OTHER: 5}], "dropped", id="no replica holds it"),
         pytest.param("replicated", [{}], "unread", id="a replica did not answer"),
         pytest.param("too few listed", [], "unread", id="a cluster that lists too few"),
+        pytest.param("shared, no cluster", [], "unread", id="SharedMergeTree with no cluster"),
     ],
 )
 async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
@@ -1055,15 +1064,24 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     consistency, and the row is absent only when no replica holds it; a replica that does
     not answer keeps both, logged, and so does a cluster that lists too few replicas, at
     once, since the listing is read before the wait. On one server and on SharedMergeTree
-    a read with sequential consistency sees every acknowledged insert, and settles it."""
+    a read with sequential consistency sees every acknowledged insert, and settles it. On
+    SharedMergeTree the wait before it asks every replica's running queries, so a
+    `LOOM_CH_CLUSTER` of no host keeps both too: the wait would ask only the server it
+    reaches, and miss an insert still running on another replica."""
     from server.core import unconfirmed
 
     seen, store = _storing(
         monkeypatch, RuntimeError("the answer was lost"), attempt="sent", live={}
     )
-    servers = _Replicas(listed=2, held=answered)
+    shared_unlisted = deployment == "shared, no cluster"
+    servers = _Replicas(2, answered, "SharedReplacingMergeTree" if shared_unlisted else "")
     monkeypatch.setattr(writes, "get_client", lambda: servers)
-    if deployment == "too few listed":
+    if shared_unlisted:  # the listing is read, from a cluster of no host
+        from server.settings import settings
+
+        monkeypatch.setattr(settings, "ch_cluster", "")
+        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed._UNREAD)
+    elif deployment == "too few listed":
 
         async def refused(_ch: Any = None) -> None:
             raise unconfirmed.ListingMissing("the cluster lists 1 of the 2 replicas")
@@ -1077,7 +1095,8 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     one_read = [("read", ([_URI], True, True))] if deployment in ("one server", "shared") else []
     dropped = [_DROPPED, _TAKEN_BACK] if verdict == "dropped" else []
     # The listing is read before the wait: one that refuses keeps the rows at once.
-    waited = [] if deployment == "too few listed" else [("wait", ["loom-carry/a-send"])]
+    refusing = deployment in ("too few listed", "shared, no cluster")
+    waited = [] if refusing else [("wait", ["loom-carry/a-send"])]
     assert seen == [*_STORED, *waited, *one_read, *dropped]
     asked = [(p["cluster"], p["uris"], seq, decision) for _, p, seq, decision in servers.sent]
     if deployment == "replicated":
@@ -1089,6 +1108,8 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
         assert asked == []
     unread = [r for r in caplog.records if "keep their chunks unread" in r.getMessage()]
     assert len(unread) == (1 if verdict == "unread" else 0)
+    if shared_unlisted:
+        assert servers.listing_reads > 0 and unread[0].getMessage().endswith("ListingMissing")
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])
