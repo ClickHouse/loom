@@ -961,8 +961,9 @@ rank and count depend only on the folds of the memory it holds. A hit's
 for any copy of the key the read serves, so two hits of one key in two sessions show the
 same count. A folded row that names no memory, as a build before the fold stamped the id
 wrote it, may hold any copy's use, a hidden one's too, so it counts for no row in any of
-these reads ([rolling upgrades](rolling-upgrades.md), rules 1099 and 1100). A procedure's
-key vector comes from the newest
+these reads ([rolling upgrades](rolling-upgrades.md#the-rules), the rules "A folded usage
+count boosts only the memory it was folded for" and "The usage fold keeps a row for each
+memory"). A procedure's key vector comes from the newest
 row of its key that holds one and that the whole condition admits within the request's read
 scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
 the chunk leg reads a chunk's parent head in the namespace the chunk is stored in

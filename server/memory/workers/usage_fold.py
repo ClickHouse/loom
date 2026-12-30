@@ -326,13 +326,12 @@ def _targets(
     return out
 
 
-# The memories each fold identity holds a reinforcement row of, a read by a prefix of the
-# table's sort key.
+# Which of the memories to reset hold a reinforcement row, a read by the table's sort key.
 FOLDED_FOR_STATEMENT = """
 SELECT DISTINCT org, namespace, agent, user_id, memory_key, toString(memory_id) AS mid
 FROM loom.memory_reinforcement
-WHERE (org, namespace, agent, user_id, memory_key)
-      IN {idents:Array(Tuple(String, String, String, String, String))}
+WHERE (org, namespace, agent, user_id, memory_key, memory_id)
+      IN {keys:Array(Tuple(String, String, String, String, String, UUID))}
 """
 
 
@@ -346,12 +345,14 @@ async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
     alone, never the boost of another memory of its identity, such as the key's copy in
     another session, and a row that names no memory (the zero id, as builds before the
     column folded it) is no memory's to replace."""
-    idents = sorted({_identity(t) for t in targets if t.resets and t.reinforcement is not None})
-    if not idents:
+    keys = sorted(
+        {(*_identity(t), t.memory_id) for t in targets if t.resets and t.reinforcement is not None}
+    )
+    if not keys:
         return
     folded: set[tuple[str, str, str, str, str, str]] = set()
-    for part in ch_params.chunks(idents):
-        for r in await ch.query_all(FOLDED_FOR_STATEMENT, params={"idents": part}):
+    for part in ch_params.chunks(keys):
+        for r in await ch.query_all(FOLDED_FOR_STATEMENT, params={"keys": part}):
             org, ns, agent, user, key, mid = (
                 str(r[c]) for c in ("org", "namespace", "agent", "user_id", "memory_key", "mid")
             )

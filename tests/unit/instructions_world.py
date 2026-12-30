@@ -90,9 +90,9 @@ class World:
     # What changes the memories after a read of label columns: the first after the first
     # read, and so on.
     after_label_read: list[Callable[[], None]] = field(default_factory=list)
-    # memory_key -> its folded score and the memory it was folded for, and the keys each
-    # read of the scores asked for
-    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # memory id -> the key it is held under and its folded score, a row for each memory as
+    # the fold keeps them, and the keys each read of the scores asked for
+    folded: dict[str, tuple[str, int]] = field(default_factory=dict)
     folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
@@ -328,7 +328,7 @@ class World:
         clock = datetime(2026, 12, 9)
         return {
             ("a", "-", k, memory_id): Folded(score, clock, memory_id)
-            for k, (score, memory_id) in self.folded.items()
+            for memory_id, (k, score) in self.folded.items()
             if k in memory_keys
         }
 

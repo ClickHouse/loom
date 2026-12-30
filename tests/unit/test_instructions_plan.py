@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -27,6 +28,7 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput
 from server.memory.app import event_ref_reads, instructions_plan
+from server.memory.app import reinforcement as R
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
 from server.memory.app.labels import SUPERSEDED_TRACE
@@ -41,6 +43,7 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
 from tests.unit.instructions_world import (
     ASSISTANT,
@@ -934,7 +937,7 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.folded = {"rules/k4": (10, mid(4))}
+    world.folded = {mid(4): ("rules/k4", 10)}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
 
@@ -952,7 +955,7 @@ async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
     world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
     world.memory(2, "Rule two is here.", reinforcement=1)
     world.memory(3, "Rule three is here.", reinforcement=1)
-    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    world.folded = {mid(i): (f"rules/k{i}", score) for i, score in ((1, 50), (2, 4), (3, 2))}
     out = await plan()
     assert added_ids(out) == [mid(2), mid(1), mid(3)]
     assert world.folded_reads == [["rules/k2", "rules/k3"]]
@@ -965,9 +968,48 @@ async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: Wor
     world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
     world.memory(3, "Rule three is here.", updated_days_ago=3)
     world.memory(4, "Rule four is here.", updated_days_ago=4)
-    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    world.folded = {mid(1): ("rules/k", 50), ZERO_UUID: ("rules/k4", 60)}
     out = await plan()
     assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_rule_ranks_by_its_own_fold_when_its_other_session_was_folded_after_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both memories of `rules/k` are folded, the second after the first, read from the
+    fold's table on clickhouse-local. Fails when the table keeps one row an identity: the
+    later fold replaces the first memory's 50, so the first ranks by its write's count and
+    the second leads, and a reader served only the first would see its rank move."""
+    kept = KeptCH(tmp_path, ddl("memory_reinforcement"))
+    for version, (memory_id, count) in enumerate(((mid(1), 50), (mid(2), 3)), start=1):
+        row = R.build_reinforcement_row(
+            org=ORG,
+            namespace="P",
+            agent="a",
+            user_id="-",
+            memory_key="rules/k",
+            memory_id=memory_id,
+            reinforcement_count=count,
+            last_reinforced_at=datetime(2026, 12, 9),
+            version=version,
+        )
+        await R.insert_reinforcement_rows([row], ch=kept)
+
+    async def fold_read(
+        ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+    ) -> dict[R.FoldKey, R.Folded]:
+        world.folded_reads.append(memory_keys)
+        return await R.fetch_reinforcement(
+            kept, org=org, namespace=namespace, memory_keys=memory_keys
+        )
+
+    monkeypatch.setattr(instructions_plan, "fetch_reinforcement", fold_read)
+    world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
+    world.memory(3, "Rule three is here.", updated_days_ago=3)
+    out = await plan()
+    assert added_ids(out) == [mid(1), mid(2), mid(3)]
 
 
 async def test_a_rule_of_a_derived_shadow_ranks_by_no_folded_score(
@@ -982,7 +1024,7 @@ async def test_a_rule_of_a_derived_shadow_ranks_by_no_folded_score(
     world.memory(2, "Rule two is here.", ns=SHADOW, label_set_id=1, updated_days_ago=1)
     orders = []
     for folded_for in (mid(1), mid(9)):
-        world.folded = {"rules/k1": (50, folded_for)}
+        world.folded = {folded_for: ("rules/k1", 50)}
         orders.append(added_ids(await plan()))
     assert orders == [[mid(2), mid(1)], [mid(2), mid(1)]]
     assert world.folded_reads == []

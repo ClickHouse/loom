@@ -1421,8 +1421,8 @@ async def delete_memory_reinforcement_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete the namespace's folded reinforcement rows.
-    ReplacingMergeTree keyed on identity + memory_key with no soft-delete
-    column, so erasure is an ALTER DELETE."""
+    ReplacingMergeTree keyed on identity, memory_key and memory_id with no
+    soft-delete column, so erasure is an ALTER DELETE."""
     return await count_then_mutate(
         "loom.memory_reinforcement",
         count_where="org = {org:String} AND namespace = {ns:String}",

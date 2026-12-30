@@ -2551,10 +2551,15 @@ Upgrading to the first release after 1.4 does not roll: it is
    and evidence, and an org deletion's delete waits there on the copy's stopped merges:
    drop that one with `--drop-pre-rebuild --yes` once the result is checked, before an
    erasure runs
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). The same
-   holds for `loom.memory_reinforcement_pre_rebuild`, which holds memory keys (rule 1100). The
-   content backup above takes the copy as one more table, though a restore never brings it
-   back, so that backup takes longer by the copy's size.
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). Drop
+   `loom.memory_reinforcement_pre_rebuild` with `--drop-pre-rebuild --yes` right after
+   that table's `--yes` run, before the deploy: it holds memory keys, erasure does not
+   reach it, and the table is derived data that the old build reads on the new key as it
+   did on the old one
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), the rule "The usage
+   fold keeps a row for each memory"). The content backup above takes a copy still in
+   place as one more table, though a restore never brings it back, so that backup takes
+   longer by the copy's size.
 
 3. Complete the write pause and settlement steps of the
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
@@ -3389,7 +3394,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    [upgrade procedure](#upgrade-procedure). Leave a refusal that waits for a pending file,
    as step 2 there describes, until after step 5: no 1.4 process may serve on the new
    build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
-   migration 257 adds, and the command migration 200's check names past a million turns
+   migration 257 adds, migration 533's rebuild of `memory_reinforcement` needs the columns
+   migration 164 adds, and the command migration 200's check names past a million turns
    needs the table migration 199 creates. After step 5, clear each with step 2's
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check

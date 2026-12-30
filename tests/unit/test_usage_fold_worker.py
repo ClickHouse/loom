@@ -451,16 +451,21 @@ WRITTEN = T0 - timedelta(days=30)
 
 
 async def _fold_shown_only(*folded_for: str) -> list[tuple[int, datetime]]:
-    """The (count, clock) a pass writes for a memory shown fifty times and used by nobody,
-    written at a count of 4, whose identity holds folded rows of the memories `folded_for`."""
+    """The (count, clock) a pass writes for the memory `MID`, shown fifty times and used by
+    nobody, written at a count of 4, whose identity holds folded rows of the memories
+    `folded_for`. The read binds the memory's own key, so it answers that row alone."""
     ch = StubCH()
     _seed_active_pass(
         ch,
         totals=[_totals_row(recall=50, used=0)],
         idents=[{**_ident_row(reinforcement_count=4), "written_at": WRITTEN}],
     )
-    ch.query_all_returns.append([{**FOLDED_FOR, "memory_key": "k", "mid": m} for m in folded_for])
+    ch.query_all_returns.append(
+        [{**FOLDED_FOR, "memory_key": "k", "mid": m} for m in folded_for if m == MID]
+    )
     await run_pass(ch=ch)
+    bound = [p for sql, p in ch.query_all_calls if sql == usage_fold.FOLDED_FOR_STATEMENT]
+    assert bound == [{"keys": [("clickhouse", "ns", "bot", "-", "k", MID)]}]
     return [(r["reinforcement_count"], r["last_reinforced_at"]) for r in _reinf_rows(ch)]
 
 

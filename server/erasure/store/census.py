@@ -556,7 +556,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "records.tombstone",
     ),
     Substrate("loom.derived_facts", UID, "derived_facts.delete", "derived_facts.delete"),
-    # The usage fold's side table (keyed by identity + memory_key).
+    # The usage fold's side table (keyed by identity, memory_key and memory_id).
     Substrate(
         "loom.memory_reinforcement",
         UID,
