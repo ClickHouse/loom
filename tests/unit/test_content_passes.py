@@ -37,13 +37,13 @@ from server.core.content_directory import Entry, ShardRange
 from server.core.content_placement import Placed
 from server.erasure.app import content_compaction as cc
 from server.erasure.app import content_masking as cm
-from server.erasure.app import storage_clear
+from server.erasure.app import hold_waits, storage_clear
 from server.erasure.store import census
 from server.erasure.store import content_passes as store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import content_compaction as compaction_worker
 from server.knowledge.app import (
-    content_erasure,
+    content_holds,
     content_writer,
     org_lists,
     vector_codes_merge,
@@ -51,7 +51,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import content_batch
 from server.knowledge.domain.org_lists import SummedVersion
-from server.knowledge.store import access_groups, vector_codes
+from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
 from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
 from server.workers import pass_context
@@ -231,7 +231,6 @@ class _Shard:
         ]
         self.marks: dict[tuple[int, int, str], store.Mark] = {}
         self.kinds = {"erased": 2, "head": 1, "dropping": 1}
-        self.held: set[str] = set()
         self.live: set[int] = set()
         self.fail_on: str | None = None
         self.below: list[tuple[int, int]] = []
@@ -256,8 +255,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def every(_c: Any) -> list[Placed]:
         return s.placed
 
-    async def held_namespaces(_org: str, names: Any) -> set[str]:
-        return {n for n in names if n in s.held}
+    async def active_rows_in(*_a: Any) -> Any:
+        raise AssertionError("a pass reads no legal holds")
 
     async def marks(_c: Any, passes: Any) -> dict[tuple[int, int, str], store.Mark]:
         return {k: m for k, m in s.marks.items() if k[2] in passes}
@@ -309,7 +308,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(content_directory, "forget_leases", forget_leases)
     monkeypatch.setattr(content_placement, "every", every)
     monkeypatch.setattr(content_placement, "insert", recorder("placement"))
-    monkeypatch.setattr(content_erasure, "held_namespaces", held_namespaces)
+    monkeypatch.setattr(pg_legal_holds, "active_rows_in", active_rows_in)
     monkeypatch.setattr(vector_training, "live_training", live_training)
     monkeypatch.setattr(store, "marks", marks)
     monkeypatch.setattr(store, "now", now)
@@ -389,7 +388,6 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "deletes": len(store.DROPPED),
         "dropped": 1,
         "training": 0,
-        "held": 0,
         "subtracted": 0,
         "retired": 0,
         "summed": 0,
@@ -523,12 +521,15 @@ async def test_a_live_training_holds_the_watermark_and_the_run_after_starts_wher
     assert [w.since for w in _named(shard.calls, "stage")[0][1][1]] == [own]
 
 
-async def test_a_held_namespace_is_left_as_it_is(shard: _Shard) -> None:
-    shard.held = {"ops"}
+async def test_a_run_reads_no_holds_and_masks_every_active_namespace(shard: _Shard) -> None:
+    """A hold never keeps an erased or withdrawn version, and of a superseded or deleted
+    one a run deletes only its index rows: a held namespace, or one whose holds cannot be
+    read, is staged as the rest (the fixture fails a hold read through `content_holds`)."""
     result = cm.Result()
     await cm.mask_shard(5, result)
     [stage] = _named(shard.calls, "stage")
-    assert [w.ns_id for w in stage[1][1]] == [11] and result.held == 1
+    assert [w.ns_id for w in stage[1][1]] == [11, 12] and "held" not in stage[2]
+    assert result.namespaces == 2
 
 
 async def test_a_dropping_id_a_directory_row_still_names_is_not_dropped(
@@ -620,6 +621,10 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
         calls.append(("take", bucket))
 
+    async def forget_done_waits(_c: Any, before: datetime) -> int:
+        calls.append(("forget_done_waits", before))
+        return 1
+
     async def hand_back(_org: str, _ns: str, bucket: int) -> None:
         calls.append(("hand_back", bucket))
 
@@ -647,6 +652,7 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     monkeypatch.setattr(vector_codes, "rebuild_bitmaps", recorder("rebuild_bitmaps", 1))
     monkeypatch.setattr(content_writer, "take_for_operation", take)
     monkeypatch.setattr(content_writer, "hand_back", hand_back)
+    monkeypatch.setattr(content_holds, "forget_done_waits", forget_done_waits)
     monkeypatch.setattr(settings, "content_compaction_part_batch", 2)
     return k
 
@@ -836,6 +842,18 @@ async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left
     assert [c[1] for c in _of(compaction.calls, "apply_mask")] == [("postings",)]
     assert result.tables == 2 and result.statements == 4
     assert compaction.calls[-1] == ("forced_merge", 5, [11, 12])
+
+
+async def test_finished_hold_waits_leave_past_the_cells_window_before_the_rewrite(
+    shard: _Shard, compaction: _Compaction
+) -> None:
+    result = cc.Result()
+    await cc.compact_shard(5, result)
+    names = [c[0] for c in compaction.calls]
+    # Before the rewrite, so the masks the delete leaves are rewritten in the same run.
+    assert names.index("forget_done_waits") < names.index("rewrite_patched")
+    [(_, before)] = _of(compaction.calls, "forget_done_waits")
+    assert before == NOW - timedelta(days=hold_waits.DONE_KEPT_DAYS) and result.waits == 1
 
 
 async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(

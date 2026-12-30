@@ -933,6 +933,16 @@ none of this.
   `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
   under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
   table of its own, so the directory's tables hold no key and keep one writer.
+- **Legal hold keys** (`loom.content_hold_keys`, one row a hold;
+  `server/knowledge/store/hold_keys.py`): 32 random bytes Postgres makes and wraps under the
+  org's newest wrap the first time an erasure step needs the hold's key. The transaction
+  that deletes a namespace's source keys first re-wraps under each active hold's key the
+  source keys that seal a version the hold keeps (`loom.content_hold_source_keys`), in SQL,
+  so their bytes never leave the statement; a read whose source key is gone opens it through
+  an active hold's row. The document keys a `document` target keeps are wrapped under a
+  subkey of the hold's key into `held_keys` rows on the shard. The release leg deletes a
+  released hold's rows once the erasure it delayed has run ([legal
+  holds](legal-holds.md#holds-on-content-shards)).
 
 A request or a batch reads its source keys in one statement. The read statement returns the
 keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
@@ -979,9 +989,10 @@ first page's re-wrap and its count of held rows each read the whole partition. T
 once a table pass and again after every wait for its held rows, and that wait reads the
 partition too. No row under `g` joins those behind the cursor after the claim, whose lock
 every statement that makes such a key takes shared. The list holds the source keys and the
-speaker key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
+speaker key and the legal holds' keys; a table of keys under another key, such as the source
+keys under a hold's key (`content_keys.HOLD_WRAPPED_TABLES`), needs no re-wrap.
 `tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
-a statement makes keys in under the org's newest wrap, that the list leaves out. A sealed
+a statement makes keys in under the org's newest wrap, that the lists leave out. A sealed
 row under a deleted source key stays readable to whoever holds the Postgres base backups and
 WAL from before the deletion until they expire, as for a content key.
 

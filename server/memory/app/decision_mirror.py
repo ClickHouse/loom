@@ -703,13 +703,14 @@ async def admitted_item(org: str, collection: str, mirror: str, memory_key: str)
 
 
 async def admitted_items(
-    org: str, collection: str, mirror: str, keys: Sequence[str]
+    org: str, collection: str, mirror: str, keys: Sequence[str], *, listing: bool = False
 ) -> dict[str, str]:
     """{key: the item of `mirror` its decision governs from} for each of `keys` whose
     per-item decision in `mirror`, the live mirror of `collection`, the caller is admitted
-    to (`admit`), every key's record read in one statement as private work."""
+    to (`admit`, with `listing`), every key's record read in one statement as private
+    work."""
     records = await _records(org, mirror, keys)
-    admitted = await admit(org, collection, mirror, records)
+    admitted = await admit(org, collection, mirror, records, listing=listing)
     return {key: governing_item(records[key]) for key in sorted(admitted)}
 
 
@@ -741,10 +742,20 @@ async def admitted_item_hmacs(
     and `collection_of_id` find it, and the decision's own check admits the caller
     (`admitted_items`). What the audit row of a read of one is served by
     (`audit_label.install_decision_items`); none, with no record read, for a mirror the
-    collection's reads no longer fold in."""
-    if await item_mirror(org, collection) != mirror:
-        return {}
-    items = await admitted_items(org, collection, mirror, keys)
+    collection's reads no longer fold in. A check that could not verify its answer (its
+    plan's read failed, as for a list, or a read it needed failed) marks the answer the
+    server's (`note_answered_unverified`) and raises: an audit row it leaves out may be
+    one the caller is served."""
+    from server.auth.fail_closed import note_answered_unverified
+
+    try:
+        if await item_mirror(org, collection) != mirror:
+            return {}
+        items = await admitted_items(org, collection, mirror, keys, listing=True)
+    except Exception:
+        # Re-raised: the audit filter logs the failure and serves none of these rows.
+        note_answered_unverified()
+        raise
     return {key: item_hmac(mirror, item) for key, item in items.items()}
 
 

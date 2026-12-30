@@ -139,6 +139,7 @@
  "content_glossary_names_max",
  "content_hedge_min_samples",
  "content_hedge_window",
+ "content_hold_release_page",
  "content_list_min_rows",
  "content_list_rows",
  "content_metering_backfill_hours",
