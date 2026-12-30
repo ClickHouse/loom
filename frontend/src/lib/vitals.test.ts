@@ -59,18 +59,18 @@ describe("ui.vitals", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  it("sends no row under a token that names someone other than the page's person", () => {
+  it("sends no row under a token that names someone other than the page's person", async () => {
     const fetchMock = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
     const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
+      await setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
       startView("memories");
       flushView({ org: "o", namespace: "n" }, "b1");
       expect(fetchMock).not.toHaveBeenCalled();
       // The page's own person's token: the row goes.
-      setToken(`${part({ alg: "HS256" })}.${part({ sub: "alice", org: "o" })}.sig`);
+      await setToken(`${part({ alg: "HS256" })}.${part({ sub: "alice", org: "o" })}.sig`);
       startView("memories");
       flushView({ org: "o", namespace: "n" }, "b1");
       expect(fetchMock).toHaveBeenCalledTimes(1);
