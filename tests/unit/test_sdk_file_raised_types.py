@@ -100,9 +100,17 @@ def test_a_partial_topic_match_can_compete_but_cannot_select_a_raise() -> None:
     _check(files, query, (), links=())
 
 
-def test_competing_raises_leave_the_choice_open() -> None:
-    files = _FILES | {"lib/deletes.py": _FILES[_ACTION].replace("prohibit", "forbid")}
+@pytest.mark.parametrize("path", ["lib/deletes.py", "lib/__init__.py"])
+@pytest.mark.parametrize("prefix", ["def ", "async def "])
+def test_competing_raises_leave_the_choice_open(path: str, prefix: str) -> None:
+    competitor = _FILES[_ACTION].replace("def prohibit", prefix + "forbid")
+    files = _FILES | {path: competitor}
     _check(files, _QUERY, (), links=())
+
+
+def test_an_initializer_or_async_raise_alone_cannot_select_the_pair() -> None:
+    _check(_FILES | {"lib/__init__.py": _FILES[_ACTION], _ACTION: ""}, _QUERY, (), links=())
+    _check(_FILES | {_ACTION: _FILES[_ACTION].replace("def ", "async def ")}, _QUERY, (), links=())
 
 
 def test_a_method_name_collision_cannot_hide_a_competing_raise() -> None:

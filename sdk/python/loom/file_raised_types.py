@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from loom.file_passage_terms import Document
 
 _Digest = Callable[[str], bytes]
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
 _MAX_RAISES = 32
 _MAX_CLASSES = 4
 _COMMON = _parts("error exception")
@@ -136,7 +137,7 @@ class _Module:
         return ()
 
 
-def _raises(tree: ast.Module, path: str) -> Iterator[tuple[ast.FunctionDef, str, str | None]]:
+def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str | None]]:
     imports: dict[str, list[tuple[str, str | None, int]]] = {}
     for item in tree.body:
         if (
@@ -151,7 +152,7 @@ def _raises(tree: ast.Module, path: str) -> Iterator[tuple[ast.FunctionDef, str,
                     (alias.name, None if alias.asname else target, item.lineno)
                 )
     for fn in tree.body:
-        if not isinstance(fn, ast.FunctionDef):
+        if not isinstance(fn, _Function):
             continue
         match _body(fn):
             case [ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause)] if (
@@ -218,15 +219,13 @@ def sites(
     ):
         return ()
     paths = set(sources)
-    packaged = {
-        d.path
-        for d in docs
-        if not d.type_only and d.path != _package(d.path) and _package(d.path) in paths
-    }
-    eligible = {path for path in packaged if _module_path(path, paths)}
+    # Initializers and async functions can compete even when they cannot
+    # establish a direct raise in a sibling module.
+    packaged = {d.path for d in docs if not d.type_only and _package(d.path) in paths}
+    eligible = {p for p in packaged if p != _package(p) and _module_path(p, paths)}
     found = []
     modules: dict[str, _Module] = {}
-    candidates: list[tuple[str, ast.FunctionDef, str, str | None]] = []
+    candidates: list[tuple[str, _Function, str, str | None]] = []
     try:
         for path, source in sources.items():
             if path not in packaged or "raise" not in source or "from" not in source:
@@ -247,6 +246,7 @@ def sites(
             if (
                 target is not None
                 and path != target
+                and isinstance(fn, ast.FunctionDef)
                 and (caller := modules.get(path))
                 and (owner := modules.get(target))
                 and caller.names[name] == 1
