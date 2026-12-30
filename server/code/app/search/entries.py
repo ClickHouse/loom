@@ -89,7 +89,7 @@ async def entry_prior(
         return EntryPrior()
     try:
         async with asyncio.timeout(seconds):
-            entries, paths = await indexed_entries(repo, org, ns, st.model)
+            entries, paths = await _indexed_entries(repo, org, ns, st.model)
             if not entries or not tour:
                 return EntryPrior(paths)
             present = {unit.path for unit in ranked}
@@ -103,7 +103,7 @@ async def entry_prior(
         return EntryPrior()
 
 
-async def indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+async def _indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     head = await stable_head.indexed_head(repo, org, ns)
     if not head:
         return (), frozenset()
@@ -120,9 +120,18 @@ async def indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Pat
 
 
 async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+    entries = await declared_entries(repo, org, ns, model)
+    if not entries:
+        return (), frozenset()
+    hops = await _hops(repo, org, ns, model, entries)
+    return tuple(entries), frozenset(entries).union(hops)
+
+
+async def declared_entries(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
+    """Resolve source entries inside the caller's stable-head read."""
     listed = await repo.live_paths_named(org, ns, "package.json", limit=_MANIFESTS)
     if not listed:
-        return (), frozenset()
+        return []
     preferred = repository_name(org, ns)
     paths = lead_manifest_paths(listed, preferred)
     rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
@@ -135,7 +144,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     manifests = [(path, "\n".join(text)) for path, text in parts.items()]
     groups = ordered_lead_groups(manifests, preferred=preferred)
     if not groups:
-        return (), frozenset()
+        return []
     candidates = [path for _, group in groups for path in group]
     present = await repo.live_paths_present(org, ns, candidates)
     entries: list[str] = []
@@ -143,10 +152,7 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
         match = next((path for path in group if path in present), None)
         if match and match not in entries:
             entries.append(match)
-    if not entries:
-        return (), frozenset()
-    hops = await _hops(repo, org, ns, model, entries)
-    return tuple(entries), frozenset(entries).union(hops)
+    return entries
 
 
 async def _hops(repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]) -> list[str]:

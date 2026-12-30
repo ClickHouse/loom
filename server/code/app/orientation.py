@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import present_dir
-from server.code.app.search.entries import indexed_entries, repository_name
+from server.code.app.search.entries import declared_entries, repository_name
 from server.code.domain import orientation as tour
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.index.repos import repo_for_namespace
@@ -112,7 +112,7 @@ async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str
 
 
 async def reading_list(repo: CodeRepo, org: str, ns: str, model: str) -> list[str]:
-    declared, _ = await indexed_entries(repo, org, ns, model)
+    declared = tuple(await declared_entries(repo, org, ns, model))
     entries = await _roots(repo, org, ns, declared)
     if not entries:
         return []

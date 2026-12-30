@@ -408,13 +408,21 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
     assert kept == []
 
 
+class _NoEntries:
+    async def live_paths_named(self, *_: Any, **__: Any) -> list[str]:
+        return []
+
+    async def list_files(self, *_: Any, **__: Any) -> tuple[list[Any], int]:
+        return [], 0
+
+
 @pytest.mark.asyncio
 async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         async def get_state(self, *_: Any) -> str:
             return "head"
 
@@ -446,7 +454,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
     whole: the served map is the second's, so the response names none of the first's."""
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         heads = iter(["h1", "h2", "h2", "h2"])
 
         async def get_state(self, *_: Any) -> str:
