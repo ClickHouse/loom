@@ -915,7 +915,7 @@ async def _recalled_rows(
         # The stored id, named by its table: a bare `memory_id` reads the alias selected.
         of_ids = " AND memory.memory_id IN {ids:Array(UUID)}"
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
-    names = label_scope.namespaces_sql(own, params)
+    names = label_scope.namespaces_sql(own, params, table="loom.memory")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,

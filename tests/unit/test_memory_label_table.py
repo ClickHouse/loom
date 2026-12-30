@@ -164,11 +164,6 @@ HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
         "server.memory.store.query_spellings:spelling_rows",
         "server.memory.store.reads:_content_where",
     ),
-    "server.memory.store.reads:_judged": (
-        "server.memory.store.reads:hidden_keys",
-        "server.memory.store.reads:keys_held_in_scope",
-        "server.memory.store.reads:withheld_writer_keys",
-    ),
     "server.memory.store.reads:_live_rows_where": (
         "server.memory.store.reads:live_row_count",
         "server.memory.store.reads:live_row_counts_by_writer",
