@@ -2482,23 +2482,30 @@ only the revisions its label scope admits. One statement finds those
 (`pg_memory.unpublished`): the owed deliveries of those names and, on self-managed
 replicas, their delivery markers, each judged in SQL by the label of its journal row
 (`label_scope.pg_namespaces`, the twin of `admits`), a revision whose journal row is not
-found kept. A direct write's marker names no revision and marks no table a rollback reads,
-so it is not read. The statement takes at most 1,000 of them, the call answers 503
-`PROJECTION_BEHIND` when there are more, and the wait's time runs from the end of that
-statement. On self-managed replicas the call confirms only the markers of the revisions it
-keeps, those their publication leaves included (`pg_admission.wait_kept`), in a confirm of
-its own that no search's shares. The statement's condition passes over every revision of
-those names, so it runs as private work. Its 503 `PROJECTION_BEHIND` and its wait
-therefore follow no write to a row the caller does not read, and the plan of what it reads
-misses none of the caller's committed writes. A revision the caller does not read that
-ClickHouse lacks is published before the pass reads it (below), so the counts of a key of
-which the caller reads one row follow what ClickHouse held when the plan read it, as they
-would had that write come after the call. Such a revision is not in the plan either: when
-it revised a key the caller sees change, the call writes over the head it read, and the
-commit of that batch refuses with 503 `ADMISSION_CONTENDED` after the batches before it
-landed; the rollback sent again plans from the head ClickHouse then holds and finishes.
-The call does not leave such a key to the pass, since only a read of the revision it does
-not read would tell it which key that is.
+found kept. In those names a direct write's marker names no revision and marks no table a
+rollback reads, so it is not read; a name the caller reads whole is confirmed at its
+barrier, every marker included, so on self-managed replicas a captured chunk's marker
+there can still hold the call or make it answer 503. The statement takes at most 1,000
+rows, owed deliveries and markers together, and the call answers 503 `PROJECTION_BEHIND`
+when there are more. The call waits once: one deadline, `LOOM_PG_PROJECTION_WAIT_MS` from
+before its waits, bounds the barrier of the names it reads whole and the wait for those
+revisions, and the deadline moves on by the time the statement takes, so that statement is
+not taken from the wait. On self-managed replicas the call confirms only the markers of
+the revisions it keeps, those their publication leaves included
+(`pg_admission.wait_kept`), in a confirm of its own that no search's shares. The
+statement's condition passes over every revision of those names, so it runs as private
+work. Its 503 `PROJECTION_BEHIND` and its wait therefore follow no write to a row the
+caller does not read, though each such write still owed costs that statement a probe of
+its journal row, and the plan of what it reads misses none of the caller's committed
+writes. A revision the caller does not read that ClickHouse lacks is published before the
+pass reads it (below), so the counts of a key of which the caller reads one row follow
+what ClickHouse held when the plan read it, as they would had that write come after the
+call. Such a revision is not in the plan either: when it revised a key the caller sees
+change, the call writes over the head it read, and the commit of that batch refuses with
+503 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again
+plans from the head ClickHouse then holds and finishes. The call does not leave such a key
+to the pass, since only a read of the revision it does not read would tell it which key
+that is.
 
 The keys with a row the caller does not read, those of which it reads one row among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
@@ -2587,11 +2594,13 @@ of the mark was refused, the pass lost its lease, its wait for publication ran o
 pass of a later call that names no key or a shutdown stopped it), under the label of each
 row it wrote, left or kept and of each head it wrote over, left or kept
 (`audit_label.FIELD`). Each count is taken once its batch landed, so a batch a commit
-refused and ran again counts its keys once. A pass that wrote and left nothing writes no
-row, but for one whose wait for publication did not end: it writes a row with every count
-0 and `completed: false`, whose one label entry is of the shadow with no label set
-(`audit_label.unread_entry`), which no label scope admits, so no reader is served it,
-since whether that wait ended turns on revisions the caller may not read. Each key it
+refused and ran again counts its keys once. A pass that completed and wrote and left
+nothing writes no row. One that did not complete and wrote and left nothing, whatever
+stopped it (the mark of a later call, before its first page or at one, its wait for
+publication, a failed read, a failure of every page, a lost lease or a shutdown), writes a
+row with every count 0 and `completed: false`, whose one label entry is of the shadow with
+no label set (`audit_label.unread_entry`), which no label scope admits, so no reader is
+served it, since what stopped it can turn on rows the caller may not read. Each key it
 writes or leaves has a row the caller does not read among those, so `audit_label.served`
 withholds the row from the caller and serves it only to a reader who reads every one of
 them. The pass's writes are noted for no audit row of the request (`audit_label.unnoted`).

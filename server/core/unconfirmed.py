@@ -56,11 +56,11 @@ _UNCARRIED: dict[str, Spec] = {
         (("schema_name", "String"), ("memory_key", "String"), ("record_id", "UUID")), "version"
     ),
 }
-# Every table a marker may name: the two a delivery publishes for search, and those a
-# direct write marks (`direct_rows`).
-TABLES = ("memory", "memory_embeddings", "shared", "session_summaries", *_UNCARRIED)
-# The two a delivery publishes, whose markers name the revision they publish (`seq`).
-DELIVERED = TABLES[:2]
+# The two tables a delivery publishes for search, whose markers name the revision they
+# publish (`seq`).
+DELIVERED = ("memory", "memory_embeddings")
+# Every table a marker may name: those, and those a direct write marks (`direct_rows`).
+TABLES = (*DELIVERED, "shared", "session_summaries", *_UNCARRIED)
 
 
 def spec(table: str) -> Spec:

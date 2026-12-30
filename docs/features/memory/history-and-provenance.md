@@ -1389,29 +1389,39 @@ version it was written over, and the rollback's audit row names who rolled back
   blacklist pattern or a deletion refuses, or whose live row only a person may change is
   left as it is, and so is a batch whose write fails; the call answers and audits the
   same, and a key of which the caller reads one row is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written,
-  those a check `left` and those whose live row turned protected since
-  (`skipped_protected`), says whether the pass read every key and wrote every page it
-  read (`completed`), and carries the label of every row written, left or kept and every
-  row under them, so only a reader who reads all of them is served it. A server that
-  shuts down while they run stops them after a few seconds and logs the namespace and
-  the instant: send the same rollback again to write the keys left. A key whose rows the
+  leave an audit row of their own, with `apart: true`, that counts the keys written, those
+  a check `left` and those whose live row turned protected since (`skipped_protected`),
+  says whether the pass read every key and wrote every page it read (`completed`), and
+  carries the label of every row written, left or kept and every row under them, so only a
+  reader who reads all of them is served it. When they stop before they write or leave a
+  key, because a read failed, every batch failed, the writes of a later rollback of the
+  whole namespace started first, the server shut down or, under Postgres, their wait for
+  publication (below) ran out, the server logs it and their audit row says
+  `completed: false` with every count 0, a row no reader is served, since what stopped
+  them can turn on rows the caller may not read. A server that shuts down while they run
+  stops them after a few seconds and logs the namespace and the instant: send the same
+  rollback again to write the keys left. Sending the same rollback again is always safe: a
+  key already at its version as of the instant is not planned again. A key whose rows the
   caller stops reading between the plan and the answer is counted and not named, in
   `sample`, `held` or a refusal.
 - Under the [Postgres authority](../../architecture/storage-authority.md) the call first
-  waits until ClickHouse holds the committed writes it reads, and answers 503
-  `PROJECTION_BEHIND` when they are not there in time, or when more than 1,000 of them are
-  still to be published. It waits for no write to a row the caller does not read, and for
-  no write to a table a rollback does not read, such as a captured chunk, so such a write
-  neither delays the call nor makes it answer 503. A write to a row the caller does not
-  read that was committed before the call, at a key the caller sees change, and that
-  ClickHouse does not hold yet, can stop the apply with 503 `ADMISSION_CONTENDED` after
-  its earlier batches landed: send the same rollback again to finish it. The writes made
-  after the call first wait, up to a minute, for every committed write to the namespace or
-  shadow they write; when that wait runs out they write nothing, the server logs it, and
-  their audit row says `completed: false` with every count 0, a row no reader is served,
-  since whether the wait ran out turns on rows the caller may not read: send the same
-  rollback again.
+  waits until ClickHouse holds the committed writes it reads, within one wait for the
+  namespace and its shadow together, and answers 503 `PROJECTION_BEHIND` when they are not
+  there in time. In a namespace or shadow whose rows the caller may not read whole, it
+  finds what it waits for in one read of at most 1,000 rows, each a write still to be
+  published or, on self-managed replicas, the marker of a published write not yet shown on
+  every replica, and answers 503 when there are more. There it waits for no write to a row
+  the caller does not read, and for no write to a table a rollback does not read, such as
+  a captured chunk, so such a write does not make it answer 503; each write to a row the
+  caller does not read that is still to be published is still looked up by that read. A
+  namespace the caller reads whole is waited for whole: on self-managed replicas a
+  captured chunk written there can still hold the call or make it answer 503. A write to a
+  row the caller does not read that was committed before the call, at a key the caller
+  sees change, and that ClickHouse does not hold yet, can stop the apply with 503
+  `ADMISSION_CONTENDED` after its earlier batches landed: send the same rollback again to
+  finish it. The writes made after the call first wait, up to a minute, for every
+  committed write to the namespace or shadow they write, and write nothing when that wait
+  runs out.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the cost of its statements would differ between a key created after
   `as_of` and one that goes out of the caller's reads, which the apart pass writes.

@@ -638,7 +638,11 @@ async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
     world.heads.pop((_SHADOW, f"{_PREFIX}new"))
     audited = list(world.audited)
     out = await _rollback(dry_run=False)
-    assert (out.reinstate, out.remove, out.applied_at, world.audited) == (0, 0, None, audited)
+    assert (out.reinstate, out.remove, out.applied_at) == (0, 0, None)
+    # The pass wrote nothing and did not complete: its row says so, served to no reader.
+    (row,) = world.audited[len(audited) :]
+    assert (row["completed"], row[audit_label.FIELD]) == (False, [audit_label.unread_entry(_NS)])
+    assert await _served(world.audited) == await _served(audited)
     assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
 
 
@@ -1602,7 +1606,8 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     """A rollback of the whole namespace to `t2`, its pass ended, then one to `t1` made
     before it that names `h/1`, whose head already stands as of `t2`, so the later pass
     left it. Fails when the earlier call's pass, spawned after the later call's took the
-    mark, writes `h/1` back to `t1`, or does not log once that it wrote nothing."""
+    mark, writes `h/1` back to `t1`, does not log once that it wrote nothing, or leaves no
+    audit row that says it did not complete, served to no reader."""
     calls = _Calls(monkeypatch)
     calls.world.heads[_SHADOW, "h/1"] = calls.world.history[_SHADOW, "h/1"][-1]
     await calls.send(calls.t2, calls.made + timedelta(seconds=2))
@@ -1617,6 +1622,13 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     assert written == [["h/2"], ["h/3"]]
     nothing = "wrote nothing: the pass of a later rollback of the whole namespace"
     assert caplog.text.count(nothing) == 1
+    last = [a for a in calls.world.audited if a.get("apart")][-1]
+    assert (last["reinstate"], last["remove"], last["completed"], last[audit_label.FIELD]) == (
+        0,
+        0,
+        False,
+        [audit_label.unread_entry(_NS)],
+    )
 
 
 async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refused_ends_the_pass(

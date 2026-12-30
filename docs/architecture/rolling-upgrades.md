@@ -29211,27 +29211,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       shadow's. An applied call of such a caller marks its ledger row as one that touched
       a labelled row. Under the Postgres authority N's call waits for a name the caller
       reads whole at its barrier and, of the other names, for the revisions whose journal
-      row its scope admits or is not found, read in one statement of at most 1,000 rows
-      (503 `PROJECTION_BEHIND` past it), and on self-managed replicas confirms only the
-      delivery markers of those revisions, in a confirm of its own; a direct write's
-      marker holds no rollback. N's task waits up to a minute for every revision of the
-      names it writes before its first read, and when that wait runs out ends, logged,
-      with an audit row of every count 0 and `completed: false` that no reader is served.
-      N-1 counts, names and checks every key of the namespace whatever removals its rows
-      carry, refuses the whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them,
-      writes them in the caller's batches, bounds `as_of` by the namespace's oldest
-      version read by its name alone, and waits for both names whole and for every marker
-      of them, so its 503 `PROJECTION_BEHIND` can follow a write to a row the caller does
-      not read. While both builds serve, the same rollback can answer other counts,
-      refusals and 503s by the replica that served it. Both builds take the same lease and
-      mark, so their tasks of a namespace are ordered by the mark as two tasks of one
-      build are, and an N-1 call writes in its batches keys of the namespace that the task
-      of an earlier N call leaves as written since that call. Both builds write each key
-      by its own history, so the rows written are alike, and each reads what the other
-      wrote, the audit row of an N task that wrote nothing too, which N-1 serves to no
-      reader either: its one label entry is one no label scope admits. No operator step is
-      needed and a rollback needs none. `tests/unit/test_rollback_removal_totals.py`
-      checks N's side, and the `integration-postgres` job runs N's statements
+      row its scope admits or is not found, read in one statement of at most 1,000 rows,
+      owed deliveries and delivery markers together (503 `PROJECTION_BEHIND` past it), and
+      on self-managed replicas confirms only the delivery markers of those revisions, in a
+      confirm of its own; both waits share one `LOOM_PG_PROJECTION_WAIT_MS`, which the
+      statement's own time does not count toward. A direct write's marker in a name whose
+      rows the caller may not read whole holds no rollback; in a name the caller reads
+      whole it is confirmed at the barrier, as on N-1, so a captured chunk there can still
+      hold the call or answer 503. N's task waits up to a minute for every revision of the
+      names it writes before its first read, and a task that stops before it writes or
+      leaves a key, whatever stopped it, ends logged, with an audit row of every count 0
+      and `completed: false` that no reader is served. N-1 counts, names and checks every
+      key of the namespace whatever removals its rows carry, refuses the whole rollback
+      409 `CHECKS_REQUIRED` or 422 for one of them, writes them in the caller's batches,
+      bounds `as_of` by the namespace's oldest version read by its name alone, and waits
+      for both names whole and for every marker of them, so its 503 `PROJECTION_BEHIND`
+      can follow a write to a row the caller does not read. While both builds serve, the
+      same rollback can answer other counts, refusals and 503s by the replica that served
+      it. Both builds take the same lease and mark, so their tasks of a namespace are
+      ordered by the mark as two tasks of one build are, and an N-1 call writes in its
+      batches keys of the namespace that the task of an earlier N call leaves as written
+      since that call. Both builds write each key by its own history, so the rows written
+      are alike, and each reads what the other wrote, the audit row of an N task that
+      stopped before it wrote too, which N-1 serves to no reader either: its one label
+      entry is one no label scope admits. No operator step is needed and a rollback needs
+      none. `tests/unit/test_rollback_removal_totals.py` checks N's side, and the
+      `integration-postgres` job runs N's statements
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 

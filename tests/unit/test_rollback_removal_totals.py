@@ -29,9 +29,10 @@ from server.memory.app import blacklist_guard
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
-from server.memory.store import pg_memory
+from server.memory.store import key_slices, pg_memory
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_rollback_readable_totals import (
     _MINE,
     _NS,
@@ -407,6 +408,81 @@ async def test_the_row_of_a_pass_that_wrote_nothing_is_served_to_no_reader(
     assert await _served([{"apart": True, "completed": False}]) != []
 
 
+def _first_page_end_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        key_slices, "slice_end", AsyncMock(side_effect=ConnectionError("no replica answered"))
+    )
+
+
+def _first_change_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = store.rollback_change_rows
+
+    async def _fails(*a: Any, page: Any = None, **k: Any) -> list[dict[str, Any]]:
+        if page is not None:  # the pass's read alone
+            raise ConnectionError("no replica answered")
+        return await reads(*a, page=page, **k)
+
+    monkeypatch.setattr(store, "rollback_change_rows", _fails)
+
+
+def _every_page_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    applies = memory_rollback.apply_rollback
+
+    async def _fails(*a: Any, **k: Any) -> Any:
+        if codes_only():  # the pass's writes alone
+            raise ConnectionError("no replica answered")
+        return await applies(*a, **k)
+
+    monkeypatch.setattr(memory_rollback, "_PAGE", 1)
+    monkeypatch.setattr(memory_rollback, "apply_rollback", _fails)
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [
+        pytest.param(_first_page_end_fails, id="the-first-page-end-read"),
+        pytest.param(_first_change_read_fails, id="the-first-change-read"),
+        pytest.param(_every_page_fails, id="every-page"),
+    ],
+)
+async def test_a_pass_that_fails_before_it_writes_is_audited_as_not_completed(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: Callable[[pytest.MonkeyPatch], None],
+) -> None:
+    """A pass whose first read fails, or each of whose pages fails, writes nothing and does
+    not complete. Fails when it leaves no audit row that says so, when a reader is served
+    that row, or when the failure changes the call's answer or the audit rows its caller is
+    served."""
+    seen = []
+    for failing in (False, True):
+        world = _world(monkeypatch, hidden=True, scope=_HIDES)
+        _removed(world)
+        if failing:
+            fails(monkeypatch)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            out = await _rollback(dry_run=False)
+        seen.append((_answer(out), _audit(await _served(world.audited))))
+        apart = [(ns, keys) for ns, keys, counted in world.applied if not counted]
+        written = [a for a in world.audited if a.get("apart")]
+        if not failing:
+            assert apart == [(_NS, [_REMOVED]), (_SHADOW, [f"{_PREFIX}k"])]
+            assert [a["completed"] for a in written] == [True]
+            continue
+        assert apart == []
+        assert "as they were" in caplog.text
+        (row,) = written
+        assert {k: row[k] for k in ("reinstate", "remove", "left", "completed")} == {
+            "reinstate": 0,
+            "remove": 0,
+            "left": 0,
+            "completed": False,
+        }
+        assert row[audit_label.FIELD] == [audit_label.unread_entry(_NS)]
+    assert seen[0] == seen[1]
+
+
 class _Published:
     """The Postgres side of a publication wait: the revisions ClickHouse lacks, each
     (name, seq, label row or None for a journal row not found), and the markers of those
@@ -538,18 +614,24 @@ def _direct(name: str) -> Write:
 
 
 _UNREAD = [
-    pytest.param(
-        _HOLDS, _revision(_SHADOW, _label(_SHADOW, _THEIRS)), id="the-shadow-another-persons-row"
+    *(
+        pytest.param(scope, write, marker, id=f"{what}-{how}")
+        for scope, write, what in (
+            (
+                _HOLDS,
+                _revision(_SHADOW, _label(_SHADOW, _THEIRS)),
+                "the-shadow-another-persons-row",
+            ),
+            (_HIDES, _revision(_NS, _label(_NS, removed=(_ENTRY,))), "the-namespace-a-removed-row"),
+        )
+        for marker, how in ((False, "owed"), (True, "on-a-replica"))
     ),
-    pytest.param(
-        _HIDES, _revision(_NS, _label(_NS, removed=(_ENTRY,))), id="the-namespace-a-removed-row"
-    ),
-    pytest.param(_HOLDS, _direct(_SHADOW), id="a-direct-write-to-the-shadow"),
+    # A direct write owes no delivery: only its marker on a self-managed replica is found.
+    pytest.param(_HOLDS, _direct(_SHADOW), True, id="a-direct-write-to-the-shadow-on-a-replica"),
 ]
 
 
-@pytest.mark.parametrize(("scope", "write"), _UNREAD)
-@pytest.mark.parametrize("marker", [False, True], ids=["owed", "on-a-replica"])
+@pytest.mark.parametrize(("scope", "write", "marker"), _UNREAD)
 async def test_a_revision_the_caller_does_not_read_holds_no_wait_for_publication(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, write: Write, marker: bool
 ) -> None:
@@ -610,6 +692,46 @@ async def test_a_revision_the_caller_reads_is_waited_for_and_answers_503(
         published.listing = unconfirmed.Listing("c", False, {})
     _revision(name, row)(published, marker)
     assert await published.outcome() == ProjectionBehindError.code
+
+
+async def test_the_call_waits_one_budget_for_both_names_and_the_read_is_not_charged_to_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace, read whole, owes a revision whose wait ends just inside the budget;
+    the read that finds the shadow's revision the caller reads takes a while, and the wait
+    for that revision runs out. Fails when the call answers later than one
+    LOOM_PG_PROJECTION_WAIT_MS and that read after it was made: each wait on a budget of its
+    own, or the read taken from the budget, which a namespace with more revisions the
+    caller does not read would make slower."""
+    clock = ManualClock(t=1000.0)
+    budget_s, read_s = 1.0, 0.25
+    published = _Published(monkeypatch, _HOLDS)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", int(budget_s * 1000))
+    monkeypatch.setattr(pg_validation, "time", clock)
+    monkeypatch.setattr(memory_rollback, "time", clock)
+    published.owed += [(_NS, 5, _label(_NS)), (_SHADOW, 6, _label(_SHADOW, _MINE))]
+    finds = pg_memory.unpublished
+    waits: list[tuple[str, float]] = []
+
+    async def _unpublished(*a: Any, **k: Any) -> list | None:
+        clock.advance(read_s)
+        return await finds(*a, **k)
+
+    async def _searchable(
+        org: str, namespace: str, through: int, *, deadline: float, **_k: Any
+    ) -> None:
+        waits.append((namespace, deadline - clock.t))
+        if namespace == _NS:
+            clock.advance(deadline - clock.t - 0.01)
+            return
+        clock.advance(deadline - clock.t)
+        raise ProjectionBehindError("behind")
+
+    monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
+    monkeypatch.setattr(pg_validation, "wait_searchable", _searchable)
+    assert await published.outcome() == ProjectionBehindError.code
+    assert [name for name, _ in waits] == [_NS, _SHADOW]
+    assert clock.t - 1000.0 == pytest.approx(budget_s + read_s)
 
 
 @needs_clickhouse

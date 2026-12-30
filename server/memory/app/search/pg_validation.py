@@ -69,8 +69,9 @@ async def admit(
     namespaces owing one of `owed` (`pg_memory.Parked`): nothing waits for it, so the
     search reads without its rows and its answer names `memory.search: writes_parked` in
     `degraded`. A delivery waited for can park during the wait, which then ends without
-    it, so the namespaces waited for are probed again. A wait no request waits on passes
-    its own `deadline` (monotonic) in place of LOOM_PG_PROJECTION_WAIT_MS."""
+    it, so the namespaces waited for are probed again. A wait no request waits on, or one
+    of several waits that share one budget, passes its own `deadline` (monotonic) in place
+    of LOOM_PG_PROJECTION_WAIT_MS."""
     if not pg.enabled():
         return False
     listing = await unconfirmed.listing()
@@ -83,21 +84,22 @@ async def admit(
 
 
 async def admit_readable(
-    org: str, namespaces: Sequence[str], *, owed: int, scope: LabelScope
+    org: str, namespaces: Sequence[str], *, owed: int, scope: LabelScope, deadline: float
 ) -> None:
     """`admit`'s wait over the revisions of `namespaces` whose journal rows `scope` admits
     alone, for a read that reports on what its caller reads of names holding rows it may not
     read (`namespace.rollback`): an owed delivery of a revision it leaves out is not waited
     for, and on self-managed replicas only the delivery markers of the revisions it keeps,
     those their publication leaves included, are confirmed (`wait_kept`). A revision whose
-    journal row is not found is kept. The wait runs for LOOM_PG_PROJECTION_WAIT_MS from the
-    end of the read that finds them (`pg_memory.unpublished`), so the time that read takes
-    is not taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps
-    is owed or unconfirmed, and when the read finds more than `pg_memory.UNPUBLISHED_MAX`.
+    journal row is not found is kept. The wait runs until `deadline` (monotonic), moved on
+    by the time the read that finds them takes (`pg_memory.unpublished`), so that read is
+    not taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps is
+    owed or unconfirmed, and when the read finds more than `pg_memory.UNPUBLISHED_MAX`.
     That read's condition passes over every revision of `namespaces`, so its caller runs
     this as private work."""
     if not pg.enabled() or not namespaces:
         return
+    started = time.monotonic()
     listing = await unconfirmed.listing()
     confirming = listing if listing is not None and not listing.shared else None
     found = await pg_memory.unpublished(
@@ -107,7 +109,7 @@ async def admit_readable(
         raise ProjectionBehindError(
             "Too many earlier writes are still being published. Try again shortly."
         )
-    deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
+    deadline += time.monotonic() - started
     owing: dict[str, list[int]] = {}
     for u in found:
         if not u.marker:

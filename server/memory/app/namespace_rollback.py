@@ -56,6 +56,7 @@ from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import key_slices, pg_memory, protection_gate, refusals
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -94,11 +95,14 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     (`pg_validation.admit`); one whose rows it may not read (`leaves_out`) waits for the
     revisions its label scope admits alone, found as private work
     (`pg_validation.admit_readable`), so neither the 503 nor what the request counts depends
-    on a revision it does not read. The pass waits for the others before it reads them
-    (`_wait_apart`). A revision the caller does not read that ClickHouse lacks is not in the
-    plan: when it revised a key the caller sees change, the call writes over the head it
-    read, and the commit of that batch refuses (503 ADMISSION_CONTENDED) after the batches
-    before it landed; the rollback sent again plans from the head ClickHouse then holds."""
+    on a revision it does not read. The call waits once: one deadline,
+    LOOM_PG_PROJECTION_WAIT_MS from before the waits, bounds both, and the read that finds
+    the revisions the caller reads does not count toward it. The pass waits for the others
+    before it reads them (`_wait_apart`). A revision the caller does not read that
+    ClickHouse lacks is not in the plan: when it revised a key the caller sees change, the
+    call writes over the head it read, and the commit of that batch refuses (503
+    ADMISSION_CONTENDED) after the batches before it landed; the rollback sent again plans
+    from the head ClickHouse then holds."""
     from server.memory.app.search import pg_validation
 
     if not pg.enabled():
@@ -107,10 +111,11 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     scope = await reads_scope(org, namespace)
     apart = [name for name in names(namespace) if scope.leaves_out(name)]
     whole = [name for name in names(namespace) if name not in apart]
+    deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
     if whole:
-        await pg_validation.admit(org, whole, owed=owed)
+        await pg_validation.admit(org, whole, owed=owed, deadline=deadline)
     with _unseen():
-        await pg_validation.admit_readable(org, apart, owed=owed, scope=scope)
+        await pg_validation.admit_readable(org, apart, owed=owed, scope=scope, deadline=deadline)
 
 
 # not a setting: how long a pass waits for the publication of the names it writes before
@@ -1080,7 +1085,11 @@ async def _roll_back_apart(
     the pass. What it wrote, how many keys a check left (`left`) and how many turned
     protected since its read are audited with the label of each of those keys' rows and
     heads, so only a reader who reads all of them is served the row (`audit_label.served`).
-    The rows it writes are noted for no audit row of the request (`audit_label.unnoted`)."""
+    A pass that did not complete and wrote nothing, whatever stopped it (a later call's
+    pass, the wait, a failed read, every page failing, a shutdown), is audited too, with
+    an entry no label scope admits (`audit_label.unread_entry`), so no reader is served
+    it. The rows it writes are noted for no audit row of the request
+    (`audit_label.unnoted`)."""
     from server.memory.app import blacklist_guard
     from server.observability import audit
 
@@ -1092,9 +1101,6 @@ async def _roll_back_apart(
     # pass (`_overtaken`) or a shutdown (`drain_passes`) stopped audits what it wrote as not
     # completed.
     completed = False
-    # True while the pass waits for the publication of its names (`_wait_apart`): a wait
-    # that does not end leaves every key the call counted unwritten, which the pass audits.
-    waiting = False
     try:
         async with _one_pass(org, namespace, bound, whole=whole) as newest:
             if not newest:
@@ -1107,9 +1113,7 @@ async def _roll_back_apart(
                 )
                 return
             with _unseen(), audit_label.unnoted():
-                waiting = True
                 await _wait_apart(org, list(told_out))
-                waiting = False
                 failed = stopped = False
                 for name, told in told_out.items():
                     page: svc.Page | None = svc.Page()
@@ -1169,10 +1173,13 @@ async def _roll_back_apart(
             error_summary(e),
         )
     finally:
-        if applied.reinstated or applied.removed or applied.left or waiting:
-            # A pass whose wait did not end wrote nothing, and whether it ended turns on
-            # revisions the caller may not read: its row is served to no reader.
-            labels = [audit_label.unread_entry(namespace)] if waiting else applied.labels
+        wrote = bool(applied.reinstated or applied.removed or applied.left)
+        if wrote or not completed:
+            # A pass that did not complete and wrote nothing leaves every key the call
+            # counted unwritten, and whether it stopped can turn on rows the caller may not
+            # read (their publication, a failed read of them): its row is served to no
+            # reader.
+            labels = applied.labels if wrote else [audit_label.unread_entry(namespace)]
             with _unseen():
                 await audit.emit(
                     event_type="namespace.rollback",
