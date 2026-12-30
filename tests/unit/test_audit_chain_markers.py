@@ -76,7 +76,7 @@ OTHER_DELETES: dict[str, str] = {
     "server.erasure.app.content_compaction._rewrite": (
         "rewrites the content shard tables of `content_passes.DROPPED`"
     ),
-    "server.knowledge.app.content_cutover.cutover_namespace": (
+    "server.knowledge.app.content_cutover._cutover_namespace": (
         "deletes from a content shard the rows a stopped copy of the namespace left there"
     ),
     "server.knowledge.app.content_restore.Leftover.remove": (
