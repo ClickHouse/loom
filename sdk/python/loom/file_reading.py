@@ -232,9 +232,30 @@ def _spellings(question: str) -> set[str]:
     return set(text.split())
 
 
+def _check_lines(conditions: tuple[Node, ...], *, controls: bool) -> set[int]:
+    rows: set[int] = set()
+    for test in conditions:
+        node = test
+        if controls:
+            owner = test.parent
+            # Python filters and Go loop headers leave the action in their parent.
+            if owner is not None and owner.type in ("if_clause", "for_clause"):
+                owner = owner.parent
+            if owner is None or owner.type in _ROUTINES:
+                continue
+            node = owner
+        span = range(node.start_point.row, node.end_point.row + 1)
+        if len(span) > _LINES:
+            return set()
+        rows.update(span)
+        if len(rows) > _LINES:
+            return set()
+    return rows
+
+
 class _Focus(NamedTuple):
     routine: Node
-    conditions: tuple[Node, ...] = ()
+    control_lines: set[int] | None
 
 
 def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> _Focus | None:
@@ -281,10 +302,14 @@ def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> _F
             return None
         only = next(iter(distinct.values()))
         conditions = tuple(test for test, words in checks[only].items() if words & terms)
-    rows = {test.start_point.row for test in conditions}
-    if len(rows) < 2 or any(rows.issubset(w.lines) for w in windows):
+    if len(conditions) < 2:
         return None
-    return _Focus(only, conditions if explicit else ())
+    # A range can include the first line of each test and still cut off a
+    # continuation or the action of a directly requested branch.
+    rows = _check_lines(conditions, controls=bool(explicit))
+    if not rows or any(rows.issubset(w.lines) for w in windows):
+        return None
+    return _Focus(only, rows if explicit else None)
 
 
 def _score(w: _Window, values: dict[str, float], seen: dict[str, set[str]]) -> float:
@@ -332,23 +357,8 @@ def _routine_lines(
     if focus is None:
         return set()
     routine = focus.routine
-    if focus.conditions:
-        # A direct request can use the complete branches without paying for
-        # intervening work. Only take the immediate owner of an identified test.
-        selected: set[int] = set()
-        for condition in focus.conditions:
-            control = condition.parent
-            if control is None or control.type in _ROUTINES:
-                continue
-            span = range(control.start_point.row, control.end_point.row + 1)
-            if len(span) > _LINES:
-                return set()
-            selected.update(span)
-            if len(selected) > _LINES:
-                return set()
-        if selected:
-            selected.add(routine.start_point.row)
-        return selected
+    if focus.control_lines is not None:
+        return focus.control_lines | {routine.start_point.row}
     body = range(routine.start_point.row, routine.end_point.row + 1)
     omit = _docstring(routine, lines) if windows[0].path.endswith(".py") else range(0)
     if len(body) - len(omit) > _LINES:

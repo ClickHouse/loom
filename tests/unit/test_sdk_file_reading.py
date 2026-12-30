@@ -236,6 +236,75 @@ def test_an_explicit_routine_adds_the_whole_control_and_keeps_other_ranges(
     assert selected == original | {28, 52, 53, 54, 55}
 
 
+_READY_QUESTION = "How does process() handle ready items?"
+
+
+@pytest.mark.parametrize(
+    ("branch", "first", "last"),
+    [
+        ("    match items:\n        case item if item.ready:\n            submit(item)\n", 53, 54),
+        (
+            "    return [\n        submit(item)\n        for item in items\n        if item.ready\n    ]\n",
+            52,
+            56,
+        ),
+        (
+            "    return (\n        submit(item)\n        for item in items\n        if item.ready\n    )\n",
+            52,
+            56,
+        ),
+    ],
+)
+def test_a_python_filter_keeps_the_case_or_expression_it_controls(
+    branch: str, first: int, last: int
+) -> None:
+    source = (
+        "def process(items):\n    if items.ready:\n        inspect(items)\n"
+        + "    prepare()\n" * 48
+        + branch
+    )
+    selected = _selected({"jobs.py": source}, _READY_QUESTION)["jobs.py"]
+    assert selected == set(range(1, 24)) | set(range(first, last + 1))
+
+
+def test_a_go_loop_header_keeps_the_loop_body() -> None:
+    source = (
+        "package jobs\nfunc process(items Items) {\n  if items.Ready { inspect(items) }\n"
+        + "  prepare()\n" * 48
+        + "  for j := 0; items.Ready; j++ {\n    submit(items)\n  }\n}\n"
+    )
+    selected = _selected({"jobs.go": source}, _READY_QUESTION)["jobs.go"]
+    assert selected == set(range(2, 25)) | {52, 53, 54}
+
+
+@pytest.mark.parametrize(
+    ("steps", "branch"),
+    [
+        (18, "    if (\n        enabled\n        and items.ready\n    ):\n        submit(items)\n"),
+        (19, "    if items.ready:\n        submit(items)\n"),
+        (18, "    if items.ready:\n        submit(items)\n    else:\n        reset(items)\n"),
+    ],
+)
+def test_a_window_can_end_inside_a_condition_or_before_its_action(steps: int, branch: str) -> None:
+    source = (
+        "def process(items):\n    if items.ready:\n        inspect(items)\n"
+        + "    prepare()\n" * steps
+        + branch
+        + "    finish()\n" * 15
+    )
+    selected = _selected({"jobs.py": source}, _READY_QUESTION)["jobs.py"]
+    assert selected == set(range(1, 4 + steps + branch.count("\n")))
+
+
+def test_one_multiline_condition_is_still_one_check() -> None:
+    source = (
+        "def process(items):\n    if (\n        items.ready\n"
+        + "        and enabled\n" * 48
+        + "        and items.ready\n    ):\n        submit(items)\n"
+    )
+    assert _selected({"jobs.py": source}, _READY_QUESTION)["jobs.py"] == set(range(1, 24))
+
+
 @pytest.mark.parametrize("term", ["files", "method"])
 def test_a_skipped_word_can_name_a_test_in_an_explicit_routine(term: str) -> None:
     name = f"process_{term}"
