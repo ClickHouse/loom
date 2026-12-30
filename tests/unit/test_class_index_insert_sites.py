@@ -68,6 +68,9 @@ NO_INDEX_ROWS: dict[tuple[str, str], str] = {
         "a turn handed to another agent's copy or tombstoned; the copy in the old agent's "
         "scope is dead and the build's audit counts it"
     ),
+    ("server/knowledge/store/conversations.py", "backfill_embedding_repos"): (
+        "a repo stamp copied onto an existing embedding row at its own `ts`, vector unchanged"
+    ),
     ("server/memory/store/embeddings.py", "tombstone_entity_vectors_for_keys"): (
         "a tombstone, which takes no index row"
     ),

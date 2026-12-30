@@ -93,7 +93,11 @@ def walk(monkeypatch):
     async def switched_off():
         return frozenset({"quiet-org"})
 
+    async def no_backfill(*_a: object, **_kw: object) -> int:
+        return 0
+
     monkeypatch.setattr(repair.conversation_repo, "turns_to_embed", w.turns_to_embed)
+    monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", no_backfill)
     monkeypatch.setattr(repair.conversations, "finish_turn_embedding", w.finish)
     monkeypatch.setattr(repair, "naive_utc_now", lambda: w.now)
     monkeypatch.setattr(repair.org_registry, "work_refused", refused)
@@ -119,6 +123,7 @@ def _counts(**seen: int) -> dict[str, int]:
         "failed": 0,
         "busy": 0,
         "held": 0,
+        "repos_backfilled": 0,
         "behind_seconds": 0,
     }
     return zero | seen

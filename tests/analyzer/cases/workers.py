@@ -231,6 +231,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await conversation_repo.turns_to_embed(
         first[-1] if first else after, since=since, until=until, limit=9, ch=ch
     )
+    await conversation_repo.backfill_embedding_repos(since=since, ch=ch)
+    await conversation_repo.backfill_embedding_repos(since=since, exclude_orgs=("off-org",), ch=ch)
 
 
 # The usage fold's cut always answers one row.

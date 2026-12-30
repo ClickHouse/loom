@@ -250,7 +250,7 @@ async def test_a_restore_writes_the_heads_saved_state_onto_a_row_another_user_ow
 CLICKHOUSE_ONLY = {
     "save": "9d96fec7dc0e1477",
     "clear": "63c6a2ed6d5002cc",
-    "remove": "7dd4b55f9a8f161d",
+    "remove": "dd32d25d0875bb61",
 }
 
 

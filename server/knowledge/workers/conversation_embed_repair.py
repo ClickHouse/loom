@@ -146,7 +146,17 @@ class _Pass:
     apart: bool = False
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
-            ("walked", "tried", "embedded", "failed", "busy", "held", "behind_seconds"), 0
+            (
+                "walked",
+                "tried",
+                "embedded",
+                "failed",
+                "busy",
+                "held",
+                "repos_backfilled",
+                "behind_seconds",
+            ),
+            0,
         )
     )
     busy_threads: set[tuple[str, str, str]] = field(default_factory=set)
@@ -286,6 +296,12 @@ async def run_pass() -> dict[str, int]:
         now = naive_utc_now()
         since = now - timedelta(seconds=settings.conversation_embed_repair_window_seconds)
         until = now - timedelta(seconds=conversations.STORE_GRACE_S)
+        # Catch up `repo` on recent embedding rows written with `embedding_dim > 0` by an
+        # older build during a rolling upgrade; `turns_to_embed` skips those rows.
+        if not pass_context.stop_requested() and not org_registry.gate_shut():
+            counts["repos_backfilled"] = await conversation_repo.backfill_embedding_repos(
+                since=since, exclude_orgs=run.refused
+            )
         after = _resumed()
         if after is None or after.ts <= since:
             after = WalkedTurn(since, "", "", "", "", "")

@@ -268,6 +268,9 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/knowledge/store/conversations.py", "_reconcile_sql"): (
         "carry:the vector rows a turn lacks, built from the turn's row and its columns"
     ),
+    ("server/knowledge/store/conversations.py", "backfill_embedding_repos"): (
+        "carry:copies recent live embedding rows with their label columns, filling repo"
+    ),
     ("server/knowledge/store/documents.py", "publish"): (
         "store:the document rows of every knowledge write: knowledge.upsert and "
         "knowledge.bulk_add label theirs, the ingest ops declare theirs, the others are "

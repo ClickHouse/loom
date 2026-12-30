@@ -210,3 +210,27 @@ async def test_embed_and_store_preserves_stored_repo(
     await conversations_app._embed_and_store(conversation_repo, key, stored)
     assert len(seen_rows) == 1
     assert repo_of_metadata(seen_rows[0].metadata) == "acme/loom"
+
+
+async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs() -> None:
+    executed: list[tuple[str, dict[str, Any]]] = []
+
+    class _ExecCH:
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+            executed.append((sql, dict(params or {})))
+            return 2
+
+    since = datetime(2026, 6, 1, 0, 0)
+    written = await conversation_repo.backfill_embedding_repos(
+        since=since,
+        exclude_orgs=("suspended-org",),
+        ch=_ExecCH(),  # type: ignore[arg-type]
+    )
+    assert written == 2
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "e.label_set_id = c.label_set_id" in sql
+    assert "e.repo = ''" in sql
+    assert "e.embedding_dim > 0" in sql
+    assert "e.org NOT IN {excluded:Array(String)}" in sql
+    assert params == {"since": since, "excluded": ["suspended-org"]}

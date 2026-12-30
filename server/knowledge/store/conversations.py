@@ -2361,6 +2361,62 @@ async def turns_to_embed(
     ]
 
 
+async def backfill_embedding_repos(
+    *,
+    since: datetime,
+    exclude_orgs: Collection[str] = (),
+    ch: _CHClient | None = None,
+) -> int:
+    """Copy `metadata.repo` from live turns onto recent live embedding rows whose `repo` is
+    still empty (turns written by a build without the `repo` column during a rolling
+    upgrade, which `turns_to_embed` skips because they already hold a vector). Matches
+    `label_set_id` so derived-shadow copies never cross-copy `repo`. Returns rows written."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"since": since}
+    org_filter = ""
+    if exclude_orgs:
+        org_filter = " AND org NOT IN {excluded:Array(String)}"
+        params["excluded"] = sorted(exclude_orgs)
+    e_org_filter = " AND e.org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
+    with sequential_reads():
+        return await ch.execute(
+            f"""
+            INSERT INTO loom.conversation_embeddings
+            SELECT e.* REPLACE (c.repo AS repo)
+            FROM loom.conversation_embeddings AS e FINAL
+            INNER JOIN (
+                SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
+                       argMax(JSONExtractString(metadata, 'repo'), ts) AS repo
+                FROM loom.conversations
+                WHERE ts > {{since:DateTime64(3)}}{org_filter}
+                GROUP BY org, namespace, agent, thread_id, msg_id, label_set_id
+                HAVING argMax(tombstoned_at, ts) IS NULL AND repo != ''
+            ) AS c
+                ON e.org = c.org
+               AND e.namespace = c.namespace
+               AND e.agent = c.agent
+               AND e.thread_id = c.thread_id
+               AND e.msg_id = c.msg_id
+               AND e.label_set_id = c.label_set_id
+            WHERE e.ts > {{since:DateTime64(3)}}
+              AND e.repo = ''
+              AND e.embedding_dim > 0
+              AND e.tombstoned_at IS NULL{e_org_filter}
+              AND (SELECT count() FROM (
+                  SELECT 1 FROM loom.conversations
+                  WHERE ts > {{since:DateTime64(3)}}
+                    AND tombstoned_at IS NULL
+                    AND JSONExtractString(metadata, 'repo') != ''{org_filter}
+                  LIMIT 1
+              )) > 0
+            SETTINGS max_execution_time = 120, max_threads = 4,
+                     max_bytes_before_external_group_by = 268435456, max_block_size = 8192,
+                     min_insert_block_size_rows = 8192, min_insert_block_size_bytes = 0
+            """,
+            params,
+        )
+
+
 async def titler_candidates(
     *,
     window_hours: int,

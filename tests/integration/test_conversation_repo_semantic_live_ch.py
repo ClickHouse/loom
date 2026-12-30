@@ -1,0 +1,353 @@
+"""Live ClickHouse tests for repo-scoped semantic `conversation.search`, rolling-upgrade
+catch-up via `backfill_embedding_repos`, peer handoff preserving the surviving peer's `repo`,
+and `label_set_id` isolation in derived shadows.
+
+Skips cleanly when LOOM_CH_HOST is unset.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import naive_utc_now
+from server.embedding import get_embedder
+from server.knowledge.api.models_conversations import ConversationSearchInput
+from server.knowledge.app.conversations import handle_conversation_search
+from server.knowledge.store import conversations as conversation_repo
+from server.knowledge.store.conversations import MessageInsert, WalkedTurn
+from server.settings import settings
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("LOOM_CH_HOST"),
+    reason="LOOM_CH_HOST not set — integration tests require a live CH",
+)
+
+
+@pytest.fixture(autouse=True)
+async def _ch(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.core.ch import get_client
+
+    monkeypatch.setattr(settings, "conversation_search_min_similarity", 0.0)
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+@pytest.fixture
+def scope() -> tuple[str, str]:
+    suffix = uuid.uuid4().hex[:12]
+    return f"itest-repo-sem-{suffix}", f"ns-{suffix}"
+
+
+async def _register_recording_namespace(ch: Any, org: str, ns: str) -> None:
+    await ch.insert(
+        "loom.namespaces",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "active": True,
+                "conversation_logging_enabled": True,
+            }
+        ],
+    )
+
+
+async def _append_with_vec(
+    ch: Any,
+    *,
+    org: str,
+    ns: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    content: str,
+    repo: str,
+    emb_repo: str | None = None,
+    label_set_id: int = 0,
+    ts: datetime | None = None,
+) -> datetime:
+    stamp = ts or naive_utc_now().replace(microsecond=0)
+    embedder = get_embedder()
+    vec = await embedder.embed(content)
+    meta = json.dumps({"repo": repo}) if repo else "{}"
+    await conversation_repo.append(
+        MessageInsert(
+            org=org,
+            namespace=ns,
+            agent=agent,
+            thread_id=thread_id,
+            msg_id=msg_id,
+            role="user",
+            content=content,
+            metadata=meta,
+            ts=stamp,
+            writer=f"agent:{agent}",
+            label_set_id=label_set_id,
+        ),
+        ch=ch,
+    )
+    if emb_repo is not None:
+        row: conversation_repo.ConversationEmbeddingRow = {
+            "org": org,
+            "namespace": ns,
+            "agent": agent,
+            "thread_id": thread_id,
+            "msg_id": msg_id,
+            "role": "user",
+            "content_excerpt": content,
+            "embedding_model": embedder.model_name,
+            "embedding_dim": len(vec),
+            "embedding": vec,
+            "user_id": "-",
+            "run_id": "-",
+            "embed_attempts": 1,
+            "embed_last_error": "",
+            "embed_failed_at": None,
+            "is_saved": False,
+            "saved_at": None,
+            "ts": stamp,
+            "writer": f"agent:{agent}",
+            "repo": emb_repo,
+        }
+        if label_set_id:
+            row["label_set_id"] = label_set_id
+        await conversation_repo.insert_embedding(row, ch=ch)
+    return stamp
+
+
+async def _search(
+    org: str, ns: str, query: str, *, mode: str, repo: str | None, agent: str = "agent-a"
+) -> list[Any]:
+    out = await handle_conversation_search(
+        ConversationSearchInput(
+            org=org,
+            namespace=ns,
+            agent=agent,
+            query=query,
+            search_mode=mode,  # type: ignore[arg-type]
+            repo=repo,
+            top_k=10,
+            namespace_scope="this",
+        )
+    )
+    return out.hits
+
+
+@pytest.mark.asyncio
+async def test_repo_filter_runs_real_vector_search_without_leakage(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    await _register_recording_namespace(_ch, org, ns)
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-alpha",
+        msg_id="m1",
+        content="deployment retries use exponential backoff in checkout",
+        repo="repo-alpha",
+        emb_repo="repo-alpha",
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-beta",
+        msg_id="m1",
+        content="deployment retries use exponential backoff in billing",
+        repo="repo-beta",
+        emb_repo="repo-beta",
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-none",
+        msg_id="m1",
+        content="deployment retries use exponential backoff in search",
+        repo="",
+        emb_repo="",
+    )
+
+    sem_alpha = await _search(
+        org, ns, "deployment retries exponential backoff", mode="semantic", repo="repo-alpha"
+    )
+    assert [(h.ref, h.match) for h in sem_alpha] == [("session:t-alpha#1", "semantic")]
+
+    hyb_alpha = await _search(
+        org, ns, "deployment retries exponential backoff", mode="hybrid", repo="repo-alpha"
+    )
+    assert [(h.ref, h.match) for h in hyb_alpha] == [("session:t-alpha#1", "both")]
+
+    sem_beta = await _search(
+        org, ns, "deployment retries exponential backoff", mode="semantic", repo="repo:repo-beta"
+    )
+    assert [(h.ref, h.match) for h in sem_beta] == [("session:t-beta#1", "semantic")]
+
+    assert (
+        await _search(
+            org, ns, "deployment retries exponential backoff", mode="semantic", repo="repo-missing"
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_rollout_window_catchup_stamps_old_build_embeddings(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    await _register_recording_namespace(_ch, org, ns)
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=10)
+
+    # Simulate build N-1: turn carries metadata.repo, embedding has a vector but repo=''.
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-rollout",
+        msg_id="m1",
+        content="canary rollout halts on elevated error budget burn",
+        repo="repo-rollout",
+        emb_repo="",
+        ts=stamp,
+    )
+
+    # turns_to_embed skips it because embedding_dim > 0.
+    owed = await conversation_repo.turns_to_embed(
+        WalkedTurn(since, "", "", "", "", ""),
+        since=since,
+        until=now,
+        limit=100,
+        ch=_ch,
+    )
+    assert [t for t in owed if t.org == org and t.namespace == ns] == []
+
+    # Before catch-up, repo-scoped semantic search misses the unstamped embedding.
+    assert (
+        await _search(org, ns, "canary rollout error budget", mode="semantic", repo="repo-rollout")
+        == []
+    )
+
+    # Catch-up stamps repo without touching the vector; idempotent on a second run.
+    written = await conversation_repo.backfill_embedding_repos(since=since, ch=_ch)
+    assert written >= 1
+    assert await conversation_repo.backfill_embedding_repos(since=since, ch=_ch) == 0
+
+    hits = await _search(
+        org, ns, "canary rollout error budget", mode="semantic", repo="repo-rollout"
+    )
+    assert [(h.ref, h.match) for h in hits] == [("session:t-rollout#1", "semantic")]
+
+
+@pytest.mark.asyncio
+async def test_backfill_embedding_repos_keeps_label_set_id_isolated(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=5)
+
+    # Two copies of the same key with different label_set_id and different repo metadata.
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-shadow",
+        msg_id="m1",
+        content="shadow copy one",
+        repo="repo-label-1",
+        emb_repo="",
+        label_set_id=101,
+        ts=stamp,
+    )
+    await conversation_repo.append(
+        MessageInsert(
+            org=org,
+            namespace=ns,
+            agent="agent-a",
+            thread_id="t-shadow",
+            msg_id="m1",
+            role="user",
+            content="shadow copy one",
+            metadata=json.dumps({"repo": "repo-label-2"}),
+            ts=stamp + timedelta(seconds=1),
+            writer="agent:agent-a",
+            label_set_id=202,
+        ),
+        ch=_ch,
+    )
+
+    await conversation_repo.backfill_embedding_repos(since=since, ch=_ch)
+    row = await _ch.query_one(
+        "SELECT repo FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND thread_id = 't-shadow' AND msg_id = 'm1'",
+        params={"org": org, "ns": ns},
+    )
+    assert row is not None and row["repo"] == "repo-label-1"
+
+
+@pytest.mark.asyncio
+async def test_peer_handoff_preserves_surviving_peers_repo(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    now = naive_utc_now().replace(microsecond=0)
+    content = "shared turn logged by two agents"
+
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-peer",
+        msg_id="m1",
+        content=content,
+        repo="repo-alpha",
+        emb_repo="repo-alpha",
+        ts=now - timedelta(seconds=10),
+    )
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-b",
+        thread_id="t-peer",
+        msg_id="m1",
+        content=content,
+        repo="repo-beta",
+        emb_repo=None,
+        ts=now - timedelta(seconds=5),
+    )
+
+    await conversation_repo.tombstone_embeddings(
+        org, ns, "agent-a", "t-peer", msg_ids=["m1"], when=now, ch=_ch
+    )
+    row = await _ch.query_one(
+        "SELECT agent, repo, tombstoned_at FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND thread_id = 't-peer' AND msg_id = 'm1'",
+        params={"org": org, "ns": ns},
+    )
+    assert row is not None
+    assert row["agent"] == "agent-b"
+    assert row["repo"] == "repo-beta"
+    assert row["tombstoned_at"] is None

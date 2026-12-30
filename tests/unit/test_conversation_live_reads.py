@@ -794,6 +794,9 @@ KEPT_STAMP = {
     "conversations.py:list_saved_messages": "a saved turn, which a tombstone skips",
     "conversations.py:saved_message_ids": "a saved turn, which a tombstone skips",
     "conversations.py:saved_page": "the first boot's copy, run before any tombstone head",
+    "conversations.py:backfill_embedding_repos": (
+        "maintenance catch-up copying metadata.repo onto matching live embedding rows; serves no caller"
+    ),
     "conversations.py:unsave_message": (
         "its ClickHouse-only statement; the Postgres authority deletes a saved key's rows, "
         "whose head holds no tombstone"

@@ -258,6 +258,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_peer_turns",
             "server.knowledge.store.conversations:_reconcile_sql",
             "server.knowledge.store.conversations:_unheld_embeddings",
+            "server.knowledge.store.conversations:backfill_embedding_repos",
             "server.knowledge.store.conversations:embedding_state",
             "server.knowledge.store.conversations:message_exists",
             "server.knowledge.store.conversations:message_state",
