@@ -10880,8 +10880,13 @@ to the held rows at the address that carry the document's label set and no remov
 lacks, which every reader of the document reads. A row of another label set, or one that
 carries a removal the document lacks, describes another document at the address, and a
 row stored before held rows carried a label carries none to tell: none of them is moved.
-A move leaves such a row at the source, where the source's purge deletes it with its
-value, and a placeholder of it in the copy stays text.
+A move of a namespace's document still copies such a row when it is held at the
+document's live revision under a placeholder the document's text holds, since the write
+of that revision placed it. A move leaves every other such row at the source, where the
+source's purge deletes it with its value, and a placeholder of it in the copy stays text.
+A release or a purge stores its decision over a relabel in place that lands while it
+runs: the row keeps the decision on its old label, so the document's new readers follow
+no decision on that value and their writes screen it by the policy.
 
 A row stored before held rows carried a label is a decision in no derived shadow, and in
 a namespace only for a writer whose label scope leaves out none of its rows, so for none

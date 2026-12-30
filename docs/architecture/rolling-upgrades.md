@@ -28512,17 +28512,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       until a write on N holds it again. Such a writer's text that keeps the row's
       placeholder leaves the row at its old revision, out of the held list and
       unreleasable, until a write that reads every row at the address (a sync, a job, a
-      bulk batch) carries it again. N's relabel in place and move take no row with
-      `label_carried` 0, which may describe another document at the address: a relabel
-      leaves it as it was, and a move leaves it at the source, whose purge deletes it
-      with its sealed value, so the copy's placeholder of it is text no one can release.
-      This holds for every row written before the upgrade, not only while N-1 serves.
-      N-1 reads every row at the address, so until it stops serving, a write it screens
-      can still follow a decision on a document its writer cannot read. Both builds read
-      and write the table, so a rollback leaves N's columns unread and needs no step,
-      and the upgrade needs no operator step. `tests/unit/test_held_decisions_scope.py`,
-      `tests/unit/test_held_label_writes.py` and `tests/unit/test_held_items.py` check
-      N's side; the mixed-version gate does not check this rule.
+      bulk batch) carries it again. N's relabel in place takes no row with
+      `label_carried` 0, which may describe another document at the address, and leaves
+      it as it was. N's move of a namespace's document copies such a row only when it is
+      held at the document's live revision under a placeholder the document's text
+      holds, which the write of that revision placed: the document's own held values
+      move with it. Any other such row, and every one in a derived shadow, stays at the
+      source, whose purge deletes it with its sealed value, so a placeholder of it in
+      the copy is text no one can release. This holds for every row written before the
+      upgrade, not only while N-1 serves. N-1 reads every row at the address, so until
+      it stops serving, a write it screens can still follow a decision on a document its
+      writer cannot read. Both builds read and write the table, so a rollback leaves N's
+      columns unread and needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_held_decisions_scope.py`, `tests/unit/test_held_label_writes.py`
+      and `tests/unit/test_held_items.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

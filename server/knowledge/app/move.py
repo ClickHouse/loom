@@ -793,14 +793,15 @@ async def _copy(
 
 
 async def _copy_held(doc: DocumentRow, row: Mapping[str, Any]) -> screening.HeldWrite:
-    """The document's held values and the decisions on them (the rows at its address that
-    carry its label set and no removal it lacks, `held_items.rows_of`), as rows of its
-    copy `row`, at its namespace and revision and with its label (`held_items.label_of`),
-    so a relabel's copy is decided by its new readers: the copy's text keeps every
-    placeholder where it stood, so each row keeps its places, preview and sealed value.
-    The source's rows go with its purge, as a deleted document's do: a row an older build
-    wrote there, which carries no label, is never copied, and its placeholder in the copy
-    is text."""
+    """The document's held values and the decisions on them (`held_items.rows_of`: the
+    rows at its address that carry its label set and no removal it lacks, and in a
+    namespace the held rows an older build wrote that its live revision placed), as rows
+    of its copy `row`, at its namespace and revision and with its label
+    (`held_items.label_of`), so a relabel's copy is decided by its new readers: the
+    copy's text keeps every placeholder where it stood, so each row keeps its places,
+    preview and sealed value. The source's rows go with its purge, as a deleted
+    document's do: any other row an older build wrote there is never copied, and a
+    placeholder of it in the copy is text."""
     rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri, document=doc)
     at = {"namespace": row["namespace"], "revision": row["revision"], **held_items.label_of(row)}
     return await screening.held_write([{**r, **at} for r in rows])

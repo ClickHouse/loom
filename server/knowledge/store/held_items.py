@@ -23,6 +23,7 @@ from server.core.invisible_chars import escape_invisible
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+from server.knowledge.domain import screen
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import Decision, SecretSpan
 from server.memory.domain.sensitivity import mask_high
@@ -48,6 +49,15 @@ _FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUI
 _OF_DOCUMENT = (
     "(label_carried = 1 AND label_set_id = {set:UInt64} "
     "AND hasAll({removed:Array(String)}, reach_removed))"
+)
+# A held row an older build wrote that the write of a namespace document's live revision
+# `{rev}` placed: held at that revision, under a placeholder `{refs}` its text holds. A
+# write over another document at the address numbers its revision past that document's,
+# and a purge's carry moves decided rows alone, so no other document's held row stands at
+# that revision under that reference (`rows_of`).
+_PLACED_UNTIED = (
+    "(label_carried = 0 AND state = 'held' AND revision = {rev:UInt64} "
+    "AND placeholder_ref IN {refs:Array(String)})"
 )
 # A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
 _NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
@@ -286,6 +296,12 @@ def _of_document(document: object) -> dict[str, Any]:
     return {"set": label["label_set_id"], "removed": label["reach_removed"]}
 
 
+def _column(row: object, name: str) -> Any:
+    """Column `name` of `row`, a mapping of column to value or an object with the columns
+    as attributes ('' when it has none)."""
+    return (row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)) or ""
+
+
 async def rows_of(
     org: str,
     namespace: str,
@@ -294,18 +310,36 @@ async def rows_of(
     document: object,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every row at the address of the document whose version `document` is (its row, as
-    stored), by its label (`_OF_DOCUMENT`), every column but `version`: what a move copies
-    to where the document goes. A row an older build wrote stays, and goes with the
-    source's purge. A decision statement: a row it misses leaves a placeholder with no
-    value, or drops a person's decision."""
-    return await _paged(
-        ch or _default_client(),
-        _ROW_COLUMNS,
-        f"source_uri = {{uri:String}} AND {_OF_DOCUMENT}",
-        {"org": org, "ns": namespace, "uri": source_uri, **_of_document(document)},
-        "knowledge.screen.moved",
+    """Every row at the address of the document whose live version `document` is (its
+    row, as stored), every column but `version`: what a move copies to where the document
+    goes. The rows that carry its label (`_OF_DOCUMENT`), and in a namespace a held row an
+    older build wrote that the write of that version placed (`_PLACED_UNTIED`, by the
+    references of the placeholders its text holds), so a move keeps the document's own
+    held values. Any other row an older build wrote stays, and goes with the source's
+    purge: in a derived shadow it may be another label's document's, and is no decision
+    for a writer with a scope there. One read per list of references a parameter carries.
+    A decision statement: a row it misses leaves a placeholder with no value, or drops a
+    person's decision."""
+    client = ch or _default_client()
+    params = {"org": org, "ns": namespace, "uri": source_uri, **_of_document(document)}
+    placed = (
+        {} if naming.is_shadow(namespace) else screen.placeholders(_column(document, "content"))
     )
+    out: dict[str, dict[str, Any]] = {}
+    for part in list(ch_params.chunks(sorted(placed))) or [[]]:
+        where, more = _OF_DOCUMENT, {}
+        if part:
+            where = f"({_OF_DOCUMENT} OR {_PLACED_UNTIED})"
+            more = {"rev": int(_column(document, "revision") or 0), "refs": part}
+        rows = await _paged(
+            client,
+            _ROW_COLUMNS,
+            f"source_uri = {{uri:String}} AND {where}",
+            {**params, **more},
+            "knowledge.screen.moved",
+        )
+        out.update((str(r["match_hmac"]), r) for r in rows)
+    return list(out.values())
 
 
 async def restore(
@@ -552,11 +586,13 @@ async def relabel(
     relabel in place, as stored), by its label (`_OF_DOCUMENT`), each stored again past
     itself with `label`, that of the version the relabel stored (`label_of` its row):
     their decisions follow the document to its new readers, and leave those it no longer
-    has. One statement, run in ClickHouse. A row an older build wrote keeps no label. A
-    release or a purge that read a row before this statement and stores it after puts it
-    back on the old label: the new readers then read no decision on its value, and the
-    screen applies the policy to it. A decision statement: a row it misses keeps its
-    decision from the document's readers."""
+    has. One statement, run in ClickHouse. A row an older build wrote keeps no label.
+    Each row is stored one version past itself, below any version `next_version` gives,
+    so a release or a purge of a row that this statement moves stores its decision over
+    the moved row, whenever it read the row or took its version: it puts the row back on
+    the old label, the new readers then read no decision on its value, and the screen
+    applies the policy to it. A decision statement: a row it misses keeps its decision
+    from the document's readers."""
     client = ch or _default_client()
     columns = label_of(label)
     # Sequential: a decision inserted just before, on another replica, is read too.
@@ -564,7 +600,7 @@ async def relabel(
         await client.execute(
             f"INSERT INTO {TABLE} SELECT * REPLACE ({{to_set:UInt64}} AS label_set_id, "
             "{to_removed:Array(String)} AS reach_removed, toUInt8(1) AS label_carried, "
-            f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
+            f"version + 1 AS version) FROM (SELECT * FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             f"AND source_uri = {{uri:String}} AND removed = 0 AND {_OF_DOCUMENT})",
             params={

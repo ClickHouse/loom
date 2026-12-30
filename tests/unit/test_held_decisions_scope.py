@@ -10,15 +10,19 @@ target only for a writer whose scope keeps every row of it, so none while the or
 removals are unread. Past the ids one statement binds, and in a capped shadow, a row's set
 is judged by its entries in SQL. A release, a purge, a write taken back and a purge's
 carried decisions keep a row's label, and a relabel in place or a move takes the rows that
-carry the document's label set and no removal it lacks, never an older build's row.
+carry the document's label set and no removal it lacks; a move of a namespace's document
+also takes the held rows an older build wrote that its live revision placed. A decision
+that took its version before a relabel landed stays the row's newest version.
 
 A defect these fail on: a value stored raw, held where the policy refuses or masks, or
 masked where it refuses, because a document the writer cannot read decided on it; a
 hidden row copied under the writer's label through a placeholder its text holds; a read
 that binds every readable set of a shadow, or reads none of a capped one's; a row whose
-label a decision, a take-back or a relabel drops or leaves behind; and a relabel or a
-move that gives the document's label to another document's row at the address, of its
-set under a removal it lacks, or to an older build's row.
+label a decision, a take-back or a relabel drops or leaves behind; a relabel or a move
+that gives the document's label to another document's row at the address, of its set
+under a removal it lacks, or to an older build's row it did not place; a move that leaves
+a document's own older held values to the source's purge; and a relabel stored over a
+decision, which takes back a release or keeps a purged value.
 
 The credential-shaped value is joined from parts while a test runs.
 """
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,7 +40,7 @@ from server.core import label_scope, naming
 from server.core.errors import SecretRefusedError
 from server.core.label_scope import LabelScope
 from server.knowledge.app import held_items as held_app
-from server.knowledge.app import screening
+from server.knowledge.app import move, screening
 from server.knowledge.domain import screen
 from server.knowledge.store import held_items
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -488,6 +493,69 @@ async def test_a_move_copies_the_rows_of_the_document_alone(
     await _world(tmp_path / "w", monkeypatch, _beside(namespace, own_set))
     rows = await held_items.rows_of(ORG, namespace, URI, document=_document(own_set, removed))
     assert {r["match_hmac"] for r in rows} == _its_rows(removed)
+
+
+@pytest.mark.parametrize("namespace", [TARGET, SHADOW])
+async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> None:
+    """A document written before held rows carried a label keeps its own held values
+    through a move of a namespace's document: the row an older build wrote that its live
+    revision placed (held at that revision, under a placeholder its text holds) is copied
+    with the copy's label, and the copy's held list shows it. An older build's row at
+    another revision, or one whose placeholder the text does not hold, stays at the
+    source, as does every older build's row in a derived shadow, where it may be another
+    label's document's. Fails when a move copies none of a namespace document's untied
+    rows, so the source's purge deletes values the writer never asked to delete."""
+    own = _row(namespace, "held", carried=False)
+    elsewhere = {**_row(namespace, "held", carried=False), "match_hmac": "h-rev", "item_id": "rev"}
+    elsewhere |= {"revision": 2, "placeholder_ref": "feedbeef"}
+    absent = {**_row(namespace, "held", carried=False), "match_hmac": "h-absent"}
+    absent |= {"item_id": "absent", "placeholder_ref": "deadbeef"}
+    await _world(tmp_path / "w", monkeypatch, [own, elsewhere, absent])
+    text = f"rotate {_placeholder(namespace)} and [secret held: cloud_key feedbeef] soon"
+    doc = SimpleNamespace(org=ORG, namespace=namespace, source_uri=URI, revision=1, content=text)
+    doc.label_set_id, doc.reach_removed = (READ if namespace == SHADOW else 0), []
+    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
+    await copy.insert()
+    listed = await held_items.listed(ORG, "ops", "", ("", ""), limit=10)
+    assert [r["match_hmac"] for r in listed] == ([_key()] if namespace == TARGET else [])
+    if namespace == TARGET:
+        (row,) = copy.rows
+        assert (row["revision"], row["sealed_span"], _label(row)) == (3, "sealed", (0, [], 1))
+
+
+@pytest.mark.parametrize(
+    ("state", "changed", "sealed"),
+    [("released", {}, "sealed"), ("purged", {"sealed_span": "", "preview": ""}, "")],
+)
+async def test_a_decision_that_took_its_version_before_a_relabel_stays_the_rows_newest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    changed: dict[str, Any],
+    sealed: str,
+) -> None:
+    """A relabel in place of the document lands between a release's or a purge's read of
+    its version (`next_version`) and its insert. The decision is still the row's newest
+    version: a release reads `released`, and a purge keeps no sealed value, on the old
+    label, whose readers alone follow it (the order the relabel's race leaves). Fails
+    when the relabel stores its rows past every version the decision could take: the
+    released row reads `held` again, and the purged one keeps its sealed value."""
+    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, "held")])
+    row = await _item()
+    taken = held_items.next_version
+
+    async def relabelled_after(ch: Any, table: str, key: dict[str, str]) -> int:
+        version = await taken(ch, table, key)
+        await held_items.relabel(ORG, TARGET, URI, was={}, label=NEW_LABEL)
+        return version
+
+    monkeypatch.setattr(held_items, "next_version", relabelled_after)
+    decided = held_items.decided(held_app._stored(row), state, at=datetime(2026, 1, 5), **changed)  # type: ignore[arg-type]
+    await held_items.insert_held([decided])
+    final = await _item()
+    assert (final["state"], final["sealed_span"], _label(final)) == (state, sealed, (0, [], 1))
 
 
 ENTRY, OTHER_ENTRY = "eng#1", "ops#2"

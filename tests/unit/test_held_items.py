@@ -304,6 +304,16 @@ async def test_a_moved_documents_rows_are_read_whole() -> None:
         "AND hasAll({removed:Array(String)}, reach_removed))"
     ) in sql
     assert (params["set"], params["removed"]) == (7, ["ops#5:public"])
+    # in a namespace, an older build's held row its live revision placed, by its references
+    held = "[secret held: cloud_key 0a1b2c3d]"
+    placed = {**doc, "revision": 4, "content": f"a {held} b {held}"}
+    await held_items.rows_of("acme", "eng", "docs/a.md", document=placed, ch=ch)  # type: ignore[arg-type]
+    (_, sql, (params, _)) = ch.calls[-1]
+    assert "OR (label_carried = 0 AND state = 'held' AND revision = {rev:UInt64}" in sql
+    assert (params["rev"], params["refs"]) == (4, ["0a1b2c3d"])
+    # never in a shadow, where such a row may be another label's document's
+    await held_items.rows_of("acme", "eng~derived", "docs/a.md", document=placed, ch=ch)  # type: ignore[arg-type]
+    assert "label_carried = 0" not in ch.calls[-1][1]
 
 
 class _Pages(_Client):

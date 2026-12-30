@@ -392,9 +392,10 @@ async def _release(
     """Store `released` (`out.state`), then put the value back into the head of the
     revision the row describes. A repeat stores nothing and finishes a rewrite an
     interrupted release left, while the row still holds the value. The decision stores
-    the row as read, label included: a relabel in place that lands between the read and
-    the decision is undone for this row, so the document's new readers read no decision
-    on the value and their writes screen it by the policy (`held_items.relabel`)."""
+    the row as read, label included, at a version past the relabelled row's: a relabel
+    in place that lands between the read and the insert is undone for this row, so the
+    document's new readers read no decision on the value and their writes screen it by
+    the policy (`held_items.relabel`)."""
     if row["state"] == "purged":
         raise ValidationError(
             "This item was purged; nothing can be released.", reason="held_item_purged"
