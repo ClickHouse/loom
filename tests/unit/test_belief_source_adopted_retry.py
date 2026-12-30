@@ -293,18 +293,23 @@ async def test_a_failure_whose_rows_are_not_live_yet_stays_within_the_bound(
     assert await ch.query_all(_LINKS) == []
 
 
-# The rows the authority's heads hold, by id: (key, session).
+# The key and session of each row the authority holds, by id: the capture's written row
+# and the row it adopted. A head read by id is not matched on its session, so the rows
+# stored apart, which `_gone` and `_half` store in session `s1`, read the same.
 _HEADS = {MINE: ("k1", "s1"), ADOPTED: ("k2", "s0")}
 
 
 def _authority(
-    monkeypatch: pytest.MonkeyPatch, answer: str, shown: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    shown: str = "",
+    head: dict[str, str] | None = None,
 ) -> list[tuple[str, ...]]:
-    """The Postgres memory authority, which holds live the row `shown`, one ClickHouse
-    shows live, and holds each other row of `_HEADS`, in the namespace it is asked about,
-    live (`live`) or deleted (`gone`), or whose read fails (`fails`). Returns what the
-    repair asked it, in order: the (org, namespace, id) of each head read, then each
-    identity key read."""
+    """The Postgres memory authority. It holds the row `shown` (one ClickHouse shows live)
+    live, and every other row of `_HEADS` live under `live` and deleted under `gone`; under
+    `fails` every read raises. Each head it answers, of agent `a` and user `u1`, takes the
+    columns `head` gives over its own. Returns each read the repair made, in order:
+    (org, namespace, id) for a head read, then the identity key of each key read."""
     from server.memory.store import pg_memory
 
     asked: list[tuple[str, ...]] = []
@@ -320,6 +325,7 @@ def _authority(
             {"org": org, "namespace": n, "agent": "a", "user_id": "u1"}
             | {"session_id": _HEADS[mid][1], "memory_key": _HEADS[mid][0], "memory_id": mid}
             | {"tombstoned_at": None if live(mid) else NOW}
+            | (head or {})
             for org, n, mid in ids
         ]
 
@@ -367,6 +373,53 @@ async def test_a_failure_past_the_bound_is_given_up_only_when_the_authority_hold
         else ("o", failure.namespace, ADOPTED)
     )
     assert asked == [read]
+
+
+@needs_clickhouse
+@pytest.mark.usefixtures("_now")
+@pytest.mark.parametrize(
+    ("kind", "stray"),
+    [("adopted", {"agent": "b"}), ("adopted", {"user_id": "u2"}), ("apart", {"memory_key": "k9"})],
+    ids=["another_agent", "another_user", "unnamed_key"],
+)
+async def test_a_live_head_that_is_not_the_failure_s_row_keeps_no_failure_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stray: dict[str, str]
+) -> None:
+    """Fails when the repair keeps a failure past `OWED_GRACE_S` active for a live head
+    the authority holds under an id it names that is not the failure's row: a head of
+    another agent, an adopted id's head of another user, a stored-apart id's head of a key
+    the failure does not name. The read of the failure's rows never shows such a head, so
+    the failure would stay active on every pass; it is given up."""
+    asked = _authority(monkeypatch, "live", head=stray)
+    ch, failure = _gone(tmp_path, kind)
+    retried = await pf._retry(_aged(failure, pf.OWED_GRACE_S + 1, "job"), ch=ch)
+    assert (retried.resolved, retried.abandoned, retried.reason) == (
+        False,
+        True,
+        pf.NO_LIVE_ROWS,
+    )
+    assert asked == [("o", failure.namespace, ADOPTED)]
+
+
+@needs_clickhouse
+@pytest.mark.usefixtures("_now")
+@pytest.mark.parametrize(("answer", "given_up", "reads"), [("gone", True, 2), ("live", False, 1)])
+async def test_a_failure_missing_a_written_and_an_adopted_row_reads_heads_then_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, given_up: bool, reads: int
+) -> None:
+    """Fails when the repair of a failure past `OWED_GRACE_S` whose written row and adopted
+    row ClickHouse both shows deleted reads the authority for one of them alone: it is
+    given up only once the heads of its adopted ids and then its keys under the capture's
+    session show no live row. A live adopted head keeps it active with no read of the
+    keys."""
+    asked = _authority(monkeypatch, answer)
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True), ("a", "s0", "k2", ADOPTED, True))
+    failure = _failure(["k1"], session_id="s1", adopted=[["k2", ADOPTED]])
+    retried = await pf._retry(_aged(failure, pf.OWED_GRACE_S + 1, "job"), ch=ch)
+    assert (retried.resolved, retried.abandoned) == (False, given_up)
+    assert retried.reason == (pf.NO_LIVE_ROWS if given_up else "")
+    assert asked == [("o", "n", ADOPTED), ("o", "n", "a", "u1", "s1", "k1")][:reads]
+    assert await ch.query_all(_LINKS) == []
 
 
 def _half(
