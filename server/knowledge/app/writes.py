@@ -304,8 +304,9 @@ def published_anyway(e: BaseException) -> bool:
 
 @dataclass
 class _RowSent:
-    """The client's attempts at sending a text write's document row (`ch.write_attempts`),
-    None until its insert starts."""
+    """The client's attempts at sending a text write's document rows (`ch.write_attempts`),
+    None until their insert starts. A bulk write holds those of its last insert: each one
+    before it was a commit that a moved head refused (`HeadMoved`) before any send."""
 
     attempts: WriteAttempts | None = None
 
@@ -351,6 +352,25 @@ async def _drop_own_chunks(
             len(own),
             error_summary(e),
         )
+
+
+async def _undo_unlanded(
+    org: str,
+    namespace: str,
+    own: list[tuple[str, int]],
+    refusal: BaseException,
+    now: datetime,
+    embedding_model: str,
+    held: screening.HeldWrite,
+) -> None:
+    """The cleanup of a text write whose rows are known not to have landed
+    (`_RowSent.none_landed`), run under `finish_cleanup` so that a request cancelled again
+    and again still runs both steps, holds the source claim until they are done, and the
+    drain waits for them: the chunks of `own` dropped (`_drop_own_chunks`), then the
+    `held` rows of its sources taken back (`HeldWrite.undo`). Never raises: the write's
+    own error answers."""
+    await _drop_own_chunks(org, namespace, own, refusal, now, embedding_model)
+    await held.undo({uri for uri, _ in own})
 
 
 # Clock skew between hosts allowed for when an orphan's age is judged by its writer's
@@ -2201,9 +2221,10 @@ async def _store_text(
     """The new version's chunks and `held` rows first, then its document row over `head`,
     and only then the older versions' chunks retired: a store that fails or is busy leaves
     the current version searchable, not its chunks retired with no new version. The
-    chunks of a row that did not land go before the error answers, and its held rows are
-    taken back (`HeldWrite.undo`). `built_from`: the `doc_id` of the live document the row
-    carries columns from, '' for none. `row` takes the attempts of the row's insert."""
+    chunks of a row known not to have landed (`_RowSent.none_landed`) go before the error
+    answers, and its held rows are taken back (`_undo_unlanded`); a row that may have
+    landed keeps both. `built_from`: the `doc_id` of the live document the row carries
+    columns from, '' for none. `row` takes the attempts of the row's insert."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -2226,20 +2247,13 @@ async def _store_text(
                     built_from=built_from,
                     chunked=True,
                 )
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
-        if not published_anyway(e):
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(
-                    body.org,
-                    body.namespace,
-                    [(body.source_uri, int(doc_row["version"]))],
-                    e,
-                    p.now,
-                    p.embedder.model_name,
-                )
+    except BaseException as e:  # re-raised: the chunks of a row that did not land go first
+        if row.none_landed(e):  # a row that may have landed keeps its chunks and held rows
+            own = [(body.source_uri, int(doc_row["version"]))]
+            undo = _undo_unlanded(
+                body.org, body.namespace, own, e, p.now, p.embedder.model_name, held
             )
-            await asyncio.shield(held.undo())
+            await finish_cleanup(undo, name="knowledge.write.unlanded")
         raise
 
 
@@ -4905,12 +4919,14 @@ async def _insert_bulk(
     rows that are in their turn maps `carried` and what follows their screens
     (`screening.after_stored`); the entries committed. A commit that answers
     PUBLICATION_PENDING is published by the delivery worker, which publishes the document
-    rows alone. The chunks of rows that did not land go before the error answers, and
-    their held rows are taken back (`HeldWrite.undo`), but for an entry the commit left
-    out, whose chunks and held rows went already."""
+    rows alone. The chunks of rows known not to have landed (`_RowSent.none_landed`) go
+    before the error answers, and their held rows are taken back (`_undo_unlanded`), but
+    for an entry the commit left out, whose chunks and held rows went already; rows that
+    may have landed keep both."""
     if not stored:
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
+    row = _RowSent()
     try:
         # A source worker's turn proved again around the inserts, as a single write's.
         async with b.source.commit_guard() if b.source is not None else nullcontext():
@@ -4922,18 +4938,16 @@ async def _insert_bulk(
             # Before the document rows: a person's list of held values joins on their
             # revisions.
             await held.insert()
-            await _commit_bulk_rows(b, pending, held)
-    except BaseException as e:  # re-raised: the chunks of a write that did not land go first
+            await _commit_bulk_rows(b, pending, row, held)
+    except BaseException as e:  # re-raised: the chunks of rows that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
             await _rows_in(b, pending, carried, heads)
-        if not published_anyway(e):
+        if pending and row.none_landed(e):  # rows that may have landed keep them
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
-            await asyncio.shield(
-                _drop_own_chunks(
-                    b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name
-                )
+            undo = _undo_unlanded(
+                b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name, held
             )
-            await asyncio.shield(held.undo({uri for uri, _ in own}))
+            await finish_cleanup(undo, name="knowledge.write.unlanded")
         raise
     # After the try: the rows are in, so nothing past here takes their chunks back.
     await _rows_in(b, pending, carried, heads)
@@ -4971,25 +4985,31 @@ def _carried_pairs(
 
 
 async def _commit_bulk_rows(
-    b: _Bulk, pending: list[_BulkStored], held: screening.HeldWrite = screening.NO_HELD
+    b: _Bulk,
+    pending: list[_BulkStored],
+    row: _RowSent,
+    held: screening.HeldWrite = screening.NO_HELD,
 ) -> None:
-    """The document rows of `pending` in one commit, each over its head. Under the
-    Postgres authority the commit is refused whole when a writer that takes no claim (an
-    older build's) moved one of the heads (`HeadMoved`): a guarded entry there answers
-    `conflict` and is taken out of `pending`, its chunks dropped and its `held` rows taken
-    back, and the rest are committed again; an unguarded one refuses the call."""
+    """The document rows of `pending` in one commit, each over its head, the attempts of
+    its insert in `row`. Under the Postgres authority the commit is refused whole when a
+    writer that takes no claim (an older build's) moved one of the heads (`HeadMoved`): a
+    guarded entry there answers `conflict` and is taken out of `pending`, its chunks
+    dropped and its `held` rows taken back (`_undo_unlanded`), and the rest are committed
+    again; an unguarded one refuses the call."""
     org, ns = b.input.org, b.input.namespace
     while pending:
         uris = {s.entry.source_uri for s in pending}
         try:
-            await documents_repo.insert_many(
-                [s.doc_row for s in pending],
-                admission=b.admission,
-                over={s.entry.source_uri: s.over for s in pending},
-                built_from=[s.built_from for s in pending if s.built_from],
-                retire_older=uris,  # with `replace` or without, as an add's
-                chunked=True,
-            )
+            with write_attempts() as sent:
+                row.attempts = sent
+                await documents_repo.insert_many(
+                    [s.doc_row for s in pending],
+                    admission=b.admission,
+                    over={s.entry.source_uri: s.over for s in pending},
+                    built_from=[s.built_from for s in pending if s.built_from],
+                    retire_older=uris,  # with `replace` or without, as an add's
+                    chunked=True,
+                )
             return
         except HeadMoved as moved:
             gone = next((s for s in pending if s.entry.source_uri == moved.source_uri), None)
@@ -4997,11 +5017,8 @@ async def _commit_bulk_rows(
                 raise
             pending.remove(gone)
             own = [(moved.source_uri, int(gone.doc_row["version"]))]
-            # Shielded: a cancelled request's cleanup still runs.
-            await asyncio.shield(
-                _drop_own_chunks(org, ns, own, moved, b.now, b.embedder.model_name)
-            )
-            await asyncio.shield(held.undo({moved.source_uri}))
+            undo = _undo_unlanded(org, ns, own, moved, b.now, b.embedder.model_name, held)
+            await finish_cleanup(undo, name="knowledge.write.unlanded")
             settled = await _settled_after_head_moved(org, ns, moved.source_uri)
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 

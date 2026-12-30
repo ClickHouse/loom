@@ -1,10 +1,11 @@
 """The write path's screening (`server/knowledge/app/screening.py`) and what reads it:
 the policy that applies, the rollout gate, a detector failure, a refusal and what a sync
 turn counts, what a write's body keeps, the held chunk rows, the hidden-text rules for a
-held placeholder, what follows a stored write (its values counted once, the held rows its
-text dropped retired, on a pending bulk write too, and a retirement that fails), a
-source's secret settings on a source of any kind and their bounds, and the readers that
-answer them.
+held placeholder, a failed store's chunks and held rows (taken back in one cleanup a
+repeated cancel does not cut, and only for a row known not to have landed), what follows
+a stored write (its values counted once, the held rows its text dropped retired, on a
+pending bulk write too, and a retirement that fails), a source's secret settings on a
+source of any kind and their bounds, and the readers that answer them.
 
 The credential-shaped values are joined from parts while a test runs.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +24,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.core import ifc, instances
+from server.core import ifc, instances, shielded
 from server.core.errors import LoomServerError, OverloadedError, SecretRefusedError
 from server.core.pg_lease import PublicationPending
 from server.insights.app import provider_rebuild_batch
@@ -40,6 +42,7 @@ from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.knowledge.store.pg_documents import HeadMoved
 from server.settings import settings
 from tests.unit._fleet import lowest_live
+from tests.unit.ch_fake import write_attempt
 from tests.unit.embedder_tokens import set_windows
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _row as _worker_source
@@ -528,11 +531,20 @@ async def test_a_held_write_takes_back_the_rows_of_the_documents_named(
     assert taken == [(["b"], ["b"]), (["a", "b"], ["b"])]
 
 
-async def _not_landed(
-    monkeypatch: pytest.MonkeyPatch, refusal: BaseException
-) -> list[tuple[str, Any]]:
-    """`writes._store_text` of one row whose document insert raises `refusal`, its held
-    rows' insert and take-back recorded."""
+_URI = "docs/a.md"
+_DROPPED = ("drop", [(_URI, 5)])  # the chunks of the row's version
+_REPLACED = [{"source_uri": _URI, "match_hmac": "h0"}]  # the stored row of the value
+_TAKEN_BACK = ("restore", (["h1"], _REPLACED))
+
+
+def _storing(
+    monkeypatch: pytest.MonkeyPatch, refusal: BaseException, *, sent: bool = False
+) -> tuple[list[tuple[str, Any]], Callable[[str], Awaitable[None]]]:
+    """A store of one row whose document insert raises `refusal` (`sent`: inside an
+    attempt the client started, so the row may have landed), and what it records: its
+    held rows' insert, the drop of its chunks and its held rows' take-back. The store runs
+    as a single write (`writes._store_text`) or as a bulk one (`writes._insert_bulk`,
+    `bulk-guarded`: its entry guarded, its head moved)."""
     seen: list[tuple[str, Any]] = []
 
     async def nothing(*_: Any, **__: Any) -> None:
@@ -541,50 +553,149 @@ async def _not_landed(
     async def insert_held(rows: Any, **_: Any) -> None:
         seen.append(("insert", [r["match_hmac"] for r in rows]))
 
+    async def drop(org: str, ns: str, own: Any, *_: Any) -> None:
+        seen.append(("drop", own))
+
     async def restore(inserted: Any, replaced: Any, **_: Any) -> None:
         seen.append(("restore", ([r["match_hmac"] for r in inserted], replaced)))
 
-    async def insert_one(*_: Any, **__: Any) -> None:
+    async def insert(*_: Any, **__: Any) -> None:
+        if sent:
+            with write_attempt():
+                raise refusal
         raise refusal
 
     monkeypatch.setattr(writes.chunk_writes, "insert_chunks", nothing)
-    monkeypatch.setattr(writes, "_drop_own_chunks", nothing)
-    monkeypatch.setattr(writes.documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(writes, "_drop_own_chunks", drop)
+    monkeypatch.setattr(writes.documents_repo, "insert_one", insert)
+    monkeypatch.setattr(writes.documents_repo, "insert_many", insert)
     monkeypatch.setattr(held_items, "insert_held", insert_held)
     monkeypatch.setattr(held_items, "restore", restore)
-    body = SimpleNamespace(org=ORG, namespace=NS, source_uri="docs/a.md")
-    p = SimpleNamespace(
-        body=body, now=datetime(2026, 1, 1), embedder=SimpleNamespace(model_name="m")
-    )
+    body = SimpleNamespace(org=ORG, namespace=NS, source_uri=_URI)
+    now, embedder = datetime(2026, 1, 1), SimpleNamespace(model_name="m")
     doc = build_document_row(
-        prior=None, org=ORG, namespace=NS, source_uri=body.source_uri, content="text", version=5
+        prior=None, org=ORG, namespace=NS, source_uri=_URI, content="text", version=5
     )
-    held = screening.HeldWrite([{"source_uri": body.source_uri, "match_hmac": "h1"}], [{"x": 1}])
-    with pytest.raises(type(refusal)):
-        await writes._store_text(
-            p,
-            None,
-            doc,
-            [],
-            None,
-            None,
-            built_from="",
-            row=writes._RowSent(),
-            held=held,  # type: ignore[arg-type]
+    held = screening.HeldWrite([{"source_uri": _URI, "match_hmac": "h1"}], _REPLACED)
+
+    async def store(how: str) -> None:
+        if how == "single":
+            p = SimpleNamespace(body=body, now=now, embedder=embedder)
+            await writes._store_text(
+                p,  # type: ignore[arg-type]
+                None,  # type: ignore[arg-type]
+                doc,
+                [],
+                None,
+                None,
+                built_from="",
+                row=writes._RowSent(),
+                held=held,
+            )
+            return
+        b = SimpleNamespace(
+            source=None,
+            input=body,
+            now=now,
+            embedder=embedder,
+            admission=None,
+            outcomes={},
+            screens={},
         )
-    return seen
+        guarded = 1 if how == "bulk-guarded" else None
+        entry = SimpleNamespace(source_uri=_URI, expected_revision=guarded)
+        stored = SimpleNamespace(
+            entry=entry,
+            doc_row=doc,
+            chunk_rows=[],
+            chunks=[SimpleNamespace(content_class="")],
+            over=0,
+            built_from="",
+        )
+        await writes._insert_bulk(b, [stored], {}, {_URI: None}, held)  # type: ignore[arg-type, list-item]
+
+    return seen, store
 
 
-async def test_the_held_rows_of_a_row_that_did_not_land_are_taken_back(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("how", ["single", "bulk"])
+async def test_the_chunks_and_held_rows_of_a_row_that_did_not_land_are_taken_back(
+    monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    seen = await _not_landed(monkeypatch, HeadMoved("docs/a.md"))
-    assert seen == [("insert", ["h1"]), ("restore", (["h1"], [{"x": 1}]))]
+    """A moved head, or an insert refused before it was sent: the row is known not to
+    have landed, so its chunks go and its held rows are taken back."""
+    for refusal in (HeadMoved(_URI), RuntimeError("the insert was refused before it was sent")):
+        seen, store = _storing(monkeypatch, refusal)
+        with pytest.raises(type(refusal)):
+            await store(how)
+        assert seen == [("insert", ["h1"]), _DROPPED, _TAKEN_BACK]
 
 
-async def test_the_held_rows_of_a_committed_row_stay(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = await _not_landed(monkeypatch, PublicationPending())
-    assert seen == [("insert", ["h1"])]
+@pytest.mark.parametrize("how", ["single", "bulk"])
+async def test_the_chunks_and_held_rows_of_a_row_that_may_have_landed_stay(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a store whose document insert was sent and answered by a failure drops
+    its chunks and takes back its held rows: under the ClickHouse authority that row may
+    have landed, and would then serve with no chunks to search and none of its held
+    values. A committed row still to publish keeps them too."""
+    sent_and_failed = RuntimeError("the insert's answer was lost")
+    for refusal, sent in ((sent_and_failed, True), (PublicationPending(), False)):
+        seen, store = _storing(monkeypatch, refusal, sent=sent)
+        with pytest.raises(type(refusal)):
+            await store(how)
+        assert seen == [("insert", ["h1"])]
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])
+async def test_a_store_cancelled_again_and_again_still_takes_back_its_held_rows(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a store whose row did not land, cancelled again at each await of its
+    cleanup (an anyio cancel scope), stops waiting at the drop of its chunks: its held
+    rows are never taken back, and the drop runs with no one waiting for it, past the
+    source claim and the drain. The store unwinds only once both steps are done, and the
+    drain waits for them. A store is cancelled while it waits to send its row; a guarded
+    bulk entry whose head moved, while its own chunks are dropped."""
+    import anyio
+
+    seen, store = _storing(monkeypatch, HeadMoved(_URI))  # a guarded entry's moved head
+    inserting, dropping, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    drop = writes._drop_own_chunks
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        inserting.set()
+        await asyncio.Event().wait()  # cancelled here, before the row is sent
+
+    async def drop_waits(*args: Any) -> None:
+        dropping.set()
+        await release.wait()
+        await drop(*args)
+
+    guarded = how == "bulk-guarded"  # its head moves at the commit
+    if not guarded:
+        monkeypatch.setattr(writes.documents_repo, "insert_one", hangs)
+        monkeypatch.setattr(writes.documents_repo, "insert_many", hangs)
+    monkeypatch.setattr(writes, "_drop_own_chunks", drop_waits)
+    scopes: list[anyio.CancelScope] = []
+
+    async def cancelled() -> None:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await store(how)
+
+    task = asyncio.create_task(cancelled())
+    await asyncio.wait_for((dropping if guarded else inserting).wait(), 5)
+    scopes[0].cancel()
+    await asyncio.wait_for(dropping.wait(), 5)
+    for _ in range(50):  # the scope cancels the store again at each of its awaits
+        await asyncio.sleep(0)
+    draining = asyncio.create_task(shielded.drain())
+    await asyncio.sleep(0)
+    early = (task.done(), draining.done())
+    release.set()
+    await asyncio.wait_for(task, 5)
+    taken = [("insert", ["h1"]), _DROPPED, _TAKEN_BACK]
+    assert (early, await draining, seen) == ((False, False), [], taken)
 
 
 # ---- what follows a stored write ----

@@ -3370,8 +3370,10 @@ ClickHouse under either authority; then:
    store (422 `VALIDATION_FAILED`; other text is kept exactly, in base64 inside the
    stored row), then inserts the new version's chunks into ClickHouse. ClickHouse reads
    them as live from the moment they land; search serves them once the commit makes
-   them the head's ([knowledge search](#knowledge-search)). A write whose document does
-   not land retires them (deletes them when an erasure removed what it was built from).
+   them the head's ([knowledge search](#knowledge-search)). A write whose document is
+   known not to have landed retires them (deletes them when an erasure removed what it
+   was built from); one whose commit's answer was lost, or whose row is still to publish,
+   keeps them.
 2. The commit locks the sources' heads in key order and replaces each only when it is
    not newer than the version the writer read (one behind it is adopted) and the new row
    is above both. Every writer stamps its version past the one it read, so a host whose

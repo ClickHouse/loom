@@ -10778,7 +10778,8 @@ keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps t
 value, its preview cut again from the new text, and `knowledge.move` takes the held values
 to where the document goes; a held value whose placeholder the text no longer holds is
 deleted with its sealed copy and preview.
-The held rows of a write whose document row does not land are taken back with it.
+The held rows of a write whose document row is known not to have landed are taken back
+with its chunks ([concurrent edits](#concurrent-edits)).
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
 every write that names no source. A namespace admin sets one source's policy with
@@ -12484,6 +12485,14 @@ A write that waits more than 10 seconds for the claim stores nothing and answers
 `OVERLOADED` with `reason: "source_busy"` and `retry_after_s: 2`; every document write
 op is idempotent, so sending it again is safe. A write whose claim cannot be read
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
+
+A text write whose store fails retires the chunks it inserted and takes back the held
+rows it put in only when its document row is known not to have landed: no attempt of
+the row's insert may have written (`ch.write_attempts`), and no commit may have. The
+cleanup runs to its end, the claim held, however often the request is cancelled. A row
+that may have landed keeps both: an insert ClickHouse was sent and answered with an
+error, a commit whose answer was lost, or a row still to publish. Sending the write again
+stores a new version and retires the older chunks.
 
 Every answer says what the call did:
 
