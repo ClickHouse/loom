@@ -167,10 +167,28 @@ def _imports(nodes: Iterable[ast.AST], path: str | None) -> dict[str, list[_Impo
     return imports
 
 
+def _module_scope(tree: ast.Module) -> Iterator[ast.ImportFrom | _Function]:
+    """Follow module control flow without leaking imports from other scopes."""
+    stack: list[ast.AST] = list(reversed(tree.body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+        elif not isinstance(node, ast.ClassDef):
+            stack.extend(
+                item
+                for item in ast.iter_child_nodes(node)
+                if isinstance(item, (ast.stmt, ast.ExceptHandler, ast.match_case))
+            )
+
+
 def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str | None, bool]]:
     """A local import or a longer body can compete, but cannot select a pair."""
+    items = list(_module_scope(tree))
+    top = set(tree.body)
     imports = _imports(tree.body, path)
-    for fn in tree.body:
+    conditional = _imports((item for item in items if item not in top), None)
+    for fn in items:
         if not isinstance(fn, _Function):
             continue
         relevant = [n for n in ast.walk(fn) if isinstance(n, (ast.ImportFrom, ast.Raise))]
@@ -182,7 +200,11 @@ def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str |
         for step in relevant:
             match step:
                 case ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause):
-                    if local not in imports and local not in local_imports:
+                    if (
+                        local not in imports
+                        and local not in local_imports
+                        and local not in conditional
+                    ):
                         continue
                     if bindings is None:
                         bindings = _bindings(fn)
@@ -193,9 +215,15 @@ def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str |
                         and (isinstance(expr, ast.Name) or not expr.args and not expr.keywords)
                     )
                     for name, source, line in chain(
-                        imports.get(local, ()), local_imports.get(local, ())
+                        imports.get(local, ()),
+                        local_imports.get(local, ()),
+                        conditional.get(local, ()),
                     ):
-                        target = source if line < fn.lineno and not bindings[local] else None
+                        target = (
+                            source
+                            if fn in top and line < fn.lineno and not bindings[local]
+                            else None
+                        )
                         yield fn, name, target, direct
 
 

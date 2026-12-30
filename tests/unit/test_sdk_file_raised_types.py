@@ -121,11 +121,31 @@ def test_an_initializer_or_async_raise_alone_cannot_select_the_pair() -> None:
         "def forbid():\n    from .errors import ReservedKeyError\n    raise ReservedKeyError",
         "from .errors import ReservedKeyError\ndef forbid(key):\n    if key: raise ReservedKeyError",
         "def forbid():\n    from .errors import ReservedKeyError as Denied\n    raise Denied()",
+        (
+            "try:\n    from .errors import ReservedKeyError\n"
+            "except ImportError:\n    from errors import ReservedKeyError\n"
+            "def forbid(): raise ReservedKeyError"
+        ),
+        "if enabled:\n    from .errors import ReservedKeyError\ndef forbid(): raise ReservedKeyError",
+        "from .errors import ReservedKeyError\nif enabled:\n    def forbid(): raise ReservedKeyError",
+        (
+            "if enabled:\n    from .errors import ReservedKeyError\n"
+            "    def forbid(): raise ReservedKeyError"
+        ),
     ],
 )
 def test_a_more_complex_function_can_block_but_not_select_a_raise(action: str) -> None:
     _check(_FILES | {"lib/deletes.py": action + "\n"}, _QUERY, (), links=())
     _check(_FILES | {_ACTION: action + "\n"}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize("declaration", ["class Worker", "def other()"])
+def test_an_import_in_another_scope_does_not_supply_a_module_name(declaration: str) -> None:
+    source = (
+        f"{declaration}:\n    from .errors import ReservedKeyError\n"
+        "from other import ReservedKeyError\ndef forbid(): raise ReservedKeyError\n"
+    )
+    _check(_FILES | {"lib/deletes.py": source}, _QUERY, (_ACTION, _TYPES), links=())
 
 
 def test_a_conditional_raise_with_a_different_builtin_base_does_not_compete() -> None:
