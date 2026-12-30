@@ -116,16 +116,17 @@ def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> li
 def copy_source_term(
     copies: Sequence[tuple[str, str]], search_input: MemorySearchInput, params: dict[str, Any]
 ) -> MemoryTerm:
-    """The memory each served `loom.shared` copy (`copies`, as `(namespace, memory_key)`)
-    was promoted from: the row its newest version's first `promoted_from` entry names
-    (`domain.promotion_source`), in the copy's own namespace, read like a cited memory under
-    the search's own filters (`asked_filters`), and live (`memories_sql`'s `live`): no
-    search serves a source whose newest version there is a tombstone, as a delete or a
-    revision under a label leaves it, and a later live version, as a restore or a set
-    after a delete writes, serves it again. A copy whose newest version is deleted, or
-    whose entry is missing or names another organization or namespace, names none, and one
-    promoted again after a demote names its source again. The term's
-    `name` is the memory's namespace alone, since the entry names the memory exactly."""
+    """The memory of the row each served `loom.shared` copy (`copies`, as `(namespace,
+    memory_key)`) was promoted from: the row its newest version's first `promoted_from`
+    entry names (`domain.promotion_source`), in the copy's own namespace, read like a cited
+    memory under the search's own filters (`asked_filters`), and the memory of that row's
+    newest version while that version is live (`memories_sql`'s `live`): no search serves
+    a row whose newest version there is a tombstone, as a delete or a revision under a
+    label leaves it, and a later live version serves it again, a restored memory or, after
+    a set, the new one. A copy whose newest version is deleted, or whose entry is missing
+    or names another organization or namespace, names none, and one promoted again after
+    a demote names its source again. The term's `name` is the memory's namespace alone,
+    since the entry names the row exactly."""
     params["copies"] = sorted(set(copies))
     source = """(namespace, agent, user_id, session_id, memory_key) IN (
                         SELECT namespace, entry[3], entry[4], entry[5],

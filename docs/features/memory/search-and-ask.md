@@ -810,10 +810,11 @@ this scope has not run yet, so a thin result is not evidence of absence.
 `calibration_explanation` names what `retrieval_confidence` weighs. Its `evidence_support`
 counts the live links from the memories the hits name to their source turns, and no link
 of another row of the same key that the caller is not served. A record hit names the
-memory it cites, and a shared hit the memory its copy was promoted from, which counts only
-where the search reads that memory and while its newest version is not deleted. A copy
-that names no memory, a conversation chunk and an observation count nothing: no link is
-stored under their keys.
+memory it cites. A shared hit names the row its copy was promoted from and counts the
+memory of that row's newest version, only where the search reads it and while that version
+in the namespace is live: a restored memory's own links, and after the key is set again
+the new memory's alone. A copy that names no memory, a conversation chunk and an
+observation count nothing: no link is stored under their keys.
 
 ### Where an empty answer looked
 

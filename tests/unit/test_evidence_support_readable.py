@@ -12,6 +12,8 @@ case). Every statement runs on clickhouse-local."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from server.auth.context import current_auth
@@ -21,7 +23,7 @@ from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search import evidence_support
 from server.memory.domain.search_types import RecordParent
-from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -525,6 +527,37 @@ async def test_a_link_written_again_after_its_tombstone_counts_before_and_after_
         *merge,
     )
     assert await _count(monkeypatch, ch, _hit("home", "alice")) == 3
+
+
+class _OneThread(RecordedCH):
+    """A `RecordedCH` that reads on one thread, which meets a table's parts in the order
+    they were written."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        rows = run(self.setup, sql, params, settings={"max_threads": 1})
+        self.answers.append((sql, dict(params or {}), rows))
+        return rows
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_link_and_its_tombstone_stamped_in_one_second_count_nothing_before_and_after_a_merge(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """A link of alice's row and its tombstone carry the same whole-second `created_at`, in
+    two parts, the tombstone written last: a merge keeps the tombstone, and the hit counts
+    nothing before it too, read in the order the parts were written. Fails when a tie
+    between a link's rows goes to the row the read meets first, which counts the live row
+    until a merge."""
+    _labels(monkeypatch)
+    merge = ("OPTIMIZE TABLE loom.memory_belief_sources FINAL",) if merged else ()
+    ch = _OneThread(
+        *TABLES,
+        _memory(NS, "alice", "home", HOME),
+        _link(NS, "home", HOME, 7, created="2024-10-02 08:00:00"),
+        _link(NS, "home", HOME, 7, tombstoned=True),
+        *merge,
+    )
+    assert await _count(monkeypatch, ch, _hit("home", "alice")) == 0
 
 
 # Two people keep a version of dave's row of `note`, each under a set of their own: dave's

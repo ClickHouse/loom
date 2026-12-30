@@ -3529,31 +3529,33 @@ support count that `memory.search` weighs in its confidence (`evidence_support` 
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a
 set the caller does not read or a row that carries a removal the caller does not hold
-(`evidence_support._evidence_support_count`). A shared hit names the memory its copy's
-first `promoted_from` entry names in the copy's namespace, read under the same condition
-and the search's own filters, as a cited memory is, and only while that memory's newest
-version there is no tombstone, which a delete or a revision under a label leaves, so a
-source restored or set again after its delete counts again
-(`named_memories.copy_source_term`). A link is judged by the latest row of its key and
-turn, the one a merge keeps: a turn two memories of one key link counts for the memory of
-that row alone, and a link written again after its tombstone counts, merged or not. It
-reads no turn, so where a capture stored a link's turn changes no count. Every other read
-that serves a session's turns reads the target alone, the session read that tells whether
-a session holds evidence turns among them (`session_lexical.session_source`), so such a
-turn never shows. Who may delete a session counts such a turn only for its writer and an
-admin of the namespace (`session_writers`, `session_reach.delete_verdict`): another
-reader's turn neither refuses a delete nor confirms the session, a session of the caller's
-turns there alone stays theirs to delete, and the session's erasure deletes them. The
-raw-turn chunks are stored in the shadow beside the evidence rows, under the same user,
-carrying the label (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under
-the label scope, and name the first fact stored apart as their parent, so the redaction of
-that fact purges them (`redaction.key_derivative_scrubs`). A chunk is keyed by its
-session, its place in the call and its text's hash, so captures that chunk the same text
-in one session store rows of one key, and a merge keeps the last written: a reader whom
-the earlier capture's label admits and the later one's does not then finds no chunk of
-that text, while the earlier capture's evidence rows stay. Their links to the turns they
-copy (`loom.memory_chunk_sources`), through which a person erasure finds them, are
-committed before them, and a failed link write stores no chunk
+(`evidence_support._evidence_support_count`). A shared hit names the row its copy's first
+`promoted_from` entry names in the copy's namespace and counts the memory of that row's
+newest version, read under the same condition and the search's own filters, as a cited
+memory is, while that version in the namespace is live: nothing once a delete or a
+revision under a label leaves a tombstone there, a restored memory's own links, and after
+the key is set again the new memory's alone (`named_memories.copy_source_term`). A link is
+judged by the latest row of its key and turn, the one a merge keeps, or by its tombstone
+where a live row and a tombstone share the whole second of `created_at`: a turn two
+memories of one key link counts for the memory of that row alone, and a link written again
+after its tombstone counts, merged or not. It reads no turn, so where a capture stored a
+link's turn changes no count. Every other read that serves a session's turns reads the
+target alone, the session read that tells whether a session holds evidence turns among
+them (`session_lexical.session_source`), so such a turn never shows. Who may delete a
+session counts such a turn only for its writer and an admin of the namespace
+(`session_writers`, `session_reach.delete_verdict`): another reader's turn neither refuses
+a delete nor confirms the session, a session of the caller's turns there alone stays
+theirs to delete, and the session's erasure deletes them. The raw-turn chunks are stored
+in the shadow beside the evidence rows, under the same user, carrying the label
+(`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
+name the first fact stored apart as their parent, so the redaction of that fact purges
+them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
+the call and its text's hash, so captures that chunk the same text in one session store
+rows of one key, and a merge keeps the last written: a reader whom the earlier capture's
+label admits and the later one's does not then finds no chunk of that text, while the
+earlier capture's evidence rows stay. Their links to the turns they copy
+(`loom.memory_chunk_sources`), through which a person erasure finds them, are committed
+before them, and a failed link write stores no chunk
 (`chunk_projection.write_memory_chunks`). A failed write of either is recorded as
 `memory_chunks_apart` under the shadow and that user, its payload holding the label
 columns and the call's evidence ids: the shadow holds every attributed capture's turns of
