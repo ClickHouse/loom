@@ -2525,9 +2525,18 @@ shadow's label sets, or the grant of a namespace one names, could not be read) o
 `items_unchecked` (a set that carries items was refused unchecked). Such a scope hides rows
 the caller may read, so the call would tombstone a key whose version then is one of them
 where a healthy read sets it back. The refusal follows the removal summary and its grants
-and the label sets, never the rows. A dry run answers by the rows the scope admits. A
-scope past a bound, past `label_removals_max` or `items_past_bound`, hides such rows too,
-but no read again clears it: that rollback runs, by the rows the scope admits.
+and the label sets, never the rows. A dry run answers by the rows the scope admits. A scope
+past a bound hides such rows too, but no read again clears it, so that rollback is not
+refused and runs by the rows the scope admits: past `label_removals_max`, past
+`items_past_bound`, or, under the Postgres authority, a capped shadow, whose sets one read
+stopped at `SETS_READ_MAX` and whose terms bind only the sets read. Its answer and the
+call's writes still depend on no row the scope hides, but a key whose head the scope hides,
+though the caller may read it, is the pass's (below), which sets it back by its own history
+to its version then, even one the caller does not read, where a scope read whole has the
+call tombstone it as a key that goes out of the caller's reads. Once the caller's scope is
+read whole again, its history of that key ends on that head with no delete, where a key
+created since ends on one, which tells the caller that a version it does not read was
+written back over a head it reads.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

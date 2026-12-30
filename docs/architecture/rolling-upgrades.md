@@ -29224,17 +29224,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a batch the commit refuses over such a head (`HeadChangedError`), or whose admission
       refuses it while such a head moved, is read again, and, under the Postgres authority,
       when the organisation's blacklist or grants change while a batch is written, the call
-      answers 503 `ADMISSION_CONTENDED` at once. While the caller's scope was read short by
-      a failure a read again may clear (`removals_unverified`, `shadows_unread` or
-      `items_unchecked`), N answers an applied rollback 503 `label_state_unavailable` and
-      writes nothing, where N-1 applies it. N-1 plans every key of the namespace for a
+      answers 503 `ADMISSION_CONTENDED` at once. N-1 plans every key of the namespace for a
       caller a removal hides rows from: it counts and names them, refuses the rollback 409
       `CHECKS_REQUIRED` or 422 for one of them, bounds `as_of` by their versions, and writes
-      them in the caller's batches over whichever head it finds. While both builds serve,
-      the same rollback can answer other counts, names and refusals by the replica that
-      served it and write other rows. A caller who reads the namespace whole is answered
-      alike by both. The rows of either build are rows of the other's shape. No operator
-      step is needed and a rollback needs none.
+      them in the caller's batches over whichever head it finds. For any caller whose scope
+      was read short by a failure a read again may clear (`removals_unverified`,
+      `shadows_unread` or `items_unchecked`), whether or not a removal hides rows from it, N
+      answers an applied rollback 503 `label_state_unavailable` and writes nothing, where
+      N-1 applies it. While both builds serve, the same rollback can answer other counts,
+      names, refusals and statuses by the replica that served it and write other rows. A
+      caller who reads the namespace whole, and whose label state was read whole, is
+      answered alike by both. The rows of either build are rows of the other's shape. No
+      operator step is needed and a rollback needs none.
       `tests/unit/test_rollback_removal_entries.py` checks N's side; the mixed-version gate
       does not check this rule.
 

@@ -1353,15 +1353,16 @@ version it was written over, and the rollback's audit row names who rolled back
   sets `truncated` and sorts with those keys, `sample` lists the keys in key order, and
   the call deletes its live row as it deletes a key created since, with a delete that
   carries that row's label. The version at `as_of` is not written back over it, then or
-  after the call: the live row would then be one the caller does not read, so
-  `memory.history` would list it nothing of the key, where it lists the delete of a key
-  created since, and under the Postgres authority its audit rows would tell the two apart
-  too. So the key stays deleted to the readers of that version until an administrator who
-  reads it sends a rollback to the same `as_of` that names the key in `memory_keys`, which
-  writes that version back. `memory_keys` matches by key alone, so that rollback also sets
-  back the key under every other agent, user and session, in the namespace and its shadow,
-  wherever it changed since `as_of`. A reader of that version without the administrator
-  role cannot run the rollback, and no other op writes that version back.
+  after the call, unless the caller's scope was past a bound (below): the live row would
+  then be one the caller does not read, so `memory.history` would list it nothing of the
+  key, where it lists the delete of a key created since, and under the Postgres authority
+  its audit rows would tell the two apart too. So the key stays deleted to the readers of
+  that version until an administrator who reads it sends a rollback to the same `as_of`
+  that names the key in `memory_keys`, which writes that version back. `memory_keys`
+  matches by key alone, so that rollback also sets back the key under every other agent,
+  user and session, in the namespace and its shadow, wherever it changed since `as_of`. A
+  reader of that version without the administrator role cannot run the rollback, and no
+  other op writes that version back.
 - The call reports the namespace's own keys the same way when a removal hides some of its
   rows from the caller: a row that carries a removal entry the caller does not hold, one
   whose rule lapsed, or any removal entry while the removals could not be read
@@ -1369,10 +1370,20 @@ version it was written over, and the rollback's audit row names who rolled back
   does not read, and every rule here for the shadow's keys holds for the namespace's: a key
   whose rows all carry the removal is in no count, name or check, and the call does not
   write it. A caller who reads every row of the namespace has every key of it counted,
-  named and written by the call. While the removals, the shadow's label sets or a grant
-  that decides what the caller reads could not be read or verified, an applied rollback
-  answers 503 `label_state_unavailable` and writes nothing; send it again. A dry run still
-  answers.
+  named and written by the call. While the removals, the shadow's label sets, a grant
+  that decides what the caller reads or an item's access check could not be read (a
+  failed read; past `label_removals_max` the call runs by the rows the caller reads), or
+  a check of them could not verify, an applied rollback answers 503
+  `label_state_unavailable` and writes nothing; send it again. A dry run still answers.
+  Past a bound no read again clears (more removals than `label_removals_max`, more item
+  rows than one request checks or, under the Postgres authority, more label sets than one
+  read loads, `SETS_READ_MAX`), the call runs by the rows the bound leaves the caller,
+  and a live row the bound hides though the caller may read it is written after the
+  answer: the key is set back to its version at `as_of` even when the caller does not
+  read that version, where with a whole read the call deletes it as a key that goes out
+  of the caller's reads. Once the caller's reads are whole again, `memory.history` lists
+  that live row with no delete after it, where it lists the delete of a key created
+  since.
 - In the shadow, and in the namespace when a removal hides rows of it from the caller, the
   call writes a key only over the live row it read: it deletes a key created after
   `as_of`, or one that goes out of the caller's reads, and sets a key back to its version

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -151,8 +152,9 @@ _CLEARED_BY_A_READ = [
     pytest.param(_short(shadows_unread=True), id="shadows-unread"),
     pytest.param(_short(items_unchecked=True), id="items-unchecked"),
 ]
-# Read short past a bound no read again clears: more removals than one read takes
-# (`label_removals_max`), more items than one read checks.
+# Past a bound no read again clears: more removals than one read takes
+# (`label_removals_max`), which hides every removal entry, and more item rows than one
+# request checks (`items_past_bound`), a flag the condition does not read.
 _PAST_A_BOUND = [
     pytest.param(
         label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True),
@@ -160,6 +162,27 @@ _PAST_A_BOUND = [
     ),
     pytest.param(_short(items_past_bound=True), id="items-past-bound"),
 ]
+
+
+async def _refused(world: World) -> tuple[int, dict[str, Any]]:
+    """The status and detail of an applied rollback in `world`, which must be refused
+    `LabelStateUnavailable` before it reads a row, and write, audit and lease nothing."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    with pytest.raises(LabelStateUnavailable) as refused:
+        await rollback(dry_run=False)
+    assert world.reads == []
+    await pass_done()
+    assert (world.applied, world.audited, world.leased) == ([], [], [])
+    return refused.value.status_code, refused.value.to_detail()
+
+
+def _unavailable(status: int, detail: dict[str, Any]) -> bool:
+    return (status, detail["reason"], detail["retry_after_s"]) == (
+        503,
+        "label_state_unavailable",
+        5,
+    )
 
 
 @pytest.mark.parametrize("scope", _CLEARED_BY_A_READ)
@@ -171,39 +194,51 @@ async def test_an_applied_rollback_answers_503_while_the_label_state_is_read_sho
     when an applied rollback reads, writes or audits anything or spawns a pass before it
     answers, answers other than 503 `label_state_unavailable`, or answers otherwise in the
     two namespaces, or when a dry run does not answer, the same in both."""
-    from server.auth.namespace_labels import LabelStateUnavailable
-
     seen = []
     for hidden in (False, True):
         world = seeded_world(monkeypatch, hidden=False, scope=scope)
         if hidden:
             _removed(world)
-        with pytest.raises(LabelStateUnavailable) as refused:
-            await rollback(dry_run=False)
-        assert world.reads == []
-        await pass_done()
-        assert (world.applied, world.audited, world.leased) == ([], [], [])
-        refusal = (refused.value.status_code, refused.value.to_detail())
+        refusal = await _refused(world)
         planned = await rollback(dry_run=True)
         seen.append((refusal, answer(planned)))
     assert seen[0] == seen[1]
-    (status, detail), _ = seen[0]
-    assert (status, detail["reason"], detail["retry_after_s"]) == (
-        503,
-        "label_state_unavailable",
-        5,
-    )
+    assert _unavailable(*seen[0][0])
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(replace(_HOLDS, shadows_unread=True), id="shadows-unread"),
+        pytest.param(replace(_HOLDS, items_unchecked=True), id="items-unchecked"),
+    ],
+)
+async def test_a_caller_who_reads_the_namespace_whole_answers_503_while_its_shadow_is_read_short(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+) -> None:
+    """A caller who holds every removal, so reads the namespace whole, whose shadow's label
+    sets could not be read or whose set of items went unchecked. Fails when an applied
+    rollback is not refused 503 `label_state_unavailable` before it reads a row, as a
+    refusal of only the scopes that leave out rows of the namespace would let it plan the
+    shadow by a scope that hides rows the caller may read, or when a dry run does not
+    answer."""
+    assert not scope.leaves_out(NS)
+    world = seeded_world(monkeypatch, hidden=False, scope=scope)
+    assert _unavailable(*await _refused(world))
+    assert not answer(await rollback(dry_run=True))["applied"]
 
 
 @pytest.mark.parametrize("scope", _PAST_A_BOUND)
 async def test_a_scope_past_a_bound_rolls_back_by_the_rows_it_admits(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
 ) -> None:
-    """A caller whose scope hides rows it may read because the org holds more removals,
-    or the sets more items, than one read takes, which no read again clears. Fails when
-    the applied rollback is refused, or when its answer, the audit rows the caller is
-    served, the reads the request counts or the keys the call writes differ with a key
-    whose rows carry a removal; the pass still writes that key after the answer."""
+    """A caller whose scope is past a bound no read again clears, in a namespace with a key
+    whose rows carry a removal entry it does not hold and in one without it: the org holds
+    more removals than one read takes, which hides every removal entry, or
+    `items_past_bound`, which changes no condition, so that case pins only that the
+    rollback is not refused. Fails when the applied rollback is refused, or when its
+    answer, the audit rows the caller is served, the reads the request counts or the keys
+    the call writes differ with that key; the pass still writes it after the answer."""
     seen = []
     for hidden in (False, True):
         world = seeded_world(monkeypatch, hidden=False, scope=scope)
