@@ -80,14 +80,16 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
     return r.json()
 
 
-def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]:
+def _finished(
+    url: str, token: str, org: str, erasure_id: str, max_wait: float = 420
+) -> dict[str, Any]:
     status: dict[str, Any] = {}
 
     def done() -> bool:
         status.update(_post(url, token, "erasure.status", {"org": org, "erasure_id": erasure_id}))
         return status.get("status") in ("completed", "failed", "abandoned")
 
-    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
+    wait_until(done, max_wait=max_wait, interval=2, description="the speaker saga's end")
     return status
 
 
@@ -339,7 +341,9 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     sent = json.dumps(body)
     assert not any(r["key"] in sent for r in listed)
     started = _post(url, org_admin, "erasure.request", {"org": org, **body})
-    status = _finished(url, org_admin, org, started["erasure_id"])
+    # Each memory is purged by its own mutations, about half a second a memory under the
+    # Postgres authority.
+    status = _finished(url, org_admin, org, started["erasure_id"], max_wait=1200)
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert status["added_erased"] == {"document": len(uris), "memory": len(facts)}

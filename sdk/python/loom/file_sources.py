@@ -37,6 +37,7 @@ from loom import (
     file_factory_defaults,
     file_field_writes,
     file_generators,
+    file_go_settings,
     file_java_conditions,
     file_local_calls,
     file_optional_components,
@@ -1032,9 +1033,9 @@ def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -
     """Word ranking reads the checkout only for a request that no strict check claims. The
     spelling check needs the same read and runs before a claim."""
     pair = file_passages.actions(query)
-    covered = (pair is not None or bool(_aligned_question(query))) and file_passage_links.covers(
-        paths
-    )
+    covered = (
+        pair is not None or bool(_aligned_question(query)) or bool(file_passages.questions(query))
+    ) and file_passage_links.covers(paths)
     if pair and covered and file_spelling_pairs.reported(pair[0]):
         return True
     ranks = covered or (len(paths) >= 2 and bool(_report_question(query)))
@@ -1417,6 +1418,7 @@ def source_catalog(
         _operations=operation_sites(catalog, go, _terms),
         _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
+        _go_settings=file_go_settings.sites(catalog, scripts, passage_docs, digest),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
@@ -2003,6 +2005,7 @@ class SourceCatalog:
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
     _collection_errors: Mapping[str, tuple[str, str] | None] = field(repr=False)
+    _go_settings: tuple[file_go_settings.Setting, ...] = field(repr=False)
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
@@ -2681,6 +2684,13 @@ class SourceCatalog:
             ),
         )
         if len(selected) < 2:
+            if selected and context:
+                doc = next(d for d in self._passage_docs if d.path == selected[0])
+                if doc.header and not all(
+                    file_passage_terms.body_mentions(doc, distinct - observed)
+                    for distinct in (first - second, second - first)
+                ):
+                    return ()
             return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]
         # A repeated subject may be the only reason both questions score.
@@ -2713,6 +2723,12 @@ class SourceCatalog:
             return ()
         return _locations(query, (path,))
 
+    def _only_go(self) -> bool:
+        return self.catalog.extension == ".go" or (
+            not self.catalog.extension
+            and all(m.path.endswith(".go") for m in self.catalog._modules)
+        )
+
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
@@ -2728,17 +2744,24 @@ class SourceCatalog:
         question = "" if pair else _report_question(query)
         aligned = "" if paths or pair or question else _aligned_question(query)
         if not (pair or question or aligned):
-            return paths
+            parts = file_passages.questions(query) if not paths else None
+            if not parts or _claimed(query, self.catalog):
+                return paths
+            if self._only_go():
+                settings = file_go_settings.paths(
+                    query, parts, self._go_settings, self._passage_docs, _digest
+                )
+                if settings is not None:
+                    return settings
+            owner = file_passage_terms.agreed_owner(self._passage_docs, parts, _digest)
+            return _locations(query, (owner,), same_owner=True) if owner else ()
         if pair and (spelling := self._spelling_paths(pair)) is not None:
             return spelling
         # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.
         if not paths and _claimed(query, self.catalog):
             return ()
         if pair:
-            if self.catalog.extension == ".go" or (
-                not self.catalog.extension
-                and all(m.path.endswith(".go") for m in self.catalog._modules)
-            ):
+            if self._only_go():
                 typed = file_collection_errors.paths(
                     query, pair, self._collection_errors, self.catalog
                 )

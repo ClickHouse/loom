@@ -341,6 +341,11 @@ async def write_memory_chunks(
     # from one ingest are co-grouped.
     session_id = getattr(input, "session_id", "") or uuid.uuid4().hex
     parent_keys = list(dict.fromkeys(k for k in (parent_memory_keys or []) if k))
+    # The first memory the passage served is the chunk's parent: the one key whose
+    # `memory.redact` purges the chunk (`redaction.key_derivative_scrubs`), and the one a
+    # cached model response of memory.ask lists the chunk's hit under beside its own. Every
+    # memory served is linked in `loom.memory_chunk_sources`, from which the chunk search
+    # reads no memory key.
     parent_memory_key = next((k for k in parent_keys if k), "")
     source_resource_id = f"{CAPTURE_SOURCE}:{session_id}" if session_id else CAPTURE_SOURCE
 

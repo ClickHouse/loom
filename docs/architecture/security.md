@@ -2446,7 +2446,7 @@ and in every scope.
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
   (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
   expiry (`retention`), the import of an exported instance (`restore`) and the removal of
-  a source (`source_purge`).
+  a source, with an admin's purge of a collection's orphaned decisions (`source_purge`).
 - **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
   that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
   that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
@@ -5275,13 +5275,17 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), and the preview of a `memory.move` dry run.
+  `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
+  without its value carries no people field and no check flag either
+  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
   version, which served no value, is not) and `memory.evidence` each write a
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
-  carry `high` rows on purpose and write one per row. `loom instance export` is an
+  carry `high` rows on purpose and write one per row once the answer is read whole: a
+  snapshot once its payload is built, an export once every section of its page is read.
+  `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
   own credentials, carries `high` rows into its owner-only bundle, and writes none. The
   same export over the API (`instance.export`) answers only a token that wields

@@ -82,6 +82,33 @@ class _Regions:
     def __init__(self, text: str) -> None:
         self.mask = bytearray(b"\1") * len(text)
         self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
+        self.headers = bytearray()
+        self._header_start: int | None = None
+        self._declaration: int | None = None
+
+    def _mark_header(self, start: int, end: int) -> None:
+        if not self.headers:
+            self.headers = bytearray(len(self.mask))
+        self.headers[start:end] = b"\1" * (end - start)
+
+    def signature(self, tok: tokenize.TokenInfo, depth: int, statement: bool) -> None:
+        # Keep declaration names in the ranking, but separate from body evidence.
+        if statement and tok.string in ("@", "import", "from"):
+            self._declaration = self.starts[tok.start[0] - 1] + tok.start[1]
+        elif self._declaration is not None and (tok.type == tokenize.NEWLINE or tok.string == ";"):
+            self._mark_header(self._declaration, self.starts[tok.start[0] - 1] + tok.start[1])
+            self._declaration = None
+        # The modifier can be separated from def by a line continuation.
+        if tok.string == "async":
+            start = self.starts[tok.start[0] - 1] + tok.start[1]
+            self._mark_header(start, start + len(tok.string))
+        if tok.string in ("def", "class"):
+            self._header_start = self.starts[tok.start[0] - 1] + tok.start[1]
+        elif self._header_start is not None and not depth and tok.string == ":":
+            # The word scanner skips leading underscores and can split a long name.
+            end = self.starts[tok.start[0] - 1] + tok.start[1]
+            self._mark_header(self._header_start, end)
+            self._header_start = None
 
     def exclude(self, tok: tokenize.TokenInfo, kind: int = 0) -> None:
         i, j = tok.start, tok.end
@@ -99,6 +126,8 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
     statement = True
     depth = 0
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if not strings:
+            regions.signature(tok, depth, statement)
         kind = tokenize.tok_name[tok.type]
         if tok.type == tokenize.COMMENT:
             regions.exclude(tok)
@@ -107,7 +136,7 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
             start, literal = tok, 0 if statement else 2
         if tok.type == tokenize.STRING:
             regions.exclude(tok, 0 if statement else 2)
-        if tok.type == tokenize.NEWLINE or tok.string == ";":
+        if tok.type == tokenize.NEWLINE or tok.string == ";" or (not depth and tok.string == ":"):
             statement = True
         elif tok.type not in (tokenize.INDENT, tokenize.DEDENT, tokenize.NL):
             statement = False
@@ -183,6 +212,10 @@ def _end(text: str, pos: int, mark: str, suffix: str) -> int:
         stop = text.find("\n", pos)
         return stop if stop >= 0 else len(text)
     if mark == "/*":
+        if suffix == "go":
+            # Go comments end at the first */ even when another slash precedes it.
+            stop = text.find("*/", pos)
+            return stop + 2 if stop >= 0 else len(text)
         depth = 1
         for m in _BLOCK.finditer(text, pos):
             if m[0] == "*/":
@@ -379,6 +412,7 @@ def build(
     *,
     terms: Callable[[str], set[bytes]],
     masks: dict[str, bytearray],
+    headers: dict[str, bytearray] | None = None,
 ) -> Links:
     """Build only from the exact source strings accepted by the passage index."""
     if not covers(tuple(m.path for m in catalog._modules)):
@@ -444,6 +478,8 @@ def build(
                 if remaining < 0:
                     return MappingProxyType({})
             complete[path] = regions.mask
+            if headers is not None and regions.headers:
+                headers[path] = regions.headers
     except (tokenize.TokenError, SyntaxError, RecursionError, OverflowError):
         return MappingProxyType({})
     for a, b, left, right, name, weight in _states(writes, reads):

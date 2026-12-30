@@ -5,7 +5,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,8 +34,9 @@ import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mj
 /** A temp checkout with `remotes` ([name, url] in add order) on `branch`. */
 function checkout(remotes, branch = "master") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-repo-"));
-  execSync(`git init -q -b ${branch}`, { cwd: dir });
-  for (const [name, url] of remotes) execSync(`git remote add ${name} ${url}`, { cwd: dir });
+  // No shell: cmd.exe and sh quote a remote in different ways.
+  execFileSync("git", ["init", "-q", "-b", branch], { cwd: dir });
+  for (const [name, url] of remotes) execFileSync("git", ["remote", "add", name, url], { cwd: dir });
   return fs.realpathSync(dir);
 }
 
@@ -691,7 +692,7 @@ test("a checkout whose origin names a host in brackets is matched to its index e
   ]) {
     // The host is the text in the brackets, whole: no `:` in it ends it.
     assert.equal(remoteAt(url), "[2001:db8::1]/acme/api", url);
-    const dir = checkout([["origin", `'${url}'`]]);
+    const dir = checkout([["origin", url]]);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
     // A server that sends the entry's key, with a port after the brackets and
     // with none, and one that sends the name alone.
@@ -757,7 +758,7 @@ test("a checkout whose origin names a host in brackets is matched to its index e
     "git@[v1.made-up]:acme/api.git",
   ]) {
     const { post } = server([listed]);
-    const dir = checkout([["origin", `'${url}'`]]);
+    const dir = checkout([["origin", url]]);
     const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
     assert.equal(entry.indexed, false, url);
   }
@@ -789,7 +790,7 @@ test("a remote with a square bracket outside the brackets of its host names no h
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
   const lookup = async (url) => {
-    const dir = checkout([["origin", `'${url}'`]]);
+    const dir = checkout([["origin", url]]);
     const { calls, post } = server(rows);
     const { entry: found, remotes } = await lookupIndexedRepo(dir, {
       env: NO_OVERRIDE,
@@ -898,14 +899,14 @@ test("a remote whose text before its host holds a `/` or a square bracket names 
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-host-mark-"));
   const lookup = async (url) => {
-    const dir = checkout([["origin", `'${url}'`]]);
+    const dir = checkout([["origin", url]]);
     const { calls, post } = server(rows);
     const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
     return [remotes.map((r) => r.at), calls.filter(([op]) => op === "code.repos").length, entry.indexed];
   };
   for (const url of unnamed) {
     assert.equal(remoteAt(url), "", url);
-    assert.deepEqual(checkoutRemotes(checkout([["origin", `'${url}'`]]), NO_OVERRIDE), [], url);
+    assert.deepEqual(checkoutRemotes(checkout([["origin", url]]), NO_OVERRIDE), [], url);
     assert.deepEqual(await lookup(url), [[], 0, false], url);
   }
   // Every other row finds the entry of the host it names. `remoteAt` reads that
@@ -935,7 +936,7 @@ test("a remote git reads otherwise than the lookup would names no host and is no
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-read-otherwise-"));
   const lookup = async (url) => {
-    const dir = checkout([["origin", `'${url}'`]]);
+    const dir = checkout([["origin", url]]);
     const { calls, post } = server(rows);
     const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
     return [remotes.map((r) => r.at), calls.filter(([op]) => op === "code.repos").length, entry.indexed];

@@ -12,7 +12,7 @@ from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _keys_of
-from server.memory.app.ask.synthesis import _unkeyed_hit
+from server.memory.app.ask.synthesis import _holds_unkeyed_text, _uncached_when, _unkeyed_hit
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, stored_namespace
 from server.observability import degradations
 
@@ -123,10 +123,12 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     """The premise check against the pinned or human-verified rows in the window. Returns
     (the premise verdict, its system note). It judges a hit only when the hit's text is
     that of its own stored memory row, which a pin or an attestation binds: it leaves out
-    a hit that prints text its key does not name (`synthesis._unkeyed_hit`), a hit keyed
-    for the hit that quotes another row (`_QUOTING_SOURCES`) and a governed definition,
-    whose text is the shared copy's. Each prompt holds the text of the hit whose own
-    stored row is the trusted one (`_trusted_in_pool`). What each kind of hit holds:
+    a hit that prints text no memory key of the hit names (`synthesis._unkeyed_hit`), a
+    hit keyed for the hit that quotes another row (`_QUOTING_SOURCES`) and a governed
+    definition, whose text is the shared copy's. Each prompt holds the text of the hit
+    whose own stored row is the trusted one (`_trusted_in_pool`). Its prompts print memory
+    rows, so the call runs outside the response cache while the ask has published no key
+    (`synthesis._holds_unkeyed_text`). What each kind of hit holds:
     docs/features/memory/search-and-ask.md, "memory.ask"."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
@@ -142,7 +144,8 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
         if trusted:
             from server.memory.app import answer_consistency as _acp
 
-            with endpoint_posture.carrying(run.read_from()):
+            unkeyed = _holds_unkeyed_text([hit for hit, _row in trusted])
+            with endpoint_posture.carrying(run.read_from()), _uncached_when(unkeyed):
                 premise = await _acp.premise_check(
                     llm_cheap if llm_cheap is not None else llm, run.query_text, trusted
                 )
