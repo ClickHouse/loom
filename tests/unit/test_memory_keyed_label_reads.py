@@ -1165,9 +1165,9 @@ async def test_a_bulk_entry_of_a_hidden_heads_own_value_restates_nothing(
     cols = {**_OWN, "pinned": int(pinned)}
     shown = _hydrate(_hidden_head(**cols) | {"reach_removed": []})
     readable = await _bulk_over(monkeypatch, shown, pinned=pinned)
-    assert readable.skipped_unchanged == 1 and readable.restated_ids == [MID]
+    assert readable.skipped_unchanged == 1 and readable.restated == [(NS, MID)]
     state = await _bulk_over(monkeypatch, _hydrate(_hidden_head(**cols)), pinned=pinned)
-    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    assert state.skipped_unchanged == 0 and state.restated == []
     (step,) = state.steps
     assert step.outcome is StepOutcome.LAND and step.row["memory_id"] == MID
 

@@ -63,6 +63,8 @@ def test_rows_without_parents_or_evidence_keep_the_placeholders() -> None:
 
 
 def test_import_rows_are_one_per_chunk_per_non_empty_key() -> None:
+    """Fails when a chunk with no user writes a link that names no chunk: the link table
+    would keep one link per position and key, with its last writer's hash."""
     chunk = dict(
         org="o",
         namespace="n",
@@ -81,13 +83,14 @@ def test_import_rows_are_one_per_chunk_per_non_empty_key() -> None:
             ({**chunk, "import_user_id": "", "session_id": "s2"}, ["k3"]),
         ]
     )
-    assert [(r["import_user_id"], r["memory_key"]) for r in rows] == [
-        ("a", "k1"),
-        ("a", "k2"),
-        ("b", "k2"),
-        ("", "k3"),
+    # A link with no user names its chunk by the first half of its hash; a bound one by
+    # its importer and hash, which the table's sort key holds.
+    assert [(r["import_user_id"], r["memory_key"], r["evidence_id"]) for r in rows] == [
+        ("a", "k1", None),
+        ("a", "k2", None),
+        ("b", "k2", None),
+        ("", "k3", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
     ]
-    assert all(r_["evidence_id"] is None for r_ in rows)
 
 
 class _CH:
@@ -101,31 +104,56 @@ class _CH:
 
 
 def test_export_keys_read_per_chunk() -> None:
+    """Fails when an address with a hash is answered with another hash's keys, an address
+    with no hash with a key of a link that names its chunk or with less than every key at
+    its position of the links that name none, or an address with no link with any key. A
+    bound importer's links are its own."""
+
+    def link(
+        ns: str, owner: str, sha: str, keys: list[str], unnamed: bool = False
+    ) -> dict[str, Any]:
+        return {
+            "namespace": ns,
+            "session_id": "s1",
+            "chunk_index": 0,
+            "import_user_id": owner,
+            "link_hash": sha,
+            "unnamed": unnamed,
+            "memory_keys": keys,
+        }
+
     ch = _CH(
         [
-            {
-                "session_id": "s1",
-                "chunk_index": 1,
-                "import_user_id": "u",
-                "link_hash": "sha",
-                "memory_keys": ["k2", "k1"],
-            }
+            link("n~derived", "", "a", ["k2", "k1"]),
+            link("n~derived", "", "a", ["k6"], unnamed=True),
+            link("n~derived", "", "b", ["k3"], unnamed=True),
+            link("n~derived", "", "c", ["k7"]),
+            link("n~derived", "u", "a", ["k4"]),
+            link("n", "", "a", ["k5"]),
         ]
     )
-    links = asyncio.run(
-        cl.chunk_memory_keys(
-            ch, org="o", namespace="n", chunks=[("s1", 0, "u", "sha"), ("s1", 1, "u", "sha")]
-        )
-    )
-    assert links == {("s1", 1, "u", "sha"): ["k1", "k2"]}
+    asked = [
+        ("n~derived", "s1", 0, "", "a"),
+        ("n~derived", "s1", 0, "", ""),
+        ("n~derived", "s1", 0, "u", "a"),
+        ("n~derived", "s1", 0, "u", "b"),
+        ("n~derived", "s1", 1, "", ""),
+    ]
+    links = asyncio.run(cl.chunk_memory_keys(ch, org="o", chunks=asked))
+    assert links == {
+        ("n~derived", "s1", 0, "", "a"): ["k1", "k2", "k6"],
+        ("n~derived", "s1", 0, "", ""): ["k3", "k6"],
+        ("n~derived", "s1", 0, "u", "a"): ["k4"],
+    }
     sql, params = ch.calls[0]
-    assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql and "GROUP BY session_id, chunk_index" in sql
-    assert "PREWHERE" not in sql and params["sessions"] == ["s1"]
+    assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql
+    assert "GROUP BY namespace, session_id, chunk_index" in sql and "PREWHERE" not in sql
+    assert (params["names"], params["sessions"]) == (["n~derived"], ["s1"])
 
 
 def test_export_keys_with_no_chunks_reads_nothing() -> None:
     ch = _CH([])
-    assert asyncio.run(cl.chunk_memory_keys(ch, org="o", namespace="n", chunks=[])) == {}
+    assert asyncio.run(cl.chunk_memory_keys(ch, org="o", chunks=[])) == {}
     assert ch.calls == []
 
 
