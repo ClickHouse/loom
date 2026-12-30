@@ -482,6 +482,41 @@ async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_f
     assert (served["source_class"], served["value"]) == ("external", "Ship the beta on the 18th")
 
 
+@pytest.mark.asyncio
+async def test_a_kept_version_of_a_mined_decision_takes_its_lineage_from_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+) -> None:
+    """A person's kept version of a mined meeting decision is stored in the derived shadow
+    under the shared row's identity and id, and its lineage edges stay under the target,
+    where the extractor mined it. The listing reads its edges there and its record under
+    the shadow, so it is served its meeting origin, its check flag and its people. Fails
+    when the edges are read under the shadow's name, which holds none: within the
+    listing's 40 ms no fallback runs, and the row takes no trust field and no people."""
+    row = _conflicted(reads, records, "")
+    row["namespace"] = "n~derived"
+    records.by_ns = {"n~derived": records.by_ns["n"]}
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    assert served["origin"] == "meeting"
+    assert [f["text"] for f in served["check_flags"]] == ["18"]
+    assert (served["decision_maker"], served["source_class"]) == ("Ana Ruiz", "external")
+
+
+@pytest.mark.asyncio
+async def test_a_decisions_records_are_read_without_requested_versions(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+) -> None:
+    """The listing reads no version an open publication request lets in, so its decisions'
+    records read admits none either. Fails when the trust read lets them in, which adds a
+    read of the live heads that matches no listed row."""
+    row = _conflicted(reads, records, "")
+    await _listed(monkeypatch, [row], 1)
+    assert [kw.get("requested") for kw in records.kwargs] == [False]
+
+
 # ---------------------------------------------------------------- rows over MCP
 
 NONCE = "0a1b2c3d"

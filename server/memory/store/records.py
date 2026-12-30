@@ -19,7 +19,6 @@ from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.per_item_scope import Rows
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
@@ -1050,6 +1049,7 @@ async def active_decision_records(
     keys: list[str],
     *,
     stored: bool = False,
+    requested: bool = True,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
     """The active decision records under `keys`, each with its stored version, the keys
@@ -1059,11 +1059,15 @@ async def active_decision_records(
     (`label_scope.scope_of_stored`): a target's own, none of its derived shadow's, as
     `scoped_record_rows` reads them; or a derived shadow's under its target's label scope,
     with the record of each row a read of the live heads lets in by its version or its
-    writer (`_ACTIVE_HEAD_DECISION_RECORDS`). Without it a shadow's own name reads every
-    record of the shadow, which a scope built for a reserved name holds no label set of."""
+    writer (`_ACTIVE_HEAD_DECISION_RECORDS`), read only where that read lets in more than
+    the records' own label sets (`label_scope.heads_admit_more`). With `requested` False,
+    no version an open publication request lets in: for a read beside rows read without
+    them (`label_scope.without_requested`), which no such record can match. Without
+    `stored` a shadow's own name reads every record of the shadow, which a scope built for
+    a reserved name holds no label set of."""
     if pg.enabled():
         rows = await pg_records.kind_heads(
-            org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG, stored=stored
+            org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG, stored=stored, requested=requested
         )
     else:
         params: dict[str, Any] = {
@@ -1073,12 +1077,12 @@ async def active_decision_records(
             "proposed": PROPOSED_TAG,
         }
         scope = await (
-            label_scope.scope_of_stored(org, namespace)
+            label_scope.scope_of_stored(org, namespace, requested=requested)
             if stored
             else label_scope.scope(org, [namespace])
         )
         sql = _ACTIVE_DECISION_RECORDS
-        if stored and _heads_admit_more(scope, namespace):
+        if stored and label_scope.heads_admit_more(scope, namespace):
             heads = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
             sql = _ACTIVE_HEAD_DECISION_RECORDS.replace("/*heads_label*/", heads)
         sql = label_scope.fill(sql, scope, params)
@@ -1097,23 +1101,6 @@ async def active_decision_records(
         )
         for r in rows
     ]
-
-
-def _heads_admit_more(scope: label_scope.LabelScope, name: str) -> bool:
-    """Whether the read's mode lets a read of the live heads stored under `name` take in
-    rows that no record's own label set admits (`_ACTIVE_HEAD_DECISION_RECORDS`), as
-    `label_scope` renders the two: under `admitted`, a version an open publication request
-    names; under any mode but `none`, the reader's own row of a set read on those rows
-    alone; and under `own`, the reader's own row of a set that carries items, since a read
-    of the records, which name no writer, renders `own` as `none`."""
-    mode = label_scope.request_mode()
-    if label_scope.reads_requested(mode, "loom.memory") and label_scope.requested_versions(
-        scope, name
-    ):
-        return True
-    if not scope.own_actor or mode is Rows.NONE:
-        return False
-    return bool(scope.own_only.get(name) or (mode is Rows.OWN and scope.per_item.get(name)))
 
 
 class JudgedRecord(NamedTuple):

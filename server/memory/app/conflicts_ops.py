@@ -331,12 +331,14 @@ async def handle_conflicts_list(
     # joins its record's class to the row's (`decision_trust.class_with_people`). Each row
     # is read under the name it is stored in, so a labelled row takes its own head and
     # record. A high row, listed without its value, takes no people, no check flag and no
-    # class of its record: the listing writes no audit row.
+    # class of its record: the listing writes no audit row. The listing reads no version
+    # an open publication request lets in, so neither does the records read.
     await apply_page_trust(
         input.org,
         list(zip(out_rows, served, strict=True)),
         want=wanted_trust_fields(input.fields),
         timeout_s=0.04,
+        requested=False,
     )
     project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(

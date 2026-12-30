@@ -563,7 +563,9 @@ _WRITER_HIDDEN = (
 )
 
 
-async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = False) -> str:
+async def _hidden(
+    org: str, namespace: str, args: list[Any], *, stored: bool = False, requested: bool = True
+) -> str:
     """The term that holds for a head (`r`) of `namespace` the request may not read, its
     values appended to `args`. Its record is a typed copy of its writer's memory row at the
     key, so it is hidden when that row's head carries a removal the request's label scope
@@ -574,9 +576,10 @@ async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = F
     judges their memory heads, which also lets in a version an open publication request
     names and the reader's own row of a set read on those alone or of a set that carries
     items under `own`; without it a scope built for a shadow's own name leaves out none of
-    its heads."""
+    its heads. With `requested` False, a requested version is judged as any other row
+    (`label_scope.without_requested`)."""
     scope = await (
-        label_scope.scope_of_stored(org, namespace)
+        label_scope.scope_of_stored(org, namespace, requested=requested)
         if stored
         else label_scope.scope(org, [namespace])
     )
@@ -588,11 +591,13 @@ async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = F
     return _WRITER_HIDDEN.format(admits=admits)
 
 
-async def _served(org: str, namespace: str, args: list[Any], *, stored: bool = False) -> str:
+async def _served(
+    org: str, namespace: str, args: list[Any], *, stored: bool = False, requested: bool = True
+) -> str:
     """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
-    read (`_hidden`, with `stored`), its values appended to `args`; '' when it reads them
-    all."""
-    hidden = await _hidden(org, namespace, args, stored=stored)
+    read (`_hidden`, with `stored` and `requested`), its values appended to `args`; '' when
+    it reads them all."""
+    hidden = await _hidden(org, namespace, args, stored=stored, requested=requested)
     return f" AND NOT {hidden}" if hidden else ""
 
 
@@ -1245,16 +1250,17 @@ async def kind_heads(
     *,
     tag: str,
     stored: bool = False,
+    requested: bool = True,
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`, with `stored`), each with its
-    version and whether its writer's live row of the schema's kind carries `tag`
-    (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`, with `stored` and `requested`),
+    each with its version and whether its writer's live row of the schema's kind carries
+    `tag` (`proposed`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
     tagged = _HEAD_WRITER_LIVE.format(kind="$3", also=" AND m.row->'tags' ? $5")
     args: list[Any] = [org, namespace, schema_name, keys, tag]
-    served = await _served(org, namespace, args, stored=stored)
+    served = await _served(org, namespace, args, stored=stored, requested=requested)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "

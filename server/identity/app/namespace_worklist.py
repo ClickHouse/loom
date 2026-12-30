@@ -101,8 +101,11 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         # The decisions' trust fields, each row read under the name it is stored in: one
         # read for a page whose ids are each served under one name, and one more for each
         # further name, so a person's kept version and the shared row beside it each take
-        # their own (`decision_trust.apply_page_trust`).
-        await apply_page_trust(input.org, [(item, vars(row)) for item, row in read])
+        # their own (`decision_trust.apply_page_trust`). No requested version is among
+        # them, so the records read lets none in.
+        await apply_page_trust(
+            input.org, [(item, vars(row)) for item, row in read], requested=False
+        )
     paused = (
         await link_suggestions.paused_reason(input.org, input.namespace)
         if any(c.kind.kind == LINK_SUGGESTION for c in found.kinds)

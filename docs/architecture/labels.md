@@ -2454,12 +2454,18 @@ its writer's row, so the shadow's read also takes in the record of each row a re
 live heads lets in that no record's own set does: the version an open publication request
 names, by its content, and the reader's own row of a set read on those alone or of a set
 that carries items under `own`, by its writer, each matched to its record by writer and
-set. Under the Postgres authority a record is judged by its writer's memory head under the
-same rendering, and no record is stored in a shadow. Search reads its guidance, review and
-taken-up checks and its date window this way too, and a fresh search drops a hit whose
-head it cannot read, as it drops one whose head is gone. The other readers of those heads
-read them under the condition as well: the marker check of `memory.instructions_sync` and
-the decisions a links read resolves as ends.
+set. The read of the heads is added only under a mode where it lets in such a row
+(`label_scope.heads_admit_more`), and `conflicts.list` and `namespace.worklist`, which list
+no requested version, read the records with none. Under the Postgres authority a record is
+judged by its writer's memory head under the same rendering, and no record is stored in a
+shadow. A mined decision's lineage is read under its target: the extractor mines into a
+namespace, never its derived shadow, so a kept version takes its lineage edges, the
+versions they speak for, its pending proposed revision and its re-derivations from the
+shared row's key, and its people and review records from the name it is stored in. Search
+reads its guidance, review and taken-up checks and its date window this way too, and a
+fresh search drops a hit whose head it cannot read, as it drops one whose head is gone.
+The other readers of those heads read them under the condition as well: the marker check
+of `memory.instructions_sync` and the decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

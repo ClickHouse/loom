@@ -960,11 +960,12 @@ def _people_record(row: dict[str, Any], **fields: Any) -> Any:
 @pytest.fixture
 def records(monkeypatch):
     """The active decision records the people read finds, by namespace; each read's
-    namespace and keys kept in `calls`."""
-    state = SimpleNamespace(by_ns={}, calls=[], error=None)
+    namespace and keys kept in `calls`, and its keyword arguments in `kwargs`."""
+    state = SimpleNamespace(by_ns={}, calls=[], kwargs=[], error=None)
 
     async def active_decision_records(org, namespace, keys, **kw):
         state.calls.append((namespace, list(keys)))
+        state.kwargs.append(kw)
         if state.error:
             raise state.error
         return [r for r in state.by_ns.get(namespace, []) if r.memory_key in keys]

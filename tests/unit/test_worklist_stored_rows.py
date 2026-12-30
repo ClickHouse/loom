@@ -35,6 +35,7 @@ from server.identity.api.models_worklist import NamespaceWorklistInput, Namespac
 from server.identity.app import namespace_worklist
 from server.memory.app import decision_trust
 from server.memory.app import worklist as worklist_app
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.worklist import KINDS, Caller
 from server.observability import degradations
 from server.settings import settings
@@ -102,6 +103,17 @@ def _record(
         "memory_key, identity_agent, record_json, label_set_id, input_namespaces) VALUES "
         f"('{_id(n)}', 'o', '{namespace}', '{_id(0)}', 'decision', '{key}', '{agent}', "
         f"'{people}', {label}, {entries})"
+    )
+
+
+def _edge(n: int, key: str, *, namespace: str = "n") -> str:
+    """The live lineage edge of the extractor's decision `key`, the row `_id(n)`, from a
+    meeting, stored under `namespace`."""
+    return (
+        "INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id, "
+        "memory_key, doc_namespace, source_uri, memory_id, origin, item_type, state, "
+        f"version) VALUES ('o', '{namespace}', '{EXTRACTOR_AGENT}', '-', '-', '{key}', 'n', "
+        f"'zoom://m', '{_id(n)}', 'meeting', 'meeting_transcript', 'live', 1)"
     )
 
 
@@ -213,6 +225,7 @@ def _run(
         ddl("memory_served_daily"),
         ddl("memory_usage_totals"),
         ddl("memory_records"),
+        ddl("decision_sources"),
         *rows,
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -321,6 +334,23 @@ def test_each_decision_serves_the_people_of_the_record_stored_beside_its_row(
     )
     makers = sorted(i.decision_maker or "" for i in out.items if i.memory_key == "d1")
     assert makers == ["ann", "kim"]
+
+
+def test_a_kept_version_of_a_mined_decision_takes_its_lineage_from_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's kept version of the extractor's decision `d1` is stored in the shadow
+    under the shared row's identity and id, and the decision's lineage edge stays under
+    `n`, where the extractor mined it. With the real trust read, both items take the
+    edge's meeting origin. Fails when the kept version's edges are read under the shadow's
+    name, which holds none, so it loses its origin, quote, flags and sources."""
+    out, _ = _run(
+        monkeypatch,
+        _row("d1", 1, agent=EXTRACTOR_AGENT),
+        _row("d1", 1, namespace=_SHADOW, label=7, agent=EXTRACTOR_AGENT),
+        _edge(1, "d1"),
+    )
+    assert [(i.memory_key, i.origin) for i in out.items] == [("d1", "meeting")] * 2
 
 
 def test_a_shared_row_with_no_record_of_its_own_takes_none_from_the_shadow(
@@ -522,24 +552,49 @@ def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served
     assert [(r.record_id, r.identity) for r in found] == [(_id(29), ("bot", "-", "-"))]
 
 
-@pytest.mark.parametrize("rows", ["admitted", "own", "none"])
+# The statement that reads the shadow's live heads beside its records.
+_HEAD_READ = "SELECT namespace, agent, user_id, session_id, memory_key, label_set_id"
+
+
+@pytest.mark.parametrize(
+    ("held", "rows", "heads"),
+    [
+        ("per_item", "admitted", False),
+        ("per_item", "own", True),
+        ("per_item", "none", False),
+        ("requested", "admitted", True),
+        ("requested", "own", False),
+        ("requested", "none", False),
+        ("own_only", "admitted", True),
+        ("own_only", "own", True),
+        ("own_only", "none", False),
+    ],
+)
 def test_a_shadows_records_read_adds_the_head_read_only_where_it_lets_in_more(
-    monkeypatch: pytest.MonkeyPatch, rows: str
+    monkeypatch: pytest.MonkeyPatch, held: str, rows: str, heads: bool
 ) -> None:
-    """With a per-item set of the shadow and a writer to bind, the records read adds the
-    head read under `own` alone. Under `admitted` the records' own sets read that set too,
-    and under `none` neither read does, so the plain statement is sent. Fails when the head
-    read runs whatever the mode, which costs a read of `loom.memory` for nothing."""
+    """The shadow holds set 10 as a per-item set, or as a set read on the caller's own rows
+    alone (`own_only`), or the caller holds an open publication request for a version of set
+    9 there; it has a writer to bind. The records read adds the read of the live heads only
+    under a mode where that read lets in a row the records' own sets leave out: the
+    per-item set under `own` alone (under `admitted` the records' sets read it too, and
+    under `none` neither read does), the requested version under `admitted` alone, and the
+    own-row set under every mode but `none`. Fails when the head read runs whatever the
+    mode, which costs a read of `loom.memory` for nothing, or is left out under a mode where
+    it lets in a row, whose record is then not served."""
     from server.core import per_item_scope
     from server.core.per_item_scope import Items, PerItemScope, Rows
     from server.memory.store import records
 
+    sets = {_SHADOW: frozenset({10})}
     scope = LabelScope(
         targets=("n",),
-        shadows={_SHADOW: (7, 10)},
-        per_item={_SHADOW: frozenset({10})},
+        shadows={_SHADOW: (7, 10) if held == "per_item" else (7,)},
+        per_item=sets if held == "per_item" else {},
+        own_only=sets if held == "own_only" else {},
+        requested={_SHADOW: (_REQUESTED,)} if held == "requested" else {},
         own_actor="ann",
-        loaded={_SHADOW: frozenset({7, 10})},
+        loaded={_SHADOW: frozenset({7, 9, 10})},
     )
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -554,8 +609,61 @@ def test_a_shadows_records_read_adds_the_head_read_only_where_it_lets_in_more(
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     asyncio.run(read())
     ((sql, _, _),) = ch.answers
-    head = "SELECT namespace, agent, user_id, session_id, memory_key, label_set_id"
-    assert (head in sql) == (rows == "own")
+    assert (_HEAD_READ in sql) == heads
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_records_read_beside_rows_read_without_requested_versions_admits_none(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The caller holds an open publication request for a version of `d2` in the shadow.
+    A records read for rows read without such versions (`requested` False: the worklist,
+    the review queue) admits no head by its version: on ClickHouse it sends the plain
+    statement, with no read of the live heads, and under Postgres it judges no head by
+    its memory id, set and content hash. Fails when the read lets in the requested
+    versions whatever its caller read, which costs a read of `loom.memory` and matches no
+    row the caller lists."""
+    from server.core import pg
+    from server.memory.store import records
+
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return []
+
+    ch = RecordedCH(ddl("memory"), ddl("memory_records"))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    for requested in (True, False):
+        asyncio.run(
+            records.active_decision_records("o", _SHADOW, ["d2"], stored=True, requested=requested)
+        )
+    by_version = "(m.memory_id, (m.row->>'label_set_id')::numeric, m.content_sha256) IN"
+    with_requested, without = sent if authority == "postgres" else [a[0] for a in ch.answers]
+    term = by_version if authority == "postgres" else _HEAD_READ
+    assert term in with_requested and term not in without
+
+
+def test_the_worklists_records_read_admits_no_requested_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller holds open publication requests for versions in the shadow, and the
+    worklist gives no such version trust fields: its records read of the shadow sends the
+    plain statement, with no read of the live heads, and still serves the kept version's
+    people. Fails when the worklist's trust read lets in the requested versions, which adds
+    a read of `loom.memory` that no listed row can match."""
+    out, ch = _run(
+        monkeypatch,
+        _row("d1", 1),
+        _row("d1", 1, namespace=_SHADOW, label=7),
+        _record(21, "d1", "ann"),
+        _record(22, "d1", "kim", namespace=_SHADOW, label=7),
+    )
+    assert sorted(i.decision_maker or "" for i in out.items) == ["ann", "kim"]
+    reads = [sql for sql, _, _ in ch.answers if "FROM loom.memory_records" in sql]
+    assert len(reads) == 2 and not any(_HEAD_READ in sql for sql in reads)
 
 
 def test_a_postgres_record_read_of_a_shadow_admits_its_requested_versions(
