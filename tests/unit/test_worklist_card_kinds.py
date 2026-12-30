@@ -3,15 +3,19 @@ declares (`server.memory.domain.worklist.KINDS`) and for no other: the keys of `
 frontend/src/views/assistant/cards/WorklistBody.tsx are the server's kinds. A kind with no
 section shows by its words and its rows open nothing. The dashboard page names the
 card's first section by the heading of the first kind, and the namespaces page's row of
-the op names that kind in words. Read as text, a regex over the TypeScript files; the
-sections of the Review queue's Other tab are held to the page in
-frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's kinds as values."""
+the op names that kind in words. The count up to which the card takes a suggestions list
+that ends short of its limit as whole, and the page's number for it, are the scan of the
+suggestions' list read (`server.memory.domain.link_suggestions.LIST_SCAN`). Read as text,
+a regex over the TypeScript files; the sections of the Review queue's Other tab are held
+to the page in frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's kinds
+as values."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
+from server.memory.domain.link_suggestions import LIST_SCAN
 from server.memory.domain.worklist import KINDS
 from tests.unit._page_lists import record_keys
 
@@ -32,8 +36,10 @@ def _heading(kind: str) -> str:
     a constant or a `docsText` key is not followed to its words."""
     m = re.search(rf'^  {kind}: \{{\s*(?://[^\n]*\s*)*label: "([^"\n]*)",', CARD_TSX, re.M)
     assert m, (
-        f"the section of {kind} in {_CARD} starts with no string label: "
-        "`_heading` reads a string only"
+        f"the section of {kind} in {_CARD} starts with no string label, the one form "
+        "`_heading` reads. Teach it the label's form: a constant by its `export const` line "
+        "in the module the card imports it from, a `docsText` key by the key's line of "
+        "`DOCS_TEXT` in frontend/src/lib/docsText.ts"
     )
     return m[1]
 
@@ -66,3 +72,19 @@ def test_the_pages_name_the_first_kind_of_the_fixed_order() -> None:
     assert f"in the worklist's fixed order, which starts with {_heading(first)} (" in _flat(PAGE)
     words = first.replace("_", " ")
     assert f"by kind in a fixed order that starts with the {words}" in NAMESPACES
+
+
+def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> None:
+    """Fails when `LIST_SCAN` changes and the card still takes a suggestions list that ends
+    short of its limit as every row a read shows the caller up to the old count, or the
+    dashboard page still gives the old count: past the scan a suggestion the caller may be
+    shown can wait unlisted, which the card's cut line says and its count line does not."""
+    m = re.search(r"^const SUGGESTIONS_SCAN = (\d+);$", CARD_TSX, re.M)
+    assert m, (
+        f"{_CARD} has no line `const SUGGESTIONS_SCAN = <digits>;`, the one form this case "
+        "reads the card's count in"
+    )
+    assert int(m[1]) == LIST_SCAN
+    page = _flat(PAGE)
+    assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
+    assert f"fewer than 100 of a count of at most {LIST_SCAN}, or none of a larger one" in page

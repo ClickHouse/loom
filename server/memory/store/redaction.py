@@ -486,15 +486,18 @@ async def _key_history(
 async def key_versions(
     key: IdentityKey, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[Version]:
-    """Every version of `key` with its content hash, under any memory id (a key written
-    again after a delete takes a new one), in no order: the stamps a kind's records
-    are matched to. Under the Postgres authority the journal's versions of `memory_ids`
-    under the key are added, so a version not yet delivered to ClickHouse counts."""
+    """Every version of `key` with its content hash, whether it deletes the key and whether
+    a redaction scrubbed it, under any memory id (a key written again after a delete takes
+    a new one), in no order: the stamps a kind's records are matched to. Under the
+    Postgres authority the journal's versions of `memory_ids` under the key are added, so
+    a version not yet delivered to ClickHouse counts."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
-        SELECT version, toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions
+        SELECT version, toStringCutToZero(content_sha256) AS sha,
+               tombstoned_at IS NOT NULL AS tomb, redacted_at IS NOT NULL AS red
+        FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
           AND memory_key = {{key:String}}
@@ -509,7 +512,12 @@ async def key_versions(
             "key": memory_key,
         },
     )
-    versions = [Version(int(r["version"]), str(r["sha"])) for r in rows]
+    versions = [
+        Version(
+            int(r["version"]), str(r["sha"]), tombstoned=bool(r["tomb"]), redacted=bool(r["red"])
+        )
+        for r in rows
+    ]
     if pg.enabled():
         versions += await pg_memory.key_versions(key, memory_ids)
     return versions
@@ -523,13 +531,14 @@ async def kind_records(
     ch: _CHClient | None = None,
 ) -> list[RecordStamp]:
     """The records of the kind `schemas` that `key`'s writer wrote under the key, each with
-    its schema, the first version stamp it was written at and its fields as first written,
-    or with `current` as they stand at its latest version, oldest first. A kind's record op
-    links no memory, so a record with a `memory_id` is a caller's own and is not read. The
-    current rows are read with the version mirror: a copy a write left after a purge of the
-    mirror is still found. Under Postgres the writer's head of the key and the rows the
-    namespace's pending record jobs carry count too: a record whose send failed is in no
-    ClickHouse table. A key holding more than `_KEY_RECORDS_MAX` records raises."""
+    its schema, the first version stamp it was written at, its fields as first written, or
+    with `current` as they stand at its latest version, and the removal entries of its
+    latest version, oldest first. A kind's record op links no memory, so a record with a
+    `memory_id` is a caller's own and is not read. The current rows are read with the
+    version mirror: a copy a write left after a purge of the mirror is still found. Under
+    Postgres the writer's head of the key and the rows the namespace's pending record jobs
+    carry count too: a record whose send failed is in no ClickHouse table. A key holding
+    more than `_KEY_RECORDS_MAX` records raises."""
     org, namespace, agent, user_id, session_id, memory_key = key
     writer = (
         f"{_KIND_KEY} AND identity_agent = {{agent:String}} "
@@ -540,12 +549,13 @@ async def kind_records(
         f"""
         SELECT toString(record_id) AS rid, any(schema_name) AS schema,
                min(version) AS first_version, max(version) AS last_version,
-               {fields}(record_json, version) AS fields
+               {fields}(record_json, version) AS fields,
+               argMax(reach_removed, version) AS removed
         FROM (
-            SELECT record_id, schema_name, version, record_json
+            SELECT record_id, schema_name, version, record_json, reach_removed
             FROM loom.memory_record_versions WHERE {writer}
             UNION ALL
-            SELECT record_id, schema_name, version, record_json
+            SELECT record_id, schema_name, version, record_json, reach_removed
             FROM loom.memory_records WHERE {writer}
         )
         GROUP BY record_id
@@ -567,7 +577,13 @@ async def kind_records(
     if len(rows) > _KEY_RECORDS_MAX:
         raise RuntimeError(f"key {memory_key!r} holds more than {_KEY_RECORDS_MAX} records")
     stamps = [
-        RecordStamp(str(r["rid"]), int(r["first_version"]), str(r["fields"]), str(r["schema"]))
+        RecordStamp(
+            str(r["rid"]),
+            int(r["first_version"]),
+            str(r["fields"]),
+            str(r["schema"]),
+            _removals(r.get("removed")),
+        )
         for r in rows
     ]
     if not pg.enabled():
@@ -581,7 +597,9 @@ async def kind_records(
 def _each_once(read: Sequence[tuple[RecordStamp, int]], *, current: bool) -> list[RecordStamp]:
     """Each record of `read` (each copy of a record, with the latest version it holds)
     once: at the first version any copy holds, with the fields of the copy written first,
-    or with `current` of the copy written last; oldest first."""
+    or with `current` of the copy written last, and the removal entries of every copy, so
+    a reader is counted served a record only when every store would serve it; oldest
+    first."""
     copies: dict[str, list[tuple[RecordStamp, int]]] = {}
     for stamp, last in read:
         copies.setdefault(stamp.record_id, []).append((stamp, last))
@@ -589,8 +607,14 @@ def _each_once(read: Sequence[tuple[RecordStamp, int]], *, current: bool) -> lis
     for held in copies.values():
         chosen = max(held, key=_written_last) if current else min(held, key=_written_first)
         first = min(stamp.first_version for stamp, _ in held)
-        out.append(chosen[0]._replace(first_version=first))
+        removed = tuple(sorted({e for stamp, _ in held for e in stamp.reach_removed}))
+        out.append(chosen[0]._replace(first_version=first, reach_removed=removed))
     return sorted(out, key=lambda r: (r.first_version, r.record_id))
+
+
+def _removals(stored: Any) -> tuple[str, ...]:
+    """The removal entries a read row carries, () for none."""
+    return tuple(str(e) for e in stored or ())
 
 
 def _written_first(copy: tuple[RecordStamp, int]) -> int:
@@ -605,19 +629,24 @@ def _written_last(copy: tuple[RecordStamp, int]) -> int:
 
 async def _postgres_records(key: IdentityKey, schemas: list[str]) -> list[RecordStamp]:
     """The writer's head of the key and its rows the namespace's pending record jobs
-    carry, each of a record no caller linked to a memory."""
+    carry, each of a record no caller linked to a memory, with its removal entries: a
+    pending row's own, and a head's writer's memory row's, by which a read judges it."""
     org, namespace, agent, user_id, session_id, memory_key = key
     who = (agent, user_id, session_id)
     heads = await pg_records.writer_heads(org, namespace, [memory_key], schemas, who)
     rows = await pg_records.pending_records(org, namespace, [memory_key], schemas, who)
     held = [
-        RecordStamp(h.record_id, h.version, h.record_json, h.schema_name)
+        RecordStamp(h.record_id, h.version, h.record_json, h.schema_name, h.reach_removed)
         for h in heads
         if h.memory_id is None
     ]
     return held + [
         RecordStamp(
-            str(r["record_id"]), int(r["version"]), str(r["record_json"]), str(r["schema_name"])
+            str(r["record_id"]),
+            int(r["version"]),
+            str(r["record_json"]),
+            str(r["schema_name"]),
+            _removals(r.get("reach_removed")),
         )
         for r in rows
         if r.get("memory_id") is None

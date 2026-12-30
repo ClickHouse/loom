@@ -4038,6 +4038,17 @@ class KnowledgeSettings(BaseModel):
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
     # ---- content shards (Postgres authority) ----
+    # Bytes a content shard is registered to hold when `loom content shard add` names no
+    # `--target-bytes`: placement weighs the bytes it stores against them
+    # (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9
+    # chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard.
+    content_shard_target_bytes: Annotated[int, LIVE] = Field(default=3_675_000_000_000, ge=1)
+    # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
+    # chunks on pooled shards is reported for dedicated shards by `loom content status`,
+    # and by `loom doctor` while it has none
+    # (docs/architecture/content-directory.md#dedicated-shards). The default is an
+    # estimate, not yet measured on a shard.
+    content_shard_chunks: Annotated[int, LIVE] = Field(default=1_000_000_000, ge=10)
     # Content namespaces of the cell that change embedding model at once
     # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
     # vectors and codes on its shards until its switch ends.
