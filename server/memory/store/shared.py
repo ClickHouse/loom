@@ -117,7 +117,7 @@ async def shared_embedding_source(
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
-    from server.memory.store.reads import hold_figures_at_keys, memory_rows_by_identity_keys
+    from server.memory.store.reads import memory_rows_by_identity_keys
     from server.memory.store.rows import _hydrate
 
     shared = await fetch_shared(row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch)
@@ -131,7 +131,7 @@ async def shared_embedding_source(
     if keys is None:
         return None
     if pg.enabled():
-        await hold_figures_at_keys(keys, None)
+        await request_work.withhold_store_parts_in(row["org"])
         raw_heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
         heads = {key: _hydrate(head) for key, head in raw_heads.items()}
     else:

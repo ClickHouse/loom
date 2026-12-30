@@ -2627,7 +2627,7 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts five things, which name no org, namespace or source. Three count
+Each pass counts six things, which name no org, namespace or source. Three count
 sources:
 
 | Count             | Sources                                                                                                               |
@@ -2642,18 +2642,24 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-The other two count what the pass's runs of a narrowed source's split left, or what the
+The other three count what the pass's runs of a narrowed source's split left, or what the
 note of a run that left only decisions held for a person says it left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
-kept decisions left for a person, which stay readable to the whole collection, and
-`narrowed_unasked`, other sources' documents left unasked to be mined again.
+kept decisions left for a person, which stay readable to the whole collection;
+`narrowed_unasked`, other sources' documents left unasked to be mined again; and
+`narrowed_unrecorded`, kept decisions left waiting on a row of the mirror no record
+states, which also stay readable to the whole collection until a run splits them, and
+which no answer names, since which decisions wait turns on the mirror's rows.
 
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
 duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
-ran. The pass also writes them to one log line when any is above zero.
+ran. Once it leaves its private scope, the pass also writes them to one log line, all
+but `narrowed_for_a_person` and `narrowed_unrecorded`: rows of the mirror decide those
+two (a decision left `refused` is counted for a person), and a log carries codes only of
+what a mirror holds. The line is written when any count it carries is above zero.
 
 The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
 access list is past the source's bound (one read of the namespace's mirror and one count,
@@ -2672,9 +2678,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both, and the two
-  narrowing counts of `counts` when either is above zero: most deployments never narrow
-  a source.
+- `loom workers status --worker knowledge_source_retire` prints both, the narrowing
+  counts of `counts` when they are above zero (`narrowed_for_a_person` and
+  `narrowed_unasked` on one line, `narrowed_unrecorded` on a line of its own): most
+  deployments never narrow a source.
 - The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant

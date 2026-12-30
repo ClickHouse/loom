@@ -6,11 +6,11 @@ rows and bytes a read takes grow with a row at an asked key that its caller is n
 and `Server-Timing` and the request's ledger row would tell that row from no row. So each
 holds the request's store figures back in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), and a caller that judges the rows by the
-request's scope hands that scope to the decision (`judged_under`, `reads.hold_figures_at_keys`):
-one whose condition reads a label column holds them back whatever this replica knows yet of
-the org's labels (`reads.hold_figures_under`). A scope only adds a hold: a key of a target
-can share a granule with the first rows of its shadow, so the plain filter takes the org's
-check too.
+request's scope hands that scope to the decision (`judged_under`,
+`request_work.withhold_store_parts_under`): one whose condition reads a label column holds
+them back whatever this replica knows yet of the org's labels. A scope only adds a hold: a
+key of a target can share a granule with the first rows of its shadow, so the plain filter
+takes the org's check too.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
@@ -309,10 +309,10 @@ async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
     scope_of: Callable[[LabelScope], None],
 ) -> None:
     """`heads_by_ids` reads the heads of the ids it locates in the namespace it names and
-    judges them by that namespace's scope (`reads.hold_figures_under`), which under the
-    plain filter holds the figures back where the org may hold a labelled row and keeps
-    them where it holds none. Its key read, which runs here after the locate finds the
-    key, asks the same check again and changes nothing."""
+    judges them by that namespace's scope (`request_work.withhold_store_parts_under`),
+    which under the plain filter holds the figures back where the org may hold a labelled
+    row and keeps them where it holds none. Its key read, which runs here after the locate
+    finds the key, asks the same check again and changes nothing."""
     org_labels(possible)
     scope_of(PLAIN)
     ch = _KeysCH(True)

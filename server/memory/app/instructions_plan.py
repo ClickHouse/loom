@@ -109,7 +109,6 @@ from server.memory.store.curator import served_days_of
 from server.memory.store.instructions import REFS_PER_NAMESPACE, Located, LocateTooBroad, RefRow
 from server.memory.store.reads import (
     heads_by_ids,
-    hold_figures_at_keys,
     label_heads_by_identity_keys,
     memory_rows_by_identity_keys,
 )
@@ -835,7 +834,7 @@ class _Planner:
         leaves the memory deleted. Only a head deleted so is followed, so a plan whose
         lines all stand reads nothing. Both reads take the shadow's heads whatever the
         scope admits, so the scope decides the request's store figures before them
-        (`reads.hold_figures_at_keys`)."""
+        (`request_work.withhold_store_parts_under`)."""
         moved = {
             (m.identity[0], shadow_of(m.namespace), *m.identity[2:]): m.identity
             for m in (c.memory for c in self.cited)
@@ -847,7 +846,7 @@ class _Planner:
             return
         with traced("instructions.moved"):
             label = await label_scope.scope(self.org, self.namespaces)
-            await hold_figures_at_keys(moved, label)
+            await request_work.withhold_store_parts_under(self.org, label)
             stored = await label_heads_by_identity_keys(list(moved))
             readable = [key for key, row in stored.items() if label_scope.admits(row, label)]
             found = await memory_rows_by_identity_keys(readable) if readable else {}

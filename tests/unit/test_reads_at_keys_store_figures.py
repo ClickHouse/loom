@@ -7,12 +7,14 @@ rule's ladder (`upstream_reads._ladder`, `pg_head_versions`), decision rows, rec
 run records (`records._in_scope`, `active_decision_records`, `_run_records`), working
 memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's
 pair (`source_claims.document_pair`). The rows and bytes such a read takes grow with a row
-at the key its caller is not served, so a request whose label scope can leave one out
-holds its store figures back (`reads.hold_figures_under`). Under the plain filter too,
-and for a read or a write that takes the rows whatever its caller reads, the request holds
-them back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`):
-once the parts merge, the granule that holds the target's last rows holds the shadow's
-first rows, which a read at any key there reads too.
+at the key its caller is not served, so a request whose label scope reads a label column
+holds its store figures back (`request_work.withhold_store_parts_under`). Under the plain
+filter the request holds them back in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the
+parts merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
+sorted beside it, which a read at any key there reads too. A read or a write that takes
+the rows whatever its caller reads, both names among them, holds them back in such an org
+as well.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
@@ -306,9 +308,10 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """The plain filter of the target names no shadow, but once the parts merge the
-    granule that holds the target's last rows holds the shadow's first rows: the org
-    decides. In an org with no label set and no removal entry the shadow holds no row."""
+    """The plain filter of the target names no shadow, but once the parts merge a granule
+    at the edge of the namespace's rows can hold rows of a derived shadow sorted beside it:
+    the org decides. In an org with no label set and no removal entry no shadow holds a
+    row."""
     scope_of(PLAIN)
     asked = org_labels(possible)
     assert await _withheld(SERVED[name]) is possible
@@ -450,7 +453,12 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
 @pytest.mark.parametrize(
     ("scope", "possible"),
     [(READS_A_SET, False), (LEAVES_REMOVED_OUT, False), (PLAIN, True), (PLAIN, False)],
-    ids=["reads a set", "leaves removed rows out", "plain, org may hold labels", "plain"],
+    ids=[
+        "reads a set",
+        "leaves removed rows out",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
 )
 async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
     scope: LabelScope,
@@ -748,7 +756,8 @@ async def test_a_plain_read_reads_a_shadow_row_merged_beside_the_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Why a read under the plain filter holds its figures back in an org that may hold a
-    labelled row: once every row is in one merged part, the shadow's first row shares a
+    labelled row: the table sorts by namespace name, and here the shadow sorts right after
+    the target, so once every row is in one merged part, the shadow's first row shares a
     granule with the target's last, and a read at the target's key reads it too, though
     the row sits at another key and the filter names no shadow. The answer is the same."""
     monkeypatch.setattr(pg, "enabled", lambda: False)

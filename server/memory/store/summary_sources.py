@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from server.core import label_scope, lease_writes, pg, pg_lease, rmt_carry
+from server.core import label_scope, lease_writes, pg, pg_lease, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
@@ -22,7 +22,7 @@ from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.domain.trust import attests
 from server.memory.store import blacklist_policy, pg_memory
-from server.memory.store.reads import hold_figures_at_keys, memory_rows_by_identity_keys
+from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, _hydrate
 from server.settings import settings
 
@@ -77,9 +77,9 @@ async def _source_heads(
     """The current head of each source key of `rows`' complete digests, whatever any label
     scope admits. A reader that judges them by its scope passes it as `judged_under`, which
     decides the request's store figures under either authority, as
-    `memory_rows_by_identity_keys` decides them (`reads.hold_figures_at_keys`). A read on a
-    transaction's connection (`conn`) follows the read before it that decided
-    (`_send_delivered`)."""
+    `memory_rows_by_identity_keys` decides them (`request_work.withhold_store_parts_under`,
+    or the org check alone without a scope). A read on a transaction's connection (`conn`)
+    follows the read before it that decided (`_send_delivered`)."""
     candidates = [r for r in rows if _complete(r)]
     keys = sorted(
         {(org, namespace, *_identity(r), key) for r in candidates for key in r["derived_from"]}
@@ -92,7 +92,10 @@ async def _source_heads(
         if conn is not None:
             found = await pg_memory.heads_on_connection(conn, keys, lock=True, max_value_chars=cap)
         else:
-            await hold_figures_at_keys(keys, judged_under)
+            if judged_under is None:
+                await request_work.withhold_store_parts_in(org)
+            else:
+                await request_work.withhold_store_parts_under(org, judged_under)
             found = await pg_memory.heads_by_keys(keys, durable=durable, max_value_chars=cap)
         return {key: _hydrate(row) for key, row in found.items()}
     with sequential_reads():

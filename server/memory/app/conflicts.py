@@ -496,13 +496,12 @@ async def _peer_heads(
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
     (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
-    admits, so it decides the request's store figures first (`reads.hold_figures_at_keys`)."""
+    admits, so it decides the request's store figures first
+    (`request_work.withhold_store_parts_under`)."""
     from server.memory.store import pg_memory
-    from server.memory.store.reads import hold_figures_at_keys
 
-    keys = [(params["org"], *_ident(c)) for c in candidates]
-    await hold_figures_at_keys(keys, label)
-    heads = await pg_memory.heads_by_keys(keys)
+    await request_work.withhold_store_parts_under(params["org"], label)
+    heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()

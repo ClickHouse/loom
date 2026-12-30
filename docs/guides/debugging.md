@@ -39,12 +39,15 @@ Database counts are available to a request that can read the whole namespace and
 if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
 outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
-`memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
-key moved on after the caller's read or its recovery reads the key's head. They are omitted
-too for a read by key, id or working-memory block, at a past time too, under a label scope
-that can leave a version at the key out, and, in an org that may hold a labelled row, for
-every such read, a write's read of a key's head or versions included: a labelled row is
-stored beside the rows of its namespace
+`memory.sensitive_read`, even if the page is empty, for `memory.delete_version` when the key
+moved on after the caller's read, its recovery reads the key's head or the key holds no head
+the caller is served, and for a delete of one version of a key of a searchable type
+(`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
+at the version they read), whose put-back of the chunks that version shares reads rows the
+caller may not be served. They are omitted too for a read by key, id or working-memory
+block, at a past time too, under a label scope that can leave a version at the key out, and,
+in an org that may hold a labelled row, for every such read, a write's read of a key's head
+or versions included: a labelled row is stored beside the rows of its namespace
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
@@ -67,9 +70,9 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a label scope or a read at a key
-whatever its caller reads (above) is a held request, over HTTP and
-MCP alike. Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
+namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope or a read
+at a key in an org that may hold a labelled row (above) is a held request, over HTTP and MCP
+alike. Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
 `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
 `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and
 each connection checkout adds to the last two, so they grow with the statements. An admin

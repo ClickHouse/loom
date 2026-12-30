@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -142,7 +142,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
-from server.memory.store.reads import CURRENT_ROWS, hold_figures_at_keys
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow, identity_of, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -459,7 +459,7 @@ async def _keepers_on_the_authority(
     is one the caller's label scope (`label`) admits: an entry is never dropped as a copy of
     a value rewritten, deleted or ended since, which ClickHouse may not hold yet, nor of a
     row the caller cannot read. The heads are read whatever `label` admits, so it decides
-    the request's store figures first (`reads.hold_figures_at_keys`)."""
+    the request's store figures first (`request_work.withhold_store_parts_under`)."""
     keys = [
         (
             input.org,
@@ -471,7 +471,7 @@ async def _keepers_on_the_authority(
         )
         for r in rows
     ]
-    await hold_figures_at_keys(keys, label)
+    await request_work.withhold_store_parts_under(input.org, label)
     heads = await pg_memory.heads_by_keys(keys)
     return [
         # The authority's id, type and tags.
