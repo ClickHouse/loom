@@ -34,6 +34,7 @@ from server.erasure.store.predicates import (
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
+    TARGET_KEYS_PARAM,
     UID,
     USER_COMMUNITY_ENTITIES,
     USER_GRAPH_KEYS,
@@ -45,6 +46,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_hit_keys,
     user_key_pairs,
     user_listed_keys,
@@ -111,17 +113,25 @@ async def delete_source_links_by_user(
     ch = ch or _default_client()
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
-    for t in _SOURCE_LINK_TABLES:
-        chunk_links = t == "loom.memory_chunk_sources"
-        for part in slices_or_one_empty(keys) if chunk_links else chunks(keys):
-            total += await delete_scoped(
-                t,
-                org=org,
-                scope_where=chunk_source_user(PARENT_KEYS_IN) if chunk_links else PARENT_KEYS_IN,
-                params={"keys": part, "uid": user_id},
-                tombstoned_by=tombstoned_by,
-                ch=ch,
-            )
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.memory_belief_sources",
+            org=org,
+            scope_where=PARENT_KEYS_IN,
+            params={"keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
+    # A chunk link's key is matched under its target (`chunk_source_user`).
+    for part in slices_or_one_empty(under_targets(keys)):
+        total += await delete_scoped(
+            "loom.memory_chunk_sources",
+            org=org,
+            scope_where=chunk_source_user(TARGET_KEYS_PARAM),
+            params={"target_keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
     return total
 
 

@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { setSavedNamespace } from "../api";
-import { invalidateShared } from "../lib/sharedReads";
+import { forgetShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -120,7 +120,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
       // shown next (the picker, Namespaces in your org): it holds a new name's admin grant.
       setIdentity({ ...identity, namespace: trimmed });
       setSavedNamespace(trimmed);
-      invalidateShared("mine:");
+      forgetShared(`mine:${identity.org}`);
       onCreated?.(trimmed);
       reset();
       onOpenChange(false);

@@ -397,7 +397,7 @@ class _ListCH:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {})))
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return list(self.rows)
 
