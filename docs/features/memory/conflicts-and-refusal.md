@@ -1349,6 +1349,20 @@ that name one another in a ring, as updates that exchange texts at the same mome
 them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
 rows as `orphan_duplicates`.
 
+A restore can leave the same ID under two writers in one namespace.
+`memory.dedup_list` names the affected IDs in `ambiguous_ids` and leaves
+`bulk_revision` empty for that group. The dashboard leaves that group out of cleanup.
+Check the writer, user and session in Memories. If either ID matches
+several live records, or the copy points to itself, `memory.dedup_resolve`
+returns 409 `DEDUP_AMBIGUOUS_ID`. A missing pair returns 404
+`DEDUP_PAIR_NOT_FOUND`.
+
+Pass the selected copy’s `pair_revision` as `if_match_pair` in
+`memory.dedup_resolve` to decide only the two versions you saw. If the
+version, writer, user, session or key changes on either side, the call
+returns 409 `DEDUP_PAIR_CHANGED`. Read the list and compare the pair again. Resolving one copy leaves the other copies’
+revisions usable while the original stays unchanged.
+
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. **Keep the original in each group** keeps the memory that the copies
 point to. **Keep newest in each group** compares when each memory was first saved
