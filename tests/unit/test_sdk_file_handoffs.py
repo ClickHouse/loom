@@ -38,7 +38,7 @@ def _catalog(
     for path, text in sources.items():
         decls = []
         for node in ast.parse(text).body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 decls.append(
                     {
                         "name": node.name,
@@ -57,7 +57,7 @@ def _catalog(
                     owner = decls[-1]["qualified_name"]
                     assert isinstance(owner, str)
                     for method in node.body:
-                        if isinstance(method, ast.FunctionDef):
+                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             decls.append(
                                 dict(
                                     name=method.name,

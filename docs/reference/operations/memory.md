@@ -973,6 +973,7 @@ Resolve one duplicate pair.
 | `duplicate_id` | `str` | required | A `duplicates[].memory_id` of that cluster, marked duplicate of `canonical_id` (else 404). |
 | `decision` | `Literal['keep_canonical', 'keep_duplicate', 'keep_both']` | required | Which side stays live; see the class docstring for each value. |
 | `confirm_canonical_key` | `str` | required | Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH. |
+| `if_match_pair` | `str` | `''` | Send the copy's pair_revision from memory.dedup_list to refuse a changed pair. |
 | `canonical_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 | `duplicate_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 
@@ -1622,6 +1623,7 @@ Fetch a memory by its UUID (not memory_key).
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |
+| `review_record_version` | `str \| None` | With include_review_text, a digest of the active record's ID and version or "absent". |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `access` | `str` | `per_item` on a decision mined from a per-item source: only the people the list of the item it governs from admits read it, and `namespace` names its collection. |

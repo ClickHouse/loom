@@ -246,9 +246,13 @@ planning. A new erasure changes the plan while its receipt is visible,
 even when the request has completed. The check covers session requests
 for six days. Other receipts expire after 90 days. For an old plan,
 export again and review the contents against any intervening deletions.
-Keep erasures paused during the write. If one starts during apply,
-the import can stop before it records completion. Check any rows already
-written against the request before retrying.
+Once every importer and erasure worker runs this build, an erasure can
+start during a ClickHouse import. The request registers immediately.
+The import stops at its next check, and the erasure waits for writes to
+settle before it counts and clears the rows in scope. Other rows stay
+in place. Let the request finish, export again and review a fresh plan.
+During a rolling upgrade, keep imports and erasures separate until all
+writers and workers have upgraded.
 
 Check `turns_imported`, `tasks_created` and `tasks_for_review` in the apply
 receipt. A retry uses the same message and task keys. Use a whole-org
@@ -297,6 +301,15 @@ state unchanged. It grants no access based on that match.
 For person keys, pass `--source-secret-file` on both runs. Both deployments
 must already hold readable entity keys. The destination uses its own key
 and the destination org name for future matches.
+
+If the installation no longer holds an address, add
+`--person-addresses-file /private/former-addresses.txt` to the local
+`instance absorb --as-org` command on every pass. Supply one historical
+email address per line in a private UTF-8 file with no header. Blank
+lines are allowed. Only addresses that reproduce a stored source
+identifier can translate it. The command reads this file locally and
+does not add addresses to accounts, sign-ins or address history.
+Protect the file as you would the source directory.
 
 Loom checks the preview markers and person records of a completed
 email-only erasure against the receipt. The document work list stays
@@ -898,10 +911,11 @@ a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds s
 org fails: upload it again once each completes and is a few minutes old. A failed
 erasure that has used up its attempts runs again only when an operator resumes it:
 `loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
-waiting for a replay after a restore runs with `loom reconcile`. A ClickHouse
-import already writing when an erasure starts can stop partway through
-the bundle. The worker logs which erasures to request again for rows
-written after the first request counted them.
+waiting for a replay after a restore runs with `loom reconcile`. If the
+command reports that an erasure remains abandoned, let the import
+finish and retry `--resume`. When a
+destination erasure interrupts a ClickHouse import, it includes rows
+already written in its scope. The worker discards the interrupted plan.
 
 A session erasure, a writer's delete of one of their sessions, is an erasure of the org
 too: it drops the org's stored bundles and fails a running export, upload or import,

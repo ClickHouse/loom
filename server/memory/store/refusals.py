@@ -35,11 +35,16 @@ from server.core import (
     retention_stamps,
     rmt_carry,
 )
-from server.core.ch import sequential_reads, set_query_tag, write_limit_s
+from server.core.ch import decision_reads, sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    ErasureUnfinished,
+    ValidationError,
+)
 from server.core.hashing import (
     canonical_json,
     clickhouse_row_value,
@@ -48,8 +53,9 @@ from server.core.hashing import (
     sha256_value,
 )
 from server.core.naming import target_of
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
+from server.erasure.domain import stored_hold
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover, may_cover_intake
 from server.memory.domain import refusals
@@ -113,18 +119,6 @@ class RefusalLocked(pg.PostgresUnavailableError):
     """An erasure holds, or waits for, a namespace's or a user's `user_erasure` refusal
     lock (`lock_postgres`). Raised before any statement that writes, so nothing was sent;
     the answer stays the retryable 503 of a Postgres outage."""
-
-
-class ErasureUnfinished(BackendUnavailableError):
-    """An unfinished erasure may reach the rows a write checks (`_wait_for_erasures`).
-    Raised before anything is sent: the write was not tried, so a sender counts no attempt
-    for it and holds back only that scope. `whole_namespace` is false only when session
-    erasures refuse it, which reach their own sessions' rows: a send of the namespace's
-    other sessions may land."""
-
-    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
-        super().__init__(message)
-        self.whole_namespace = whole_namespace
 
 
 _CH_SCOPE = (
@@ -899,6 +893,28 @@ async def lock_postgres(
     await pg.bound_lock_waits(conn)
     for name, exclusive in sorted(users.items()):
         await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def hold_stored(
+    org: str, namespace: str, *, what: str, conn: Any = None, ch: _CHClient | None = None
+) -> None:
+    """Refuse `what`, a working-memory write or a context offload stored under
+    `namespace`, with `ErasureUnfinished` while an unfinished erasure holds it back
+    (`stored_hold.refuse_held`). Read on Postgres's ledger on the write's transaction
+    `conn`, after its `lock_postgres`, which an erasure page takes exclusively, or with no
+    transaction under the Postgres authority; else on ClickHouse's with sequential
+    consistency, for a block under its lease."""
+    if conn is not None:
+        rows = await conn.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
+    elif pg.enabled():
+        rows = await pg.fetch(stored_hold.PG_OPEN, *stored_hold.pg_args(org, namespace))
+    else:
+        client = ch or _default_client()
+        with sequential_reads(), decision_reads():
+            rows = await client.query_all(
+                stored_hold.CH_OPEN, params=stored_hold.ch_params(org, namespace)
+            )
+    stored_hold.refuse_held(rows, namespace, what=what)
 
 
 async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
