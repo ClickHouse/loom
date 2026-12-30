@@ -267,11 +267,12 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-`memory.set` of a new key (no live row under it), or under ClickHouse alone of a key's next
-value, of a searchable type and not `high`, with no `relations`, not stored in a derived
-shadow by its label ([labels](../../architecture/labels.md#storing-a-labelled-write)), not
-pinned, not a proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a
-longer one is chunked, and waits) answers once its row is stored, under the Postgres
+`memory.set` of a new key (no live row under it that its caller reads), or under ClickHouse
+alone of a key's next value, of a searchable type and not `high`, with no `relations`, not
+stored in a derived shadow by its label
+([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
+proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
+chunked, and waits) answers once its row is stored, under the Postgres
 authority once it is committed: `conflict_verdict` is `pending`, `peers` and `next` are
 empty, and the row has no search document yet. `memory.get` by key reads it at once. A write
 over a key's live value also stores a stub of its document with no vector, so until its
@@ -282,9 +283,16 @@ document is in and, when the step stores none, until the key is written again or
 `memory.reindex` runs with `force`, since the embedding worker passes over a key whose
 document holds the row's content. When the stub cannot be stored the write still answers,
 names `memory.set: replaced_value_served` in `degraded`, and the replaced value serves until
-the document is stored (after a hard stop, see below). The blacklist, the erased-content,
-review-rule, protection and required-suite refusals and a pinned key still answer on the
-request.
+the document is stored (after a hard stop, see below). A key whose live row the caller's
+[labels](../../architecture/labels.md#one-current-version-per-key) hide is a new key to the
+request in either store: the row is stored over the hidden one, and the request sends,
+counts and answers what a write at a new key does. The stub over the hidden row's document
+is the step's first insert, before it embeds the row (under the Postgres authority once
+the row is published), sent as private work, so a stub that fails names nothing in
+`degraded`. Until it is in, the replaced value serves the hidden row's readers, and a stub
+that is not stored leaves it serving as one that fails above does. The blacklist, the
+erased-content, review-rule, protection and required-suite refusals and a pinned key still
+answer on the request.
 
 Who waits:
 

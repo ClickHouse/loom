@@ -1661,6 +1661,11 @@ passes the delivery, and the search overlay leaves it out of its gap, since it h
 to score it by, so a search neither waits for it nor counts it toward the overlay's cap;
 until then both read it as any delivery owing its row. A row whose step never ran gets the
 stub the lanes send 2 s after its commit, which the embedding worker fills, with no verdict.
+A write over a key whose live head under the row's name its caller is not served
+([labels](labels.md#one-current-version-per-key)) takes this path too: once the lanes
+published its row, the gap leaves its delivery out and the head's document would serve the
+replaced value, so its step first waits for that publication and stores a stub of the
+row's document over the head's, as private work, and then embeds the row.
 A verdict lands through commits over the heads it read, so one whose row or peer another
 write changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).

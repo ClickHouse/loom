@@ -4186,7 +4186,15 @@ tombstoned one included.
   compared, inherited, counted or named: the answer over a key whose only version is
   hidden is the answer over a key with none, but for a pinned and a protected one, whose
   refusal says that the key is held and whether by a pin or by a person's verification, and
-  nothing else of it.
+  nothing else of it. Whether `memory.set` answers before its verdict reads `served` too, so
+  under the Postgres authority a write over a key whose only live version is hidden answers
+  `pending` at its commit, as at a new key, where a served version would make it wait. The
+  hidden version under the name the row lands in still gets the stub that keeps its search
+  document from serving its readers the replaced value: the step after the answer sends it
+  first, before it embeds the row (under the Postgres authority once the lanes published
+  the row), as private work, so the request sends and counts what a write at a new key
+  does and no `degraded` note names a stub that failed
+  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names

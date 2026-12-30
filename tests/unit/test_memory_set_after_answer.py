@@ -1333,7 +1333,7 @@ def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
     assert not set_after_answer.answers_before_verdict(write)
 
 
-def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
+def test_under_postgres_a_write_of_a_profile_section_waits_for_its_verdict(
     monkeypatch,
 ) -> None:
     """Its commit waits for its publication, the search document included, which the step
@@ -1341,21 +1341,25 @@ def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
+    write.existing = None
     assert set_after_answer.answers_before_verdict(write)
-    write.existing = NS(memory_type="profile")
+    write.memory_row = {"memory_type": "profile", "sensitivity": "normal"}
     assert not set_after_answer.answers_before_verdict(write)
 
 
 def test_under_postgres_a_keys_next_value_waits_for_its_verdict(monkeypatch) -> None:
-    """Fails when a write over a live head answers before its verdict under Postgres, where
-    only a new key answers at its commit; a deleted head counts as none."""
+    """Fails when a write served a live version of its key answers before its verdict under
+    Postgres, where only a new key answers at its commit; or when a head the caller is not
+    served counts as one, as a deleted head does not: its answer would tell the caller a
+    version it cannot read exists."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     write = _write()
     write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
-    write.existing = NS(memory_type="semantic")
     write.head = _existing_row()
+    write.existing = write.head
     assert not set_after_answer.answers_before_verdict(write)
+    write.existing = None
+    assert set_after_answer.answers_before_verdict(write)
     write.head = _existing_row().model_copy(update={"tombstoned_at": _NOW})
     assert set_after_answer.answers_before_verdict(write)
 
