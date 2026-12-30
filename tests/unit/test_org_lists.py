@@ -872,6 +872,8 @@ async def test_a_change_of_model_deletes_the_old_space_once_no_set_holds_it(
 async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.core import content_directory
+
     calls: list[str] = []
 
     async def writer_client(shard: int) -> Any:
@@ -883,8 +885,11 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any) -> content_masking.Placements:
+    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
         return content_masking.Placements([_entry(NS, ("m",))], [])
+
+    async def get_shard(shard_id: int) -> content_directory.Shard:
+        return content_directory.Shard(shard_id, "dedicated", ORG, "w", "db", "", 0)
 
     async def now(c: Any) -> datetime:
         return datetime(2026, 6, 1, tzinfo=UTC)
@@ -897,9 +902,8 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
         calls.append(f"sum {sorted(orgs)}")
         return 0
 
-    from server.core import content_directory
-
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
     monkeypatch.setattr(content_passes, "dropped_below", nothing)
     monkeypatch.setattr(content_passes, "marks", no_marks)
     monkeypatch.setattr(content_passes, "now", now)

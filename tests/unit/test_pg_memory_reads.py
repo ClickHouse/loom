@@ -771,6 +771,22 @@ async def test_newest_live_ids_bind_each_pair_once_and_never_an_unstorable_one(f
     assert args[:3] == ("o", ["n"], ["k"]) and "user_id = $4 AND session_id = $5" in sql
 
 
+async def test_newest_live_ids_pick_inside_the_readers_label_condition(fake: _PG) -> None:
+    """With the reader's label condition, the pick of each pair's head takes it as the point
+    lookup renders it (`loom.memory`), its values bound after the pairs; without one, the
+    statement holds no label term. That a hidden head is skipped is proven on ClickHouse
+    (`test_served_reads_sql`), whose condition is the same rule."""
+    shadow = "n~derived"
+    label = LabelScope(targets=("n",), shadows={shadow: (8,)})
+    await pg_memory.newest_live_ids("o", [(shadow, "k")], scope=WHOLE_NAMESPACE, label=label)
+    sql, args = fake.only()
+    assert args[:3] == ("o", [shadow], ["k"]) and shadow in args[3:] and "label_set_id" in sql
+    fake.calls.clear()
+    await pg_memory.newest_live_ids("o", [(shadow, "k")], scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert len(args) == 3 and "label_set_id" not in sql
+
+
 @pytest.mark.asyncio
 async def test_head_versions_answer_by_identity_and_never_bind_an_unstorable_key(
     fake: _PG,

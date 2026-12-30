@@ -402,8 +402,9 @@ async def _documents(
 ) -> None:
     """The document items: the passages the receipts name, as their ingestions hold
     them now, each with the values of a field class hidden from the request masked
-    under its document, cut on both sides (`field_masking.mask_texts`). A receipt of the
-    whole document answers a pointer and no text."""
+    under the document stored where its chunk is, the namespace's or its derived
+    shadow's, cut on both sides (`field_masking.mask_texts`). A receipt of the whole
+    document answers a pointer and no text."""
     from server.knowledge.app import field_masking, past_time
 
     named, cut = await runs_store.receipted_passages(
@@ -416,7 +417,7 @@ async def _documents(
     )
     masked = await field_masking.mask_texts(
         org,
-        [((namespace, uri), (text,)) for (uri, _, _), text in read.text.items()],
+        [((read.stored_in[(uri, v)], uri), (text,)) for (uri, v, _), text in read.text.items()],
         "fetch",
         cut=Cut.BOTH,
     )
