@@ -277,8 +277,8 @@ async def read_ladder(
     states: bool = True,
 ) -> KeysRead:
     """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
-    request's label scope of the namespace when None), with the versions' kind states
-    unless not `states`. An identity whose head the label scope hides reads as cut with no
+    request's label scope of the namespace when None) and, with `states`, the versions'
+    kind states. An identity whose head the label scope hides reads as cut with no
     version, as the ladder reads one whose hidden head the history holds: a version the
     history holds below it would otherwise stand for the key."""
     (versions, cut), (heads, hidden) = await asyncio.gather(

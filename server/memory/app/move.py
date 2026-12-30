@@ -293,9 +293,10 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     # An edge belongs to the key pair, so every other live row at the old key keeps it, the
     # writer's own other version and a row the caller cannot read too; the answer names
     # only the rows the caller reads.
-    kept = any(i[3] == from_key and (name, i) != _row(source) for name, i in read)
-    held = kept or await _old_key_held(source, namespace, now)
-    # One a writer identity, as a listing counts the key's rows.
+    mine = await _own_rows(source, set(live), ch)
+    kept = any(i[3] == from_key and (name, i) not in mine for name, i in read)
+    held = kept or await _old_key_held(source, namespace, now, ch)
+    # Counted once per writer identity, as a listing of the key counts its rows.
     sharing = len({i for _, i in read if i[3] == to_key and i[:3] != writer})
     removed = naive_utc_now()
     removals = (
@@ -314,7 +315,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     )
 
 
-async def _old_key_held(source: MemoryRow, namespace: str, now: datetime) -> bool:
+async def _old_key_held(source: MemoryRow, namespace: str, now: datetime, ch: Any) -> bool:
     """Whether another live row at the old key, under either name of `namespace` (the
     source's target), rests on its edges whatever its labels: a row the caller cannot read
     keeps them too, so the move removes no edge a row it does not address rests on. Read
@@ -325,7 +326,7 @@ async def _old_key_held(source: MemoryRow, namespace: str, now: datetime) -> boo
     every = [(name, label_scope.every_row(name)) for name in naming.key_names(namespace)]
     with private_work():
         rows = await _live_rows(source.org, namespace, every, [source.memory_key], now)
-    return bool(rows - {_row(source)})
+    return bool(rows - await _own_rows(source, rows, ch))
 
 
 # A row at a key: the name it is stored under, the target or its derived shadow, and its
@@ -338,6 +339,20 @@ def _row(source: MemoryRow) -> _Row:
         source.namespace,
         (source.agent, source.user_id, source.session_id, source.memory_key),
     )
+
+
+async def _own_rows(source: MemoryRow, rows: set[_Row], ch: Any) -> set[_Row]:
+    """The source's own rows among `rows`: the source, and its identity under the other
+    name of its target when the write that stored the source under its name deleted the
+    version there (`_moved_across`). A read of that name can still take that version for
+    live, from a replica whose history lacks the deletion or, under the Postgres
+    authority, from a head the history lacks yet; it rests on nothing beside the source."""
+    own = _row(source)
+    target, shadow = naming.key_names(source.namespace)
+    other = (shadow if source.namespace == target else target, own[1])
+    if other in rows and await _moved_across(source, ch):
+        return {own, other}
+    return {own}
 
 
 async def _live_rows(
