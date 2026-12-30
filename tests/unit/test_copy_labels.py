@@ -523,4 +523,4 @@ async def test_a_label_too_wide_copy_is_refused_by_its_reason(
 
     monkeypatch.setattr(copy_rules, "copy_one", too_wide)
     out = await copy_rules._propose(_row(), Outcome("would_apply", "", "id-1"))
-    assert out == Outcome("refused", "label_too_wide", "id-1")
+    assert out == (Outcome("refused", "label_too_wide", "id-1"), None, False)

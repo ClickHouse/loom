@@ -287,7 +287,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
@@ -1402,7 +1401,20 @@ PLAIN_SCOPE: dict[str, str] = {
         "what a session sends to a team is compared with every note of its person and the "
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
-    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.copy_rules:_evaluate": (
+        "a copy rule decides each candidate on every row at its key, under the destination "
+        "and its derived shadow, so a run never writes over a copy blind; each row says "
+        "whether the request's scope admits it, and the answer tells the caller nothing of "
+        "a row it does not read"
+    ),
+    "server.memory.store.copy_rules:copies": (
+        "the bound of a rule's undecided proposals counts every one of them, under the "
+        "destination and its derived shadow, so a run never holds more than the bound: no "
+        "count of an answer serves it, though the outcomes show it when the bound is full, "
+        "as a write's draft limits do; the run record's count takes the destination's own "
+        "rows that carry no label set or removal entry, which every reader reads; the "
+        "counts and rows served take the request's scope"
+    ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.move:_old_key_held": (
