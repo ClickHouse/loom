@@ -41,67 +41,44 @@ class _Runtime(NamedTuple):
     @property
     def may_be_object(self) -> bool:
         return self.live and (
-            not self.choices
-            or any(
-                isinstance(item, _OtherValue)
-                for group in self.choices
-                for item in _alternatives(group)
-            )
+            not self.choices or any(isinstance(item, _OtherValue) for item in self.choices)
         )
 
 
-class _Fallback:
-    """Possible final operands with the same truth value but different identities."""
+class _InputPair(NamedTuple):
+    """Keep both operands in row-major order when the last can determine identity."""
 
-    def __init__(self, choices: tuple[object, ...]) -> None:
-        self.choices = choices
+    first: object
+    second: object
+    rows: int
+    columns: int
 
-    def __bool__(self) -> bool:
-        return bool(self.choices[0])
-
-
-def _alternatives(group: object) -> tuple[object, ...]:
-    return group.choices if isinstance(group, _Fallback) else (group,)
-
-
-class _FallbackComparison:
-    """Keep a branch update aligned with the alternative that selected it."""
-
-    def __init__(self, source: object) -> None:
-        self.source = source
-        self.positions: list[tuple[int, object, object]] = []
-
-    def compare(self, inputs: tuple[object, ...], op: ast.cmpop, literal: object) -> _Runtime:
-        choices = []
-        positions: list[tuple[int, object, object]] = []
-        for index, group in enumerate(inputs):
-            for item in _alternatives(group):
-                result = _compare(item, op, literal)
-                if result is None or len(positions) >= _MAX_COMPARISON_POSITIONS:
-                    # Direct guards can still depend on this test, but an update needs positions.
-                    return _Runtime(
-                        (False, True) if isinstance(op, (ast.Is, ast.IsNot)) else (), self
-                    )
-                choices.append(result)
-                positions.append((index, group, item))
-        self.positions = positions
-        return _Runtime(tuple(choices), self)
-
-    def align(self, value: object, test: ast.expr) -> object:
-        if not self.positions:
-            return test
-        if not isinstance(value, _Runtime) or value.source != self.source:
+    def align(self, value: object, unknown: ast.expr) -> object:
+        if not isinstance(value, _Runtime) or value.source == self:
             return value
         inputs = value.choices or _IDENTITY_INPUTS
-        choices = []
-        for index, group, item in self.positions:
-            if index >= len(inputs):
-                return test
-            selected = inputs[index]
-            if isinstance(selected, _Fallback) and selected is not group:
-                return test
-            choices.append(item if selected is group else selected)
-        return _Runtime(tuple(choices), self)
+        if value.source == self.first:
+            choices = tuple(item for item in inputs for _ in range(self.columns))
+        elif value.source == self.second:
+            choices = inputs * self.rows
+        elif isinstance(value.source, _InputPair):
+            if value.source != _InputPair(self.second, self.first, self.columns, self.rows):
+                return unknown
+            choices = tuple(item for row in range(self.rows) for item in inputs[row :: self.rows])
+        else:
+            return value
+        return _Runtime(choices, self) if len(choices) == self.rows * self.columns else unknown
+
+
+def _pair(*values: object) -> _InputPair | None:
+    for value in values:
+        if isinstance(value, _Runtime) and isinstance(value.source, _InputPair):
+            return value.source
+    return None
+
+
+class _UnresolvedComparison:
+    """A custom comparison can control an exit without identifying either operand."""
 
 
 class _OtherValue(Enum):
@@ -117,7 +94,7 @@ class _OtherValue(Enum):
 _IDENTITY_INPUTS = (None, False, True, _OtherValue.FALSEY, _OtherValue.TRUTHY)
 _TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
 _MAX_BRANCH_OUTCOMES = 8
-_MAX_COMPARISON_POSITIONS = 32
+_MAX_INPUT_COMBINATIONS = _MAX_BRANCH_OUTCOMES**2
 
 
 class Site(NamedTuple):
@@ -227,11 +204,6 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
 
 
 def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
-    if isinstance(left, _Fallback):
-        results = {_compare(item, operator, right) for item in left.choices}
-        return results.pop() if len(results) == 1 else None
-    if isinstance(right, _Fallback):
-        return _compare(right, operator, left)
     if isinstance(operator, (ast.Eq, ast.NotEq)):
         if isinstance(left, _OtherValue) or isinstance(right, _OtherValue):
             return None
@@ -453,10 +425,9 @@ def _runtime_expression(
                 choices = tuple(_compare(item, op, right.value) for item in inputs)
                 if None not in choices:
                     return _Runtime(choices, source.source)
-                if any(isinstance(item, _Fallback) for item in inputs):
-                    return _FallbackComparison(source.source).compare(inputs, op, right.value)
             # User-defined equality can return an arbitrary value.
-            return _Runtime((False, True) if identity else (), value)
+            origin = _UnresolvedComparison() if isinstance(source.source, _InputPair) else value
+            return _Runtime((False, True) if identity else (), origin)
         case ast.BoolOp():
             selected = _short_circuit(value, known, depth)
             return selected if isinstance(selected, _Runtime) else None
@@ -464,7 +435,7 @@ def _runtime_expression(
 
 
 def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -> object:
-    """Return the selected operand for each choice of one runtime input."""
+    """Return the selected operand for each supported input combination."""
     if depth > 8:
         return value
     decisive = isinstance(value.op, ast.Or)
@@ -493,12 +464,25 @@ def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -
                 if not last or truths != {not decisive}:
                     return value
                 # The first operand determines truth. The last can still supply the value.
+                if live.source != operand.source:
+                    pair = _pair(live, operand) or _InputPair(
+                        live.source,
+                        operand.source,
+                        len(live.choices or _IDENTITY_INPUTS),
+                        len(operand.choices),
+                    )
+                    if pair.rows * pair.columns > _MAX_INPUT_COMBINATIONS:
+                        return value
+                    first, second = pair.align(live, value), pair.align(operand, value)
+                    if (
+                        not isinstance(first, _Runtime)
+                        or not isinstance(second, _Runtime)
+                        or first.source != second.source
+                    ):
+                        return value
+                    live, operand = first, second
                 inputs = live.choices or _IDENTITY_INPUTS
                 fallback = operand.choices
-                if live.source != operand.source:
-                    if any(isinstance(item, _Fallback) for item in fallback):
-                        return value
-                    fallback = (_Fallback(fallback),) * len(inputs)
                 if len(inputs) != len(fallback):
                     return value
                 return _Runtime(
@@ -537,9 +521,14 @@ def _branch_value(
     """Keep a bounded set of branch outcomes, distinguishing literals by type."""
     if _same_value(left, right):
         return left
-    if selector and isinstance(selector.source, _FallbackComparison):
-        left = selector.source.align(left, test)
-        right = selector.source.align(right, test)
+    if selector and isinstance(selector.source, _UnresolvedComparison):
+        return test
+    if selector and (pair := _pair(selector, left, right)):
+        aligned = pair.align(selector, test)
+        if not isinstance(aligned, _Runtime):
+            return test
+        selector = aligned
+        left, right = pair.align(left, test), pair.align(right, test)
     shared = selector is not None and all(
         not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
     )

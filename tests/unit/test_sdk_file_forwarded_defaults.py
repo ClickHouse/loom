@@ -1865,11 +1865,36 @@ def test_an_exit_can_depend_on_the_fallback_that_selected_an_update(
     _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,fallback,selector,expected",
+    [
+        ("not order.other", "optional and None", "optional", ()),
+        ("order.other", "optional and False", "optional is None", ()),
+        ("order.other", "optional and False", "order.other is None", ()),
+        ("not order.other", "optional and None", "alias", ()),
+        ("not order.other", "optional and None", "alias or (not order.active and None)", ()),
+        ("not order.other", "optional and None", "not alias", _PAIR),
+        ("not order.other", "optional and None", "order.extra", _PAIR),
+    ],
+)
+def test_a_branch_can_read_the_input_that_supplies_a_fallback(
+    point: str, initial: str, fallback: str, selector: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"optional = {initial}\n    alias = optional\n    "
+        f"enabled = (not order.active) or ({fallback})\n    "
+        f"if {selector}: enabled = False\n    "
+        "if enabled is not None: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 @pytest.mark.parametrize("guard,expected", [("enabled is True", ()), ("order.extra", _PAIR)])
 def test_repeated_fallbacks_can_exceed_the_limit_for_conditional_updates(
     guard: str, expected: tuple[str, ...]
 ) -> None:
-    # The first comparison uses 17 positions. The second would need 77.
+    # The first fallback uses 25 combinations. A third field would need 125.
     setup = (
         "enabled = order.active or (order.reversed and False)\n    "
         "if enabled is None: enabled = False\n    "
@@ -2049,6 +2074,30 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
     _check_bindings(source)
 
 
+def _branch_assignments(count: int) -> list[str]:
+    # The two booleans are distinct from the integers zero and one.
+    steps = [
+        "if order.reversed: enabled = (not order.active) or 1",
+        "else: enabled = (not order.active) and 0",
+    ]
+    for number in range(2, count - 2):
+        op = "and" if number % 2 else "or"
+        steps.append(f"if order.option_{number}: enabled = (not order.active) {op} {number}")
+    return steps
+
+
+def test_a_fallback_can_pair_eight_branch_results_with_a_field() -> None:
+    steps = _branch_assignments(8)
+    steps.extend(
+        [
+            "enabled = enabled or (order.other and None)",
+            "if enabled is not None: raise RuntimeError",
+            "return ship_order",
+        ]
+    )
+    _check_bindings(_SOURCE.replace("return ship_order", "\n    ".join(steps)), expected=_PAIR)
+
+
 @pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
 @pytest.mark.parametrize(
     "count,guard,expected",
@@ -2066,14 +2115,7 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
 def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
     point: str, count: int, guard: str, expected: tuple[str, ...]
 ) -> None:
-    # The two booleans are distinct from the integers zero and one.
-    steps = [
-        "if order.reversed: enabled = (not order.active) or 1",
-        "else: enabled = (not order.active) and 0",
-    ]
-    for number in range(2, count - 2):
-        op = "and" if number % 2 else "or"
-        steps.append(f"if order.option_{number}: enabled = (not order.active) {op} {number}")
+    steps = _branch_assignments(count)
     steps.extend([f"if {guard}: raise RuntimeError", point])
     _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
 
