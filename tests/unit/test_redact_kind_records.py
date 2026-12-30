@@ -22,6 +22,7 @@ import pydantic
 import pytest
 
 import server.memory.store as memory_repo
+from server.core import pg
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
@@ -43,6 +44,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 _OLD = "00000000-0000-0000-0000-0000000000a1"
 _NEW = "00000000-0000-0000-0000-0000000000a2"
 _MID = "00000000-0000-0000-0000-0000000000a4"
+_R21 = "00000000-0000-0000-0000-0000000000b1"
+_R31 = "00000000-0000-0000-0000-0000000000b2"
 _MEMORY = "00000000-0000-0000-0000-0000000000ff"
 _KEY = "decision:storage:which-store"
 _IDENTITY = ("acme", "team", "agent-1", "u1", "-", _KEY)
@@ -124,7 +127,10 @@ def _ch(
             {"rid": _NEW, "schema": "decision", "first_version": 21, "fields": new},
         ],
     )
-    versions = [{"version": 10, "sha": old_sha}, {"version": 20, "sha": new_sha}]
+    versions = [
+        {"version": 10, "sha": old_sha, "tomb": 0},
+        {"version": 20, "sha": new_sha, "tomb": 0},
+    ]
     ch.on(
         "FROM loom.memory_versions",
         lambda _sql, params: versions if params["ns"] == stored else [],
@@ -255,8 +261,14 @@ async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
         ],
     )
     by_name = {
-        "team~derived": [{"version": 10, "sha": _sha("old")}, {"version": 25, "sha": _sha("old")}],
-        "team": [{"version": 20, "sha": _sha("mid")}, {"version": 30, "sha": _sha("new")}],
+        "team~derived": [
+            {"version": 10, "sha": _sha("old"), "tomb": 0},
+            {"version": 25, "sha": _sha("old"), "tomb": 1},
+        ],
+        "team": [
+            {"version": 20, "sha": _sha("mid"), "tomb": 0},
+            {"version": 30, "sha": _sha("new"), "tomb": 0},
+        ],
     }
     ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
     ch.on("SELECT count() AS n", [{"n": 1}])
@@ -299,8 +311,11 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
         ],
     )
     by_name = {
-        "team~derived": [{"version": 10, "sha": _sha("old")}, {"version": 25, "sha": _sha("old")}],
-        "team": [{"version": 20, "sha": _sha("new")}],
+        "team~derived": [
+            {"version": 10, "sha": _sha("old"), "tomb": 0},
+            {"version": 25, "sha": _sha("old"), "tomb": 1},
+        ],
+        "team": [{"version": 20, "sha": _sha("new"), "tomb": 0}],
     }
     ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
     ch.install(monkeypatch)
@@ -357,38 +372,38 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
     assert purged == [("team", [_OLD])]
 
 
-async def _purged_in(
-    monkeypatch: pytest.MonkeyPatch, *, hidden: int | None, target_head: bool
+async def _count_purged(
+    monkeypatch: pytest.MonkeyPatch,
+    versions: dict[str, list[tuple[int, str, bool]]],
+    records: list[tuple[str, int, str]],
+    heads: dict[str, Any],
+    *,
+    journal: dict[str, list[tuple[int, str, bool]]] | None = None,
 ) -> tuple[int, list[str]]:
-    """`_purge_kind_records` of the plain version 10 of the target (record stamped at 11),
-    in a world where the target's live head is version 30 with other text (record 31)
-    when `target_head`, and where the shadow's live head is version `hidden`, with
-    version 10's text, under a label the caller may not read (its record stamped right
-    after it) unless `hidden` is None; returns the count and the ids purged."""
-    team: list[dict[str, Any]] = [{"version": 10, "sha": _sha("old")}]
-    records: list[dict[str, Any]] = [
-        {"rid": _OLD, "schema": "decision", "first_version": 11, "fields": "old"}
-    ]
-    heads: dict[str, Any] = {}
-    shadow: list[dict[str, Any]] = []
-    if hidden is not None:
-        shadow.append({"version": hidden, "sha": _sha("old")})
-        records.append(
-            {"rid": _MID, "schema": "decision", "first_version": hidden + 1, "fields": "old"}
-        )
-        heads.update(_live(hidden, "team~derived"))
-    if target_head:
-        team.append({"version": 30, "sha": _sha("new")})
-        records.append({"rid": _NEW, "schema": "decision", "first_version": 31, "fields": "new"})
-        heads.update(_live(30))
-    records.sort(key=lambda r: r["first_version"])
-    by_name = {"team": team, "team~derived": shadow}
+    """`_purge_kind_records` of the plain version 10 of the target `team`, the key's
+    `versions` by name (version, outcome, tombstoned) and its decision `records` (id,
+    stamp, outcome), with the live `heads` by name; returns the count and the ids
+    purged. With `journal`, under the Postgres authority, whose journal holds those
+    versions by name, read through `pg_memory.key_versions`."""
+    by_name = {
+        name: [{"version": v, "sha": _sha(text), "tomb": int(tomb)} for v, text, tomb in rows]
+        for name, rows in versions.items()
+    }
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
-        [{**r, "fields": json.dumps(_fields(r["fields"]))} for r in records],
+        [
+            {
+                "rid": rid,
+                "schema": "decision",
+                "first_version": at,
+                "last_version": at,
+                "fields": json.dumps(_fields(t)),
+            }
+            for rid, at, t in sorted(records, key=lambda r: r[1])
+        ],
     )
-    ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
+    ch.on("FROM loom.memory_versions", lambda _sql, params: by_name.get(params["ns"], []))
     ch.on("SELECT count() AS n", [{"n": 1}])
     ch.install(monkeypatch)
 
@@ -396,10 +411,45 @@ async def _purged_in(
         return None
 
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    if journal is not None:
+
+        async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+            assert "(payload->'row')->>'tombstoned_at' IS NOT NULL AS tomb" in sql
+            assert args[0] == "acme" and args[3:] == ("u1", "agent-1", "-", _KEY)
+            return [
+                {"version": v, "content_sha256": _sha(text), "tomb": tomb}
+                for v, text, tomb in journal.get(args[2], [])
+            ]
+
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(pg, "fetch", fetch)
+        _postgres_records(monkeypatch, ch)
     count = await curation._purge_kind_records("acme", _target(namespace="team"), [10], heads)
     ids = {tuple(s.params["ids"]) for s in ch.statements(kind="execute")}
     assert len(ids) <= 1
     return count, [*next(iter(ids), ())]
+
+
+async def _purged_in(
+    monkeypatch: pytest.MonkeyPatch, *, hidden: int | None, target_head: bool
+) -> tuple[int, list[str]]:
+    """`_count_purged` where the target holds version 10 (record stamped at 11) and, when
+    `target_head`, its live head at 30 with other text (record 31), and the shadow's live
+    head is version `hidden`, with version 10's text, under a label the caller may not
+    read (its record stamped right after it), unless `hidden` is None."""
+    team = [(10, "old", False)]
+    records = [(_OLD, 11, "old")]
+    heads: dict[str, Any] = {}
+    shadow = []
+    if hidden is not None:
+        shadow.append((hidden, "old", False))
+        records.append((_MID, hidden + 1, "old"))
+        heads.update(_live(hidden, "team~derived"))
+    if target_head:
+        team.append((30, "new", False))
+        records.append((_NEW, 31, "new"))
+        heads.update(_live(30))
+    return await _count_purged(monkeypatch, {"team": team, "team~derived": shadow}, records, heads)
 
 
 @pytest.mark.parametrize("target_head", [False, True], ids=["shadow_head_alone", "both_names"])
@@ -420,6 +470,46 @@ async def test_a_shadow_head_the_caller_is_not_served_leaves_the_count_as_withou
     without = await _purged_in(monkeypatch, hidden=None, target_head=target_head)
     assert without == (1, [_OLD])
     assert await _purged_in(monkeypatch, hidden=hidden, target_head=target_head) == without
+
+
+@pytest.mark.parametrize("labelled", [False, True], ids=["plain_writes", "labelled_between"])
+async def test_a_rewrite_of_the_heads_text_keeps_its_record_after_a_labelled_write(
+    monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """Plain writes put X at the target's version 10, Y at 20 and X at 30, and a plain
+    writer who does not read the label writes X again at 50, the key's live head; an
+    admin redacts version 10. With `labelled_between`, a labelled write stored L in the
+    shadow at 40, tombstoning the target at 41 (text X), and the write at 50 tombstoned
+    the shadow at 51. The count and the ids purged are those of the plain writes alone:
+    version 10's record. Fails when a write under the other name ends the head's records
+    for good: the record stamped at 52, the head's own, which states the redacted text,
+    is purged too (2)."""
+    team = [(10, "x", False), (20, "y", False), (30, "x", False), (50, "x", False)]
+    shadow: list[tuple[int, str, bool]] = []
+    records = [(_OLD, 11, "x"), (_R21, 21, "y"), (_R31, 31, "x"), (_NEW, 52, "x")]
+    if labelled:
+        team.insert(3, (41, "x", True))
+        shadow = [(40, "l", False), (51, "l", True)]
+        records.append((_MID, 42, "l"))
+    versions = {"team": team, "team~derived": shadow}
+    assert await _count_purged(monkeypatch, versions, records, _live(50)) == (1, [_OLD])
+
+
+async def test_under_postgres_a_tombstone_only_the_journal_holds_marks_the_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rewrite case above, with the target's tombstone at 41, the rewrite at 50 and
+    the shadow's tombstone at 51 not yet delivered to ClickHouse: the journal's read
+    carries each revision's tombstone from its payload row, so the rewrite is a write
+    and the head keeps its record. Fails when the journal's versions read as live: the
+    rewrite at 50 is then a copy, and the head's record at 52 the labelled write's."""
+    clickhouse = {"team": [(10, "x", False), (20, "y", False), (30, "x", False)]}
+    clickhouse["team~derived"] = [(40, "l", False)]
+    journal = {"team": [(41, "x", True), (50, "x", False)], "team~derived": [(51, "l", True)]}
+    records = [(_OLD, 11, "x"), (_R21, 21, "y"), (_R31, 31, "x"), (_MID, 42, "l")]
+    records.append((_NEW, 52, "x"))
+    purged = await _count_purged(monkeypatch, clickhouse, records, _live(50), journal=journal)
+    assert purged == (1, [_OLD])
 
 
 def test_the_version_mirror_is_purged_last() -> None:
@@ -543,7 +633,10 @@ async def test_a_repeat_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     ch.on(
         "FROM loom.memory_versions",
-        [{"version": 10, "sha": _sha("old")}, {"version": 20, "sha": _sha("new")}],
+        [
+            {"version": 10, "sha": _sha("old"), "tomb": 0},
+            {"version": 20, "sha": _sha("new"), "tomb": 0},
+        ],
     )
     ch.install(monkeypatch)
     assert await curation._purge_kind_records("acme", _target(), [10], _live()) == 0
@@ -684,7 +777,7 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
             },
         ],
     )
-    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old")}])
+    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old"), "tomb": 0}])
     ch.on("SELECT count() AS n", [{"n": 1}])
     ch.install(monkeypatch)
     asked: list[tuple[Any, ...]] = []
@@ -755,7 +848,7 @@ async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
         "fields": json.dumps(_fields("new")),
     }
     ch.on("argMin(record_json, version)", [new])
-    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old")}])
+    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old"), "tomb": 0}])
     ch.on("SELECT count() AS n", [{"n": 1}])
     ch.install(monkeypatch)
 

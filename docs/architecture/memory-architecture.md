@@ -3305,12 +3305,15 @@ after the first version of the head's unbroken run of copies. It is kept unless 
 a redacted version's text and not the head's, which makes it an overlapping write's late
 record or a copy a racing write left. A key live under both of its names, a target and its
 derived shadow, keeps the record of each head. Each head's run is read under its own name,
-where its copies are stored, and its record is one stamped before the next write under the
-other name, which stamps a record of its own. The version stamps come from
-`loom.memory_versions` by the key; under the Postgres authority the journal's versions of
-the redacted and the live memory ids are added, so a version not yet delivered to
-ClickHouse still bounds a record. A version of a memory that is neither typed nor tagged
-as a decision reads no record table.
+where its copies are stored, and a record is the head's when the newest write of the key
+at or before its stamp is one of that run: a write under the other name stamps a record of
+its own, and a live version after a tombstone (a rewrite or a restore) is a write, so a
+rewrite of the head's text after the other name's write takes the head's records back. The
+version stamps, each with whether it deletes the key, come from `loom.memory_versions` by
+the key; under the Postgres authority the journal's versions of the redacted and the live
+memory ids are added, their tombstones read from each revision's payload, so a version not
+yet delivered to ClickHouse still bounds a record. A version of a memory that is neither
+typed nor tagged as a decision reads no record table.
 
 The record is deleted, not blanked, because it is a derived copy and the redacted version
 row already is the marker of who redacted what, when and why. The alternatives cost more

@@ -50,6 +50,7 @@ class Version(NamedTuple):
     version: int
     content_sha256: str
     actor: str = ""  # who wrote it; '' where the read takes none
+    tombstoned: bool = False  # whether it deletes the key; False where the read takes none
 
 
 def later_copies(history: Sequence[Version], version: int, *, live: int | None) -> list[int]:
@@ -98,8 +99,9 @@ def records_of_versions(
 ) -> list[str]:
     """The ids of the `records` that belong to the `redacted` versions of a kind's key
     (the named version and its later copies). `history` holds every version of the key
-    and writer, in any order, and `records` that writer's records of the key. A record
-    belongs to a redacted version by either rule:
+    and writer, in any order, each with its hash and whether it deletes the key, and
+    `records` that writer's records of the key. A record belongs to a redacted version by
+    either rule:
 
     - written with it: the record's first stamp is at or after the version's and before
       the key's next version (no next version: no upper bound). One call stamps the row,
@@ -117,9 +119,10 @@ def records_of_versions(
     so the head's record is one first written at or after the first version of the
     head's unbroken run of copies. A copy is stored under the head's own name, so the
     versions of `history` under the key's other name (`apart`) neither extend nor break
-    that run, whatever their text; but a write there after the run began (a version that
-    starts a run of its own under that name, `_next_write`) stamps its own record, so a
-    record first written at or after it is not the head's by its stamp. The head's record
+    that run, whatever their text. A record is the head's by its stamp only when the
+    newest write of the key at or before it (`_writes`, under either name) is one of that
+    run: a write under the other name stamps its own record, and a rewrite of the head's
+    text under the head's name after it stamps the head's again. The head's record
     stays, unless it states a redacted version's text and not the head's: that one is an
     overlapping write's late record or a copy a racing write left, never the head's own.
     With `stated_only` the second rule alone counts: a person erasure judged each record
@@ -128,16 +131,21 @@ def records_of_versions(
     whose rewrite stamps it again). The ids come back in the order of `records`, each
     once."""
     seen: dict[int, str] = {}
+    gone: dict[int, bool] = {}
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
+        gone.setdefault(v.version, v.tombstoned)
     ordered = sorted(seen)
     named = set(redacted)
     spans = [(v, next((s for s in ordered if s > v), None)) for v in sorted(named)]
     hashes = {seen[v] for v in named if is_content_hash(seen.get(v, ""))}
     kept = {seen[v] for v in ordered if v not in named and is_content_hash(seen[v])}
     live_hash = seen.get(live, "") if live is not None else ""
-    head_from = _run_start([v for v in ordered if v not in apart], seen, live)
-    head_until = _next_write([v for v in ordered if v in apart], seen, head_from)
+    own = [v for v in ordered if v not in apart]
+    head_from = _run_start(own, seen, live)
+    writes = sorted(
+        {*_writes(own, seen, gone), *_writes([v for v in ordered if v in apart], seen, gone)}
+    )
     out: list[str] = []
     for r in records:
         stated = statement_hashes(r.record_json, r.schema)
@@ -145,7 +153,7 @@ def records_of_versions(
         if (
             head_from is not None
             and head_from <= r.first_version
-            and (head_until is None or r.first_version < head_until)
+            and writes[bisect_right(writes, r.first_version) - 1] not in apart
             and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
         ):
             continue  # the live head's record
@@ -217,21 +225,25 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
     return start
 
 
-def _next_write(versions: Sequence[int], hashes: dict[int, str], after: int | None) -> int | None:
-    """The first of `versions`, one name's in ascending order, above `after` that starts a
-    run of its own there: no version precedes it under that name, the one before it holds
-    other text, or it has no content hash. A copy (a tombstone, a pin, a restore) writes
-    no record; such a version is a write, which stamps its record after its row."""
-    if after is None:
-        return None
+def _writes(versions: Sequence[int], hashes: dict[int, str], gone: dict[int, bool]) -> list[int]:
+    """Of `versions`, one name's in ascending order, the writes, each of which stamps its
+    record after its row: the first, one whose text is not that of the version before it,
+    one with no content hash, and a live one after a tombstone. A copy (a tombstone, a
+    pin, a touch) holds the text of the version before it and writes no record, so it
+    ends nothing. A live version after a tombstone is a rewrite of the same text or a
+    restore, which the hash cannot tell apart: both are taken for writes."""
+    out: list[int] = []
     before: int | None = None
     for v in versions:
-        if v > after and (
-            before is None or hashes[before] != hashes[v] or not is_content_hash(hashes[v])
+        if (
+            before is None
+            or hashes[before] != hashes[v]
+            or not is_content_hash(hashes[v])
+            or (gone[before] and not gone[v])
         ):
-            return v
+            out.append(v)
         before = v
-    return None
+    return out
 
 
 def statement_hashes(record_json: str, schema: str) -> set[str]:

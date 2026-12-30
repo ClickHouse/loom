@@ -164,6 +164,34 @@ def test_a_head_is_judged_by_the_versions_under_its_own_name() -> None:
     assert records_of_versions(copied, [10, 25], records, live=20, apart={10, 25}) == ["r1"]
 
 
+def test_a_rewrite_after_a_tombstone_takes_the_heads_records_back() -> None:
+    """Plain writes put X at the target's 10, Y at 20 and X at 30; a labelled write
+    stores L in the shadow at 40 and tombstones the target at 41; a plain writer writes X
+    at 50, the live head, and tombstones the shadow at 51. The record at 42 is the
+    labelled write's, and the one at 52 the head's, though the target's run of copies
+    began at 30, before the labelled write: a live version after a tombstone is a write.
+    A redaction of version 10 takes its record alone. Fails when the head's records end
+    at the labelled write for good (52 is taken too) or a tombstone is read as live (the
+    rewrite at 50 is then a copy, and 52 is the labelled write's)."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("l")),
+        Version(41, _sha("x"), tombstoned=True),
+        Version(50, _sha("x")),
+        Version(51, _sha("l"), tombstoned=True),
+    ]
+    records = [
+        _record("r11", 11, "x"),
+        _record("r21", 21, "y"),
+        _record("r31", 31, "x"),
+        _record("r42", 42, "l"),
+        _record("r52", 52, "x"),
+    ]
+    assert records_of_versions(history, [10], records, live=50, apart={40, 51}) == ["r11"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [
