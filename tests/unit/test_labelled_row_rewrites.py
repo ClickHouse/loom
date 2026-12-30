@@ -122,6 +122,7 @@ from server.memory.store.rows import identity_key
 from server.observability import audit, invocation, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_store import MemoryStore, heads_from, wire_memory_store
 
@@ -3820,13 +3821,15 @@ def _accepting(
     rows whose labels name `entries` and of the mirrored documents `items`, the label
     reads (`_run_read`)."""
     auth = dataclasses.replace(MOVER, first_party=True)
-    family = principal_of(run_reads.claims_of(auth))
+    principal = principal_of(run_reads.claims_of(auth))
+    assert principal is not None
+    family = principal.family
 
     async def labels_people(*_a: Any, **_kw: Any) -> bool:
         return True
 
-    async def begun(org: str, run_id: str, **_: Any) -> BeginRow | None:
-        return BeginRow(family.family, datetime.now(UTC)) if family is not None else None
+    async def begun(org: str, run_id: str, **_: Any) -> BeginRow:
+        return BeginRow(family, datetime.now(UTC))
 
     _signed_in(monkeypatch, auth)
     _run_read(monkeypatch, *entries, items=items, reader=MOVER.subject)
@@ -3981,7 +3984,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
         memory_id=memory_id, memory_key=OLD, fingerprint=ASKED, action="text",
         value_sha256="", base_version=1, base_sha256="", agent="a", user_id="-",
         session_id="-", asked_by="", asked_agent="bot", asked=1, agents=1,
-        last_asked=datetime(2031, 5, 2), last_version=1,
+        last_asked=datetime(2021, 5, 2), last_version=1,
     )  # fmt: skip
 
     async def ready(_migration: int) -> None:
@@ -4017,7 +4020,7 @@ async def test_an_accept_of_a_decision_its_label_would_store_apart_leaves_the_ch
     settles the change: a decision's record is kept only beside a row of its namespace,
     so the accept is refused as the person's memory.update_by_id of the text is, 422
     `label_too_wide` with limit 0 and cause `record`, with no version, label set, decision
-    or audit event stored, and the change still waits."""
+    or audit event stored, and the change still waits, as a reject of it after shows."""
     _accepting(monkeypatch, READ_S)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
     head = await _read_head(store, memory_id)
@@ -4045,8 +4048,12 @@ async def test_an_accept_of_a_decision_its_label_would_store_apart_leaves_the_ch
     assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
     assert (store.versions, recorded.labels) == (before, [])
     assert (decided, events) == ([], [])
-    waiting, _ = await change_requests._open_changes(ORG, NS, memory_id=memory_id)
-    assert [g.fingerprint for g in waiting] == [ASKED]
+    # The change still waits: a reject of it is decided and recorded.
+    claims = memory_claims(monkeypatch)
+    said = await change_requests.decide(decision.model_copy(update={"decision": "reject"}))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert (decided, events) == (["rejected"], ["memory.change_request"])
+    assert store.versions == before and not claims.held
 
 
 def _runs_unread(monkeypatch: pytest.MonkeyPatch) -> None:

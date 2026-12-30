@@ -597,11 +597,13 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   their run read is joined with the memory's label. A shared memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
   stored apart under the memory's id, while the memory is still the version they read
-  (409 `MEMORY_MOVED` otherwise). The shared version is retired (`memory.set` tombstones
-  it, `labels.SUPERSEDED_TRACE`), so the namespace's readers the new label leaves out no
-  longer read the memory at all. A label the memory cannot carry refuses the accept (422),
-  and 503 `derivation_pending` answers while the run's record cannot be read, with nothing
-  written and the request still open ([revisions](../../architecture/labels.md#revisions)).
+  (409 `MEMORY_MOVED` otherwise). The shared version is retired, so the namespace's
+  readers the new label leaves out no longer read the memory at all. A decision,
+  requirement, hypothesis or experiment is refused instead (422 `label_too_wide`, cause
+  `record`), since it is kept only in its namespace. A label the memory cannot carry
+  refuses the accept (422), and 503 `derivation_pending` answers while the run's record
+  cannot be read, with nothing written and the request still open
+  ([revisions](../../architecture/labels.md#revisions)).
 - `reject` writes nothing to the memory. Rejects of one change sent together record one
   decision: the one that waited answers `decided: false` with `rejected`, or 503
   `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording
