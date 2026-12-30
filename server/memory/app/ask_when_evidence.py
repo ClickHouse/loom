@@ -178,12 +178,25 @@ ADVICE_NOTE = (
 )
 
 
+def _recalled_session(session_id: str | None, session_ids: list[str]) -> dict[str, str] | None:
+    """The session field of a recall for a read bounded to `session_id` and `session_ids`:
+    that session, and no field for a read of every session. memory.recall reads one
+    session or every session, so a read bounded to a set recalls the turns of
+    `session_id` when the set holds it; None when it does not, where the caller recalls
+    no turn."""
+    if session_ids and session_id not in session_ids:
+        return None
+    return {"session_id": session_id} if session_id else {}
+
+
 async def window_turns(
     *,
     org: str,
     namespace: str,
     agent: str,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     question: str,
     bounds: tuple[str, str],
     held_out: bool,
@@ -191,9 +204,13 @@ async def window_turns(
 ) -> list[DatedTurn]:
     """The user's turns dated inside `bounds`, ranked by the question's words
     (match any) and read whole — the window recall on its own, for a first
-    reading that wants the window's asides. `held_out` as `_recall_turns` reads it."""
+    reading that wants the window's asides. The turns are those of the session the read
+    is bounded to (`_recalled_session`). `held_out` as `_recall_turns` reads it."""
     from datetime import datetime as _dt
 
+    session = _recalled_session(session_id, session_ids)
+    if session is None:
+        return []
     tokens = phrase_tokens(question)
     kwargs: dict[str, Any] = {
         "org": org,
@@ -207,6 +224,7 @@ async def window_turns(
         "since": _dt.fromisoformat(bounds[0]),
         "until": _dt.fromisoformat(bounds[1] + "T23:59:59"),
         "top_k": max(1, int(top_k)),
+        **session,
     }
     if user_id:
         kwargs["user_id"] = user_id
@@ -356,6 +374,8 @@ async def fetch_dated_turns(
     namespace: str,
     agent: str,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     question: str,
     top_k: int,
     held_out: bool,
@@ -366,14 +386,22 @@ async def fetch_dated_turns(
     user's turns dated inside that window join the list whatever words they carry — the
     aside the extractor dropped ("I baked a chocolate cake for my friend") shares no token
     with "cooking something for my friend a couple of days ago". Fail-open: any error
-    means no turns. `held_out` as `_recall_turns` reads it."""
+    means no turns. `held_out` as `_recall_turns` reads it.
+
+    The turns are those of the read's user and of `session_id`, the session the read is
+    bounded to; a read bounded to `session_ids` recalls the turns of `session_id` when
+    the set holds it and no turn otherwise (`_recalled_session`)."""
     from server.settings import settings as _s
 
+    session = _recalled_session(session_id, session_ids)
+    if session is None:
+        return []
     base: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
         "agent": agent or "*",
         "max_chars": 600,
+        **session,
     }
     if user_id:
         base["user_id"] = user_id
