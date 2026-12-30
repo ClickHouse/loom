@@ -42,7 +42,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
     judge  --rung R --results F... --model M [--section NAME=F...]
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F), exit 1 on
-                                  a fail
+                                  a fail; rung L's answers section is
+                                  `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing. This harness runs

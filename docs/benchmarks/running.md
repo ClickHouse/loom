@@ -2376,6 +2376,45 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
   results it reads, is recorded beside its line.
 
+#### Rung L's answers
+
+Rung `L`'s answers section comes from `bench/content_scale_answers.py`: each BEIR set that
+`knowledge.search` serves today ([document search](#document-search)), written onto
+content shards with the windows, contexts and vectors the server stored for it, searched
+through the content search both ways the gate names, and paired with the server's answers
+query by query.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --base-url http://localhost:7790 --namespace beir-scifact --phase ingest
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --base-url http://localhost:7790 --namespace beir-scifact --phase search \
+    --out bench/out/beir/scifact.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_answers \
+    --set scifact=bench/out/beir/scifact.json --out bench/out/content_scale/answers.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/answers.json \
+    --model model.json
+```
+
+- It runs in the server's environment: the ClickHouse that holds each set's `beir-<set>`
+  namespace, whose chunk rows it reads, a Postgres the content shards are registered in,
+  and the embedding model the search report names. It refuses a report of another set or
+  of an arm other than the op's defaults with no reranker, and a namespace that holds
+  other documents.
+- Each window's embedding input and each query are embedded once by the configured
+  embedder and kept in `bench/datasets/vectors/answers.sqlite` (`--vectors`): the first
+  run pays for the sets' embeddings once more beside the server's ingest, and a rerun pays
+  nothing.
+- The stack's 17 shards are registered on its first run. Each run places its sets'
+  namespaces afresh under the run id it prints, trains every slice on the rows it holds,
+  and waits for the term statistics as rung `L` does; the directory may hold only the
+  ladder's orgs.
+- Each answer asks for 100 passages at `knowledge.search`'s lexical weight and fusion
+  depth. `--uncut` lifts every search class's deadline, so a slow stack's cuts, which the
+  latency gate judges, do not count against the answers; each row counts the coverage
+  notes its answers carried.
+
 #### Rung H1
 
 Rung `H1` loads 10^8 documents onto a ClickHouse Cloud warehouse of the ladder's own, an
