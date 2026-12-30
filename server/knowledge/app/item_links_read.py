@@ -2338,7 +2338,9 @@ class _Walk:
             return await self.node_page(seed, cursor, ahead.reads[seed])
         nodes = [_seed_node(s).model_copy(update=ahead.updates.get(s.address)) for s in seeds]
         counted = [r for rows in ahead.counted.values() for r in rows]
-        kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
+        kinds: list[tuple[GraphNode, Address, Sequence[str]]] = [
+            (node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)
+        ]
         reached: set[str] = {seed.address for seed in seeds}
         walked: set[int] = {seed.node_key for seed in ahead.frontier}
         seen: set[tuple[str, str, str]] = set()
@@ -2368,25 +2370,12 @@ class _Walk:
                     # reached, yet their hub flags and cuts decide what the next hop
                     # serves: it notes what each node read counts.
                     counted += (r for rows in ahead.counted.values() for r in rows)
-            found = _finding(steps, end_at)
-            for s in kept:
-                end = end_at[s.point]
-                ref = ref_at[s.point.node]
-                nl = read_at[s.point.node]
-                rows = list(served_rows(ref, nl, s.link))
-                node = None
-                if s.reaches:
-                    finding = found.get(s.other, [])
-                    node = _node(end, [f.link for f in finding], hop)
-                    for f in finding:  # the node's state reads each link that found it
-                        rows += served_rows(ref_at[f.point.node], read_at[f.point.node], f.link)
-                    if s.other in ahead.updates:
-                        node = node.model_copy(update=ahead.updates[s.other])
-                        rows += ahead.counted[s.other]
-                    kinds.append((node, (end.namespace, end.source_uri), end.tags))
-                edge = _edge(ref, s.link, end, hop, self.ix)
-                served.append(_Served(s.point, edge, node, link_proofs(nl, s.link), tuple(rows)))
-                served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
+            hop_served, hop_ends, hop_kinds = self.serve_steps(
+                hop, steps, kept, ref_at, read_at, end_at, ahead
+            )
+            served += hop_served
+            served_ends += hop_ends
+            kinds += hop_kinds
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -2407,6 +2396,45 @@ class _Walk:
             plan=self.scope.plan,
             rows=tuple(counted),
         )
+
+    def serve_steps(
+        self,
+        hop: int,
+        steps: Sequence[WalkStep],
+        kept: Sequence[WalkStep],
+        ref_at: Mapping[int, SeedRef],
+        read_at: Mapping[int, NodeLinks],
+        end_at: Mapping[WalkPoint, Resolved],
+        ahead: _Hop,
+    ) -> tuple[list[_Served], list[_ServedEnd], list[tuple[GraphNode, Address, Sequence[str]]]]:
+        """The links `kept` of one hop's `steps` as the page serves them, each read from
+        the node `ref_at` and `read_at` hold by node key, with the end `end_at` resolves,
+        and the node each lists with the kind it needs: a node a step reaches first is
+        listed with each link that found its item and with what the next hop's read of it
+        (`ahead`) shows, and the step notes the rows each of them draws on."""
+        found = _finding(steps, end_at)
+        served: list[_Served] = []
+        served_ends: list[_ServedEnd] = []
+        kinds: list[tuple[GraphNode, Address, Sequence[str]]] = []
+        for s in kept:
+            end = end_at[s.point]
+            ref = ref_at[s.point.node]
+            nl = read_at[s.point.node]
+            rows = list(served_rows(ref, nl, s.link))
+            node = None
+            if s.reaches:
+                finding = found.get(s.other, [])
+                node = _node(end, [f.link for f in finding], hop)
+                for f in finding:  # the node's state reads each link that found it
+                    rows += served_rows(ref_at[f.point.node], read_at[f.point.node], f.link)
+                if s.other in ahead.updates:
+                    node = node.model_copy(update=ahead.updates[s.other])
+                    rows += ahead.counted[s.other]
+                kinds.append((node, (end.namespace, end.source_uri), end.tags))
+            edge = _edge(ref, s.link, end, hop, self.ix)
+            served.append(_Served(s.point, edge, node, link_proofs(nl, s.link), tuple(rows)))
+            served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
+        return served, served_ends, kinds
 
     async def node_page(
         self, seed: SeedRef, cursor: WalkCursor, read: NodeLinks | None = None
@@ -2455,27 +2483,8 @@ class _Walk:
                 node.truncated = True
             else:
                 cut = GraphCut(reason="nodes", next=nxt)
-        kinds = [(node, _at(seed), seed.tags)]
-        served: list[_Served] = []
-        listed: set[str] = set()
-        for link in page:
-            end = nl.resolved[link.link]
-            other: GraphNode | None = None
-            if end.address not in listed:  # a node is listed with the first link that reaches it
-                listed.add(end.address)
-                found = [
-                    x
-                    for x in page
-                    if (e := nl.resolved[x.link]).address == end.address and not e.stands_in
-                ]
-                other = _node(end, found, 1)
-                kinds.append((other, (end.namespace, end.source_uri), end.tags))
-            point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
-            edge = _edge(seed, link, end, 1, self.ix)
-            served.append(
-                _Served(point, edge, other, link_proofs(nl, link), served_rows(seed, nl, link))
-            )
-        await with_kinds(self.scope.org, kinds)
+        served, kinds = _page_served(seed, nl, page, block, self.ix)
+        await with_kinds(self.scope.org, [(node, _at(seed), seed.tags), *kinds])
         ends = [
             _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
             for link, s in zip(page, served, strict=True)
@@ -2496,6 +2505,36 @@ class _Walk:
             plan=self.scope.plan,
             rows=tuple(counted_rows(seed, nl, gathered)),
         )
+
+
+def _page_served(
+    seed: SeedRef, nl: NodeLinks, page: Sequence[LogicalLink], block: bool, ix: RelationIndex
+) -> tuple[list[_Served], list[tuple[GraphNode, Address, Sequence[str]]]]:
+    """The links of a node's own page (`page`, read from `seed` by `nl`) as served at
+    depth 1, each at its position in the item's sorted block (`block`) or in key order,
+    and the node each lists with the kind it needs: a node is listed with the first link
+    that reaches it, and found by each link of the page that names its item."""
+    kinds: list[tuple[GraphNode, Address, Sequence[str]]] = []
+    served: list[_Served] = []
+    listed: set[str] = set()
+    for link in page:
+        end = nl.resolved[link.link]
+        other: GraphNode | None = None
+        if end.address not in listed:  # a node is listed with the first link that reaches it
+            listed.add(end.address)
+            found = [
+                x
+                for x in page
+                if (e := nl.resolved[x.link]).address == end.address and not e.stands_in
+            ]
+            other = _node(end, found, 1)
+            kinds.append((other, (end.namespace, end.source_uri), end.tags))
+        point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
+        edge = _edge(seed, link, end, 1, ix)
+        served.append(
+            _Served(point, edge, other, link_proofs(nl, link), served_rows(seed, nl, link))
+        )
+    return served, kinds
 
 
 def _depth_applied(requested: int, served: int, *, by_hops: bool = False) -> tuple[Applied, ...]:
