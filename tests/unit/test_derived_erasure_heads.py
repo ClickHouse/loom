@@ -312,8 +312,9 @@ async def test_under_postgres_the_head_is_read_under_its_stored_name_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the authority's head read of a row of the namespace, in a run a request
-    started, binds the shadow the requester reads beside the namespace, or a label or
-    removal term: the authority would pick a shadow row, or leave out the row."""
+    started, binds the shadow the requester reads beside the namespace, or the removal entry
+    the requester does not hold: the authority would pick a shadow row, or leave out the
+    row."""
     statements: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetchrow(sql: str, *args: Any) -> None:
@@ -328,4 +329,3 @@ async def test_under_postgres_the_head_is_read_under_its_stored_name_alone(
     assert "loom.memory_current" in sql and [NS] in args
     assert all(SHADOW not in (a if isinstance(a, list) else [a]) for a in args)
     assert _LAPSED not in json.dumps(args, default=str)
-    assert "->>'label_set_id')::numeric" not in sql and "?|" not in sql

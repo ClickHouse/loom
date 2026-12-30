@@ -4,12 +4,11 @@ included, whose `derived_from` edge points at one of the person's items.
 
 An erased row loses the head it was judged on to a tombstone written exactly over it,
 through the funnel every delete takes (its vectors, chunks and summaries retired with
-it), the head read under the name the row is stored in, whatever the request that started
-the saga may read (`_head`), then every version of its key up to that tombstone is
-redacted in place (`curation.redact_version`, ungated: the erasure was authorized when it
-was confirmed). A write since the judgement is not the erasure's: the caller judges it
-again. A kept row keeps its head; only the earlier versions the erasure names are
-redacted. The extractor's decisions never come here: `decision_purge` purges them.
+it), then every version of its key up to that tombstone is redacted in place
+(`curation.redact_version`, ungated: the erasure was authorized when it was confirmed).
+A write since the judgement is not the erasure's: the caller judges it again. A kept row
+keeps its head; only the earlier versions the erasure names are redacted. The
+extractor's decisions never come here: `decision_purge` purges them.
 
 An erased shadow row, a fact a capture drawn from per-item reads stored apart, takes the
 turns that capture stored beside it (`purge_turns`): the evidence rows its links name and
@@ -104,11 +103,7 @@ def _identity(org: str, key: MemoryKey) -> Identity:
 
 async def _head(org: str, key: MemoryKey) -> MemoryRow | None:
     """The head at `key`, a deleted one too, read current from the memory authority under
-    the name `key` is stored in alone, whatever the request that started the saga may read.
-    That request's label scope of a namespace also reads the shadow rows its caller reads,
-    and would pick a served one at the same identity over the namespace's own head, such as
-    a person's kept version, which carries the shared row's memory_id; it would also leave
-    out a row carrying a removal entry its caller does not hold, which the erasure erases."""
+    the name `key` is stored in, with no label condition, whatever its requester reads."""
     return await memory_repo.get_by_key_for_write(
         _identity(org, key), key[4], fresh=True, strong=True, include_tombstoned=True
     )

@@ -1144,10 +1144,10 @@ stored in, the namespace or its derived shadow, with no label condition, whateve
 request that started the saga may read: that request's scope of the namespace also reads
 the shadow rows the requester reads, and would take a newer or live one at the same
 identity for the head, and it leaves out a row carrying a removal entry the requester
-does not hold. So a run that request started finds the head a recovery pass, which has no
-caller, finds. The version that ended the head is recorded, and every version up to it is
-redacted. A document is removed only while its head is
-still that revision. A row a write superseded since is judged again as stored now,
+does not hold. A run a request started and a recovery pass, which has no caller, so read
+the same head. The version that ended the head is recorded, and every version up to it is
+redacted. A document is removed only while its head is still that revision. A row a write
+superseded since is judged again as stored now,
 against the same sources, and the new decision is recorded before any write, at most
 three times a run (`speaker_derived.REJUDGE_TRIES`); one whose third such judgement still
 asks for a write waits for the next run, as does a document its purge left (the purge's
