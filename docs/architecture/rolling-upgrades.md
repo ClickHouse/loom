@@ -28534,7 +28534,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reply_shaping.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1111. **A links read counts in no request's work** (no migration, no setting, no wire
+1111. **A labelled document write that cannot remove the hidden document at its address
+      stores nothing, and a hold on a document the caller is not served answers as a
+      hidden kept version does** (no migration, no setting, no wire field; no stored row
+      changes shape; `writes._target_holds`, `writes._holds_under_claim`,
+      `writes._holds_kept`, `writes._head_after_removing_unserved`). A
+      `knowledge.upsert` or `knowledge.bulk_add` entry stored under a label over a live
+      document at its address that the caller is not served removes that document under
+      the address's claim before it stores its row. N reads the target's legal holds for
+      every `knowledge.upsert` over the wire and every `knowledge.bulk_add` entry
+      written alone, whatever the address holds: once per request before the claim,
+      before the write is judged against a kept version and before it embeds (a bulk
+      call before any write), and once under the claim. It decides a hold over a head
+      the caller is not served from the held set and the head's own source tags, with no
+      read of the heads: it refuses the write 422 `row_key_held` when a hold covers such
+      a live head, or a source tag the write drops from such a head, live or deleted,
+      before the claim or under it, and the removal of a live head decides from the
+      holds read under the claim. Holds that cannot be read, more active holds than the
+      build takes included, refuse every such write 503 `HOLDS_UNREADABLE`. Under the
+      claim, a removal the store refuses for a hold placed since answers 422
+      `row_key_held`, holds the store cannot read 503, and a head moved since the
+      claim's read, or one ClickHouse does not hold, 409, or a `conflict` for a write
+      that sends `expected_revision`. In each case N stores nothing. N-1 reads the holds
+      for a write that drops a `source:` tag of the head at the address, before the
+      claim and under it, and for the removal of a hidden live head; it logs a refused
+      removal and stores the row above the hidden document, whose open marks and live
+      edges stay at the address under that row. A write that drops a held `source:` tag
+      of a head the caller is not served is refused on both builds: 423 `LEGAL_HOLD` on
+      N-1, 422 `row_key_held` on N. While both serve, the same write can be stored by
+      N-1 and refused by N, a write sent while the holds cannot be read among them, and
+      the same refusal can carry either answer. A row N-1 stored that way stays, and no
+      pass closes the marks or edges it left. A write over a hidden document an erasure
+      took meanwhile lands on both builds. A rollback needs no step, and no operator
+      step is needed. `tests/unit/test_label_one_document.py`,
+      `tests/unit/test_label_storage_rows.py` and
+      `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1112. **A links read counts in no request's work** (no migration, no setting, no wire
       field; no stored row changes shape). Inside an HTTP request, N runs as private work
       (`ch.uncounted_in_request`) the head read that finds the items a links read starts
       from (`item_links_read.seed_refs`), the alias read of a seed's keys (`with_keys`)
