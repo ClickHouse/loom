@@ -1969,11 +1969,11 @@ async def commit_text(
     failed end does, so a restore of that document observes them again. Once the row is
     in, that document's held rows go but those of the values the write's own screen held
     (`_record_row_in`), as none of them was placed again in the new text (`_held_rows`),
-    and, but for a live one a hold kept, the write anchors as over no parse record
-    (`WriteContext.unserved_record`). The
-    head's whole-row read under the claim (`heads_under_claim`'s `unserved`), the
-    removal, the end and that retirement run as private work: none of their statements
-    counts in the request."""
+    and the write anchors as over no parse record (`WriteContext.unserved_record`): a
+    live head a hold kept leaves its anchors and marks at the address, and the write
+    answers its open marks. The head's whole-row read under the claim
+    (`heads_under_claim`'s `unserved`), the removal, the end and that retirement run as
+    private work: none of their statements counts in the request."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(
@@ -2088,10 +2088,7 @@ async def commit_text(
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     anchors = await document_effects.after_publish(
-        # A head a hold kept live is anchored over: its rows go as the write replaces it.
-        _stored_context(
-            p, doc_row, seen, unserved_record=hidden is not None and not _live_id(hidden)
-        )
+        _stored_context(p, doc_row, seen, unserved_record=hidden is not None)
     )
     return CommitResult(
         revision=plan.revision,
@@ -2116,11 +2113,11 @@ async def _store_without_hidden_lineage(
 ) -> None:
     """`_store_text` over `head`, the row taking none of what `hidden`, a deleted document
     there the write decided over as none, left: that ends just before the store, so a
-    write refused before it ends nothing (`document_effects.end_left_behind`), and a
-    store known not to have landed
-    (`_RowSent.none_landed`) takes its derived_from edges back (`EndedLineage.take_back`).
-    A store a moved head refused (HeadMoved), or whose row is in (PublicationPending,
-    OlderNotRetired), leaves them ended. Each failure raises as `_store_text` raised it."""
+    write refused before it ends nothing (`document_effects.end_left_behind`), and a store
+    known not to have landed (`_RowSent.none_landed`) takes its derived_from edges back
+    (`EndedLineage.take_back`). A store a moved head refused (HeadMoved), or whose row is
+    in (PublicationPending, OlderNotRetired), leaves them ended. Each failure raises as
+    `_store_text` raised it."""
     ended = (
         await document_effects.end_left_behind(hidden, actor=writer_actor())
         if hidden is not None and not _live_id(hidden)
@@ -2598,15 +2595,14 @@ class _Labelled:
     """A document write with its label computed: the body to store (in the target's
     derived shadow for a label that names a namespace), the label, where the body is
     stored, the authorship of a label that holds a person's entry (None for the caller's
-    own), the documents at its address under the other name than that one, which it
-    replaces, and whether its caller is served one of them."""
+    own), and the documents at its address under the other name than that one, which it
+    replaces."""
 
     body: KnowledgeUpsertInput
     label: LabelSet
     stored_in: str
     stamp: dict[str, str] | None
     elsewhere: tuple[DocumentRow, ...]
-    served_elsewhere: bool
 
 
 def _refs(
@@ -2655,7 +2651,7 @@ async def _labelled(
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     body._replaced = served
-    return _Labelled(body, label, store_in, stamp if person else None, elsewhere, bool(served))
+    return _Labelled(body, label, store_in, stamp if person else None, elsewhere)
 
 
 async def _write_labelled(
@@ -2683,7 +2679,7 @@ async def _write_labelled(
         scope=await label_scope.scope(org, [target]),
     )
     if out.outcome == "published" and w.elsewhere:
-        if w.served_elsewhere:
+        if w.body._replaced:  # the ones of them its caller is served
             await _supersede_other_name(org, w.stored_in, w.body.source_uri)
         else:
             with private_work(logs_after=True), op_named():

@@ -28231,11 +28231,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1102. **A write over a document its writer is not served sends, but for a read of the
-      legal holds and the Postgres confirm reads, the statements a write at an empty
-      address sends, and `knowledge.upsert` and `knowledge.bulk_add` answer no store
-      part** (no migration, no setting, no wire field;
-      `writes._head_after_removing_unserved`, `writes._write_labelled`,
+1102. **A write over a document its writer is not served sends, but for a live one a
+      hold kept, a read of the legal holds and the Postgres confirm reads, the
+      statements a write at an empty address sends, and `knowledge.upsert` and
+      `knowledge.bulk_add` answer no store part** (no migration, no setting, no wire
+      field; `writes._head_after_removing_unserved`, `writes._write_labelled`,
       `source_claims.heads_under_claim`, `labels.with_capped_kept`,
       `document_effects.end_left_behind`, `screening.held_rows`,
       `screening.retire_unserved`, `WaveReads.set_aside`,
@@ -28244,18 +28244,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       whole under the claim as private work when it names a person, and reads its label
       set by id as private work; right before the store it outdates that document's open
       drafts, as its delete would, as private work; it places none of that document's
-      held rows again; once its row is in, it retires that document's held rows but those
-      of the values its own screen held, as private work; and it anchors as over no parse
-      record, so it carries none of that document's section keys and reads no anchor row
-      or edge because of its record, but over a live one a hold kept, whose anchors go.
-      The record N writes goes past that record's version. N answers every
-      `knowledge.upsert` and `knowledge.bulk_add` with no `ch` or `pg` part in its
-      `Server-Timing`. N-1 runs all of it as the request's counted work, places the
-      hidden document's held row of a placeholder the new text keeps again, answers both
-      parts, and its new document takes the section keys of the hidden document's
-      record, which later writes of the document carry on. Each build reads the rows the other writes, so a rollback needs no step.
-      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      held rows again; once its row is in, it retires that document's held rows but
+      those of the values its own screen held, as private work; and it anchors as over
+      no parse record, so it carries none of that document's section keys and reads no
+      anchor row or edge because of its record. A live document a hold kept keeps its
+      anchors and marks at the address, and the write answers its open marks. The record
+      N writes goes past that record's version. N answers every `knowledge.upsert` and
+      `knowledge.bulk_add` with no `ch` or `pg` part in its `Server-Timing`. N-1 runs
+      all of it as the request's counted work, places the hidden document's held row of
+      a placeholder the new text keeps again, answers both parts, and its new document
+      takes the section keys of the hidden document's record, which later writes of the
+      document carry on. Each build reads the rows the other writes, so a rollback needs
+      no step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

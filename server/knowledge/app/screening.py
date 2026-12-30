@@ -567,9 +567,10 @@ async def retire_unserved(org: str, namespace: str, s: Screened | None, head: An
     writer is not served: `retire_dropped` of `head` with the new text holding only the
     values its own screen (`s`) held, since none of `head`'s rows was placed again in it
     (`held_rows`' `carried`), so each of `head`'s held rows goes but one of a value the
-    screen held again, which the write's own row replaced. As private work, under the
-    op's name (`ch.op_named`): the request's counted statements, spans and metrics show
-    nothing of a document its caller cannot read. Never raises, as `after_stored`."""
+    screen held again, which the write's own row replaced. As private work, logged under
+    the retirement's query tag (`ch.op_named`): the request's counted statements, spans
+    and metrics show nothing of a document its caller cannot read. Never raises, as
+    `after_stored`."""
     if s is None:
         return
     own = tuple(span.ref for span in s.held)

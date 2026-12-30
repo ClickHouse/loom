@@ -211,9 +211,9 @@ async def heads_under_claim(
     counted statements show nothing of a row its caller cannot read: a write at an
     address that held nothing when it read sends no such read unless a write landed there
     since. It is decided from the row read before the claim, so two races shift one
-    counted statement, which only an operator sees (the answer carries no store part):
-    the caller's own write that replaced a hidden head since is read as private work, and
-    a hidden write landed since an empty read is read as counted work."""
+    counted statement: the caller's own write that replaced a hidden head since is read
+    as private work, and a hidden write landed since an empty read is read as counted
+    work."""
     # not served: a write's prior row; the write serves no text
     uris = list(read)
     versions = await documents_repo.document_heads(

@@ -4,8 +4,9 @@ stores the same: what depends on the hidden document (its removal, under the wri
 or the other one, the whole-row read of a head that names a person, its open drafts, the
 retirement of its held rows, the reads its parse record would add to the write's
 anchoring, the read of its label set by id) runs as private work or not at all, and none
-of its held values is placed again in the new document. A head a hold keeps live is
-anchored over, so its anchors go. The `Server-Timing` of `knowledge.upsert` and
+of its held values is placed again in the new document. The exception is a live head a
+hold keeps, which no case here writes over: its anchors and marks stay at the address,
+and the write answers its open marks. The `Server-Timing` of `knowledge.upsert` and
 `knowledge.bulk_add` carries no store part, whatever the address holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
@@ -23,9 +24,10 @@ names a person, reads a hidden head's label set by id, outdates the hidden docum
 open drafts or retires its held rows, as counted work; one that skips the chunk count a
 write at an empty address sends; one whose own anchoring reads anchor rows or edges
 because the address holds a hidden document's parse record, or carries that record's
-section keys; one that leaves live the anchors of a head a hold kept; one that places a
-hidden document's held row again, or retires held rows when its own row did not land;
-and an answer whose store part tells the statements or bytes a hidden document cost."""
+section keys; one that places a hidden document's held row again, retires the write's
+own held row with the hidden document's, or retires held rows when its own row did not
+land; and an answer whose store part tells the statements or bytes a hidden document
+cost."""
 
 from __future__ import annotations
 
@@ -49,9 +51,8 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
-from server.knowledge.app import writes
+from server.knowledge.app import screening, writes
 from server.knowledge.domain import screen
-from server.knowledge.domain.anchor_rows import KEY
 from server.knowledge.domain.drafts import DraftRow
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
@@ -60,6 +61,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.document_store_fake import DocumentWrites
@@ -100,7 +102,6 @@ class _Seam(RecordingCH):
         self.tables: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
         self.on("FROM loom.document_parses FINAL", self._parses)
         self.on("FROM loom.document_drafts FINAL", self._drafts)
-        self.on("FROM loom.document_anchors FINAL", self._anchors)
         self.on("placeholder_ref IN {refs:Array(String)}", self._held_by_ref)
 
     def note(self, what: str, answer: Any = None) -> None:
@@ -181,23 +182,6 @@ class _Seam(RecordingCH):
         if "state = 'open'" in sql:
             rows = [r for r in rows if r["state"] == "open"]
         return [r | {"bytes": len(r["content"].encode())} for r in rows]
-
-    def _anchors(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """`document_anchors.for_documents`: each anchor row's newest version, live ones
-        alone when the read leaves tombstones out."""
-        found: dict[tuple[Any, ...], dict[str, Any]] = {}
-        for r in self.tables["document_anchors"]:
-            if (r["org"], r["namespace"]) != (params["org"], params["ns"]):
-                continue
-            if r["source_uri"] not in params["uris"] or r["code_namespace"] not in params["cns"]:
-                continue
-            k = tuple(r[c] for c in KEY)
-            if k not in found or found[k]["version"] <= r["version"]:
-                found[k] = r
-        rows = list(found.values())
-        if "tombstoned_at IS NULL" in sql:
-            rows = [r for r in rows if r["tombstoned_at"] is None]
-        return rows
 
     def _held_by_ref(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """`held_items.held_by_ref`: the address's held rows of the references asked for,
@@ -593,36 +577,6 @@ async def test_a_write_over_a_hidden_head_anchors_as_over_no_parse_record(
     assert [s.key for s in record["sections"]] == [s.key for s in fresh["sections"]]
 
 
-@pytest.mark.asyncio
-@pytest.mark.document_anchors  # the write's effects run
-async def test_a_write_over_a_head_a_hold_keeps_retires_its_anchors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a write over a live document its writer is not served, which a legal
-    hold keeps at the address, anchors as over no parse record: that document's anchor
-    rows then stay live at the address its row now holds. Its anchoring reads that
-    record and tombstones the rows its own text declares none of."""
-    docs, seam = _world(monkeypatch)
-    await _counting(docs, seam, monkeypatch)
-    # The kept document's own write declared an anchor.
-    await writes.handle_knowledge_upsert(
-        _body("# Mine\n\n<!-- loom:covers src/a.py -->\n\nTheirs.\n")
-    )
-    assert [r["tombstoned_at"] for r in seam.tables["document_anchors"]] == [None]
-    row = docs.documents[HIDDEN[1]]
-    docs.documents[HIDDEN[1]] = row.model_copy(update={"label_set_id": 7})
-
-    async def held_set(org: str, namespace: str) -> Any:
-        return SimpleNamespace(covers=lambda names, uri: True)
-
-    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
-    out, _ = await _write(seam)
-    assert out.outcome == "published"
-    assert docs.documents[HIDDEN[1]].label_set_id == 0
-    anchors = seam._anchors("", {"org": ORG, "ns": HIDDEN[0], "uris": [HIDDEN[1]], "cns": [""]})
-    assert [r["tombstoned_at"] is not None for r in anchors] == [True]
-
-
 def _held_row(head: DocumentRow) -> dict[str, Any]:
     """The held row of the value `head`'s text keeps the placeholder of (`HELD`)."""
     return {
@@ -681,6 +635,58 @@ async def test_a_write_over_a_hidden_head_places_none_of_its_held_values_again(
     assert out.model_dump(exclude=_DIFFER) == first.model_dump(exclude=_DIFFER)
     assert placed == []
     assert retired == [({HIDDEN[1]: []}, True)]
+
+
+CLOUD = "AKIA" + "Q7" * 8  # a cloud key's shape, which the screen finds
+HOLD_KEY = b"k" * 32
+
+
+def _holding(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The screen open under the hold policy, with its hold key and no decisions; returns
+    the reference of `CLOUD`'s placeholder at the hidden document's address."""
+
+    async def opened() -> bool:
+        return True
+
+    async def key() -> bytes:
+        return HOLD_KEY
+
+    async def no_decisions(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
+    monkeypatch.setattr(settings, "knowledge_secret_policy_default", "hold")
+    monkeypatch.setattr(screening, "screen_open", opened)
+    monkeypatch.setattr(screening, "hold_key", key)
+    monkeypatch.setattr(held_items, "decisions_for", no_decisions)
+    return screen.ref(screen.span_key(HOLD_KEY, CLOUD), screen.document_key(ORG, *HIDDEN))
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_write_over_a_hidden_head_keeps_the_held_rows_of_its_own_values(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when the retirement of a deleted hidden document's held rows, once a write's
+    row is in over it, retires the write's own held row too: the new text holds a value
+    the screen held, whose row the write stored, and only the hidden document's rows go.
+    The retirement deletes each held row at the address whose reference it does not
+    keep."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    own = _holding(monkeypatch)
+    retired = _retirements(monkeypatch)
+    seam.on("max(version) + 1) AS v", lambda sql, params: [{"v": 2}])  # `next_version`
+    theirs = _held_row(_hidden(docs, removed=removed, content=f"# Theirs\n\nThe key: {HELD}\n"))
+    seam.tables["knowledge_held_items"].append(theirs)
+    out, _ = await _write(seam, f"# Mine\n\nMy key: {CLOUD}\n")
+    assert out.outcome == "published"
+    (mine,) = [r for r in seam.tables["knowledge_held_items"] if r is not theirs]
+    assert (mine["placeholder_ref"], mine["state"], mine["removed"]) == (own, "held", 0)
+    assert retired == [({HIDDEN[1]: [own]}, True)]
+    kept = retired[0][0][HIDDEN[1]]
+    assert mine["placeholder_ref"] in kept and theirs["placeholder_ref"] not in kept
 
 
 SHADOW = HIDDEN[0]
