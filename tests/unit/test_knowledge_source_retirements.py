@@ -1195,7 +1195,8 @@ def test_the_pass_logs_no_count_rows_of_the_mirror_decide(
     """Fails when the pass's log line carries the decisions a narrowing's split left for a
     person (`refused` among them) or `unrecorded`, which rows of the mirror decide and the
     status row alone keeps, or when a pass logs a line only because one of them is above
-    zero."""
+    zero, or when the pass declares a count the log line neither carries nor leaves out
+    here."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
     _put_assigned(work, item, "source-doc:a")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
@@ -1215,6 +1216,9 @@ def test_the_pass_logs_no_count_rows_of_the_mirror_decide(
         _pass_in(ctx)
     counted = {k: ctx.public_counts[k] for k in ("narrowed_for_a_person", "narrowed_unrecorded")}
     assert counted == {"narrowed_for_a_person": 1, "narrowed_unrecorded": 1}
+    # Each count the pass declares is logged or one of those two, so a new count is
+    # classed when it is added.
+    assert sorted(ctx.public_counts) == sorted({*cleanup._LOGGED, *counted})
     lines = [
         r.getMessage()
         for r in caplog.records
