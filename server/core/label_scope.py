@@ -1907,33 +1907,34 @@ def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: st
     (`memory.store.past_time`). '' when the read names no set of the shadow, which it then
     reads no row of (`key_sql`). Otherwise it is sent whatever the shadow holds, an empty
     list when it holds no kept set the request does not read, so whether the shadow holds
-    another person's kept set changes no statement or the columns it reads, only the values
+    another person's kept set changes no statement and no column it reads, only the values
     it binds and, past one form field of sets, how many parameters bind them.
 
-    The sets are `kept_unread`'s, bound in as many parameters as they take and read as a set
-    the statement builds when it runs (`ch_params.one_of_set`): an empty list folded into
-    the plan would leave `label_set_id` unread. ClickHouse would also move a list bound
-    inline into `PREWHERE`, which at tens of thousands of sets costs a statement several
-    times its time and memory; the subquery's set does not. For a capped shadow judged in
-    SQL (`admit` given: the sets are stored in ClickHouse) a subquery over `loom.label_sets`
+    The sets are `kept_unread`'s, bound in as many parameters as they take and tested with
+    `has` (`ch_params.one_of_unfolded`): an `IN` over an empty list folded out of the plan
+    would leave `label_set_id` unread, and a list read through a subquery would keep the
+    query condition cache from holding the statement's filter, so a change read that touches
+    few keys would read its whole range on every run. For a capped shadow judged in SQL
+    (`admit` given: the sets are stored in ClickHouse) a subquery over `loom.label_sets`
     adds the shadow's sets that hold a kept entry and that the request does not hold
     (`_admitted_sql`), as `_shadow_term` judges a capped shadow's sets, so a kept set past
-    the loader's cap is left out too. Without `admit` (the sets stored in Postgres) a capped
-    shadow binds the loaded kept sets alone: a kept set past the cap is judged as any hidden
-    version is, and still hides the key where it decides, which fails closed. So does a kept
-    set stored since the request's copy of the shadow's sets was loaded, until the org's
-    label-set watermark moves (`auth.namespace_labels`). Its values are set in `params`.
-    `of` qualifies the two columns by their table (`memory_versions.`) where the statement's
-    select list names an aggregate after one of them (`newest_label`), as an alias shadows
-    its column. A statement applies it where it reads each row on its own: after `FINAL`, or
-    in a read without it. The subquery needs no decision settings, as `_shadow_term`'s does
-    not: a set's entries do not change, so a kept set the request does not hold stays one it
-    does not hold."""
+    the loader's cap is left out too; that statement's filter already holds the shadow
+    term's subquery, which the cache keeps no filter of. Without `admit` (the sets stored in
+    Postgres) a capped shadow binds the loaded kept sets alone: a kept set past the cap is
+    judged as any hidden version is, and still hides the key where it decides, which fails
+    closed. So does a kept set stored since the request's copy of the shadow's sets was
+    loaded, until the org's label-set watermark moves (`auth.namespace_labels`). Its values
+    are set in `params`. `of` qualifies the two columns by their table (`memory_versions.`)
+    where the statement's select list names an aggregate after one of them (`newest_label`),
+    as an alias shadows its column. A statement applies it where it reads each row on its
+    own: after `FINAL`, or in a read without it. The subquery needs no decision settings, as
+    `_shadow_term`'s does not: a set's entries do not change, so a kept set the request does
+    not hold stays one it does not hold."""
     if not reads_shadows(scope, [target]):
         return ""
     shadow = naming.shadow_of(target)
     params["uk_shadow"] = shadow
-    sets, bound = ch_params.one_of_set(
+    sets, bound = ch_params.one_of_unfolded(
         f"{of}label_set_id", sorted(kept_unread(scope, target)), "uk_sets", of="UInt64"
     )
     params |= bound

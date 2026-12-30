@@ -552,11 +552,13 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     statements of a read by key, a change read and the history's start are the same with
     and without another person's kept set, and only the bound sets differ, so neither
     the statements nor the columns they read tell the reader one exists. With no kept set
-    each statement that carries the term still tests `label_set_id` against the term's
-    set in its plan (`EXPLAIN actions = 1`), so it reads that column as it does with one.
-    Fails when the term is sent only for a shadow that holds such a set, or when its list
-    is bound inline: ClickHouse folds `IN` over an empty list parameter to false, and the
-    statement then reads no `label_set_id`, which the bytes it reads would tell."""
+    each statement that carries the term still tests `label_set_id` in its plan
+    (`EXPLAIN actions = 1`) with `has` over the empty list, so it reads that column as it
+    does with one. Fails when the term is sent only for a shadow that holds such a set;
+    when its list is bound inline, since ClickHouse folds `IN` over an empty list parameter
+    to false and the statement then reads no `label_set_id`, which the bytes it reads would
+    tell; and when the list is read through a subquery, which keeps the query condition
+    cache from holding the statement's filter."""
     query = _changes_query(V1 - 3_600_000_000_000, V4)
 
     async def sent(ch: _Local, label: LabelScope) -> list[tuple[str, dict[str, Any]]]:
@@ -582,7 +584,7 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
             r["explain"]
             for r in await LocalCH.query_all(without, f"EXPLAIN actions = 1 {text}", params)
         ]
-        assert any(re.search(r"\blabel_set_id IN subquery\d", line) for line in plan), (text, plan)
+        assert any(re.search(r"\bhas\(\[\], label_set_id\)", line) for line in plan), (text, plan)
     assert [params for _, params in kept] == [
         params | ({"uk_sets": [KEPT]} if "uk_sets" in params else {}) for _, params in none
     ]

@@ -33,7 +33,7 @@ version has a head the reader may not read, and the head check drops the key at 
 bound (`app.past_time.head_verdict`), a bound before a readable delete under that row key
 included. The term is sent whenever the request reads a set of the shadow, with an empty
 list when the shadow holds no kept set it does not read, so whether the shadow holds one
-changes no statement or the columns it reads, only the values it binds and, past one form
+changes no statement and no column it reads, only the values it binds and, past one form
 field of sets, how many parameters bind them. Every other hidden version stays, and still
 hides the key where it decides and labels it `high`. The other statements read rows under
 the whole label condition, which leaves such a version out, or read the names alone for a
@@ -548,7 +548,11 @@ async def _authority_heads(
 ) -> dict[KeyId, Head]:
     """The Postgres authority's heads: of each key's heads in the namespace and the
     shadows the request reads, inside `scope`, the one a read by key serves, as the heads
-    leg keeps it (`_HEAD_BY_KEY`)."""
+    leg keeps it (`_HEAD_BY_KEY`). They are read under the live heads' condition, which
+    lets in a holder's own kept version under `own` and a version an open publication
+    request names, where `unkept_and` leaves both out of the history: such a head is above
+    the history's newest version, and the key answers `pending`, where the heads leg would
+    serve the shared version."""
     label = await label_scope.scope(org, [namespace])
     found = await pg_memory.served_key_heads(
         org, ids, label=label, scope=scope, include_tombstoned=True

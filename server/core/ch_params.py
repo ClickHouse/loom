@@ -9,9 +9,9 @@ statement that binds a list whole (keys to read, groups to order last) takes it 
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
 needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), or one term over
-all of them (`one_of_set`, a set read in a subquery over `arrayConcat` of the parameters,
-which ClickHouse does not fold away when the list is empty), and so is a string longer
-than one field (`text`) and a tuple of such strings (`text_tuple`).
+all of them (`one_of_unfolded`, `has` over `arrayConcat` of the parameters, which
+ClickHouse does not fold away when the list is empty), and so is a string longer than one
+field (`text`) and a tuple of such strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
@@ -195,17 +195,21 @@ def one_of[T](
     return _joined(terms, "OR"), params
 
 
-def one_of_set[T](
+def one_of_unfolded[T](
     column: str, values: Sequence[T], name: str, *, of: str = "String"
 ) -> tuple[str, dict[str, list[T]]]:
-    """`one_of` as a set the statement reads when it runs: `column IN (SELECT
-    arrayJoin({name:Array(of)}))`, a longer list bound in the same parameters and joined
-    with `arrayConcat`. ClickHouse folds `IN` over an empty list parameter to false when it
-    plans the statement, and then reads no column the term names; a subquery's set is not
-    known then, so the statement reads `column` whether the list is empty or not."""
+    """`one_of` that stays in the statement's plan when the list is empty: `has({name:
+    Array(of)}, column)`, a longer list bound in the same parameters and joined with
+    `arrayConcat`. ClickHouse folds `IN` over an empty list parameter to false when it plans
+    the statement, and then reads no column the term names. It keeps `has` over an empty
+    list, and plans one over a list that holds values as the `IN` of a set, so the term
+    costs what `one_of` does and the statement reads `column` whether the list is empty or
+    not. A list read through a subquery (`IN (SELECT arrayJoin(...))`) is kept too, but the
+    query condition cache keeps no filter that holds a subquery, so each run of such a
+    statement reads every granule its other conditions leave."""
     terms, params = _terms(values, name, of, "")
     listed = terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"
-    return f"{column} IN (SELECT arrayJoin({listed}))", params
+    return f"has({listed}, {column})", params
 
 
 def one_of_by_statement[T](
