@@ -565,6 +565,13 @@ def _branch_value(
         not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
     )
     for value in (left, right):
+        if (
+            selector
+            and isinstance(value, _Runtime)
+            and value.source == selector.source
+            and len(value.choices or _IDENTITY_INPUTS) != len(selector.choices)
+        ):
+            return test
         if isinstance(value, ast.expr) or not (
             isinstance(value, (_Runtime, bool))
             or _same_value(value, entry)
@@ -578,10 +585,7 @@ def _branch_value(
         for index, truth in enumerate(selector.choices):
             value = left if truth else right
             if isinstance(value, _Runtime):
-                inputs = value.choices or _IDENTITY_INPUTS
-                if len(inputs) != len(selector.choices):
-                    return test
-                value = inputs[index]
+                value = (value.choices or _IDENTITY_INPUTS)[index]
             choices.append(value)
         if all(_same_value(item, choices[0]) for item in choices):
             return choices[0]
@@ -595,7 +599,10 @@ def _branch_value(
         # The two branches can share inputs without returning the same literals.
         def branch(value: object) -> tuple[object, tuple[object, ...]]:
             if isinstance(value, _Runtime):
-                return value.source, value.choices or _IDENTITY_INPUTS
+                inputs = value.choices or _IDENTITY_INPUTS
+                # Without a source, only aliases of this binding share its positions.
+                source = value.source if value.source is not None else id(value)
+                return (source, len(inputs)), inputs
             return None, (value,)
 
         first, before = branch(left)

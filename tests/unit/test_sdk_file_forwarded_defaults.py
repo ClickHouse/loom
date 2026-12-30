@@ -2120,6 +2120,39 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
     _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
 
 
+def test_two_unresolved_bindings_can_have_different_numbers_of_choices() -> None:
+    setup = (
+        "first = 0\n    second = False\n    "
+        "if order.count > 0:\n        first = not order.ready\n        second = True\n    "
+        "if order.active: pass\n    else:\n        first = order.reversed\n        "
+        "second = order.reversed\n    if second: pass\n    else: first = not order.other\n    "
+    )
+    _check_bindings(
+        _SOURCE.replace("return ship_order", setup + "return ship_order"), expected=_PAIR
+    )
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,exit_check",
+    [
+        ("first = False\n    if order.count > 0: first = True\n    second = False", ""),
+        (
+            "if order.extra > 0: first = True\n    else: first = False\n    second = True",
+            "if first: raise RuntimeError\n    ",
+        ),
+    ],
+)
+def test_a_shared_assignment_can_follow_different_numbers_of_unresolved_choices(
+    point: str, initial: str, exit_check: str
+) -> None:
+    setup = (
+        f"{initial}\n    if order.active:\n        first = order.reversed\n        "
+        f"second = order.reversed\n    if second: first = not order.other\n    {exit_check}"
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=_PAIR)
+
+
 @pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
 @pytest.mark.parametrize(
     "left,right,singleton,expected",
