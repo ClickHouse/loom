@@ -158,6 +158,27 @@ describe("Request publication in the memory drawer", () => {
     ]);
   });
 
+  it("checks the original request after the team receives a copy under the same key", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockResolvedValue(answer({ request: request({}), holders: ["grace@example.com"] }));
+    seed();
+    render(drawer());
+    const check = { name: "Check request status" };
+    const action = await screen.findByRole("button", check);
+    vi.mocked(publicationRequest).mockResolvedValue(
+      answer({ request: request({ state: "published", closed_at: CLOSED }) }),
+    );
+    await userEvent.click(action);
+    expect(await screen.findByText((line) => line.startsWith(`Published to ${ROLE_NAMESPACE} on`))).toBeVisible();
+    expect(screen.queryByRole("button", check)).toBeNull();
+    expect(screen.queryByRole("button", { name: REQUEST_PUBLICATION })).toBeNull();
+    expect(dryRuns().slice(2)).toEqual([
+      ["dev", ID, ROLE_NAMESPACE, true, expect.anything()],
+      ["dev", ID, null, true, expect.anything()],
+    ]);
+    expect(vi.mocked(publicationRequest).mock.calls.every((args) => args[3])).toBe(true);
+  });
+
   // Fails when a request the person sent from the dialog to another target than the row's own
   // is not shown in the drawer, which reads the row's own target: they would see nothing of it
   // until a holder declined it.
@@ -183,6 +204,188 @@ describe("Request publication in the memory drawer", () => {
     // The row's own target's lines stay, with its offer.
     expect(within(status).getByText(whoCanLine(["grace@example.com", "alan@example.com"]))).toBeVisible();
     expect(within(status).getByRole("button", { name: REQUEST_PUBLICATION })).toBeVisible();
+  });
+
+  it.each([
+    ["open", "Open since"],
+    ["declined", "Declined on"],
+    ["withdrawn", "The memory changed"],
+  ] as const)("keeps the %s request visible after the last publisher leaves", async (state, text) => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockResolvedValue(
+      answer({ request: request({ state, closed_at: state === "open" ? null : CLOSED }), holders: [] }),
+    );
+    seed();
+    render(drawer());
+    const status = within(await screen.findByLabelText("Publication"));
+    expect(await status.findByText((t) => t.startsWith(text))).toBeVisible();
+    expect(status.getByText(noPublisherLine(ROLE_NAMESPACE))).toBeVisible();
+    expect(status.queryByText(/Waiting for|Request publication again/)).toBeNull();
+    expect(status.queryByRole("button", { name: REQUEST_PUBLICATION })).toBeNull();
+  });
+
+  it.each([
+    [
+      ["alan@example.com"],
+      "The original reviewers can no longer publish. Request publication again to ask alan@example.com.",
+    ],
+    [["grace@example.com", "alan@example.com"], "Waiting for grace@example.com since"],
+  ] as const)("names only reviewers who can act on the open request %#", async (holders, expected) => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockResolvedValue(
+      answer({
+        request: request({ holders: ["former@example.com", "grace@example.com"] }),
+        holders: [...holders],
+      }),
+    );
+    seed();
+    render(drawer());
+    const status = within(await screen.findByLabelText("Publication"));
+    expect(await status.findByText((s) => s.includes(expected))).toBeVisible();
+    expect(status.queryByText(/former@example.com/)).toBeNull();
+    await userEvent.click(status.getByRole("button", { name: REQUEST_PUBLICATION }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+    expect(await dialog.findByText(whoCanLine(holders))).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Request publication" })).toBeEnabled();
+  });
+
+  it("does not offer to send the same request twice after switching targets", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockImplementation(async (_org, _id, target) =>
+      target === "eng" ? answer({ request: request({ target: "eng" }), holders: ["Grace@example.com"] }) : answer(),
+    );
+    seed(ROLE_NAMESPACE, [member(ROLE_NAMESPACE), member("eng")]);
+    render(drawer());
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+    await pick("Publish to", "eng");
+    expect(await dialog.findByText("A request to publish this memory to eng is already open.")).toBeVisible();
+    const send = dialog.getByRole("button", { name: "Request publication" });
+    expect(send).toBeDisabled();
+    await pick("Publish to", ROLE_NAMESPACE);
+    expect(await dialog.findByText(whoCanLine(answer().holders))).toBeVisible();
+    expect(dialog.queryByText(/already open/)).toBeNull();
+    expect(send).toBeEnabled();
+    expect(vi.mocked(publicationRequest).mock.calls.every((c) => c[3])).toBe(true);
+  });
+
+  it("keeps the destination fixed while the request is being sent", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    let finish = () => {};
+    vi.mocked(publicationRequest).mockImplementation(async (_org, _id, _target, preview) =>
+      preview
+        ? answer()
+        : new Promise<PublishRequestAnswer>((resolve) => {
+            finish = () => resolve(answer({ found: false, holders: [] }));
+          }),
+    );
+    seed();
+    render(drawer());
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+    await pick("Publish to", TYPED);
+    const input = dialog.getByRole("textbox", { name: TYPED_LABEL });
+    await userEvent.type(input, "ops");
+    await dialog.findByText(whoCanLine(answer().holders));
+    await userEvent.click(dialog.getByRole("button", { name: "Request publication" }));
+    const dest = dialog.getByRole("button", { name: "Publish to" });
+    expect(dest).toBeDisabled();
+    expect(input).toBeDisabled();
+    finish();
+    await dialog.findByText("This memory is no longer available for publication.");
+    expect(dest).toBeEnabled();
+    expect(input).toBeEnabled();
+  });
+
+  it.each([
+    ["no publisher", "eng", true],
+    ["no publisher", "typed-team", false],
+    ["already open", "eng", true],
+    ["closed", "eng", true],
+  ] as const)(
+    "lets the author reach the replacement in another namespace with %s at home (%s)",
+    async (home, other, listed) => {
+      vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+      const sent: string[] = [];
+      const replacement = ["alan@example.com"];
+      vi.mocked(publicationRequest).mockImplementation(async (_org, _id, target, dryRun) => {
+        if (!dryRun && target) sent.push(target);
+        if (target === ROLE_NAMESPACE) {
+          if (home === "no publisher") throw noPublisher();
+          return answer({
+            holders: home === "closed" ? [] : ["grace@example.com"],
+            request: request(home === "closed" ? { state: "declined", closed_at: CLOSED } : {}),
+          });
+        }
+        return answer({
+          holders: replacement,
+          request: request({
+            target: other,
+            holders: sent.length ? replacement : ["former@example.com"],
+          }),
+        });
+      });
+      seed(ROLE_NAMESPACE, listed ? [member(ROLE_NAMESPACE), member(other)] : [member(ROLE_NAMESPACE)]);
+      render(drawer());
+      const status = within(await screen.findByLabelText("Publication"));
+      const update = await status.findByRole("button", { name: `Update request for ${other}…` });
+      expect(await status.findByText(/Request publication again to ask alan@example.com/)).toBeVisible();
+      expect(status.queryByText(/former@example.com/)).toBeNull();
+      await userEvent.click(update);
+      const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+      if (!listed) expect(dialog.getByRole("textbox", { name: TYPED_LABEL })).toHaveValue(other);
+      expect(await dialog.findByText(whoCanLine(replacement))).toBeVisible();
+      expect(dryRuns().at(-1)?.[2]).toBe(other);
+      expect(sent).toEqual([]);
+      await userEvent.click(dialog.getByRole("button", { name: "Request publication" }));
+      await vi.waitFor(() => expect(sent).toEqual([other]));
+      const refreshed = within(await screen.findByLabelText("Publication"));
+      expect(await refreshed.findByText(/Waiting for alan@example.com/)).toBeVisible();
+      expect(refreshed.queryByRole("button", { name: /Update request for/ })).toBeNull();
+    },
+  );
+
+  it("keeps a published result after the last publisher leaves", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockResolvedValue(
+      answer({ request: request({ state: "published", closed_at: CLOSED }), holders: [] }),
+    );
+    seed();
+    render(drawer());
+    const status = within(await screen.findByLabelText("Publication"));
+    expect(await status.findByText(/Published to/)).toBeVisible();
+    expect(status.queryByText(noPublisherLine(ROLE_NAMESPACE))).toBeNull();
+  });
+
+  it("explains why the dialog cannot send a request when a reviewer loses access", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest)
+      .mockResolvedValueOnce(answer())
+      .mockResolvedValueOnce(answer())
+      .mockResolvedValue(answer({ request: request({}), holders: [] }));
+    seed();
+    render(drawer());
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+    expect(await dialog.findByText(noPublisherLine(ROLE_NAMESPACE))).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Request publication" })).toBeDisabled();
+  });
+
+  it("keeps the dialog open if the memory is no longer available when sending", async () => {
+    vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+    vi.mocked(publicationRequest).mockImplementation(async (_org, _id, _target, dryRun) =>
+      dryRun ? answer() : answer({ found: false, holders: [] }),
+    );
+    seed();
+    render(drawer());
+    await userEvent.click(await screen.findByRole("button", { name: REQUEST_PUBLICATION }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Request publication" }));
+    await dialog.findByText(/Who can publish it/);
+    const send = dialog.getByRole("button", { name: "Request publication" });
+    await userEvent.click(send);
+    expect(await dialog.findByText("This memory is no longer available for publication.")).toBeVisible();
+    expect(send).toBeDisabled();
+    expect(dialog.queryByText(noPublisherLine(ROLE_NAMESPACE))).toBeNull();
   });
 
   // Fails when a target no one can publish to is shown as a request to make.

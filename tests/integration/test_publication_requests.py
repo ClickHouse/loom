@@ -113,10 +113,13 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     assert (label["can_disclose"], label["can_request_publication"]) == (False, True)
 
     request = await d.opened(memory_id)
+    check = await d.request(memory_id, dry_run=True)
+    assert check.json()["mirrored"] is True
     assert request["holders"] == ["l"]
     # Right after the open: the opening moved the count, so no stale count hides it.
     got = await d.read("ld", memory_id)
     assert got["found"] and got["value"] == TEXT, got
+    assert got["mirrored"] is True
     assert not (await d.read("ld", other))["found"]
     assert not (await d.read("r", memory_id))["found"]
     (line,) = await d.requests_view()
@@ -129,6 +132,7 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
 
     preview = await d.preview(memory_id, who="ld")
     assert preview.status_code == 200, preview.text
+    assert preview.json()["mirrored"] is True
     done = await d.confirm(memory_id, preview.json()["disclosure_preview"], who="ld")
     assert done.status_code == 200 and done.json()["updated"] is True, done.text
     heads = await d.writes.heads("kept-plan")
@@ -445,21 +449,27 @@ async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     assert (await _home_state(d, memory_id))["state"] == "open"
 
 
+@pytest.mark.parametrize("can_write_home", [False, True])
 async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone(
     requesting: Requesting,  # noqa: F811
+    can_write_home: bool,
 ) -> None:
     d = requesting
     # x now holds `eng`'s declassify role and writes it, as l does.
     await d.grant("x", ENG, "admin", version=3)
     memory_id = await _kept_at_home(d, "home-plan")
-    # A caller who writes the row's own namespace is offered that one, so x now only reads it.
-    await d.grant("x", HOME, "viewer", version=4)
+    if not can_write_home:
+        await d.grant("x", HOME, "viewer", version=4)
     xd = d.dashboard("x", ENG, HOME, session=SESSION)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     assert sorted(opened.json()["holders"]) == ["l", "x"], opened.text
     label = (await d.read(xd, memory_id))["label"]
-    assert (label["can_disclose"], label["disclosure_target"]) == (True, ENG), label
+    # Only a direct disclosure prefers a writable home. The request names its target.
+    assert (label["can_disclose"], label["disclosure_target"]) == (
+        True,
+        HOME if can_write_home else ENG,
+    ), label
     assert label["can_request_publication"] is False, label
 
     preview = await d.preview(memory_id, who=xd)
