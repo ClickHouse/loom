@@ -29214,7 +29214,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       place in `max_keys`, is judged by no check before the first write and is not written by
       the call. A key whose head carries one is written by the task after the answer, which
       audits it on a row of its own, and the call leaves a head of the namespace written
-      since its plan, whatever it carries. N-1 plans every key of the namespace for such a
+      since its plan, or between a batch's read and its write, whatever it carries: such a
+      batch is read again. N-1 plans every key of the namespace for such a
       caller: it counts and names them, refuses the rollback 409 `CHECKS_REQUIRED` or 422 for
       one of them, bounds `as_of` by their versions, and writes them in the caller's batches
       over whichever head it finds. While both builds serve, the same rollback can answer

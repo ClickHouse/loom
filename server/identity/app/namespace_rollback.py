@@ -101,8 +101,8 @@ async def _named(
 ) -> set[tuple[str, ...]]:
     """Those of `keys` (`namespace_rollback.identity`), moves of `plans`, an answer may
     name: each of a name the caller reads whole, and each of a name whose rows it may not
-    read whole (`namespace_rollback.leaves_out`) whose rows its label scope admits as it
-    sees the move, over the head the plan read (`namespace_rollback.readable`)."""
+    read (`namespace_rollback.leaves_out`) whose rows its label scope admits as it sees the
+    move, over the head the plan read (`namespace_rollback.readable`)."""
     wanted = set(keys)
     named: set[tuple[str, ...]] = set()
     for name, plan in plans:
@@ -271,6 +271,8 @@ async def handle_namespace_rollback(
     # (`Server-Timing`) and of the ledger row.
     request_work.withhold_store_parts()
     applied_at = _naive_utc(now)
+    # The names of which the pass writes the keys whose head the caller does not read.
+    apart_names = [name for name, _ in plans if await memory_rollback.leaves_out(input.org, name)]
 
     def apart() -> None:
         # The keys whose head the caller does not read, once it is answered: nothing of the
@@ -322,16 +324,17 @@ async def handle_namespace_rollback(
         # The rows the caller reads of the keys that come into its reads, which the pass
         # writes, noted as the call's own writes note theirs.
         for name, plan in plans:
-            await memory_rollback.note_seen(
-                input.org,
-                name,
-                plan,
-                memory_keys=input.memory_keys,
-                version_at=version_at,
-                retention_days=retention_days,
-                now=now,
-                ch=ch,
-            )
+            if name in apart_names:
+                await memory_rollback.note_seen(
+                    input.org,
+                    name,
+                    plan,
+                    memory_keys=input.memory_keys,
+                    version_at=version_at,
+                    retention_days=retention_days,
+                    now=now,
+                    ch=ch,
+                )
         completed = True
     except ChecksRequiredError as e:
         # A requirement published since the plan: the held text is the earlier version too,

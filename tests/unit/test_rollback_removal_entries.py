@@ -360,6 +360,79 @@ async def test_the_calls_writes_of_the_namespace_leave_a_head_written_since_the_
 
 
 @_SINCE
+@pytest.mark.parametrize("apart", [False, True], ids=["call", "pass"])
+@pytest.mark.parametrize("action", ["reinstate", "remove"])
+@pytest.mark.parametrize("refused", ["by-the-commit", "by-a-suite"])
+async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch, since: bool, apart: bool, action: str, refused: str
+) -> None:
+    """The apply, of the call or of the pass, of two keys of the namespace to reinstate or
+    to remove for a caller a removal hides rows from: the first key's head is written,
+    carrying the removal or not, after the batch read it, and the commit refuses the batch
+    over that head, or a required suite refuses it at admission. Fails when that head is
+    written over, when the refusal reaches the caller or ends the apply rather than the
+    batch reading its heads again, which leaves that key, or when the key is not counted
+    as written since: as for the shadow, nothing the call writes or counts may depend on
+    what that head carries."""
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
+    then = 200 if action == "reinstate" else 0
+    plan = svc.RollbackPlan()
+    moves = plan.reinstate if then else plan.remove
+    for key in ("raced", "later"):
+        if then:
+            world.versions[key, then] = _row(_NS, key, then, f"{key} then")
+        world.heads[key] = _row(_NS, key, 300, f"{key} now")
+        moves.append(svc.RollbackAction("a", "-", "-", key, action, 300, then))
+    since_head = _row(_NS, "raced", 301, "raced since")
+    since_head = _carries(since_head) if since else since_head
+    commits: list[list[str]] = []
+    if refused == "by-the-commit":
+        read = store.memory_rows_by_identity_keys
+
+        async def _raced(keys: list, **k: object) -> dict:
+            # The batch's read, then a write of the key before the write's fenced check.
+            found = await read(keys, **k)
+            world.heads["raced"] = since_head
+            return found
+
+        monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
+    else:
+
+        async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: Any) -> int:
+            commits.append([r["memory_key"] for r in rows])
+            if len(commits) == 1:
+                world.heads["raced"] = since_head
+                raise ChecksRequiredError([])
+            world.inserted.extend(rows)
+            on_commit()
+            await landed()
+            return len(rows)
+
+        monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    applied = memory_rollback.Applied(labels=[])
+    await memory_rollback.apply_rollback(
+        "o",
+        _NS,
+        plan,
+        applied_at=datetime(2026, 2, 1),
+        ch=world.ch,
+        applied=applied,
+        checked=memory_rollback.Checked({}, 0),
+        apart=apart,
+    )
+    assert [r["memory_key"] for r in world.inserted] == ["later"]
+    assert world.heads["raced"] == since_head
+    if refused == "by-a-suite":
+        assert commits == [["raced", "later"], ["later"]]
+    if then:
+        assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
+    else:
+        assert (applied.removed, applied.reinstate_moved) == (1, 0)
+    assert applied.labels == []
+
+
+@_SINCE
 async def test_an_answer_names_no_key_of_the_namespace_whose_head_was_written_since_the_plan(
     monkeypatch: pytest.MonkeyPatch, since: bool
 ) -> None:

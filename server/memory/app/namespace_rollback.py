@@ -2,13 +2,13 @@
 and the writes that apply it (reinstated heads re-emitted through the version-row builder,
 removed keys tombstoned, one stub embedding row per touched key for the embedding worker).
 
-A rollback plans and applies the namespace and its derived shadow alike (`names`), each
-by its own history: a reinstated version is re-emitted with every column it carried, its
+A rollback plans and applies the namespace and its derived shadow alike (`names`), each by
+its own history: a reinstated version is re-emitted with every column it carried, its
 label's entries, items and a person's kept entry included, so it is read by exactly the
 readers it was, and nothing of the caller's reads is added to it. An answer names a key of a
-name whose rows the caller may not read whole, or its hash, only where the caller's label
-scope admits its rows (`readable`): the row's label decides who reads it, not the caller's
-role on the namespace.
+name whose rows the caller may not read, or its hash, only where the caller's label scope
+admits its rows (`readable`): the row's label decides who reads it, not the caller's role on
+the namespace.
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
@@ -93,7 +93,7 @@ async def leaves_out(org: str, name: str) -> bool:
     not be read. Such a name is planned by the keys the caller sees change (`change_rows`),
     a head of it written since the plan is left (`_planned`), and the pass writes its keys
     whose head the caller does not read (`roll_back_apart`). The answer depends on the
-    caller's scope alone, never on the rows stored under `name`."""
+    caller's scope alone."""
     return (await reads_scope(org, name)).leaves_out(name)
 
 
@@ -115,11 +115,11 @@ async def earliest_version(
     """Oldest version stamp the history retains of the namespace and its derived shadow that
     the caller reads: of a name it reads whole, every version stored under it, and of one
     whose rows it may not read (`leaves_out`), each version its label scope admits, read as
-    private work; 0 when none is. A version the caller does not read, kept for another
-    person or carrying a removal it does not hold, bounds nothing it is told.
-    `retention_days` and `now` are those of `change_rows`: a version past the window is not
-    read."""
-    window = {"retention_days": retention_days, "now_s": int(now.timestamp()), "ch": ch}
+    private work; 0 when none is. A version the caller does not read bounds nothing it is
+    told. `retention_days` and `now` are those of `change_rows`: a version past the window
+    is not read."""
+    now_s = int(now.timestamp())
+    window = {"retention_days": retention_days, "now_s": now_s, "ch": ch}
     found = []
     with _history_reads():
         for name in names(namespace):
@@ -184,15 +184,15 @@ async def change_rows(
     that take no place in the bound last (`bounded`): the ones the namespace's protection
     keeps from the caller (`plan_rollback` counts them) and those no plan writes.
     `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
-    instant the handler tested `as_of` against it: a version past the window at `now` is
-    not read, and a live key whose history it removed is not one of the keys, since the
-    plan would read it as written after `version_at` and remove it.
+    instant the handler tested `as_of` against it: a version past the window at `now` is not
+    read, and a live key whose history it removed is not one of the keys, since the plan
+    would read it as written after `version_at` and remove it.
 
-    Of a name whose rows the caller may not read whole (`leaves_out`), only the keys the
-    caller sees change (`label_terms`, `store.LabelTerms`), so the bound, `protected` and
-    the plan are those keys'. With `page`, the pass's read (`roll_back_apart`): the keys
-    whose head the caller does not read, of that range, in key order. The read runs as
-    private work (`_unseen`): it passes over the rows the caller does not read."""
+    Of a name whose rows the caller may not read (`leaves_out`), only the keys the caller
+    sees change (`label_terms`, `store.LabelTerms`), so the bound, `protected` and the plan
+    are those keys'. With `page`, the pass's read (`roll_back_apart`): the keys whose head
+    the caller does not read, of that range, in key order. The read runs as private work
+    (`_unseen`): it passes over the rows the caller does not read."""
     guarded = bool(await protection_gate.of(org, namespace, ch=ch))
     terms = await label_terms(org, namespace) if await leaves_out(org, namespace) else None
     if terms is not None and page is not None:
@@ -219,9 +219,9 @@ async def change_rows(
 def bounded(row: Mapping[str, Any]) -> bool:
     """Whether the key of a change row takes a place in a rollback's bound of `max_keys`:
     one the caller sees change. A key the protection keeps, one no plan writes and, of a
-    name whose rows the caller may not read whole (`leaves_out`), one that comes into the
-    caller's reads, whose head the caller does not read, which the pass writes or leaves by
-    that head, take none, and come after the others."""
+    name whose rows the caller may not read (`leaves_out`), one that comes into the caller's
+    reads, whose head the caller does not read, which the pass writes or leaves by that
+    head, take none, and come after the others."""
     return not (row.get("protected_now") or row.get("settled") or row.get("one_row"))
 
 
@@ -274,7 +274,7 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
 async def readable(
     org: str, name: str, actions: Sequence[svc.RollbackAction], *, ch: Any
 ) -> list[svc.RollbackAction]:
-    """Those of `actions`, moves of `name`, a name whose rows the caller may not read whole
+    """Those of `actions`, moves of `name`, a name whose rows the caller may not read
     (`leaves_out`), as the caller sees them, whose rows the caller's label scope admits: a
     removed key's head, and a reinstated key's head and the version it goes back to, the
     version alone for a key that comes back into its reads (`RollbackPlan.seen`, no version
@@ -1161,14 +1161,14 @@ async def _roll_back_apart(
                 )
                 return
             with _unseen(), audit_label.unnoted():
-                failed = overtaken = False
+                failed = stopped = False
                 for name in [n for n in names(namespace) if await leaves_out(org, n)]:
                     page: svc.Page | None = svc.Page()
                     while page is not None:
-                        if overtaken := await _asked_again(
+                        if await _asked_again(
                             org, namespace, lambda: _overtaken(org, namespace, bound)
                         ):
-                            failed = True
+                            failed = stopped = True
                             log.info(
                                 "namespace.rollback of %s/%s to %s stopped: the pass of a "
                                 "later rollback of the whole namespace was spawned",
@@ -1208,7 +1208,7 @@ async def _roll_back_apart(
                                 error_summary(e),
                             )
                         page = _next_page(page, rows)
-                    if overtaken:
+                    if stopped:
                         break
                 completed = not failed
     except Exception as e:  # noqa: BLE001 — a key whose head the caller does not read changes nothing it is told
