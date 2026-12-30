@@ -2939,7 +2939,13 @@ requested outcome are settled once, and the id of an item set they share is read
 
 A settled label holds at most one kept entry, the outcome's own: every kept entry the
 label held is dropped first, so a kept entry a revision carries over from the version it
-replaces stays only when the revision is kept again. A kept row is its person's, as every
+replaces stays only when the revision is kept again. A revision that drops a kept entry of
+the version it is served first retires that version's links to the turns its capture
+stored beside it in the shadow (`labels.retire_kept_links`, right before the row in
+memory.set's `_store_label_state` and in a revision by id's `_land_revision`): those
+turns were read under the kept label, and the revision keeps the version's id, so its
+readers would open them as [declassify](#declassify) describes. A retirement that fails
+refuses the write with nothing stored. A kept row is its person's, as every
 row whose label carries a person's entry is: a write that names another `user_id` is
 refused 422 `person_entry_user` ([person entries](#person-entries)).
 
@@ -3041,7 +3047,10 @@ the turns were stored under its label, and a later version, such as a declassifi
 may admit readers that label did not. A row past that version is given up
 (`version_changed`), and so is a failure that names no version (`version_unrecorded`); a
 read that finds the row behind it, as ClickHouse trails the Postgres authority, leaves the
-failure open.
+failure open. The link the call writes as it stores a fact is not checked so: a
+declassification, a disclosure or a revision that drops the kept entry of that version
+and lands between the fact's write and its link retires no link the call has not written
+yet, and the link then names the turns under the later version.
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
 It stores them apart only once every live process runs migration 507
@@ -3890,7 +3899,10 @@ sends one. Its checks run in order, and each refusal names no item and stores no
 
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
-reader of the target whom each item's list admits. It becomes the key's one current
+reader of the target whom each item's list admits. The kept row's links to the turns its
+capture stored beside it in the shadow are retired before the shared row is written, as
+for any revision that drops a kept entry, so those readers are not served the turns read
+under the kept label. It becomes the key's one current
 version under its identity, so the versions under the other name are superseded, and
 readers the lists do not admit read no version of the key there. The answer counts those
 readers in `withheld_from_readers`, only for a caller every item's list admits, or answers
@@ -4070,10 +4082,11 @@ such as a write that reads another namespace revising the row once it moved. A l
 turn of the target stays, and a person erasure still finds the turns through the retired
 links. A retirement that fails stops the confirm with the row unwritten; a row whose write
 is then refused because its head moved keeps no link to those turns. A disclosure of a
-labelled row, rewritten by the same writer, retires them too, and so does the copy of a
-kept row ([disclosure](#disclosure)). The repair of a capture's failed link links only the
-version the capture stored, so it never links a turn to the row's declassified version. A
-document
+labelled row, rewritten by the same writer, retires them too, and so do the copy of a
+kept row ([disclosure](#disclosure)) and any revision that drops a kept entry, a share's
+included ([outcomes](#outcomes), [kept versions and sharing](#kept-versions-and-sharing)).
+The repair of a capture's failed link links only the version the capture stored, so it
+never links a turn to the row's declassified version. A document
 that stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers

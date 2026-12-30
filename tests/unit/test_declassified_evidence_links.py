@@ -7,8 +7,10 @@ not: the row left in the shadow with fewer namespaces, or moved to the target an
 revised under another label. `memory.evidence`, `memory.ask`'s deep pass and search's
 source passages follow a memory's links by its id and judge a turn by the memory row
 alone, since `loom.memory_evidence` has no label column. A kept row's disclosure retires
-them too, before its copy is written (`disclose_row._publish_copy`), and the repair of a
-capture's failed link links the fact's version the capture stored, never a later one
+them too, before its copy is written (`disclose_row._publish_copy`), and so does a
+person's revision of their kept row that drops its kept entry, through memory.set
+(`set_commit._store_label_state`) or a share by id (`update._land_revision`). The repair
+of a capture's failed link links the fact's version the capture stored, never a later one
 (`projection_failures._retry_belief_sources`). A link to a turn of the target, a person
 erasure's read of the links and a failure to retire are checked too. Every statement runs
 on clickhouse-local."""
@@ -27,7 +29,14 @@ from server.core import label_scope
 from server.core.label_scope import ItemRef, LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import declassify_places, disclose_row, evidence, evidence_reads
+from server.memory.app import (
+    declassify_places,
+    disclose_row,
+    evidence,
+    evidence_reads,
+    set_commit,
+    update,
+)
 from server.memory.app import projection_failures as pf
 from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
@@ -466,3 +475,156 @@ async def test_a_failed_link_waits_for_the_version_its_capture_stored(
     result, links = await _retried(monkeypatch, ch, _failed_link(versions={FACT: 2}))
     assert (result.retried, result.resolved, result.abandoned) == (True, False, False)
     assert result.error and links == []
+
+
+def _revision(label: int) -> dict[str, Any]:
+    """The version a revision of Alice's kept row stores under `hr` alone, its kept entry
+    dropped, as its writer builds it before the insert."""
+    return {
+        "org": "o",
+        "namespace": SHADOW,
+        "memory_key": "fact",
+        "memory_id": FACT,
+        "version": 2,
+        "input_namespaces": ["hr#0"],
+        "label_set_id": label,
+    }
+
+
+def _shadow_client(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
+    """Every ClickHouse statement a revision's writer runs without a client named, on
+    `ch`."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+
+async def test_a_revision_through_set_that_drops_the_kept_entry_serves_no_kept_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alice revises her kept row with `per_item_outcome: labelled` over memory.set: the
+    row's next version stays in the shadow under `hr` without her kept entry. Fails when
+    the row's links to the turn its capture stored apart stay live, which a reader of `hr`
+    then opens through the revision."""
+    ch = _world(tmp_path)
+    _shadow_client(monkeypatch, ch)
+    w = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace=NS, dry_run=False),
+        pair=None,
+        label=None,
+        existing=_kept_row(),
+        memory_row=_revision(HR_ONLY),
+    )
+    await set_commit._store_label_state(w)  # type: ignore[arg-type]
+    await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+    _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == _KEPT
+
+
+async def test_a_revision_through_set_that_keeps_the_kept_entry_keeps_its_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revision that keeps the row kept for Alice retires nothing: its readers are the
+    ones the turns were read for."""
+    ch = _world(tmp_path)
+    _shadow_client(monkeypatch, ch)
+    kept_again = {**_revision(CAPTURED), "input_namespaces": ["hr#0", "user:alice#kept"]}
+    w = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace=NS, dry_run=False),
+        pair=None,
+        label=None,
+        existing=_kept_row(),
+        memory_row=kept_again,
+    )
+    await set_commit._store_label_state(w)  # type: ignore[arg-type]
+    asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key="fact")
+    links = await evidence_reads._belief_links(ch, asked, FACT, SHADOW)
+    assert sorted(str(link["eid"]) for link in links) == sorted([TURN_APART, TURN_HOME, SOURCE])
+
+
+async def test_a_share_by_id_that_drops_the_kept_entry_serves_no_kept_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alice shares her kept row (`memory.update_by_id` with `per_item_outcome: labelled`):
+    its next version stays in the shadow under `hr` without her kept entry. Fails when the
+    row's links to the turn its capture stored apart stay live before the revision lands."""
+    ch = _world(tmp_path)
+    _shadow_client(monkeypatch, ch)
+    landed: list[dict[str, Any]] = []
+
+    async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
+        landed.append(row)
+        await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+
+    async def after(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(update.pg, "enabled", lambda: False)
+    monkeypatch.setattr(update, "_land_inserted", land)
+    monkeypatch.setattr("server.memory.app.publish_requests.withdraw_on_revision", after)
+    row = _revision(HR_ONLY)
+    pending = await update._land_revision(
+        _kept_row(),
+        row,
+        [],
+        None,
+        ch,
+        searchable=False,
+        high=False,
+        record=after,
+        op="memory.update_by_id",
+        own=True,
+    )
+    assert pending is None and landed == [row]
+    _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == _KEPT
+
+
+async def test_links_that_cannot_be_retired_leave_the_revision_unwritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails closed on either path: a retirement that fails stops memory.set before its
+    label set and row, and a share by id before its revision lands."""
+    recorded: list[Any] = []
+    landed: list[Any] = []
+
+    async def refused(*a: Any, **kw: Any) -> int:
+        raise RuntimeError("the backend is unavailable")
+
+    async def record_write(*a: Any, **kw: Any) -> None:
+        recorded.append(a)
+
+    async def land(*a: Any, **kw: Any) -> None:
+        landed.append(a)
+
+    async def after(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(apart_turns, "retire_links", refused)
+    monkeypatch.setattr(set_commit.labels, "record_write", record_write)
+    monkeypatch.setattr(update.pg, "enabled", lambda: False)
+    monkeypatch.setattr(update, "_land_inserted", land)
+    label = LabelSet(
+        entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
+    )
+    w = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace=NS, dry_run=False),
+        pair=None,
+        label=label,
+        existing=_kept_row(),
+        memory_row=_revision(HR_ONLY),
+    )
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await set_commit._store_label_state(w)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await update._land_revision(
+            _kept_row(),
+            _revision(HR_ONLY),
+            [],
+            None,
+            object(),
+            searchable=False,
+            high=False,
+            record=after,
+            op="memory.update_by_id",
+            own=True,
+        )
+    assert recorded == [] and landed == []

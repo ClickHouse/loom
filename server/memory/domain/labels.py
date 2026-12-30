@@ -981,6 +981,15 @@ def holds_kept(row: Any) -> bool:
     return label_scope.holds_kept(row_label(row)[0])
 
 
+def drops_kept(served: Any, row: Any) -> bool:
+    """Whether `row`, a version written over `served`, leaves out a kept entry `served`'s
+    label holds: a revision its person does not keep again, or one withheld for a writer
+    identity in place of the person. Its readers are then no longer only those the kept
+    label admitted."""
+    kept = {e for e in row_label(served)[0] if label_scope.is_kept_entry(e)}
+    return bool(kept - set(row_label(row)[0]))
+
+
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
     """`new` with the entries and removals of the version it replaces added: a revision
     keeps every namespace the replaced text came from, lapsed removals included. The

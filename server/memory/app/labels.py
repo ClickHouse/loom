@@ -154,7 +154,13 @@ from server.memory.domain.run_reads import (
     ServedEntry,
     entry_text,
 )
-from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
+from server.memory.store import (
+    apart_turns,
+    label_item_sets,
+    label_item_sets_pg,
+    label_sets,
+    label_sets_pg,
+)
 from server.memory.store.label_sets import RemovalKey
 from server.memory.store.reads import shadow_set_rows
 from server.observability import metrics, run_context
@@ -1708,6 +1714,22 @@ def is_kept(label: LabelSet | None) -> bool:
     """Whether a row of `label` is a kept one (`label_scope.holds_kept`). Such a row leaves
     the shared version of its key as it was."""
     return label is not None and label_scope.holds_kept(label.entries)
+
+
+async def retire_kept_links(served: Any, row: Mapping[str, Any]) -> None:
+    """Retire the links of `served`, the version a write revises, to the turns its capture
+    stored beside it in the derived shadow (`apart_turns.retire_links`) when `row`, the
+    version written over it, drops a kept entry `served` holds (`rules.drops_kept`): those
+    turns were read under the kept label, and the row keeps the version's id, so its
+    readers would open them through the row. Called right before the row is written: a
+    retirement that fails raises, and the row is not written."""
+    shadow = str(rules.column(served, "namespace") or "") if served is not None else ""
+    if not naming.is_shadow(shadow) or not rules.drops_kept(served, row):
+        return
+    org, key = rules.column(served, "org"), rules.column(served, "memory_key")
+    await apart_turns.retire_links(
+        str(org), shadow, str(key), str(rules.column(served, "memory_id"))
+    )
 
 
 async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: str) -> str | None:

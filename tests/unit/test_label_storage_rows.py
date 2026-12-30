@@ -760,7 +760,8 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
     assert recorded == []
 
     def write(label: LabelSet | None, **kw: Any) -> Any:
-        return SimpleNamespace(input=_body(label, **kw), label=label, pair=None)
+        body = _body(label, **kw)
+        return SimpleNamespace(input=body, label=label, pair=None, existing=None, memory_row={})
 
     await memory_write._store_label_state(write(LABELLED, dry_run=True))
     await memory_write._store_label_state(write(None))

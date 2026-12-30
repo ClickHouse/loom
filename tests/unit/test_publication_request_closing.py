@@ -583,7 +583,7 @@ async def test_a_revision_by_id_withdraws_once_it_lands(monkeypatch: pytest.Monk
     def revise() -> Any:
         return update._land_revision(
             _head(),
-            {"org": "acme"},
+            {"org": "acme", "input_namespaces": KEPT},
             [],
             None,
             None,

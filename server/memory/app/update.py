@@ -1274,9 +1274,13 @@ async def _land_revision(
     caller's, which the request's idempotency key commits with it under Postgres once the
     fleet reads such a key (`_commits_key`). Once it lands, the open publication requests of
     a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
-    asked about the version this replaced."""
+    asked about the version this replaced. A revision that drops the head's kept entry, a
+    share's (`share.prepare`), first retires the head's links to the turns stored beside it
+    in the shadow (`labels.retire_kept_links`); a retirement that fails raises with nothing
+    written."""
     from server.memory.app import publish_requests
 
+    await labels.retire_kept_links(existing, memory_row)
     pending = None
     if pg.enabled():
         pending = await _land_committed(

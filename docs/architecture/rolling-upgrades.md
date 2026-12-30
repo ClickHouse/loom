@@ -27901,15 +27901,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 1094. **A declassification retires a memory's links to the turns stored beside it in the
       shadow** (no migration, setting or wire field). Before N's `governance.declassify`,
-      or a disclosure of a labelled row, stores a memory row's narrower label, and before
-      N's disclosure of a kept row writes its copy, it writes a tombstone version of each
-      of the row's links in the shadow that names a turn stored there
-      (`apart_turns.retire_links`), so `memory.evidence`, `memory.ask`'s deep pass and
-      search's source passages no longer open those turns through the row, its new
-      version, its copy or a later version of its id stored in the shadow again. N-1
-      writes no tombstone, so a row it declassifies or discloses keeps those links live,
-      and every reader of its narrower label, or of a later label of its id, is served
-      those turns, as before. Both builds read a tombstoned link as gone and a person
+      or a disclosure of a labelled row, stores a memory row's narrower label, before N's
+      disclosure of a kept row writes its copy, and before N writes a revision that drops
+      the kept entry of the version it revises (memory.set's, or a share's by id), it
+      writes a tombstone version of each of the row's links in the shadow that names a
+      turn stored there (`apart_turns.retire_links`), so `memory.evidence`, `memory.ask`'s
+      deep pass and search's source passages no longer open those turns through the row,
+      its new version, its copy or a later version of its id stored in the shadow again.
+      N-1 writes no tombstone, so a row it declassifies, discloses or revises so keeps
+      those links live, and every reader of its narrower label, or of a later label of its
+      id, is served those turns, as before. Both builds read a tombstoned link as gone and a person
       erasure reads every version of a link, so a link N retired stays retired on N-1 and
       its turns are still erased. A rollback needs no step and no operator step is needed.
       `tests/unit/test_declassified_evidence_links.py` checks N's side; the mixed-version

@@ -492,7 +492,10 @@ async def _store_label_state(w: _SetWrite) -> None:
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
     is refused here as its commit would refuse it, and so is one that repeats a version its
-    request is not served (`early_admission.refuse_hidden_text`). A dry run stores none."""
+    request is not served (`early_admission.refuse_hidden_text`). A row that drops the kept
+    entry of the version it revises first retires that version's links to the turns stored
+    beside it in the shadow (`labels.retire_kept_links`); a retirement that fails refuses
+    the write with nothing stored. A dry run stores none."""
     input = w.input
     if input.dry_run:
         return
@@ -500,6 +503,7 @@ async def _store_label_state(w: _SetWrite) -> None:
         if w.label is not None and labels.carries_label(w.label):
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+    await labels.retire_kept_links(w.existing, w.memory_row)
     if w.label is not None:
         await labels.record_write(
             input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
