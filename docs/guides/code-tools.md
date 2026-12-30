@@ -229,9 +229,9 @@ a source catalog that covers the repository at that extension, with no
 directory prefix. Both replies must match the organization, namespace
 and catalog commit. Identifier, path, definition, test and documentation
 requests keep the first search. The SDK checks for a single operation
-or an observation followed by two related questions. A question that
-joins several tasks keeps the first search. Checking the scope does not
-read deferred sources.
+or an observation followed by two behavior questions. When it detects
+several tasks, it keeps the first search. Checking the scope does not read
+deferred sources.
 
 `choice.previews` holds the search replies in request order, including
 their trace IDs. `choice.preview` is the reply used for suggestions. If
@@ -272,6 +272,28 @@ indexed scope and spelling against the path and the first source line, which
 must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
+
+A report with two questions can point to one top-level Python function.
+The first preview hit must have both lexical and vector support. Its
+opening and line range must match the function in the catalog. The SDK
+checks for a unique name that matches the report, then looks for both
+actions near that name in the body. Each action needs a distinct call
+or write. A comment can corroborate that evidence. A nested function or a
+competing declaration prevents this suggestion. The check requires a
+linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
+to 4,096 declarations. The SDK checks these limits before reading files
+for this suggestion.
+
+Two questions that ask where operations happen can also have one answer
+in the local catalog. The same file must lead both searches, and each
+operation needs its own evidence in the body. For a question about where
+a limit is applied, the SDK looks for a comparison of the named values
+in a simple condition on one line. For a returned value, it looks for a
+return or yield of the named field. A Python return needs the catalog limits
+above. The SDK can also follow a local name assigned once to that field
+in the same function body. The assignment and return must fit within
+two adjacent eight-line sections. A request for two files still rules
+out one result.
 
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
@@ -343,6 +365,20 @@ expected_commit=head)` when you want to try both steps. It returns
 If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
+
+With the optional parsers in the Python SDK's `scip` extra, two questions
+about one observed problem can identify a caller and a helper whose name
+matches the report. A passage near the call and one near the helper's
+declaration must each score more than half their file's score. Each
+function body must match a distinct action from the questions.
+
+With the same parsers, two indexed calls can identify a helper even when
+the report omits its name. For example, two nearby functions might both
+test the helper's return value. The SDK checks both conditions in the
+supplied source. For a question about what happens before or after an
+operation, the functions can instead pass opposite values for a boolean
+parameter. The SDK checks the arguments and the condition that tests the
+parameter. Inspect the suggested files to confirm which branches run.
 
 For a Go report that contrasts two outcomes, `inspect_preview` can
 connect a struct to the default check for a callback field. The preview
@@ -436,7 +472,8 @@ among the first two matches in code and ahead of both visible hits.
 
 The test name and code near a branch or return must share words from both
 questions. A conditional question such as “If a surcharge and a discount
-apply, which one takes priority?” needs a match for each alternative.
+apply, which one takes priority?” needs a distinct matching word on
+each side of “and” or “or” in the condition. A verb can supply a match.
 The words must fit on the displayed lines of indexed functions or methods.
 Ordinary type annotations count as code. The excerpts suggest where to
 look. Check the implementation before deciding what executes. The
@@ -449,8 +486,9 @@ enclosing routine. Python checks module functions and direct methods of
 classes. JavaScript and TypeScript need the optional parser grammars in
 the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
 `.mts` and `.cts` implementations. The passage index excludes `.jsx` and
-`.tsx` files. JavaScript expressions inside JSX and template strings can
-supply evidence. The comparison excludes comments, regular expressions
+`.tsx` files. JavaScript expressions inside JSX can supply evidence.
+The index can skip expressions in template strings.
+The comparison excludes comments, regular expressions
 and literal text. For Go and scripts, the first line must contain the
 complete signature and open the body. Only lines between the opening and
 closing braces can supply evidence. Without a Go grammar, the comparison
@@ -924,6 +962,24 @@ parser appends each dictionary to the list it returns. The calling
 property must store each record under a key such as
 `ticket.get("label") or ticket.get("code")`. This expression falls
 back to the code for any false value, including an empty label.
+
+A Python report can also ask why a handler catches a raised exception.
+For example, “My handler for an absent key runs when a record changes.
+What does the update hook raise for a locked key? Why does my exception
+handler catch it?” The client can suggest the file that raises the
+exception and the sibling module that defines it. A top-level function
+must raise a class from a direct relative import. The client follows
+up to four local classes to a built-in exception. The raised class and
+the built-in base must share a word from the handler description. If
+several raises match, the check leaves the choice open. A matching
+raise in an async function or package initializer can block a suggestion.
+So can a function that imports the class locally or does other work before
+raising. The suggested function must have a single raise after any
+docstring. The package must have an initializer. A relative import in
+a namespace package or a wildcard import can still block a suggestion.
+This check compares names from relative imports in up to 64 Python
+files, 1 MiB of source and 32 candidate raises. Check absolute imports
+and any runtime changes to the exception classes separately.
 
 For example, “Where does Board group its jobs and where does Bundle
 aggregate exceptions into a single error?” can locate the method or

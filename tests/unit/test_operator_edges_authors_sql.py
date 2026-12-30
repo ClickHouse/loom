@@ -1,6 +1,7 @@
 """Each author's row of an operator edge, as real SQL on clickhouse-local: the rows of two
 authors survive a merge side by side, every read answers an edge once, live while any
-author's row is, and `other_authors` counts the live rows of the caller's namespace only.
+author's row is, the read of every author's rows answers each author's row once, as that
+author's last write, and `other_authors` counts the live rows of the caller's namespace only.
 A listing of one author's own edges answers the edges that author's row holds live, with
 that row's fields, and the export answers it for the calling token's subject. A key's
 links in or out are listed newest first, each at its newest live author row's write, and a
@@ -134,6 +135,17 @@ async def test_reads_answer_an_edge_once_while_any_authors_row_is_live(local: Ke
         ("b", True),
         ("c", True),
         ("d", False),
+    ]
+    # Every author's row of each edge, once, as its author's last write: bo's removal of
+    # `c` a month after bo's link replaces that link.
+    authored = await operator_edges.author_rows_out("o", "team", ["a"], relations=WATCHED, ch=local)
+    assert [(r["to_key"], r["author"], r["tombstoned_at"] is None) for r in authored] == [
+        ("b", "ana", True),
+        ("b", "bo", True),
+        ("c", "ana", True),
+        ("c", "bo", False),
+        ("d", "ana", False),
+        ("d", "bo", False),
     ]
     found = await operator_edges.live_between(
         "o", "team", [("a", "b", "depends_on"), ("a", "c", "depends_on")], ch=local

@@ -20,8 +20,9 @@ from server.memory.domain.read_receipts import DOCUMENT, LIST_ENTRY, SOURCE_COPY
 from server.settings import settings
 
 TABLE = "loom.read_receipts"
-# The receipts of an answer that read a mirror, ran as private work or served a reserved
-# name: filed under each item's namespace, as in TABLE, which refuses those names.
+# The receipts of an answer that read a mirror or ran as private work, and of each item
+# under a reserved name: filed under each item's namespace, as in TABLE, which refuses
+# those names.
 PRIVATE_TABLE = "loom.read_receipts_private"
 
 # The migration that creates TABLE (tests/unit/test_read_receipts.py ties it to the file).

@@ -3890,9 +3890,12 @@ followed channel (`container_state_unread`). With sign-in off no list admits any
 the grant check passes any role: every caller reads a namespace-read source of private
 channels as its administrator, as the update that confirms a waiting channel and the work
 list that names it do, and no caller is an administrator of a mirrored source (exception
-3), whose private channels are hidden. An agent that calls these ops through `loom_op`
-gets the answer the same caller gets over HTTP: the handlers apply the view, and the
-transport adds and removes nothing.
+3), whose private channels are hidden. A request narrowed to an audience has no
+administrator: an update answers a chat source's channels and items as a list does, as to
+a reader who is no administrator
+([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
+ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
+the view, and the transport adds and removes nothing.
 
 ### The mirror
 

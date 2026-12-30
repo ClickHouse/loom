@@ -2831,7 +2831,11 @@ names.
   `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
   writer does not. The answer carries the card, and the items, `include`, `config` and
   `recording_links` of a shared source; for a connected, crawl or worker source, whose
-  details are its owner's, operator's or worker's, those stay empty.
+  details are its owner's, operator's or worker's, those stay empty. On a request
+  narrowed to an audience the card leaves out what goes to a namespace admin, as
+  `knowledge.source.inspect` does for any other reader: the item maps, the owner webhook
+  and `card_lint`, so no advice
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is
   added.
@@ -2942,8 +2946,8 @@ stand for an operation name or a `loom_` word, so `call <op>` refuses "call
 knowledge.search" and leaves "call the support desk". The default is `you must`,
 `agents must`, `ignore previous`, `call <op>` and `run <tool>`.
 
-The lint also advises, and an advisory finding stores the text as it is and comes back in
-`card_lint`:
+The lint also advises, and an advisory finding stores the text as it is and comes back to
+a namespace admin in `card_lint`:
 
 | Rule                   | Advises when                                                                |
 | ---------------------- | --------------------------------------------------------------------------- |

@@ -150,7 +150,7 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     if not msgs:
         return 0
     from server.memory.app.chunk_projection import suppress_chunk_layer
-    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.app.extract.handler import replay_extraction
     from server.memory.app.pipeline import skips_watched
 
     extract_in = MemorySetFromMessagesInput(
@@ -168,7 +168,7 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     # Facts, not verbatim chunks — the replayed lines are
     # already stored as the episodic observations themselves.
     with suppress_chunk_layer(), skips_watched() as skipped:
-        out = await handle_memory_set_from_messages(extract_in)
+        out = await replay_extraction(extract_in)
     if skipped:
         raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the replay's turns were not extracted")
     return len(out.written)
