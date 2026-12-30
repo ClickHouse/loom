@@ -28236,7 +28236,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate, N goes on from a copy begun at either form (at the form the gate does not
       name, only from one that holds records), never from a decision the mirror mined
       there from the item's copy, which names a document of the mirror by its edge or its
-      row's citation (`decision_narrowing._mined`; N-1 judges by texts and times alone),
+      row's citation (`decision_narrowing._mined`; N-1 judges by texts and times alone;
+      for a decision a widening moved into the collection, whose head cites the mirror,
+      the citation tells nothing, and one with no edge yet is judged by texts and times),
       and from a move where it began
       while no other decision holds that key, by its rows or its live or kept edges: at
       the decision's own key, beside the part's key, or under it
@@ -28250,10 +28252,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`decision_moves.purge_left`), with what the decision's own earlier move left there:
       under the review leases of the memory ids the key's versions and edges carry, only
       while the key holds no head but that move's copy, taking those ids' rows by id but
-      an id a row at another key holds, unless the id's head stands at that key alone (the
-      copy N's own move made); under Postgres an id the authority holds a head of at
-      another key too is kept and the key waits until that head goes; and dropping each
-      link to the key; N answers
+      an id a row at another key holds (under Postgres, or a head the authority holds
+      there), unless the id's head stands at that key, the copy N's own move made, which
+      goes with the key in both storage modes, under Postgres with its head at every key;
+      and dropping each link to the key; N answers
       `busy` until that purge is confirmed and no link names the key, and on every later
       run it moves the decision or copies a part's first rows to a key that holds none of
       the decision's rows only while no link names that key and its links' holders can
@@ -28263,10 +28265,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decision's review lease alone. Before it moves the decision or copies a part, N
       removes what a move left at each of those keys it does not go on at, at one another
       decision holds too, at the decision's own key, and at every other key of the mirror
-      that holds the decision's memory ids or record ids (`keys_holding`), one under the
-      key of a part that left the plan since included, its rows or the live or kept edges
-      a removal whose rows went leaves
-      (`decision_narrowing._moves_left`), and answers `busy` while any of it is left, or
+      that holds the decision's memory ids or record ids (`keys_of_ids`, and under
+      Postgres each key the authority holds a head of such an id at), one under the key of
+      a part that left the plan since included, its rows or the live or kept edges a
+      removal whose rows went leaves (`decision_narrowing._moves_left`), the keeper's keys
+      too while another key holds the decision's rows (a removal by its memory id takes
+      its head at every key under Postgres, so the move then starts afresh), and answers
+      `busy` while any of it is left, or
       `refused` while a write made there since keeps it, the rows staying; where that
       write's row stands and the key holds only the decision's edges, N writes those edges
       alone `deleted` (`decision_moves.remove_moved`), and a key that holds other
@@ -28301,19 +28306,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads N's moved decisions and copies as it reads its own copied parts, finds no
       plain key in a mirror for them, and reads a link N renamed as any link to a decision
       of the mirror. A rollback to N-1 changes no stored row, and the gate closes again
-      while an N-1 process is live, but one case loses data after it. A move N stopped
-      after the gate, at `K~<16hex>` for a plain key, is at the key N-1 copies that part
-      to, and the records it copies first state the part's versions at their times, all
-      N-1 checks: an N-1 run that comes back to the decision takes it for a copy of the
-      part and leaves the decision `refused` or `edited`, or finishes that copy and purges
-      the collection's decision, which drops each link another decision held to it and
-      deletes what the move had not carried yet: the memory versions it had not copied,
-      the proposals, and the rows its memory id or key names (change requests, code links,
-      event and instruction references, belief sources). The trigger is a keeper move N
-      stopped partway after the gate (its process ended mid-copy, or a copy failed and its
-      removal was not confirmed), then a rollback before an N run goes on with that
-      decision. A split N began after the gate of a `~s` or widened key is copied again by
-      an N-1 run at N-1's form, which leaves N's copy as a second decision of the part.
+      while an N-1 process is live. A rollback stops every N process, a narrowing moving a
+      decision whole among them, and no N run goes on with that move; N-1's run of the
+      owed split comes back to the decision, as it does to one whose move N stopped
+      earlier. After the gate such a move is at `K~<16hex>` for a plain key `K`, the key
+      N-1 copies that part to, and N-1 takes records there that state the part's versions
+      at their times for its own copy of the part, which it finishes before it purges the
+      collection's decision. So N writes a move's records last, after every memory
+      version, search document, proposal, keyed row and edge
+      (`decision_moves._write_target`): a move stopped before them holds no record there,
+      N-1 moves the decision whole under its own key, and N's rows at `K~<16hex>` stay as
+      a second decision under the same memory id, with no record; no row is lost. A move
+      stopped once its records are written has copied every row and sent its link set: N-1
+      takes it for a whole copy, purges the collection's decision as its own split does,
+      and so drops each link another decision holds to it, where N's purge would name the
+      moved decision; that window runs from the records' write until the collection's
+      purge is confirmed. Writing the records any earlier would let N-1 finish a partial
+      copy and purge the rows the move had not carried (memory versions, proposals, and
+      the rows the decision's memory id or key names), and writing them after the purge
+      would lose them if it stopped there. No step is needed before the rollback. A split
+      N began after the gate of a `~s` or widened key is copied again by an N-1 run at
+      N-1's form, which leaves N's copy as a second decision of the part.
       `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
       `tests/unit/test_decision_gates.py`, `tests/unit/test_decision_scope.py`,
       `tests/unit/test_decision_extract.py`, `tests/unit/test_decision_strata_draw.py`,

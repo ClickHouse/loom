@@ -647,7 +647,8 @@ async def _purge_group(
     caller found at each key beyond those its versions and head hold, taken with the key,
     and then counted by the residue check in every table a delete by id takes
     (`store.BY_ID_TABLES`); an id a row of the namespace at another key holds is left out
-    of every step by id, so that decision keeps what its id names."""
+    of every step by id, so that decision keeps what its id names, unless a head of the
+    group's keys holds it (`_own_ids`)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -756,19 +757,21 @@ async def _own_ids(
 ) -> dict[str, set[str]]:
     """Each key's ids (`_held_ids`) with those `with_ids` names for it, less every id held
     at a key outside `group`: one a row of the namespace there holds
-    (`store.ids_at_other_keys`) unless a head of the group's keys holds it (`here`, as the
-    memory authority read them), and under Postgres one the authority holds a head of
-    there, at any of the keys it holds the id's heads at (`head_keys_by_ids`), since its
-    delete by (namespace, id) takes them all. So an id whose head stands at a purged key
-    alone is purged with it, its head in the authority too, whatever history another key
-    keeps of it; one whose head stands at another key too is kept, and the purged key
-    waits, its head left, until that head goes."""
+    (`store.ids_at_other_keys`), and under Postgres one the authority holds a head of
+    there (`head_keys_by_ids`), which ClickHouse may not hold yet. An id a head of the
+    group's keys holds (`here`, as the memory authority read them) is purged with them
+    whatever another key holds of it, in both storage modes: its rows by id go, and under
+    Postgres its delete by (namespace, id) takes its head at every key. Its caller
+    (`decision_moves.purge_left`) runs only while the key holds no head but the copy a
+    move of the collection's decision made there, whose rows at every other key of the
+    mirror the narrowing removes with it (`decision_narrowing._moves_left`)."""
     every = {k: set(ids.get(k, ())) | set(with_ids.get(k, ())) for k in group}
     flat = {i for held in every.values() for i in held}
-    elsewhere = await store.ids_at_other_keys(org, namespace, group, flat) - set(here)
+    elsewhere = await store.ids_at_other_keys(org, namespace, group, flat)
     if pg.enabled() and flat:
         keys = await pg_memory.head_keys_by_ids(org, namespace, sorted(flat))
         elsewhere |= {i for i, at in keys.items() if at - set(group)}
+    elsewhere -= set(here)
     return {k: held - elsewhere for k, held in every.items() if held - elsewhere}
 
 

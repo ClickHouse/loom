@@ -2082,20 +2082,24 @@ what an earlier one left.
   one left with no copy then is named `later`. While the namespace holds no head of the
   key but still a history of it, a history left by a removed copy whose delete still
   runs, the key is `busy`: the version copy would take those versions for copied.
-  Otherwise it writes the target first: every extractor record of the key with its record
-  id, status, validity and field rows, the record's `scope` and `origin_item` emptied
-  (`records.copy_records`; under the Postgres authority the key's record lock is taken in
-  both namespaces, the head copied as the target's head and the copies sent through a
-  held `record.publish` job, and a key a job still owes ClickHouse a row of waits, a
-  history version the authority has not published yet included); every memory version as
-  stored, with its memory id, key, version, trace and expiry reason, through
-  `inserts.insert_memory_versions`, one at a time; the search documents and a long
-  value's chunks through the paths that write their index copies; the proposals, their
-  record JSON restamped as the records'; the review records, lexical statistics,
-  reinforcement row, pending re-derivations and reference rows; and last the edges, with
-  `scope` emptied and `doc_namespace` kept. Each of those last copies is an
-  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one
-  that writes fewer rows than the count stops the move (`failed`) before the edges. Then
+  Otherwise it writes the target first: every memory version as stored, with its memory
+  id, key, version, trace and expiry reason, through `inserts.insert_memory_versions`, one
+  at a time; the search documents and a long value's chunks through the paths that write
+  their index copies; the proposals, their record JSON restamped as the records' are; the
+  review records, lexical statistics, reinforcement row, pending re-derivations and
+  reference rows; the edges, with `scope` emptied and `doc_namespace` kept; and last every
+  extractor record of the key with its record id, status, validity and field rows, the
+  record's `scope` and `origin_item` emptied (`records.copy_records`; under the Postgres
+  authority the key's record lock is taken in both namespaces, the head copied as the
+  target's head and the copies sent through a held `record.publish` job). The records'
+  checks run before anything is written (`records.check_copy`): another active record at
+  the key refuses the move, and a key a job still owes ClickHouse a record row of waits,
+  as one whose history holds a version the authority has not published yet does before its
+  first version is written. The records go last so that a move stopped partway holds none
+  at the target: an older build takes records that state a part's versions at their times
+  for its own copy of that part (rolling-upgrade rule 1101). Each keyed copy is an
+  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one that
+  writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
   scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
   removes every row of the key from the mirror with cause `moved`, which also erases the
@@ -2132,22 +2136,22 @@ what an earlier one left.
   made: under the review lease of every memory id the key's versions and edges carry, so a
   removal of theirs that runs keeps the key; the rows those ids name in every table a
   delete by id takes go too, all but those of an id a row of the namespace at another key
-  holds, whose decision keeps them, unless the id's head stands at the purged key alone
-  (the copy the decision's own move made), which goes with the key whatever history
-  another key keeps of it; under Postgres an id the authority holds a head of at another
-  key too is kept, since its delete by (namespace, id) would take that head, and the key
-  waits until that head goes; the purge is confirmed only once none is left;
+  holds, or under Postgres a head the authority holds there, whose decision keeps them. An
+  id whose head stands at the purged key, the copy the decision's own move made, goes with
+  the key whatever another key holds of it, in both storage modes, and under Postgres its
+  delete by (namespace, id) takes its head at every key: the narrowing removes every key
+  holding the decision's rows together (below), so no move goes on at one of them
+  meanwhile. The purge is confirmed only once none is left;
   each link another decision holds to the key is dropped, and the key stays `busy` while
   one still names it or its holders cannot be read, since the decision moved there next
   would be named by it. Such leftovers are no live decision's: a removal not confirmed
   leaves them, so does a memory retention window, which deletes a key's rows and versions
   but no record or edge, and so does an edge a document's new copy repointed after a
-  removal confirmed. A decision's records with no version beside them could also be a move
-  still copying there, since a move copies a decision's records before its versions and
-  its edges last, and a decision's record names no memory id whose lease would hold it;
-  but a move writes at that key only for a decision of the same base key, which a run
-  narrows one after another (below), and every other writer of the mirror writes a
-  decision's row before its record. A copy stopped partway, whose newest row is an earlier
+  removal confirmed. A decision's records with no version beside them are no write still
+  running, though a decision's record names no memory id whose lease would hold it: a move
+  writes a decision's records last, after its versions, and every other writer of the
+  mirror writes a decision's row before its record. A copy stopped partway, whose newest
+  row is an earlier
   incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
   of the move goes on over it. A link another decision holds to the copy names the
   decision at its mirror address again, where it stays. The removal is purged again while
@@ -2171,10 +2175,13 @@ what an earlier one left.
   it since its copy, and a review record only where the namespace holds none of its id;
   the other copies land on the rows they wrote, as their tables keep one row a key and
   version or drop an insert of a block they hold. Only a key whose mirror row is gone is
-  recognised by its edges, which are copied last, in one statement: a namespace that
-  holds a live or kept edge of the key under a memory id the mirror's edges of the key
-  name, and its head under one of those ids, holds the whole copy, so the key is only
-  purged from the mirror again.
+  recognised by its edges, copied after every row in one statement, and its records,
+  copied last: a namespace that holds a live or kept edge of the key under a memory id the
+  mirror's edges of the key name, its head under one of those ids, and records holds the
+  whole copy, so the key is only purged from the mirror again. One with that head and
+  those edges and no record is a move stopped before its records whose source went since
+  by another hand (its own purge runs only once the records landed): it is removed at the
+  head's version, and the key is `purging` until that is confirmed.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -2269,13 +2276,21 @@ reader still reads, so it is split by version rather than moved whole.
   and times (`decision_narrowing._mined`): it names a document of the mirror, by an edge
   there that is not deleted or by its row's citation (`source_resource_id`), which a
   mining writes with its first row, before its record and its edge, and holds no edge at a
-  document of the part; a copy cites what the collection decision's head cites and writes
-  only the part's edges, at the part's documents, last. Only for a decision a widening
-  moved into the collection, whose part or head names the mirror itself, do the texts and
-  times judge. Nothing is copied onto a mined decision (`refused` at a key the key lookup
-  chose): the part's decision is then at that key disambiguated by the part's scope
-  (`decision_scope.disambiguated`), beside the mined one, which only the item's list reads
-  too. While the key under the part's list origin holds no copy of the part, the
+  document of the part; a part's edges are at the collection's documents, and a copy
+  writes those alone, last, so an edge at a document of the mirror never marks a copy. A
+  copy's rows cite what the collection decision's head cites, a document of the mirror for
+  a decision a widening moved into the collection: for that one the citation tells
+  nothing, and a key that holds no edge yet (a mining's first rows, or a copy stopped
+  before its edges) is judged by its texts and times. A decision mined at the key under
+  the part's list origin sends the part's copy beside it, to that key disambiguated by the
+  part's scope (`decision_scope.disambiguated`), which only the item's list reads too; one
+  mined at the other key form leaves the part at the key the run derives; and one at a key
+  the key lookup chose is never copied onto (`refused`). A key that holds no record and
+  serves no row but holds another decision's live or kept edges, as a removal whose rows
+  went leaves them, is taken as a mined decision's is: the part goes beside it, or is
+  `busy` at a key the lookup chose, since its edges would share those edges' sort key at a
+  document both cite. While the key under the part's list origin holds no copy of the
+  part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
   edge. Before a run copies a part, it removes what a move of the decision whole (below)
@@ -2284,10 +2299,16 @@ reader still reads, so it is split by version rather than moved whole.
   on at: the decision's own key, where every move begun before the mark writes, the key
   under each part's list origin with that key disambiguated, and every other key of the
   mirror that holds one of the decision's memory ids or record ids, or a live or kept edge
-  under such a memory id (`decision_moves` store `keys_holding`), as one under the list
-  origin of a part that has left the plan since, its item gone or no longer supporting the
-  decision (`decision_narrowing._moves_left`), whatever the run does next, a decision left
-  `edited` included. What the mirror holds at a key is the decision's own when a memory id
+  under such a memory id (`decision_moves` store `keys_of_ids`, and under the Postgres
+  authority each key it holds a head of such an id at, which ClickHouse may not hold yet),
+  as one under the list origin of a part that has left the plan since, its item gone or no
+  longer supporting the decision (`decision_narrowing._moves_left`), whatever the run does
+  next, a decision left `edited` included. The keeper's keys are kept for its move (below)
+  only while no other key holds the decision's rows or edges: a removal takes the
+  decision's rows by its memory id, under Postgres its head at every key, so a move going
+  on at one key while another is removed would find a history with no head there, `busy`
+  for good. Where they stand at two keys, every one is removed and the move starts afresh.
+  What the mirror holds at a key is the decision's own when a memory id
   or a record id there is one the collection's key holds, or a live or kept edge there is
   under such a memory id, as a removal whose rows went leaves until its edges are written
   `deleted`. Each is removed under the decision's review lease, as a move's copy left
@@ -2311,10 +2332,12 @@ reader still reads, so it is split by version rather than moved whole.
   another decision holds it, in the mirror or in the collection. Until every live server
   moves a decision there (`decision_gates.narrowing_keys_ready`), the decision moves under
   its own key, as an older build moves it. A move an earlier run began goes on where it
-  wrote while no other decision holds that key, by its rows or its live or kept edges,
-  whatever the mark: at the decision's own key, beside the key, or under it
-  (`decision_narrowing._keeper_key`, which reads what the mirror holds there as before a
-  part is copied). One at a key another decision took since goes where a new move goes: to
+  wrote while no other decision holds that key, by its rows or its live or kept edges, and
+  the decision's rows stand at no other of those keys, whatever the mark: at the
+  decision's own key, beside the key, or under it (`decision_narrowing._keeper_key`, which
+  reads what the mirror holds there as before a part is copied). Where they stand at two,
+  both are removed first and the move starts afresh, as before a part is copied (above).
+  One at a key another decision took since goes where a new move goes: to
   the decision's own key before the mark, else under the key while it is free, else beside
   it. What such a move wrote at a key this one does not go on at, or at one another
   decision holds too, is removed first, as before a part is copied (above). A key that
@@ -2346,8 +2369,9 @@ reader still reads, so it is split by version rather than moved whole.
   every edge of such a document is dropped in any state (the other parts', the other
   sources', and one of the source's documents that supports no version), last, so a delete
   that fails leaves every edge for the next run. A move an earlier run stopped partway
-  goes on from the rows it left, whose records keep their ids, as a copied part's never
-  do, so they are not read as that part's copy (`decision_narrowing._copied_before`); its
+  goes on from the rows it left, which are never read as that part's copy
+  (`decision_narrowing._copied_before`): a copy is known by its records, which a move
+  writes last and which keep their ids, as a copied part's never do; its
   copy, when the move stops before the collection's purge, is removed at the key it was
   written at, and a link another decision holds to it names the decision in the collection
   again. The key is read before the lease: a move refused there because another decision
