@@ -199,6 +199,7 @@ function SkillList() {
   const [builtinOnly, setBuiltinOnly] = useState(false);
   // Which namespaces are read, which state a skill is in, and whether its latest revision
   // is a draft: each is sent with the read, so it covers what the server holds.
+  const filters = useRef<HTMLFieldSetElement>(null);
   const [within, setWithin] = useState<(typeof SCOPES)[number]>("this");
   const [state, setState] = useState<(typeof STATE_FILTERS)[number]>("all");
   const [draftOnly, setDraftOnly] = useState(false);
@@ -388,15 +389,21 @@ function SkillList() {
         value={within}
         onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
         className="w-auto max-w-full"
       >
-        <Select.Item value="this">{identity.namespace} only</Select.Item>
+        <Select.Item value="this" className="[&_span]:whitespace-normal [&_span]:wrap-anywhere">
+          <span>{identity.namespace} only</span>
+        </Select.Item>
         <Select.Item value="all_mine">All namespaces</Select.Item>
       </Select>
       <Select
         value={state}
         onSelect={(value) => setState(oneOf(STATE_FILTERS, value) ?? "all")}
         triggerProps={{ "aria-label": "State" }}
+        useFullWidthItems
+        itemCharacterLimit="calc(100vw - 2rem)"
         className="w-auto"
       >
         <Select.Item value="all">Any state</Select.Item>
@@ -493,7 +500,7 @@ function SkillList() {
         </ListToolbarSearch>
       </ListToolbar>
       {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
-      <fieldset aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+      <fieldset ref={filters} aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
         {filter}
       </fieldset>
       {!holdsSkills && (
@@ -530,11 +537,38 @@ function SkillList() {
             title={offeredBelow ? "No skills saved in this namespace" : "No published skills in this namespace"}
             description={
               offeredBelow
-                ? `A skill is a folder of instructions an agent loads by its description. Choose All namespaces to find a skill elsewhere. You can copy a published skill into this namespace.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
-                : "Choose All namespaces to find a published skill elsewhere. A writer or admin can copy one into this namespace."
+                ? `A skill is a folder of instructions an agent loads by its description. You can copy a published skill from another namespace as a draft.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
+                : "Browse published skills from your other namespaces. A writer or admin can copy one into this namespace."
             }
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
+            actions={
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={() => {
+                  setWithin("all_mine");
+                  filters.current?.querySelector<HTMLButtonElement>('button[aria-label="Namespace"]')?.focus();
+                }}
+              >
+                Browse all namespaces
+              </Button>
+            }
           />
+        </div>
+      )}
+      {within === "all_mine" && current && current === shown && held.length > 0 && (
+        <div className="mb-3 space-y-1 text-sm text-text-muted">
+          {held.some((row) => row.state === "published") && (
+            <p className="m-0">
+              To copy a published skill, open More actions on its row and choose Copy to namespace. The copy starts as a
+              draft. The original stays in place.
+            </p>
+          )}
+          {held.some((row) => row.state === "unpublished" || row.open_draft) && (
+            <p className="m-0">
+              For a draft, switch to the destination namespace and use Import a folder with the original files.
+            </p>
+          )}
         </div>
       )}
       {shown && shown.skills.length > 0 && (

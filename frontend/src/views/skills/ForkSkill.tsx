@@ -79,7 +79,7 @@ export function forkReason(
     return "Only published skills can be copied here. For a draft, switch namespaces and import its folder.";
   if (!whoami || read.loading) return "Your namespaces are still loading.";
   if (read.rows === null) return "Your namespaces could not be read. Reload the page.";
-  if (targets.length === 0) return "You write no other namespace.";
+  if (targets.length === 0) return "You need writer or admin access in another memory namespace.";
   return null;
 }
 
@@ -287,10 +287,12 @@ export function ForkSkillDialog({
             disabled={busy}
             placeholder="Select a namespace…"
             triggerProps={{ "aria-label": "Destination namespace" }}
+            useFullWidthItems
+            itemCharacterLimit="calc(100vw - 2rem)"
           >
             {targets.map((t) => (
-              <Select.Item key={t} value={t}>
-                {t}
+              <Select.Item key={t} value={t} className="[&_span]:whitespace-normal [&_span]:wrap-anywhere">
+                <span>{t}</span>
               </Select.Item>
             ))}
           </Select>
