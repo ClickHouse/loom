@@ -152,9 +152,10 @@ _MOVE = (
     "and serves none"
 )
 _CUTOVER = (
-    "the content tier's cutover copy, which serves no caller: it copies every chunk main "
-    "keeps of a namespace as stored onto a content shard, each document with its access "
-    "group, and counts what its verify expects of them"
+    "the content tier's cutover copy, which serves no caller: it reads the chunk rows main "
+    "keeps of a page of documents under the served model, by the namespace's own name and "
+    "whatever label they carry, to copy them onto a content shard, each version under its "
+    "head's label columns, and to count what its verify expects of them"
 )
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
