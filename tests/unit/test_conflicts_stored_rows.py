@@ -36,6 +36,7 @@ from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops, decision_trust
+from server.memory.domain import conflict_page
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -238,14 +239,15 @@ def _run(
 
 
 def _paged(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
+    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str, start: dict[str, Any] | None = None
 ) -> tuple[list[dict[str, Any]], _RecordedCH]:
     """Every page of `conflicts.list` of `n` over the tables holding `rows`, one row a
-    page, as a client reads them: each answer as its JSON, each next page asked with the
-    cursor fields the page before answered. With every statement sent."""
+    page, from the cursor fields `start` (unset, the first page), as a client reads them:
+    each answer as its JSON, each next page asked with the cursor fields the page before
+    answered. With every statement sent."""
     ch = _tables(monkeypatch, path, *rows)
     pages: list[dict[str, Any]] = []
-    cursor: dict[str, Any] = {}
+    cursor: dict[str, Any] = dict(start or {})
     while len(pages) < 10:
         inp = ConflictsListInput.model_validate(
             {"org": "o", "namespace": "n", "limit": 1, **cursor}
@@ -384,12 +386,47 @@ def test_a_row_the_caller_may_not_read_moves_no_page_boundary_or_cursor(
     `d4` shares the shared row's id and version, so it would sit at a page boundary inside
     that version. Fails when a cursor names or is cut at a row the caller may not read."""
     without, ch_without = _paged(monkeypatch, tmp_path / "without", *_VISIBLE)
+    calls_without = list(trust.calls)
+    trust.calls.clear()
     held, ch_held = _paged(monkeypatch, tmp_path / "held", *_VISIBLE, *_HIDDEN)
     assert held == without
     assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
+    assert trust.calls == calls_without
     assert sorted(_listed(held)) == [
         ("d1", "Ship on Friday"),
         ("d1", "Ship on Monday"),
         ("d4", "Freeze on Monday"),
         ("d6", "Hire in March"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("version", "listed"),
+    [
+        (6, [("d4", "Freeze on Monday"), ("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
+        (5, [("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
+    ],
+)
+def test_any_row_position_reads_only_rows_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    trust: _Trust,
+    tmp_path: Path,
+    version: int,
+    listed: list[tuple[str, str]],
+) -> None:
+    """A position no page answered, at the start of the shadow's rows of a version that
+    holds a row the caller may not read there (the requested `d6` at 6, another person's
+    kept `d4` at 5): the pages from it list the rows the caller reads after it, and are the
+    same, with the same cursors, statements and trust reads, with the hidden rows and
+    without them. Fails when a position reads past the caller's label scope."""
+    row = dict.fromkeys(("agent", "user_id", "session_id", "memory_key"), "")
+    forged = conflict_page.row_cursor({**row, "namespace": _SHADOW, "version": version}, "n")
+    start = {"before_version": version, "row_cursor": forged}
+    without, ch_without = _paged(monkeypatch, tmp_path / "without", *_VISIBLE, start=start)
+    calls_without = list(trust.calls)
+    trust.calls.clear()
+    held, ch_held = _paged(monkeypatch, tmp_path / "held", *_VISIBLE, *_HIDDEN, start=start)
+    assert held == without
+    assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
+    assert trust.calls == calls_without
+    assert _listed(held) == listed

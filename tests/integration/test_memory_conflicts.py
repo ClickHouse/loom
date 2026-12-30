@@ -652,6 +652,69 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
 
 
 @pytest.mark.asyncio
+async def test_a_bulk_write_s_conflicted_rows_are_each_listed_once_across_pages(
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    """`memory.bulk_set` writes rows that conflict with a stored one, more conflicted rows
+    than a page of one holds. Read one row a page, each next page asked with the
+    `next_version_cursor` and `next_row_cursor` the page before answered over HTTP, every
+    conflicted row is listed exactly once: none twice, none that one page of all of them
+    listed before is skipped, and none that one page read after does not list. A verdict
+    can flag a row while the pages are read, so the two whole pages bound the listing."""
+    from loom import Agent
+
+    ns = f"pages-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        # The threshold and strings test_semantic_conflict_flags_both_rows uses.
+        await a.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
+        await a.memory.set(
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+        )
+        await _wait_for_embedding(a, "2-space indentation", "style")
+        tails = ("throughout the project", "in every source file", "across the repository")
+        entries = [
+            {
+                "memory_key": f"style_v{i}",
+                "value": f"Always use 2-space indentation {tail}",
+                "memory_type": "semantic",
+                "labels": [],
+            }
+            for i, tail in enumerate(tails, 2)
+        ]
+        await a.transport.post(
+            "/v1/memory.bulk_set", {"org": ORG, "namespace": ns, "agent": "t", "entries": entries}
+        )
+        scope = {"org": ORG, "namespace": ns, "fresh": True}
+
+        async def whole():
+            page = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 50})
+            return page if len(page["rows"]) > 1 else None
+
+        everything = await eventually(whole, description="the conflicted rows in the queue")
+        listed: list[str] = []
+        cursor: dict[str, Any] = {}
+        for _ in range(len(everything["rows"]) + 1):
+            page = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 1, **cursor})
+            listed += [r["memory_id"] for r in page["rows"]]
+            if page["next_version_cursor"] is None:
+                break
+            assert isinstance(page["next_row_cursor"], str), page
+            cursor = {
+                "before_version": page["next_version_cursor"],
+                "row_cursor": page["next_row_cursor"],
+            }
+        assert page["next_row_cursor"] is None
+        after = await a.transport.post("/v1/conflicts.list", {**scope, "limit": 50})
+    assert len(listed) == len(set(listed)), listed
+    before = {r["memory_id"] for r in everything["rows"]}
+    assert before <= set(listed) <= {r["memory_id"] for r in after["rows"]}, listed
+
+
+@pytest.mark.asyncio
 async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     control_plane_url,
     mint_test_token,

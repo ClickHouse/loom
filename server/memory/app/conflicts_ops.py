@@ -14,7 +14,7 @@ from typing import Any, Final, Literal
 from server.core import label_scope
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_value_json as _sha256
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -319,8 +319,11 @@ async def handle_conflicts_list(
     after = None
     if input.row_cursor is not None:
         if input.before_version is None:
-            raise ValidationError("row_cursor goes with the before_version it was answered with")
-        after = conflict_page.row_position(input.row_cursor)
+            raise CursorInvalidError(
+                "Send row_cursor with the before_version of the answer that gave it, or "
+                "leave it out."
+            )
+        after = conflict_page.row_position(input.row_cursor, input.namespace, input.before_version)
     # A decision can settle peers on a page the reviewer has yet to read.
     with sequential_reads() if input.fresh else nullcontext():
         rows = await conflicts_repo.list_conflicted(
@@ -337,7 +340,7 @@ async def handle_conflicts_list(
     # The cursor is the located page's, whichever of its rows are served: the last located
     # row's version and its place among the rows of that version.
     next_before = int(rows[-1]["version"]) if has_next else None
-    next_row = conflict_page.row_cursor(rows[-1]) if has_next else None
+    next_row = conflict_page.row_cursor(rows[-1], input.namespace) if has_next else None
     # A row that is not high and has no value: its located version was gone before its
     # value was read. The next read lists it at its head.
     served = [r for r in rows if r["sensitivity"] == HIGH or r["value"] is not None]

@@ -147,9 +147,9 @@ class ConflictsListOutput(AudienceEcho):
     next_before_version: int | None = None
     # The same cursor as decimal text for readers whose JSON numbers lose precision.
     next_version_cursor: str | None = None
-    # Where that row sits among the rows of its version: pass it as `row_cursor` beside
-    # `before_version`, or the next page skips the rest of that version; null on the last
-    # page.
+    # The last row the page located, as its place among the rows of its version: pass it
+    # as `row_cursor` beside `before_version`, or the next page skips the rest of that
+    # version; null on the last page.
     next_row_cursor: str | None = None
     # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
