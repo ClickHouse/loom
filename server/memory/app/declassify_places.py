@@ -2,8 +2,10 @@
 (`store.declassify.TABLES`): each stores the row with its new label under the name the
 label selects, the target's derived shadow while it names a namespace and the target once
 it is empty, and retires the version under the other name, so the key keeps one current
-version. A row that moved since the selection is left as it is. A memory row whose key
-holds a newer live version under the other name, which that version's write failed to
+version. A row that moved since the selection is left as it is, and so is a decision's or
+another kind's memory row whose new version would stay in the shadow, apart from its typed
+record in the namespace (docs/architecture/labels.md, "Typed records"). A memory row whose
+key holds a newer live version under the other name, which that version's write failed to
 supersede, is superseded now and not rewritten, so no later dry run selects it again."""
 
 from __future__ import annotations
@@ -65,9 +67,12 @@ async def _memory(
     the row is left. A row whose key holds a newer live version under the other name,
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
-    older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is. Returns the
-    announcement of a row moved to the target (`Moved`), else None."""
+    older text. A decision's or another kind's row (`labels.is_kind_row`) whose new
+    version would stay in the shadow is left, not counted, as a revision of one stored there
+    is refused (`labels.refuse_kind_row_in_shadow`); one whose label is emptied moves to the
+    target beside its typed record. A row that stays where it is keeps its vectors and
+    chunks, relabelled; a row that moves is queued for the embedding worker, as a copy is.
+    Returns the announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -78,6 +83,8 @@ async def _memory(
     )
     current = heads.get((org, namespace, agent, user_id, session_id, key))
     if current is None or current.tombstoned_at is not None or current.version != row.version:
+        return None
+    if store_in != target and labels.is_kind_row(current.memory_type, current.tags):
         return None
     if any(
         h is not None and h.tombstoned_at is None and h.version > current.version

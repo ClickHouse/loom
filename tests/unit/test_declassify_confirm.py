@@ -1,20 +1,21 @@
 """The confirm of a declassification: it counts the rows it rewrote, a row that moved since the
 selection left out, a memory row whose head moved before its write among them, and a memory
-row whose version landed before what follows it failed counted in; a memory row moved from
-the shadow to the target answers the event the target's webhooks are sent for it, which a
-disclosure's rewrite sends and one left in the shadow does not; its audit row names the
-rows written by kind and id, its journal record counts them; a refusal part-way still writes
-the audit row and the journal record of the rows already widened, then answers; the audit
-row is written before the removal estimates are lowered, and a failure of those, or of the
-journal record, neither loses the rows' answer nor hides a refusal; a document another write
-holds is left at once, and the rows after it are still rewritten; a document a source sync
-owns refuses the confirm in place too; a reviewed confirm of the writes of no run writes its
-audit row alone, marking the newest write it hashed, and answers an error when that row is
-not written; a review hashes no write whose audit row may not have landed, so one that lands
-after it with an earlier time stamp still waits; a run with more writes than one review
-marks is marked the oldest first over more confirms, and a cut never splits the writes of
-one time; and a row whose title an answer carries is recorded read by its whole key and its
-revision."""
+row whose version landed before what follows it failed counted in; a decision's or another
+kind's memory row whose new label still names a namespace is left, and one whose label the
+drop empties moves to the target; a memory row moved from the shadow to the target answers
+the event the target's webhooks are sent for it, which a disclosure's rewrite sends and one
+left in the shadow does not; its audit row names the rows written by kind and id, its journal
+record counts them; a refusal part-way still writes the audit row and the journal record of
+the rows already widened, then answers; the audit row is written before the removal estimates
+are lowered, and a failure of those, or of the journal record, neither loses the rows' answer
+nor hides a refusal; a document another write holds is left at once, and the rows after it
+are still rewritten; a document a source sync owns refuses the confirm in place too; a
+reviewed confirm of the writes of no run writes its audit row alone, marking the newest write
+it hashed, and answers an error when that row is not written; a review hashes no write whose
+audit row may not have landed, so one that lands after it with an earlier time stamp still
+waits; a run with more writes than one review marks is marked the oldest first over more
+confirms, and a cut never splits the writes of one time; and a row whose title an answer
+carries is recorded read by its whole key and its revision."""
 
 from __future__ import annotations
 
@@ -137,7 +138,9 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     """The fenced write refuses a head that moved after it was read, writing nothing: the
     row is left as it is, and neither its vectors nor its chunks are relabelled."""
     row = _row(1)
-    current = SimpleNamespace(version=row.version, tombstoned_at=None)
+    current = SimpleNamespace(
+        version=row.version, tombstoned_at=None, memory_type="semantic", tags=[]
+    )
     after: list[str] = []
 
     async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
@@ -240,10 +243,16 @@ async def test_a_memory_row_counts_once_its_version_landed(
     assert [c.body["count"] for c in world["journal"]] == [1]
 
 
-def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
-    """The writer's stores, `team~derived`'s row at version 5 and `head` its key's version
-    in `team`: each write lands as version 6, and the version stored is the row of its
-    columns."""
+def _written(
+    monkeypatch: pytest.MonkeyPatch,
+    head: Any,
+    *,
+    memory_type: str = "semantic",
+    tags: tuple[str, ...] = (),
+) -> list[str]:
+    """The writer's stores, `team~derived`'s row of `memory_type` and `tags` at version 5
+    and `head` its key's version in `team`: each write lands as version 6, and the version
+    stored is the row of its columns. Returns the namespaces written to, in order."""
     current = SimpleNamespace(
         org="acme",
         namespace="team~derived",
@@ -254,7 +263,10 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
         content_sha256="",
         version=5,
         tombstoned_at=None,
+        memory_type=memory_type,
+        tags=list(tags),
     )
+    written: list[str] = []
 
     async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
         found = {"team~derived": current, "team": head}
@@ -263,17 +275,21 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     async def done(*a: Any, **kw: Any) -> None:
         return None
 
+    async def insert(rows: list[dict[str, Any]], heads: Any, **kw: Any) -> None:
+        written.extend(r["namespace"] for r in rows)
+
     repo = declassify_places.memory_repo
     monkeypatch.setattr(declassify_places, "get_client", lambda: object())
     monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
     monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
-    monkeypatch.setattr(repo, "insert_versions_over_heads", done)
+    monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr(repo, "reemit_embedding_rows_for_keys", done)
     monkeypatch.setattr(declassify_places, "next_version", lambda: 6)
     monkeypatch.setattr(declassify_places, "version_over", lambda head: 6)
     monkeypatch.setattr(declassify_places.labels, "supersede_other_name", done)
     monkeypatch.setattr(declassify_places, "queue_written", done)
     monkeypatch.setattr(set_chunks, "relabel_row_chunks", done)
+    return written
 
 
 _GONE = datetime(2026, 1, 2)
@@ -308,11 +324,52 @@ async def test_a_memory_row_moved_to_the_target_answers_its_event(
 async def test_a_memory_row_left_in_the_shadow_answers_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _written(monkeypatch, None)
+    written = _written(monkeypatch, None)
     label = LabelSet(
         entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
     )
     assert await declassify_places.place("acme", "team", _row(5), label, lambda: None) is None
+    assert written == ["team~derived"]
+
+
+_KIND_ROWS = [
+    pytest.param("decision", (), id="kind"),
+    pytest.param("semantic", ("decision",), id="tagged"),
+]
+
+
+@pytest.mark.parametrize(("memory_type", "tags"), _KIND_ROWS)
+async def test_a_kind_row_whose_new_label_still_names_a_namespace_is_left(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, tags: tuple[str, ...]
+) -> None:
+    """Fails when a decision's or another kind's row whose label keeps a namespace after
+    the drop gets a new version in the shadow, apart from its typed record in the
+    namespace, which a revision of one stored there is refused for, or is counted."""
+    written = _written(monkeypatch, None, memory_type=memory_type, tags=tags)
+    landed: list[str] = []
+    label = LabelSet(
+        entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
+    )
+    row = _row(5)
+    assert (
+        await declassify_places.place("acme", "team", row, label, lambda: landed.append("")) is None
+    )
+    assert (written, landed) == ([], [])
+
+
+@pytest.mark.parametrize(("memory_type", "tags"), _KIND_ROWS)
+async def test_a_kind_row_whose_label_the_drop_empties_moves_to_the_target(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, tags: tuple[str, ...]
+) -> None:
+    """Fails when a decision's or another kind's row the drop leaves with no namespace in
+    its label is left in the shadow rather than moved beside its typed record."""
+    written = _written(monkeypatch, None, memory_type=memory_type, tags=tags)
+    landed: list[str] = []
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    row = _row(5)
+    moved = await declassify_places.place("acme", "team", row, label, lambda: landed.append(""))
+    assert moved is not None and moved[1]["namespace"] == "team"
+    assert (written, landed) == (["team"], [""])
 
 
 @pytest.mark.parametrize("moved", [None, ("memory.written", {"memory_key": "k1"})])

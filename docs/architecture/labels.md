@@ -1858,13 +1858,16 @@ it, so the write stores only what such a record can carry:
   keeping the held head's type (`_as_held`), judged again by its final type and tags, and
   a revision or a restore of one stored in the shadow, naming none
   (`labels.refuse_kind_row_in_shadow`); nothing is stored. A correction plan's item and a
-  disclosure copy write under their row's type and tags: the plan's check refuses the
-  plan, and its accept records the item `refused`
+  disclosure write under their row's type and tags: the plan's check refuses the plan, and
+  its accept records the item `refused`
   ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and
-  confirm are refused ([disclosure](#disclosure)). A curator draft's promotion and rewrite
-  write a `semantic` row only where the reviewer is served no live row, so they store no
-  kind's row. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a
-  copy rule's run) set no flag, and store such a row there under its type and the served
+  confirm are refused, a kept row's copy and a labelled row rewritten in place alike, and
+  so is a request for a kept row's publication ([disclosure](#disclosure)).
+  `governance.declassify` leaves such a row whose new label still names a namespace as it
+  was ([declassify](#declassify)). A curator draft's promotion and rewrite write a
+  `semantic` row only where the reviewer is served no live row, so they store no kind's
+  row. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a copy
+  rule's run) set no flag, and store such a row there under its type and the served
   version's label; `memory.consolidate` stores a summary under its last member's type and
   its members' tags, in the shadow when a member is labelled; and `namespace.restore`
   writes a snapshot's rows under the names they were stored under. Such a row pairs with
@@ -4455,6 +4458,10 @@ sends one. Its checks run in order, and each refusal names no item and stores no
    otherwise, since no share, disclosure or publication request removes such an entry.
 6. No version it replaces under the other name is one a person pinned or verified: 423
    `LOCKED`, as `memory.set` over such a version answers (`protection_gate.refuse_early`).
+7. The row is no decision's or other kind's row (`labels.is_kind_row`): a kept row lies in
+   the shadow, where a revision of one is refused 422 `label_too_wide`, cause `record`,
+   naming no namespace ([typed records](#typed-records)), so its label view offers no
+   Share.
 
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
@@ -4640,30 +4647,33 @@ content it did not write, and the selection's writer filter and a listed row's `
 on naming who wrote it. It is not atomic across rows: a row that fails stops the confirm
 and leaves the rows before it declassified, and a row that changed after the confirm's
 selection was read, or a document another write holds at that moment, is left as it was,
-so `declassified` counts fewer rows than `count` and the next dry run shows it. A row
-counts as rewritten once its new version is stored. A memory row's version under the other
-name that fails to retire is logged and left, and the confirm goes on: reads resolve the
-two names by the version served. A later confirm that selects such a version, older than
-the key's live one under the other name, retires it as the write over it would have and
-counts it as not rewritten. A moved memory row whose embedding fails to queue stops the
-confirm, counted as rewritten; a document the move refuses for any reason but another
-write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
-vectors or chunks, or of the rows a document owns, is logged and leaves them under the old
-label, which serves fewer readers. The confirm writes one `governance.declassified` audit
-row (the id of each row it wrote, by kind, a digest of the selector, counts, never a
-title) and a widening governance journal record for the rows it wrote (counts alone: the
-ids, up to `declassify_rows_max`, are more than a journal record holds), also when a later
-row failed, each counting those rows, and only then lowers the estimates, a failure of
-which is logged. A journal record that fails leaves the rows rewritten, logged and counted
-as any widening record written after its change is, so the confirm still answers what it
-wrote, or the refusal that stopped it. A reader of the target is named the namespaces the
-audit row holds in `dropped` only where it reads them, with the others counted in
-`dropped_hidden`
-([reading the trail](../features/observability/audit.md#reading-the-trail)). The selection
-and the reviewed confirm's read of the audit log decide what a confirm does, so they read
-with the decision settings and sequential consistency. The lists decide nothing and read
-with the default settings, but their reads of the label sets and of what waits for review
-(the `labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
+so `declassified` counts fewer rows than `count` and the next dry run shows it. So is a
+decision's or another kind's memory row whose new label still names a namespace, read by
+its type and tags at the write: its next version would stay in the shadow, apart from its
+typed record ([typed records](#typed-records)); once the drop empties its label it moves
+to the target. A row counts as rewritten once its new version is stored. A memory row's
+version under the other name that fails to retire is logged and left, and the confirm goes
+on: reads resolve the two names by the version served. A later confirm that selects such a
+version, older than the key's live one under the other name, retires it as the write over
+it would have and counts it as not rewritten. A moved memory row whose embedding fails to
+queue stops the confirm, counted as rewritten; a document the move refuses for any reason
+but another write holding it stops the confirm with nothing of it changed. A failed
+relabel of a row's vectors or chunks, or of the rows a document owns, is logged and leaves
+them under the old label, which serves fewer readers. The confirm writes one
+`governance.declassified` audit row (the id of each row it wrote, by kind, a digest of the
+selector, counts, never a title) and a widening governance journal record for the rows it
+wrote (counts alone: the ids, up to `declassify_rows_max`, are more than a journal record
+holds), also when a later row failed, each counting those rows, and only then lowers the
+estimates, a failure of which is logged. A journal record that fails leaves the rows
+rewritten, logged and counted as any widening record written after its change is, so the
+confirm still answers what it wrote, or the refusal that stopped it. A reader of the
+target is named the namespaces the audit row holds in `dropped` only where it reads them,
+with the others counted in `dropped_hidden` ([reading the
+trail](../features/observability/audit.md#reading-the-trail)). The selection and the
+reviewed confirm's read of the audit log decide what a confirm does, so they read with the
+decision settings and sequential consistency. The lists decide nothing and read with the
+default settings, but their reads of the label sets and of what waits for review (the
+`labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
 sequential consistency, as a read after the caller's own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
@@ -4831,7 +4841,11 @@ The confirm then writes:
   (`declassify.drop_items`), its namespace entries and removals kept, its item set
   dropped; once the label names nothing, it moves from the shadow to the target, and the
   target's webhooks are sent `memory.revised` when the key's version there is live or is
-  the deletion the row's revision left unannounced, else `memory.written`;
+  the deletion the row's revision left unannounced, else `memory.written`. A decision's or
+  another kind's row whose label, without its item set, still names a namespace would
+  stay in the shadow, and is refused at the preview and the confirm, as a kept row's copy
+  is (below); the rewrite leaves one that became such a row since the read, and the
+  confirm is refused 409 `preview_changed`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor
   its kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
@@ -4908,11 +4922,14 @@ target it was computed for, set exactly when `can_disclose` is; and `can_share`,
 person of a kept row of their own in a target's shadow who writes the target, while its
 items are within `write_label_max_items`. A row carrying an audience person entry offers
 neither, and so does a row whose target's writer check cannot be read, which is still
-served whole; the writer check marks nothing there. A kept decision's or another kind's
-row whose copy would be stored apart offers no `can_disclose`, since its disclosure is
-refused ([disclosure](#disclosure)), and no `can_request_publication`. The drawer offers
-Publish from `can_disclose`, never from `whoami.declassifies`, which keys on the label
-namespaces a per-item label does not carry.
+served whole; the writer check marks nothing there. A decision's or another kind's row the
+disclosure would store apart offers no `can_disclose`, since its disclosure is refused
+([disclosure](#disclosure)), and no `can_request_publication`; a decision's or another
+kind's row offers no `can_share` either, since a share revises it in its shadow, which is
+refused ([typed records](#typed-records)). A kept row that offers neither Share nor
+Request publication shows no kept line and no publication request in the drawer, one an
+earlier build opened included. The drawer offers Publish from `can_disclose`, never from
+`whoami.declassifies`, which keys on the label namespaces a per-item label does not carry.
 
 ### Publication requests
 
@@ -4942,7 +4959,7 @@ own. A row any other caller sends is answered `found: false`, as a missing row i
 carrying an audience person entry is refused `audience_person_entry`, and a kept
 decision's or another kind's row whose copy would be stored apart is refused 422
 `label_too_wide` with `cause: record`, its dry run too, since no holder could publish it
-(`disclosure.kind_copy_refusal`). A request opens only once every live replica runs
+(`disclosure.kind_disclosure_refusal`). A request opens only once every live replica runs
 migration 493 (`machines.require_fleet`); until then the call is refused 503
 `rollout_incomplete`, after its dry run is answered. One request is open per row and
 target: its id derives from the row, the target, the version and the row's last request

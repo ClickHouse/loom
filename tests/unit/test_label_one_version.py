@@ -1716,16 +1716,24 @@ async def test_a_kept_kind_rows_disclosure_stored_apart_is_refused(
 
 
 ITEM = label_scope.ItemRef("docs~mirror", "doc://plan")
+# The disclosure's own words for a kind's row it would store apart: its label's namespaces,
+# nothing published, and how to publish the text.
+_KIND_ROW_REFUSED = labels.KIND_ROW_STORED + (
+    " Published, this row would be stored under its label, which names namespaces not every "
+    "reader of the target reads: r1. Nothing was published. Save the text with memory.set "
+    "under a type of no kind and without the `decision` tag to publish it."
+)
 
 
 def _disclosing(
-    monkeypatch: pytest.MonkeyPatch, row: Any, *, writes: bool | None = None
+    monkeypatch: pytest.MonkeyPatch, row: Any, *, writes: bool | None = None, kept: bool = True
 ) -> dict[str, list[Any]]:
-    """`handle_disclosure_by_id` over x's kept `row`, its target `c`, every check of the
-    disclosure passed (`disclosure.decide`, a preview for a dry run): each item set stored
-    (`labels.record_opaque_item_set`), each disclosure recorded and each request closed.
-    With `writes`, `disclosure.decide` runs as it is, over facts that pass each check it
-    reads but writer on the target, held as `writes` says, and readers it cannot name."""
+    """`handle_disclosure_by_id` over x's kept `row` (labelled, not kept, unless `kept`),
+    its target `c`, every check of the disclosure passed (`disclosure.decide`, a preview
+    for a dry run): each item set stored (`labels.record_opaque_item_set`), each disclosure
+    recorded and each request closed. With `writes`, `disclosure.decide` runs as it is,
+    over facts that pass each check it reads but writer on the target, held as `writes`
+    says, readers it cannot name and the hash `_disclosure`'s confirm sends."""
     from server.memory.api.models_labels import DisclosurePreview
     from server.memory.app import disclose_row, disclosure
     from server.memory.domain.labels import RevisedRow
@@ -1739,7 +1747,7 @@ def _disclosing(
         return None
 
     async def revised(org: str, r: Any) -> RevisedRow:
-        return RevisedRow(items=(ITEM,), kept=True, person=X, home=NS)
+        return RevisedRow(items=(ITEM,), kept=kept, person=X if kept else "", home=NS)
 
     async def decide(subject: Any, sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
         return DisclosurePreview(item_count=1, preview_sha256="0" * 64) if dry_run else None
@@ -1777,6 +1785,7 @@ def _disclosing(
         monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
         monkeypatch.setattr(disclosure, "writes_target", writes_target)
         monkeypatch.setattr(disclosure.readers, "people_reading", people_reading)
+        monkeypatch.setattr(disclosure, "preview_hash", lambda subject, people: "0" * 64)
     monkeypatch.setattr(labels, "_insert_items", insert_items)
     monkeypatch.setattr(disclosure, "record", record)
     monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close)
@@ -1786,11 +1795,11 @@ def _disclosing(
 def _disclosure(row: Any, *, confirm: bool) -> Any:
     """`memory.update_by_id` with `disclosure` of `row` to `c`: the preview, or its confirm."""
     from server.memory.api.models_labels import Disclosure
-    from server.memory.app import disclose_row
+    from server.memory.app import disclose_row, disclosure
 
     if confirm:
         fields: dict[str, Any] = {
-            "disclosure": Disclosure(target=NS, disclose_items=["plan"]),
+            "disclosure": Disclosure(target=NS, disclose_items=[disclosure.item_id(ITEM)]),
             "preview_sha256": "0" * 64,
         }
     else:
@@ -1840,12 +1849,7 @@ async def test_a_kept_kind_rows_disclosure_is_refused_at_its_preview(
             await _disclosure(row, confirm=confirm)
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
-        # The disclosure's own words: the copy, its label's namespaces, nothing published.
-        assert refused.value.message == labels.KIND_ROW_STORED + (
-            " This row's copy would be stored under its label, which names namespaces not "
-            "every reader of the target reads: r1. Nothing was published. Save the text with "
-            "memory.set under another type to publish it."
-        )
+        assert refused.value.message == _KIND_ROW_REFUSED
     assert seen == {"item_sets": [], "recorded": [], "closed": []}
     assert store.versions == before
 
@@ -1856,8 +1860,8 @@ async def test_a_kept_kind_rows_disclosure_is_refused_after_the_disclosures_own_
 ) -> None:
     """`disclosure.decide` runs as it is: a caller who does not write the target is refused
     403 `disclosure_not_allowed`, not the 422 that names the kept decision's label, and
-    one who writes it is refused the 422. Fails when the kind's refusal comes before the
-    disclosure's own checks."""
+    one who writes it is refused the 422; neither refusal stores, records or closes
+    anything. Fails when the kind's refusal comes before the disclosure's own checks."""
     from server.core.errors import AuthInsufficientError, LabelTooWideError
 
     _, row = await _kept_held(store, monkeypatch, KEPT, "decision", [])
@@ -1870,9 +1874,11 @@ async def test_a_kept_kind_rows_disclosure_is_refused_after_the_disclosures_own_
         "disclosure_not_allowed",
     )
     assert "namespaces" not in denied.value.extra
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
     seen = _disclosing(monkeypatch, row, writes=True)
     with pytest.raises(LabelTooWideError) as refused:
-        await _disclosure(row, confirm=False)
+        await _disclosure(row, confirm=confirm)
     assert (refused.value.extra["cause"], refused.value.extra["namespaces"]) == ("record", ["r1"])
     assert seen == {"item_sets": [], "recorded": [], "closed": []}
     assert store.versions == before
@@ -1884,9 +1890,10 @@ async def test_a_kept_kind_rows_confirm_over_a_version_that_moved_is_refused_at_
     """x's kept decision, read under a label that names only x, has a newer kept version
     under a label naming a namespace by the confirm's write: the write, served that
     version, would store the copy in the shadow, and is refused 422 `label_too_wide`,
-    cause `record`. No disclosure is recorded and no request closed; the item set the
-    confirm stored before its write stays, named by nothing. Fails when the confirm's write
-    judges the row as read rather than the version it is served."""
+    cause `record`, in the disclosure's own words. No disclosure is recorded and no request
+    closed; the item set the confirm stored before its write stays, named by nothing. Fails
+    when the confirm's write judges the row as read rather than the version it is
+    served."""
     from server.core.errors import LabelTooWideError
 
     held, row = await _kept_held(store, monkeypatch, KEPT_ALONE, "decision", [])
@@ -1904,9 +1911,45 @@ async def test_a_kept_kind_rows_confirm_over_a_version_that_moved_is_refused_at_
         await _disclosure(row, confirm=True)
     extra = refused.value.extra
     assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+    assert refused.value.message == _KIND_ROW_REFUSED
     assert seen == {"item_sets": [(ITEM,)], "recorded": [], "closed": []}
     assert store.versions == before
     assert _live(store) == {SHADOW: moved}
+
+
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [("decision", []), ("semantic", ["decision"]), ("semantic", [])],
+    ids=["kind", "tagged", "fact"],
+)
+async def test_a_labelled_kind_rows_disclosure_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, memory_type: str, tags: list[str]
+) -> None:
+    """A labelled row's disclosure rewrites it in place under its label without its item
+    set (`declassify.drop_items`): in the shadow while that label still names a namespace.
+    A decision's row, or one tagged a decision, labelled so is refused 422
+    `label_too_wide`, cause `record`, at the preview and the confirm, in the disclosure's
+    own words, before the confirm stores the item set its record would name; a fact is
+    previewed. Fails when the rewrite stores a decision version in the shadow, apart from
+    the namespace's record."""
+    from server.core.errors import LabelTooWideError
+
+    label = _DISCLOSED[SHADOW]
+    _, row = await _kept_held(store, monkeypatch, label, memory_type, tags)
+    seen = _disclosing(monkeypatch, row, kept=False)
+    before = list(store.versions)
+    if not tags and memory_type == "semantic":
+        out = await _disclosure(row, confirm=False)
+        assert (out.updated, out.dry_run, out.disclosure_preview.item_count) == (False, True, 1)
+    else:
+        for confirm in (False, True):
+            with pytest.raises(LabelTooWideError) as refused:
+                await _disclosure(row, confirm=confirm)
+            extra = refused.value.extra
+            assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+            assert refused.value.message == _KIND_ROW_REFUSED
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
 
 
 def _fields_of(input: Any) -> dict[str, Any]:

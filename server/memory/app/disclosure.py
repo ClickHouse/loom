@@ -368,12 +368,13 @@ def settled(items: Iterable[ItemRef], label: label_rules.LabelSet) -> label_rule
     return disclosed_label(label)
 
 
-# A kept decision's or another kind's row whose copy a disclosure would store apart
-# (`kind_copy_refusal`).
-KIND_ROW_COPY_TEXT: Final = (
-    labels.KIND_ROW_STORED + " This row's copy would be stored under its label, which names "
-    "namespaces not every reader of the target reads: {names}. Nothing was published. Save "
-    "the text with memory.set under another type to publish it."
+# A decision's or another kind's row a disclosure would store apart
+# (`kind_disclosure_refusal`).
+KIND_ROW_DISCLOSURE_TEXT: Final = (
+    labels.KIND_ROW_STORED + " Published, this row would be stored under its label, which "
+    "names namespaces not every reader of the target reads: {names}. Nothing was published. "
+    "Save the text with memory.set under a type of no kind and without the `decision` tag to "
+    "publish it."
 )
 
 
@@ -383,23 +384,23 @@ def copy_label(entries: Sequence[str], removed: Sequence[str] = ()) -> label_rul
     return disclosed_label(label_rules.LabelSet(tuple(entries), tuple(removed), "person", "person"))
 
 
-def kind_copy_refusal(
+def kind_disclosure_refusal(
     memory_type: str, tags: Collection[str], entries: Sequence[str]
 ) -> LabelTooWideError | None:
-    """The 422 `label_too_wide`, cause `record`, of a disclosure of a kept decision's or
-    another kind's row (`labels.is_kind_row`) of the label `entries` whose copy would be
-    stored apart, in the target's shadow: its `copy_label` still names a namespace, and its
-    typed record is stored in the namespace. Its preview and confirm raise it, a request for
-    its publication too, and its facts offer neither. None for any other row. The names are
-    those of the row's own label, which its caller reads."""
+    """The 422 `label_too_wide`, cause `record`, of a disclosure of a decision's or another
+    kind's row (`labels.is_kind_row`) of the label `entries` that would store it apart, in
+    the target's shadow: the label it is published under (`copy_label`, as
+    `disclosed_label` gives it for a kept row's copy and a labelled row rewritten in place)
+    still names a namespace, and its typed record is stored in the namespace. Its preview
+    and confirm raise it, a request for its publication too, and its facts offer neither.
+    None for any other row. The names are those of the row's own label, which its caller
+    reads."""
     if not labels.is_kind_row(memory_type, tags):
-        return None
-    if not any(label_scope.is_kept_entry(e) for e in entries):
         return None
     label = copy_label(entries)
     if not label.stored_apart:
         return None
-    return labels.not_carried(KIND_ROW_COPY_TEXT, label.names, cause="record")
+    return labels.not_carried(KIND_ROW_DISCLOSURE_TEXT, label.names, cause="record")
 
 
 def disclosed_label(label: label_rules.LabelSet) -> label_rules.LabelSet:
@@ -534,8 +535,8 @@ async def row_facts(
     memory_id: str = "",
     content_sha256: str = "",
     *,
-    memory_type: str = "",
-    tags: Sequence[str] = (),
+    memory_type: str,
+    tags: Sequence[str],
 ) -> RowFacts:
     """The facts of a row stored in `namespace` under the label set `label_set_id` with the
     label `entries`, a row the caller is served, from what the request reads once (a page
@@ -549,10 +550,11 @@ async def row_facts(
     items are within `write_label_max_items`: a requested target is no share's, and a row
     kept in a personal collection has none (sharing it is a move). `can_disclose`: a
     person's dashboard session that writes the target and `may_disclose` the items.
-    `can_request_publication`: a kept row of the caller's own it cannot disclose. A kept
-    row of the type `memory_type` and the `tags` whose disclosure is refused
-    (`kind_copy_refusal`) is offered neither. None names an item; a fact that cannot be
-    read offers nothing."""
+    `can_request_publication`: a kept row of the caller's own it cannot disclose. A row of
+    the type `memory_type` and the `tags` whose disclosure is refused
+    (`kind_disclosure_refusal`) is offered neither, and a decision's or another kind's row
+    no share, which revises it in its shadow (`labels.refuse_kind_row_in_shadow`). None
+    names an item; a fact that cannot be read offers nothing."""
     offered = _offered_target(namespace, entries, label_set_id)
     own = _own_kept(namespace, entries, label_set_id)
     try:
@@ -572,8 +574,13 @@ async def row_facts(
     except Exception as e:  # noqa: BLE001 — a row whose facts cannot be read offers no action
         log.info("disclosure facts unread: %s", type(e).__name__)
         return NO_FACTS
-    can_share = writes_own and own and len(items) <= settings.write_label_max_items
-    refused = kind_copy_refusal(memory_type, tags, entries) is not None
+    can_share = (
+        writes_own
+        and own
+        and len(items) <= settings.write_label_max_items
+        and not labels.is_kind_row(memory_type, tags)
+    )
+    refused = kind_disclosure_refusal(memory_type, tags, entries) is not None
     can_disclose = (
         not refused and writes and person_session() and await may_disclose(org, items) is True
     )
@@ -655,6 +662,7 @@ __all__ = [
     "EVENT",
     "HASH_ALONE_TEXT",
     "JOURNAL_KIND",
+    "KIND_ROW_DISCLOSURE_TEXT",
     "NO_FACTS",
     "PROPOSED_TEXT",
     "UNCOUNTED",
@@ -662,9 +670,11 @@ __all__ = [
     "Subject",
     "already_stated",
     "bind",
+    "copy_label",
     "decide",
     "disclosed_label",
     "item_id",
+    "kind_disclosure_refusal",
     "may_disclose",
     "no_target",
     "own_target",
