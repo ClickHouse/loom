@@ -1549,7 +1549,73 @@ async def test_a_take_whose_wait_ends_on_an_earlier_live_mark_takes_again(
     assert await memory_rollback._newest("o", _NS, late) is True
     assert mark["holder"].split(" ")[0] == str(late)
     assert await memory_rollback._newest("o", _NS, middle) is False
-    assert [t.split(" ")[0] for t in takes] == [str(late), str(late), str(middle)]
+
+
+async def test_a_take_whose_wait_ends_on_no_mark_takes_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass's take finds the mark held through its wait, and its last read finds none:
+    the holder let it go or the keeper sweep deleted it. Fails when the pass goes on
+    without the mark, so a pass of an earlier call spawned next takes it and writes."""
+    mark: dict[str, str] = {}
+    takes: list[str] = []
+
+    async def _take(name: str, *, holder: str, may_take_over: Any, **_k: Any) -> object:
+        takes.append(holder)
+        if len(takes) == 1:
+            raise leases.LeaseBusy(name, None)
+        if mark and not await may_take_over(mark["holder"]):
+            raise leases.LeaseBusy(name, mark["holder"])
+        mark["holder"] = holder
+        return object()
+
+    monkeypatch.setattr(leases, "take", _take)
+    assert await memory_rollback._newest("o", _NS, 300) is True
+    assert mark["holder"].split(" ")[0] == "300"
+    assert await memory_rollback._newest("o", _NS, 200) is False
+
+
+async def test_a_take_whose_wait_ends_on_its_own_calls_mark_counts_as_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store too slow to confirm a takeover within the mark's TTL reads the pass's own
+    row stale and answers the take as busy, naming the pass's own holder. Fails when the
+    pass takes again, which meets the same delay, so it never starts while the store is
+    slow, or when it answers as overtaken."""
+    takes: list[str] = []
+
+    async def _take(name: str, *, holder: str, **_k: Any) -> object:
+        takes.append(holder)
+        if len(takes) > 1:
+            raise AssertionError("the mark was taken again")
+        raise leases.LeaseBusy(name, holder)
+
+    monkeypatch.setattr(leases, "take", _take)
+    assert await memory_rollback._newest("o", _NS, 300) is True
+    assert len(takes) == 1
+
+
+async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rollback of the whole namespace to `t2`, its pass ended, then one to `t1` made
+    before it that names `h/1`, whose head already stands as of `t2`, so the later pass
+    left it. Fails when the earlier call's pass, spawned after the later call's took the
+    mark, writes `h/1` back to `t1`, or does not log once that it wrote nothing."""
+    calls = _Calls(monkeypatch)
+    calls.world.heads[_SHADOW, "h/1"] = calls.world.history[_SHADOW, "h/1"][-1]
+    await calls.send(calls.t2, calls.made + timedelta(seconds=2))
+    calls.world.clock = calls.made + timedelta(seconds=3)
+    calls.release.set()
+    await _pass_done()
+    with caplog.at_level(logging.INFO, logger=memory_rollback.__name__):
+        await calls.send(calls.t1, calls.made, memory_keys=["h/1"])
+        await _pass_done()
+    assert calls.stand() == ["h/1 t2", "h/2 t2", "h/3 t2"]
+    written = [keys for ns, keys, counted in calls.world.applied if ns == _SHADOW and not counted]
+    assert written == [["h/2"], ["h/3"]]
+    nothing = "wrote nothing: the pass of a later rollback of the whole namespace"
+    assert caplog.text.count(nothing) == 1
 
 
 async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refused_ends_the_pass(

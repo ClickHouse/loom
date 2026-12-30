@@ -943,11 +943,12 @@ def roll_back_apart(
     the pass of a later such call was spawned first (`_one_pass`), and a running pass
     reads the mark before each page and stops when one took it (`_overtaken`). A pass
     leaves every head written since its call, an earlier call's pass's write too, so
-    what an earlier call's pass wrote between a later call's instant and the spawn of
-    that call's pass, and in the page it was writing then, stays at the earlier instant
-    until the later rollback is sent again once the earlier pass ended; so do the keys a
-    later call named that an earlier pass still running writes, since such a call stops
-    no pass. A task of the request's own (`TaskSet.spawn`) that runs as private work, so
+    what an earlier call's pass wrote between a later call's instant and the take of the
+    mark by that call's pass, and in the page it was writing then, stays at the earlier
+    instant until the later rollback is sent again once the earlier pass ended; so do
+    the keys a later call named that a pass of an earlier call reaches after the later
+    call was made, whether running then or spawned later, since such a call takes no
+    mark. A task of the request's own (`TaskSet.spawn`) that runs as private work, so
     neither the answer, its time, its counted statements nor the request's trace depend
     on what it finds. A shutdown waits for it a while, then stops it (`drain_passes`);
     the next rollback of the namespace to the same instant writes what it left
@@ -1179,8 +1180,11 @@ async def _newest(org: str, namespace: str, bound: int) -> bool:
     takes. The take replaces only the row it read, and only when that row names no later
     call (`may_take_over`); one whose wait ends on a live mark of an earlier call, or on
     none, takes again, since such a mark expires within `_MARK_TTL_S`. So of passes
-    spawned at once the latest call's holds the mark. A mark the keeper sweep deleted, an
-    hour after it was taken, reads as none."""
+    spawned at once the latest call's holds the mark. One whose wait ends on a mark of its
+    own call's instant counts as taken: no earlier call takes it over and a later one would
+    name its own, and a store too slow to confirm a takeover within `_MARK_TTL_S` finds its
+    own row stale and answers it as busy. A mark the keeper sweep deleted, an hour after it
+    was taken, reads as none."""
     name = _mark_name(org, namespace)
 
     async def earlier(holder: str) -> bool:
@@ -1197,8 +1201,8 @@ async def _newest(org: str, namespace: str, bound: int) -> bool:
                 raise_busy=True,
             )
         except leases.LeaseBusy as e:
-            if e.holder is not None and _marked_bound(e.holder) > bound:
-                return False
+            if e.holder is not None and (marked := _marked_bound(e.holder)) >= bound:
+                return marked == bound
             continue
         return True
 

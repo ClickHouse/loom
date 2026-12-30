@@ -2379,67 +2379,69 @@ call that names no key took it. So a pass of an earlier call spawned after such 
 call's writes nothing, and one running when such a later call's pass is spawned stops at
 its next page: that call and its pass write the keys the earlier pass would still write,
 those past its bound once it is sent again, as its `truncated` says. A call that names
-keys writes those alone, so its pass takes no mark and stops no pass: an earlier pass
-still running, of a call that names keys or not, writes the keys the later call names by
-the earlier instant when it reaches them, and the later pass leaves them as written since
-its call, until the later rollback is sent again once the earlier pass has ended. The mark
-is a lease row no pass renews; a take replaces only the row it read, and only when that
-row names no later call, and a take whose wait ends on a live mark of an earlier call
-takes again, since that mark expires within a second. The keeper sweep deletes the row an
-hour after it was taken: a pass that reads the mark more than an hour after a later call's
-pass took it writes as the newest. It reads those keys with the condition turned to the
-keys with a row it does not read (`LabelTerms.others`), a range of keys at a time in key
-order: each range ends at the key 5,000 heads past the last one read, of the named keys
-alone when the call names keys, found on `loom.memory`'s key columns alone
-(`key_slices.slice_end`), and the read takes that range's rows alone, so a pass reads each
-row of the shadow's history once. A range with more change rows than the page of 5,000
-holds goes on from the last row read. `max_keys` does not bound the pass: it goes to the
-last key. It writes each key by its history as its head stood when the call was made: a
-key whose head was written since is left, whoever wrote it, since no stamp tells a
-rollback's write from another: a delete by id and a supersede keep the `updated_at` they
-found. So what an earlier call's pass writes between a later call's instant and the spawn
-of that call's pass, and in the page it is writing then, stays at the earlier instant: the
-later call's pass leaves those keys, and the later rollback sent again once the earlier
-pass has ended returns them, though nothing tells the caller when that is. A head's
-version comes from its writer's clock, so a write made just after the call on a replica
-whose clock is behind can be stamped within the call's bound and be rolled back, and a
-head written just before it on a replica whose clock is ahead is left. Calls are ordered
-by the clock of the replica that served each: a call served by a replica whose clock is
-ahead is ordered after those served elsewhere within that skew, so their passes write
-nothing or stop at their next page. The apply leaves a key whose head is no longer the one
-the page read. A key that goes out of the caller's reads is written only when the call
-counted it, within its bound: one past the bound is left, as a key created since past it
-stays, until a call sent again counts it. Their checks are the caller's keys' checks, made
-silently: a key a required suite holds, a blacklist pattern matches or a deletion refuses
-is left as it is, and so is one whose head only a person may change, and the others are
-written. The next range starts past each key left, so none holds the pass at a page. No
-caller can be told which key to take out, since the suite, the pattern or the protection
-judges a row it may not read. A key of which the caller reads one row is therefore counted
-as planned, whether or not its write lands. A pattern that matches counts no hit, since
-whoever reads the blacklist reads the hit count, also when it was added during the pass,
-and each value is checked against the regex work budget alone, as a worker checks it,
-since no request waits on the pass. A page that fails is logged and left, and the next
-page goes on; a failed read ends the pass. None of it refuses or fails the call. A
-shutdown waits a few seconds for the passes still running
-(`namespace_rollback.drain_passes`), then stops each one and logs its namespace and
-instant: the next rollback of the namespace to that instant writes the keys it left. A
-lease store that does not answer for longer than half the pass lease's TTL, 30 seconds,
-ends a running pass, which can no longer renew its lease (`LeaseLost`): it logs and audits
-what it wrote as not completed, and the keys it had not reached, those the call counted
-among them, stay as they are until the rollback is sent again. No log of the pass counts
-the keys it wrote, and a pass that writes nothing or stops because a later call's pass was
-spawned logs that once, with the namespace and the instant.
+keys writes those alone, so its pass takes no mark and stops no pass: a pass of an earlier
+call, of one that names keys or not, that reaches the keys the later call names after the
+later call was made, whether running then or spawned later, writes them by the earlier
+instant, and the later pass leaves them as written since its call, until the later
+rollback is sent again once the earlier pass has ended. The mark is a lease row no pass
+renews; a take replaces only the row it read, and only when that row names no later call,
+and a take whose wait ends on a live mark of an earlier call takes again, since that mark
+expires within a second. The keeper sweep deletes the row an hour after it was taken: a
+pass that reads the mark more than an hour after a later call's pass took it writes as the
+newest. It reads those keys with the condition turned to the keys with a row it does not
+read (`LabelTerms.others`), a range of keys at a time in key order: each range ends at the
+key 5,000 heads past the last one read, of the named keys alone when the call names keys,
+found on `loom.memory`'s key columns alone (`key_slices.slice_end`), and the read takes
+that range's rows alone, so a pass reads each row of the shadow's history once. A range
+with more change rows than the page of 5,000 holds goes on from the last row read.
+`max_keys` does not bound the pass: it goes to the last key. It writes each key by its
+history as its head stood when the call was made: a key whose head was written since is
+left, whoever wrote it, since no stamp tells a rollback's write from another: a delete by
+id and a supersede keep the `updated_at` they found. So what an earlier call's pass writes
+between a later call's instant and the moment that call's pass takes the mark, and in the
+page it is writing then, stays at the earlier instant: the later call's pass leaves those
+keys, and the later rollback sent again once the earlier pass has ended returns them,
+though nothing tells the caller when that is. A head's version comes from its writer's
+clock, so a write made just after the call on a replica whose clock is behind can be
+stamped within the call's bound and be rolled back, and a head written just before it on a
+replica whose clock is ahead is left. Calls are ordered by the clock of the replica that
+served each: a call served by a replica whose clock is ahead is ordered after those served
+elsewhere within that skew, so their passes write nothing or stop at their next page. The
+apply leaves a key whose head is no longer the one the page read. A key that goes out of
+the caller's reads is written only when the call counted it, within its bound: one past
+the bound is left, as a key created since past it stays, until a call sent again counts
+it. Their checks are the caller's keys' checks, made silently: a key a required suite
+holds, a blacklist pattern matches or a deletion refuses is left as it is, and so is one
+whose head only a person may change, and the others are written. The next range starts
+past each key left, so none holds the pass at a page. No caller can be told which key to
+take out, since the suite, the pattern or the protection judges a row it may not read. A
+key of which the caller reads one row is therefore counted as planned, whether or not its
+write lands. A pattern that matches counts no hit, since whoever reads the blacklist reads
+the hit count, also when it was added during the pass, and each value is checked against
+the regex work budget alone, as a worker checks it, since no request waits on the pass. A
+page that fails is logged and left, and the next page goes on; a failed read ends the
+pass. None of it refuses or fails the call. A shutdown waits a few seconds for the passes
+still running (`namespace_rollback.drain_passes`), then stops each one and logs its
+namespace and instant: the next rollback of the namespace to that instant writes the keys
+it left. A lease store that does not answer for longer than half the pass lease's TTL, 30
+seconds, ends a running pass, which can no longer renew its lease (`LeaseLost`): it logs
+and audits what it wrote as not completed, and the keys it had not reached, those the call
+counted among them, stay as they are until the rollback is sent again. No log of the pass
+counts the keys it wrote, and a pass that writes nothing or stops because the pass of a
+later call that names no key was spawned logs that once, with the namespace and the
+instant.
 
 The audit row of the call counts the keys the caller sees change, so a rollback whose only
 changes are keys it does not see change writes no audit row of the call. The pass audits
 what it wrote and what its checks left on a `namespace.rollback` row of its own, with
 `apart: true`, its counts, `left` (the keys a suite's hold, a pattern's match or a
 deletion's refusal left as they were), `skipped_protected` (the keys whose heads turned
-protected since its read) and `completed` (false when a page failed, or a later call's
-pass or a shutdown stopped the pass), under the label of each row it wrote, left or kept
-and of each head it wrote over, left or kept (`audit_label.FIELD`). Each count is taken
-once its batch landed, so a batch a commit refused and ran again counts its keys once. A
-pass that wrote and left nothing writes no row. Each key it writes or leaves has a row the
+protected since its read) and `completed` (false when a page failed, a read failed, a read
+of the mark was refused, the pass lost its lease, or the pass of a later call that names
+no key or a shutdown stopped it), under the label of each row it wrote, left or kept and
+of each head it wrote over, left or kept (`audit_label.FIELD`). Each count is taken once
+its batch landed, so a batch a commit refused and ran again counts its keys once. A pass
+that wrote and left nothing writes no row. Each key it writes or leaves has a row the
 caller does not read among those, so `audit_label.served` withholds the row from the
 caller and serves it only to a reader who reads every one of them. The pass's writes are
 noted for no audit row of the request (`audit_label.unnoted`). Under Postgres each

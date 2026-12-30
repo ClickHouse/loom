@@ -1370,29 +1370,30 @@ version it was written over, and the rollback's audit row names who rolled back
   without the bound of `max_keys`: a range of 5,000 live rows' keys at a time in key
   order, each range's history read once, until none is left, as their live rows stood
   when the call was made. One such pass of a namespace runs at a time across the
-  deployment. A pass of a rollback applied before one without `memory_keys` whose pass
-  was already spawned writes nothing, and a pass still running when the pass of a later
+  deployment. A pass of a rollback made before one without `memory_keys` whose pass was
+  already spawned writes nothing, and a pass still running when the pass of a later
   rollback without `memory_keys` is spawned stops at its next page; a rollback with
   `memory_keys` writes only the keys it names and stops no pass. A key written after the
   call is left as it is, whoever wrote it, so what an earlier rollback's pass writes
-  after a later rollback was applied stays at the earlier instant: until the later
-  rollback's pass is spawned, and in the page it is writing then, or, when the later
-  rollback names keys, those keys whenever the earlier pass reaches them. Sending the
-  later rollback again once the earlier pass has ended returns them; nothing tells when
-  that is. A key that goes out of the caller's reads past the call's bound, which the
-  call did not count, is left too, until a call sent again counts it. A key that a
-  required suite holds, that a blacklist pattern or a deletion refuses, or whose live
-  row only a person may change is left as it is, and so is a batch whose write fails;
-  the call answers and audits the same, and a key of which the caller reads one row is
-  counted as planned. These writes leave an audit row of their own, with `apart: true`,
-  that counts the keys written, those a check `left` and those whose live row turned
-  protected since (`skipped_protected`), says whether the pass read every key and wrote
-  every page it read (`completed`), and carries the label of every row written, left or
-  kept and every row under them, so only a reader who reads all of them is served it. A
-  server that shuts down while they run stops them after a few seconds and logs the
-  namespace and the instant: send the same rollback again to write the keys left. A key
-  whose rows the caller stops reading between the plan and the answer is counted and not
-  named, in `sample`, `held` or a refusal.
+  after a later rollback was made stays at the earlier instant: until the later
+  rollback's pass records that it is the newest, and in the page it is writing then, or,
+  when the later rollback names keys, those keys whenever a pass of an earlier rollback
+  reaches them, whether running then or started later. Sending the later rollback again
+  once the earlier pass has ended returns them; nothing tells when that is. A key that
+  goes out of the caller's reads past the call's bound, which the call did not count, is
+  left too, until a call sent again counts it. A key that a required suite holds, that a
+  blacklist pattern or a deletion refuses, or whose live row only a person may change is
+  left as it is, and so is a batch whose write fails; the call answers and audits the
+  same, and a key of which the caller reads one row is counted as planned. These writes
+  leave an audit row of their own, with `apart: true`, that counts the keys written,
+  those a check `left` and those whose live row turned protected since
+  (`skipped_protected`), says whether the pass read every key and wrote every page it
+  read (`completed`), and carries the label of every row written, left or kept and every
+  row under them, so only a reader who reads all of them is served it. A server that
+  shuts down while they run stops them after a few seconds and logs the namespace and
+  the instant: send the same rollback again to write the keys left. A key whose rows the
+  caller stops reading between the plan and the answer is counted and not named, in
+  `sample`, `held` or a refusal.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the cost of its statements would differ between a key created after
   `as_of` and one that goes out of the caller's reads, which the apart pass writes.
