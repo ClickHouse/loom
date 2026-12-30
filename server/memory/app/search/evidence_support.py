@@ -43,7 +43,9 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     each link is judged by its latest row, as a merge keeps it: the memory that row names,
     and whether that row is a tombstone, which ends the link, read over the flag since
     `argMax` skips NULLs. `created_at` is whole seconds, and a tie goes to the tombstone,
-    which a merge keeps when it is written last. The statement is filled by `fill_terms`."""
+    which a merge keeps when it is written last: `stamp` orders by `created_at` and then
+    the flag in one integer, since a tuple key doubles the aggregation's memory on a key
+    many rows link. The statement is filled by `fill_terms`."""
     served: list[str] = []
     if named:
         served.append(f"""
@@ -66,9 +68,10 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
         SELECT count() AS n
         FROM (
             SELECT namespace, memory_key, evidence_id,
-                   argMax(memory_id, (created_at, tombstoned_at IS NOT NULL)) AS link_memory,
-                   argMax(tombstoned_at IS NOT NULL, (created_at, tombstoned_at IS NOT NULL))
-                       AS deleted
+                   argMax(
+                       memory_id, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) AS stamp
+                   ) AS link_memory,
+                   argMax(tombstoned_at IS NOT NULL, stamp) AS deleted
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
               AND (namespace, memory_key) IN (
