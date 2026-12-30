@@ -1376,17 +1376,20 @@ it, that bot's row, never from a cache (`run_reads.companion_of`). A person's wr
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
-decision statements. Where the namespace's derived shadow holds a label set, its
-memories take one read more, of the label sets the cited heads carry there, and its
-documents one read of the shadow's heads, and the scope the heads are read under checks
-the items of those sets alone. Those reads and that check run as private work, the check
-with memos of its own, counted in no part of `Server-Timing` or of the request's ledger
-row and taken by no later read of the request, so a hidden row there changes no count the
-writer is served. The incarnations of the namespaces `labels`
-declares and of the cited items' namespaces are read in one statement, and one more only
-when a default label names a namespace outside them. The target's default label, whether
-it labels people's writes, and the grants to everyone in the org come from the org's
-cached values.
+decision statements. Where the namespace's derived shadow holds a label set, its memories
+take one read more, of the label sets the cited heads carry there, and its documents one
+read of the shadow's heads, and the scope the heads are read under checks the items of
+those sets alone. Those reads and that check run as private work, the check with memos of
+its own that no later read of the request takes, counted in no part of `Server-Timing` or
+of the request's ledger row, so a hidden row there changes no count the writer is served.
+As with any label set's checks, a repeat of the call need not pass it. When a platform
+grant admitted a step of that check, the scope is built again over the cited sets the
+first build admits, which checks their items again, and only the grants that admit that
+build leave their `namespace.platform_access` rows (`namespace_labels.citing`), so a
+hidden cited row leaves none. The incarnations of the namespaces `labels` declares and of
+the cited items' namespaces are read in one statement, and one more only when a default
+label names a namespace outside them. The target's default label, whether it labels
+people's writes, and the grants to everyone in the org come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one

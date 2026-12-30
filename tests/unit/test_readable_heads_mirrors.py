@@ -257,10 +257,10 @@ async def test_the_scope_checks_the_items_of_the_sets_the_shadows_heads_carry_al
     world["labelled"][(SHADOW, ONE)] = LABELLED
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert world["head_reads"] == [(NS, sorted([OWN, ONE]))]
-    assert world["checked"] == [frozenset()]
-    world["sets"] = SETS
+    assert set(world["checked"]) == {frozenset()}
+    world["sets"], world["checked"] = SETS, []
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
-    assert world["checked"][1:] == [frozenset({(SHADOW, 7)})]
+    assert set(world["checked"]) == {frozenset({(SHADOW, 7)})}
 
 
 async def test_the_newer_head_under_either_name_is_read(world: dict[str, Any]) -> None:

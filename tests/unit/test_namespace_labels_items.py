@@ -89,6 +89,8 @@ class _Check:
         self.admits: set[ItemRef] | None = {A, B, C, D}
         # Of those, the items a collection limit refuses the request.
         self.clamps: set[ItemRef] = set()
+        # The collection of each item a platform grant admits the caller on.
+        self.platform: dict[ItemRef, str] = {}
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
         # Whether each check ran for a count that serves no item (`label_scope.counts_items`).
@@ -106,7 +108,11 @@ class _Check:
             return None
         listed = frozenset(self.admits) & frozenset(items)
         clamped = dict.fromkeys(listed & self.clamps, RECALL_LIMIT)
-        return ItemsChecked(listed - self.clamps, clamped)
+        platform = {i: c for i, c in self.platform.items() if i in items}
+        # A reach check that admits the caller on a collection keeps it for the handler.
+        for collection in sorted(set(platform.values())):
+            request_work.note_handler_check(org, collection, "VIEWER", 1)
+        return ItemsChecked(listed - self.clamps, clamped, platform)
 
 
 @pytest.fixture
@@ -850,6 +856,30 @@ async def test_cited_sets_past_the_item_bound_refuse_for_good(
     assert (await _cited(22)).per_item == {SHADOW: frozenset({22})}
     with pytest.raises(LabelSetsPastBound):
         await _cited(21, 22)
+
+
+async def test_a_citation_leaves_platform_access_only_for_the_cited_sets_it_reads(
+    world: Any, loader: None
+) -> None:
+    """A platform grant admits the caller on the collections of B and C, and C's list
+    leaves the caller out, so a row of 22 (B, C) is hidden from the writer and a row of 21
+    (A, B) is read. Fails when citing a row of 22 leaves a `namespace.platform_access` row
+    that citing a missing row does not: the trail's readers would learn that the write
+    cited a row whose items the writer may not read. Citing 21 leaves B's, also beside 22,
+    whose items the check asked about. Fails too when a citation keeps a check a repeat of
+    the call must pass, which would hold one for the hidden row: its checks decide which
+    cited rows the write reads, as a label set's do."""
+    world.check.admits = {A, B, D}
+    world.check.platform = {B: "col-b", C: "col-c"}
+
+    async def left(*ids: int) -> tuple[list[tuple[str, str]], dict[Any, Any]]:
+        with request_work.bind(request_work.RequestWork()), request_work.handler_checks_noted():
+            await _cited(*ids)
+            return request_work.take_platform_access(), request_work.handler_checks()
+
+    assert await left(22) == await left() == ([], {})
+    assert world.check.asked == [[B, C]]
+    assert await left(21) == await left(21, 22) == ([(ORG, "col-b")], {})
 
 
 @pytest.mark.parametrize(
