@@ -692,13 +692,16 @@ caller does not read is never read. It reads until it holds the first 1,001 link
 caller may read, by the owners' heads and the links read's visibility rule
 (`item_links_read.visible`), or the rows end. The first page is 1,001 rows; while the links
 admitted fall short and the rows go on, the next page starts past the last row read, at the
-granule that holds it, and reads the links still wanting, at least 64 rows
-(`entity_link_reads.mention_ends`). A link the rule refuses, such as a mirrored copy whose access
-list leaves the caller out, so takes no place: the answer is the one a read where it does not
-exist gives. A read whose first page holds no refused link costs one statement; each later page
-costs one more, beside the head reads and access checks of its items. A links read that binds a
-mirror marks its request as reading one (`source_access.prepare`), whose answer's `Server-Timing`
-carries no statement count, so the pages a refused copy costs show nowhere in it. The readable
+granule that holds it, and reads the links still wanting times the rows read per link admitted so
+far, between 64 and 16,384 rows (`entity_link_reads.mention_ends`). Once the access plan failed or
+could not be read, a later page reads no mirror, where the rule then admits no copy. A link the
+rule refuses, such as a mirrored copy whose access list leaves the caller out, takes no place: the
+answer is the one a read where it does not exist gives. A read whose first page holds no refused
+or repeated link costs one statement; each later page costs one more, beside the head reads and
+access checks of its items. Since the pages follow the links refused, every dry run that reads
+mentions holds its request's store parts out of the answer's `Server-Timing`
+(`request_work.withhold_store_parts`), refused link or none: it carries no statement count or
+bytes read, so the pages a refused link costs show nowhere in it. The readable
 links resolve twice (`entity_read.preview_links`), now and with the decision assumed, its pair's
 suggestion row as the commit leaves it, settled or open again, so the preview and the read after
 the commit are one code path. The preview lists the first 50 whose
@@ -721,9 +724,11 @@ read-your-writes window. What each end of a page is takes one record read per ki
 the first three mentioning items of each name-only end under the same label condition (one
 `UNION ALL` arm per end, so an end many items mention is read only to its own limit), and one
 head read per namespace those items sit in, filtered by the same visibility rule. An end none of
-whose three items the rule admits reads on past them, 64 rows of its arm a page, until an item
-the caller may read or the end's rows run out (`entity_link_reads.mention_examples`), so a
-refused item never stands in for the example a reader of the rest would see. An admin read
+whose three items the rule admits reads on past them, 64 rows of its arm on the first page past
+them and twice the page before on each page after, up to 1,024, until an item the caller may read
+or the end's rows run out (`entity_link_reads.mention_examples`), so a refused item never stands
+in for the example a reader of the rest would see. A page with a name-only end holds its store
+parts out of `Server-Timing` as the dry run does. An admin read
 under the caller's access, it keeps no replay of its answer.
 `entity.history` with an address pages the decision rows that name it, newest first, in the read
 (`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and

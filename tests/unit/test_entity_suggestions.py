@@ -35,7 +35,7 @@ import pydantic
 import pytest
 
 from server.auth import reach as auth_reach
-from server.core import cursor_envelope, label_scope
+from server.core import cursor_envelope, label_scope, request_work
 from server.core.errors import CursorFiltersChangedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, entity_link_reads, item_links_read
@@ -636,6 +636,46 @@ async def test_a_copy_the_caller_may_not_read_takes_no_place_among_the_examples(
     [pair] = (await shelf.page()).pairs
     view = pair.right_view
     assert (view.example_namespace, view.example_item) == ("docs", _shown(order[places]))
+
+
+async def test_an_example_read_doubles_its_page_until_an_item_the_caller_may_read(
+    shelf: Shelf, copies: Copies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a name-only end whose first copies the caller may not read stops short
+    of the first one it may read, or reads on one fixed page after another: past its
+    first page each reads twice the rows of the one before, up to the bound."""
+    monkeypatch.setattr(entity_link_reads, "PAGE_ROWS_MIN", 2)
+    monkeypatch.setattr(entity_link_reads, "EXAMPLE_PAGE_MAX", 4)
+    sizes: list[int] = []
+    read = link_store.mention_examples
+
+    async def mention_examples(*args: Any, per_key: int, **kw: Any) -> Any:
+        sizes.append(per_key)
+        return await read(*args, per_key=per_key, **kw)
+
+    monkeypatch.setattr(link_store, "mention_examples", mention_examples)
+    await shelf.suggest(PAY, BILLING)
+    refused = entity_link_reads.EXAMPLES_PER_KEY + 2 + 4 + 4  # the rows of four pages
+    order = await copies.mention(PAY, refused + 2)
+    copies.desk.hidden.update(order[:refused])
+    [pair] = (await shelf.page()).pairs
+    view = pair.right_view
+    assert (view.example_namespace, view.example_item) == ("docs", _shown(order[refused]))
+    assert sizes == [entity_link_reads.EXAMPLES_PER_KEY, 2, 4, 4, 4]
+
+
+async def test_a_page_with_a_name_only_end_holds_its_store_parts_out(shelf: Shelf) -> None:
+    """Fails when whether a page's `Server-Timing` counts its statements follows the
+    items its example read refused, which decide how many pages it reads: a page with a
+    name-only end holds them out, refused item or none."""
+    await shelf.suggest(PAY, BILLING)
+    shelf.desk.mention(PAY, "kb://docs/a.md", "kb://docs/secret.md")
+    for hidden in (set(), {"kb://docs/a.md"}):
+        shelf.desk.hidden = hidden
+        with request_work.bind(request_work.RequestWork()):
+            [pair] = (await shelf.page()).pairs
+            assert pair.right_view.example_item is not None
+            assert request_work.store_parts_withheld()
 
 
 async def test_a_decision_finds_its_pair_however_many_pairs_name_its_record(

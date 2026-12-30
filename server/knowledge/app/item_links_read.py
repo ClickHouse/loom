@@ -854,8 +854,8 @@ def shown_item(scope: LinkScope, head: HeadRow) -> tuple[str, str]:
 class OwnerCheck:
     """The check a read of mention links spends its places by (`entity_link_reads.Admit`):
     called with mentioning items by address, it reads their heads (`head_rows`) and
-    answers those the reader may read (`visible`), keeping each head for the reply to
-    name its item by (`shown_item`, `served_row`)."""
+    answers those the reader may read (`visible`), keeping the head of each it admits for
+    the reply to name its item by (`shown_item`, `served_row`)."""
 
     org: str
     scope: LinkScope
@@ -863,8 +863,18 @@ class OwnerCheck:
 
     async def __call__(self, owners: Collection[Address]) -> Container[Address]:
         got = await head_rows(self.org, owners)
-        self.heads |= got
-        return await visible(self.org, self.scope, owners=got.values())
+        held = await visible(self.org, self.scope, owners=got.values())
+        self.heads |= {a: got[a] for a in held}
+        return held
+
+    def targets(self) -> list[str]:
+        """The namespaces the read's next page takes the request's label condition over
+        (`LinkScope.label_targets`), less the mirrors once the plan failed or could not be
+        read, as `visible` then admits no copy there."""
+        plan = self.scope.plan
+        if plan.failed or plan.unread:
+            return [t for t in self.scope.label_targets() if t not in self.scope.mirrors]
+        return self.scope.label_targets()
 
 
 def _source_tags(tags: Sequence[str], actor: str) -> tuple[str, ...]:

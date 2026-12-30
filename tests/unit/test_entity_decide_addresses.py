@@ -72,7 +72,7 @@ class _Scope:
 
     def __init__(self) -> None:
         self.mirrors: tuple[str, ...] = ()
-        self.plan = SimpleNamespace(sources={})
+        self.plan = SimpleNamespace(sources={}, failed=False, unread=False)
 
     def label_targets(self) -> list[str]:
         return sorted({"docs", NS, *self.mirrors})
@@ -514,6 +514,61 @@ async def test_a_dry_run_counts_and_caps_over_the_links_the_caller_may_read_alon
     monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 8)
     got = await entity_decide.handle_entity_decide(_input())
     assert (len(got.re_resolved), got.re_resolved_total, got.re_resolved_capped) == (2, 7, False)
+
+
+async def test_a_dry_run_sizes_each_later_page_by_the_share_of_links_it_admitted(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run whose check admits few links reads on a page sized by the
+    links still wanting alone, one round trip after another: each later page reads the
+    links still wanting times the rows read per link admitted, up to the bound."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
+    monkeypatch.setattr(entity_link_reads, "PAGE_ROWS_MIN", 1)
+    monkeypatch.setattr(entity_link_reads, "PAGE_ROWS_MAX", 16)
+    uris = [f"kb://docs/{i}.md" for i in range(100)]
+    desk.mention(PAY, *uris)
+    desk.hidden.update(u for i, u in enumerate(uris) if i % 10)
+    got = await entity_decide.handle_entity_decide(_input())
+    assert (got.re_resolved_total, got.re_resolved_capped) == (4, True)
+    # 1 of 5 rows admitted, 4 wanting: 20 rows, bounded to 16; then 3 of 21, 2 wanting:
+    # 14 rows; then 4 of 35, 1 wanting: 9 rows, which hold the fifth.
+    assert [n for _, n in desk.mention_reads] == [5, 16, 14, 9]
+
+
+async def test_the_pages_past_a_failed_plan_read_no_mirror(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run's pages after its access plan failed still read the mirrors,
+    where the check then admits no copy: the answer is the same, from the ordinary
+    namespaces' rows alone."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 3)
+    desk.scope.mirrors = ("mirror",)
+    desk.mention(PAY, "kb://docs/0.md", "kb://docs/1.md")
+    desk.mention(PAY, *(f"kb://docs/{i}.md#{SOURCE_ID}" for i in range(4)), ns="mirror")
+    seen = item_links_read.visible
+
+    async def failing(org: str, scope: Any, *, owners: Any) -> set[tuple[str, str]]:
+        scope.plan.failed = True  # the check of the first copies could not be read
+        return {a for a in await seen(org, scope, owners=owners) if a[0] != "mirror"}
+
+    monkeypatch.setattr(item_links_read, "visible", failing)
+    got = await entity_decide.handle_entity_decide(_input())
+    assert (got.re_resolved_total, got.re_resolved_capped) == (2, False)
+    assert desk.mention_reads == [(sorted(["docs", NS, "mirror"]), 3), (["docs", NS], 64)]
+
+
+async def test_every_dry_run_that_reads_mentions_holds_its_store_parts_out(
+    desk: Desk,
+) -> None:
+    """Fails when whether a dry run's `Server-Timing` counts its statements follows the
+    links it refused, which decide how many pages it reads: every dry run that reads
+    mentions holds them out, refused link or none."""
+    desk.mention(PAY, "kb://docs/a.md", "kb://docs/secret.md")
+    for hidden in (set(), {"kb://docs/secret.md"}):
+        desk.hidden = hidden
+        with request_work.bind(request_work.RequestWork()):
+            await entity_decide.handle_entity_decide(_input())
+            assert request_work.store_parts_withheld()
 
 
 async def test_a_commit_writes_audit_key_decision_alias_and_suggestion_in_order(
