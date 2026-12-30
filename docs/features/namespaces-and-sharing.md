@@ -1710,23 +1710,25 @@ item of their label left Loom or as they are kept for a person who left
 `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
-([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
-that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
-([below](#change-requests-in-the-worklist)). The `names_replaced` kind is the memories that
-name something a replaced or set-aside decision was about
+([below](#kinds-and-links-loom-suggested-in-the-worklist)). The `change_request` kind is the
+memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
+memories that name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
-whose owner lost access, proposals, link suggestions, change requests, duplicates,
-learnings, drafted answers, proposed live operations, skill drafts, document drafts, suite
-drafts, extractor audits, channels waiting for their notice, channels a propose item
-offered, observed sources where people wait, bindings that need an accountable person,
-sources due an acknowledgement, sources due a declaration, questions, corrections, labelled
-outputs, publication requests, declined publications, memories whose items left, memories
-kept for people who left, then memories that name something of a replaced decision, so what
-is served wrong comes first, then what waits unserved, then what may only need a look.
+whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
+duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
+drafts, suite drafts, extractor audits, channels waiting for their notice, channels a
+propose item offered, observed sources where people wait, bindings that need an accountable
+person, sources due an acknowledgement, sources due a declaration, questions, corrections,
+labelled outputs, publication requests, declined publications, memories whose items left,
+memories kept for people who left, then memories that name something of a replaced decision,
+so what is served wrong comes first, then what waits unserved, then what may only need a
+look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -2354,7 +2356,7 @@ content at two addresses, which `knowledge.dedup_list` lists, are found by group
 live document by its content hash, a read that grows with the namespace's documents, so
 no worklist kind counts them.
 
-#### Link suggestions in the worklist
+#### Kinds and links Loom suggested in the worklist
 
 The `link_suggestion` kind is the pending suggestions of the
 [suggestion pass](memory/link-suggestions.md): that a memory a coding session wrote is a
@@ -2385,7 +2387,7 @@ share of the namespace's daily cost cap, the cap's last share spent by other wor
 with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
 worklist` prints it as a sentence under the kind.
 
-#### Change requests in the worklist
+#### Changes agents ask for in the worklist
 
 The `change_request` kind is the pinned or protected memories that agents
 [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a

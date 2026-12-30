@@ -41,6 +41,7 @@ from server.clients import gdrive
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, org_registry
 from server.core.ch import own_write_reads, set_query_tag
+from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     collection_wide_ack,
@@ -546,6 +547,8 @@ async def test_a_worker_source_due_a_declaration_takes_it_from_a_person_over_htt
         held = await _stored(org, NOTES)
         assert (held.upstream_rights, held.ack_due_at) == ({}, due)
 
+        # A declaration is dated with the clock its audit row takes.
+        monkeypatch.setattr(collection_wide_ack, "utc_now", utc_now)
         other = w.token(OTHER_ADMIN, "admin", "writer")
         await w.op(other, "knowledge.source.update", name=NOTES, upstream_rights="none")
         held = await _stored(org, NOTES)

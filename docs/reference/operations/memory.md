@@ -1216,8 +1216,8 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
-| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision and for a high decision served without its value, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known, for a row that is no decision and, as `owner` and `due` are, for a high decision served without its value. |
 | `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
 | `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
@@ -1455,8 +1455,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
-| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision and for a high decision served without its value, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known, for a row that is no decision and, as `owner` and `due` are, for a high decision served without its value. |
 | `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
 | `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
@@ -1583,7 +1583,7 @@ Fetch a memory by its UUID (not memory_key).
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
-| `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
+| `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, a 'high' decision also without its people, check flags and quoted words, and audits no sensitive read. |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_review_text` | `bool` | `False` | True requests the current decision's editable text if you can correct it. |
 | `with_entity_types` | `bool` | `False` | True also answers `entity_types`, as on memory.get. |
@@ -1599,8 +1599,8 @@ Fetch a memory by its UUID (not memory_key).
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
-| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision and for a high decision served without its value, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known, for a row that is no decision and, as `owner` and `due` are, for a high decision served without its value. |
 | `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
 | `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
@@ -2789,8 +2789,8 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `redacted` | `bool` | False when memory_id or that version is not found, or the caller is not admin of its namespace. |
 | `refused_head` | `bool` | True when the target was the live head |
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
-| `cache_rows_deleted` | `int` | The cached answers (the model response cache and code.ask's) whose window or quoted memory keys held the redacted key, a profile key the redact reached or a shared copy's key, deleted with it: the stored text that quoted the value. |
-| `precedent_rows_deleted` | `int` | Stored `memory.ask` precedents that quoted the redacted key, a profile key the redact reached or a shared copy's key, deleted with it, across the org for a profile key. |
+| `cache_rows_deleted` | `int` | The cached answers of the memory's own namespace (the model response cache's and code.ask's) that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
+| `precedent_rows_deleted` | `int` | The stored `memory.ask` precedents of the memory's own namespace that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
 | `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
 
 ## `memory.reindex`

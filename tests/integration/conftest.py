@@ -220,14 +220,15 @@ def require_real_embedder(control_plane_url: str) -> None:
 
 
 @pytest_asyncio.fixture
-async def agent(control_plane_url: str):
-    """A Loom Agent in a unique namespace of `test-org`, authenticated with the
+async def agent(control_plane_url: str, request: pytest.FixtureRequest):
+    """A Loom Agent in a unique namespace of the test module's `ORG`, else of `test-org`
+    (the org of the seeded token), authenticated with the
     `LOOM_API_KEY` the root conftest seeds for every test (or the caller's own)."""
     from loom import Agent
 
     ns = f"test-{os.urandom(4).hex()}"
     async with Agent(
-        org="test-org",
+        org=getattr(request.module, "ORG", "test-org"),
         namespace=ns,
         agent="test-agent",
         base_url=control_plane_url,

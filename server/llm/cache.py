@@ -62,10 +62,10 @@ PUT_QUERY_TAG = "llm_response_cache.put"
 # (`ask.synthesis._publish_window_keys`). Every model call of the ask that
 # follows (the premise check, each synthesis, the deep pass's selector, the
 # judge) stores that list, in the ask's context or in a task started from it.
-# An ask empties the list when it starts (`ask.handler._handle_ask`), and a synthesis
-# that prints memory rows while it is empty skips the cache
-# (`ask.synthesis._unpublished`): a row written with no window has no key axis and
-# leaves with the TTL.
+# An ask empties the list when it starts (`ask.handler._handle_ask`), and a model call
+# of the ask that prints memory rows while it is empty skips the cache
+# (`ask.synthesis._holds_unkeyed_text`): a row written with no window has no key axis
+# and leaves with the TTL.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
 

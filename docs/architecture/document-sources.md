@@ -3890,9 +3890,12 @@ followed channel (`container_state_unread`). With sign-in off no list admits any
 the grant check passes any role: every caller reads a namespace-read source of private
 channels as its administrator, as the update that confirms a waiting channel and the work
 list that names it do, and no caller is an administrator of a mirrored source (exception
-3), whose private channels are hidden. An agent that calls these ops through `loom_op`
-gets the answer the same caller gets over HTTP: the handlers apply the view, and the
-transport adds and removes nothing.
+3), whose private channels are hidden. A request narrowed to an audience has no
+administrator: an update answers a chat source's channels and items as a list does, as to
+a reader who is no administrator
+([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
+ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
+the view, and the transport adds and removes nothing.
 
 ### The mirror
 
@@ -6316,9 +6319,11 @@ its held set and its cut-off, and fails `gate_missing` before any request when n
 bound. Of the four it reads only the legal holds again, by address: before each of its
 purge calls and before it writes a thread without its messages past retention, and an
 archive import's judgement of such a thread reads them too, its preview's included
-([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
-that lost `reactions:read` while an opt-out reaction is set ends the turn
-`credential_invalid` before any read, since every listing would then answer no reaction.
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A write a
+[keep-out entry](speaker-erasure.md#legal-holds-and-release) hits also reads the legal
+holds, at that write. A token that lost `reactions:read` while an opt-out reaction is set
+ends the turn `credential_invalid` before any read, since every listing would then answer
+no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 

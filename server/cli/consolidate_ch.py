@@ -829,7 +829,11 @@ class _Unit:
         """The orgs a unit's record says this pass copied it for, marked `UNSEALED` when
         the pass leaves its sealed values out."""
         unsealed = self.a.reseal is None and self.sealed is not None and bool(self.sealed.columns)
-        return self.a.org_set + (UNSEALED if unsealed else "")
+        orgs = self.a.org_set
+        if self.a.source_org and self.table.name == "speaker_erasure_items":
+            # Never reuse a copy that can still authorize a deletion under the new org.
+            orgs += "+archived"
+        return orgs + (UNSEALED if unsealed else "")
 
     def absorb(self, done: Mapping[str, Done], tr: TableReport) -> None:
         parts = move_ch.partitions(self.src, self.a.source.database, self.table.name)

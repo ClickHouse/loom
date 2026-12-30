@@ -3378,6 +3378,19 @@ def test_item_tags_replace_an_items_tags_and_print_them(
     assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=none"
 
 
+def test_item_tags_an_answer_does_not_show_are_not_printed_as_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An answer that shows no item tag map, as an update narrowed to an audience is
+    answered, prints no `item tags now` line: the call stored the tags it sent, and
+    `none` would say the item holds none."""
+    stored = {"card": {"tags": [], "item_tags": {"channel:C1": ["team:x"]}}}
+    sent = _inspect_answers(monkeypatch, stored, {"card": {"tags": [], "item_tags": None}})
+    assert run_source([*UPDATE, "--item-tag", "channel:C1=team:a"]) == 0
+    assert _updates(sent) == [{"item_tags": {"channel:C1": ["team:a"]}}]
+    assert "item tags now" not in capsys.readouterr().err
+
+
 def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
