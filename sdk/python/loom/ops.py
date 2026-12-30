@@ -5611,6 +5611,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        client_timeout_s=300,
         contract=2,
     ),
     "memory.chain": OpSpec(

@@ -306,11 +306,11 @@ async def test_a_record_stored_apart_gets_no_typed_record(
 
     async def extracted(
         bulk: Any, *, attributed: bool
-    ) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+    ) -> tuple[MemoryBulkSetOutput, frozenset[str], None]:
         assert attributed
         sent.append(bulk)
         row = _BulkSetResult(memory_key="rec1", version=2, memory_id="m1", withheld=KEPT_FOR_P)
-        return MemoryBulkSetOutput(written=[row]), frozenset({"rec1"} if apart else ())
+        return MemoryBulkSetOutput(written=[row]), frozenset({"rec1"} if apart else ()), None
 
     async def inline(_input: Any, record: dict[str, Any], *_a: Any, **_k: Any) -> bool:
         projected.append(record)

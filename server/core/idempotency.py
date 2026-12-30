@@ -62,7 +62,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 from cryptography.exceptions import InvalidTag
 
@@ -137,6 +137,24 @@ _releases = TaskSet()
 # transaction.
 _bound: ContextVar[tuple[str, str, int] | None] = ContextVar("loom_idempotency_key", default=None)
 _bound_op: ContextVar[str] = ContextVar("loom_idempotency_op", default="")
+
+
+class CommittedRow(NamedTuple):
+    """A row this request committed under its key, which a repeat of the request answers,
+    or, with `lost`, may have: that error lost the answer of its commit."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    status: str
+    lost: Exception | None = None
+
+
+# What this request committed under its key so far, in commit order: one list a claim, so
+# the tasks a handler starts note into it too.
+_committed: ContextVar[list[CommittedRow] | None] = ContextVar(
+    "loom_idempotency_committed", default=None
+)
 # Under the ClickHouse authority, the operations whose revision carries the request's key
 # (`client_op_id`): a resend whose stored answer is missing is answered from that revision.
 ROW_REPLAY_OPS = frozenset({"memory.update", "memory.update_by_id"})
@@ -159,6 +177,30 @@ _OUTCOMES: Counter[tuple[str, str]] = Counter()
 def bound_key() -> tuple[str, str, int] | None:
     """The claim a commit marks committed, when the request's operation replays one."""
     return _bound.get() if _bound_op.get() in COMMITTED_REPLAY_OPS else None
+
+
+def note_committed(rows: Iterable[Mapping[str, Any]], *, lost: Exception | None = None) -> None:
+    """Note `rows`, which a commit stored and marked this request's key with, or may have
+    when `lost` lost its answer."""
+    noted = _committed.get()
+    if noted is not None:
+        noted += [
+            CommittedRow(
+                str(r["memory_key"]),
+                str(r["memory_id"]),
+                int(r["version"]),
+                str(r.get("status") or "active"),
+                lost,
+            )
+            for r in rows
+        ]
+
+
+def committed() -> Sequence[CommittedRow]:
+    """What this request committed, or may have, under its key: once it holds a row, a
+    repeat of the request can answer these rows and run nothing. Empty with no key, or for
+    an operation whose commits do not mark it."""
+    return _committed.get() or ()
 
 
 def bind_row_key(operation: str, key: str, body_hash: str) -> None:
@@ -185,6 +227,7 @@ def unbind() -> None:
     calls in one), so a call without a key commits under none."""
     _bound.set(None)
     _bound_op.set("")
+    _committed.set(None)
     _row_key.set(None)
 
 
@@ -733,6 +776,7 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
         raise unanswered() from None
     _bound.set((owner.org, owner.key, int(token)))
     _bound_op.set(operation)
+    _committed.set([])
     renewing = _releases.spawn(
         _pg_renew(owner.org, owner.key, int(token)), name="loom-idempotency-renew"
     )

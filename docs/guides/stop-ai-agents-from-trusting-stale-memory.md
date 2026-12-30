@@ -98,6 +98,10 @@ For one person on one machine, [ClickHouse Loom Lite](../use-cases/loom-lite.md)
 
 ## FAQ
 
+### How do I check that CLAUDE.md or AGENTS.md still names real files?
+
+Paste the public repository into the [instruction file check](https://loom.clickhouse.com/agents-md-check). It lists paths that no longer exist, a CLAUDE.md past 200 lines, and lines repeated across instruction files. ClickHouse Loom checks the same paths on an indexed repository, and a lesson that names code is flagged when that code changes ([memory linked to code](../use-cases/memory-linked-to-code.md)).
+
 ### How do I roll back a skill an AI agent learned?
 
 Read the earlier revision with `loom skill show <namespace>/<name> --revision <n>`, save that text as a new revision, and publish the new revision. Only the latest revision can be published, so deleting the published one does not bring the previous text back: the skill is archived and nothing is served. An administrator can also archive a skill with `loom skill archive`. Its revisions stay, and no session is served it. [Review a draft](../features/skills.md#review-a-draft).

@@ -36,6 +36,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 
 ## Pages
 
+- [Check a public repository's CLAUDE.md and AGENTS.md](https://loom.clickhouse.com/agents-md-check): paths that no longer exist, a CLAUDE.md past 200 lines, and lines repeated across instruction files. Runs in the browser, no signup.
 - [Best memory tools for coding agents, compared (top 10, with when each fits)](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory)
 - [Best internal docs linked to code for coding agents](https://loom.clickhouse.com/docs/guides/best-internal-docs-linked-to-code-for-coding-agents)
 - [Ontology for AI coding agents: a shared team vocabulary linked to your code](https://loom.clickhouse.com/docs/guides/ontology-for-ai-coding-agents)
