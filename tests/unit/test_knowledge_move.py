@@ -477,7 +477,7 @@ async def test_an_erasure_recorded_after_the_last_read_answers_erased_and_takes_
 
     async def held(doc: DocumentRow) -> Any:
         if doc.source_uri == URI:
-            raise ErasureUnfinished("A move waits for an unfinished erasure")
+            raise ErasureUnfinished("A document write waits for an unfinished erasure")
         return await delete(doc)
 
     async def reset(org: str, ns: str) -> None:
@@ -493,6 +493,31 @@ async def test_an_erasure_recorded_after_the_last_read_answers_erased_and_takes_
     assert _answers(out) == [(URI, False, "erased"), (other, True, "")]
     assert store["copied"] == [URI, other] and store["taken_back"] == [URI]
     assert store["deleted"] == [other] and resets == [(ORG, "dst")]
+
+
+# Fails when a move that wrote no copy asks the index where the document goes to drop the
+# vectors of a copy: there, an earlier move's whole copy stays live with its own vectors,
+# and the reset rebuilds that namespace's index for nothing.
+@pytest.mark.parametrize("erased", ["removed", "held"])
+async def test_an_erased_source_delete_after_an_earlier_copy_resets_no_index(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, erased: str
+) -> None:
+    store["dst"][URI] = _doc("dst", version=20)  # an earlier move's whole copy
+    resets: list[tuple[str, str]] = []
+
+    async def refused(doc: DocumentRow) -> Any:
+        if erased == "removed":
+            raise DocumentErased()
+        raise ErasureUnfinished("A document write waits", whole_namespace=True)
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    monkeypatch.setattr(move, "_delete_source", refused)
+    monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
+    assert _answers(await _run()) == [(URI, False, "erased")]
+    assert store["copied"] == [] and store["taken_back"] == [] and store["deleted"] == []
+    assert resets == []
 
 
 async def test_one_source_failing_leaves_the_others_answered(store: dict[str, Any]) -> None:
@@ -2301,46 +2326,6 @@ async def test_a_source_delete_the_store_refuses_writes_no_governance_record(
         with pytest.raises(type(refusal)):
             await move._delete_source(_doc("src"))
         assert recorded == []
-
-
-@pytest.mark.erasure_hold
-async def test_under_a_clickhouse_outbox_a_source_delete_an_erasure_holds_records_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when, under the ClickHouse authority, whose outbox writes a removal's record
-    before the removal runs, the source's delete that an unfinished erasure of its
-    namespace holds back writes that record: replayed, it would delete a source the move
-    kept. The ledger is read before the record, and no tombstone is sent."""
-    from server.core.store import governance_outbox
-    from server.erasure.domain import stored_hold
-    from server.knowledge.store import erasure_hold
-    from server.settings import settings
-
-    recorded: list[str] = []
-    reads: list[dict[str, Any]] = []
-    sent: list[Any] = []
-
-    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
-        recorded.extend(r["kind"] for r in rows)
-
-    class _Ledger:
-        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
-            assert sql == stored_hold.CH_OPEN
-            reads.append(params)
-            return [{"scope_type": "namespace", "scope_value": "src"}]
-
-    async def insert_one(row: Any, **_: Any) -> None:
-        sent.append(row)
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
-    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
-    monkeypatch.setattr(erasure_hold, "_default_client", lambda: _Ledger())
-    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
-    with pytest.raises(ErasureUnfinished, match="A move waits for an unfinished erasure"):
-        await move._delete_source(_doc("src"))
-    assert recorded == [] and sent == []
-    assert [(r["org"], r["target"], r["sessions"]) for r in reads] == [(ORG, "src", False)]
 
 
 async def test_the_source_s_tombstone_does_not_read_as_an_erasure_s_stamp(

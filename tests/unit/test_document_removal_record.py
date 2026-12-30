@@ -136,15 +136,15 @@ async def test_a_tombstone_the_store_refuses_leaves_no_record(
 
 
 class _ErasureSince:
-    """The ClickHouse ledger, where an unfinished erasure of the namespace is recorded
-    after the caller's read: only the document store's read finds it."""
+    """The ClickHouse ledger, where an unfinished erasure of the namespace is recorded once
+    the document store has begun the tombstone's checks (`open`): after any read of the
+    caller's, so only the store's own read finds it."""
 
     def __init__(self) -> None:
-        self.reads = 0
+        self.open = False
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
-        self.reads += 1
-        return [] if self.reads == 1 else [{"scope_type": "namespace", "scope_value": NS}]
+        return [{"scope_type": "namespace", "scope_value": NS}] if self.open else []
 
 
 @pytest.mark.erasure_hold
@@ -157,11 +157,18 @@ async def test_a_tombstone_an_erasure_recorded_since_holds_back_leaves_no_record
     document stays for the erasure to take, and the record would list a removal the call
     did not make."""
     ledger = _ErasureSince()
+    refuse_held = documents._refuse_held
+
+    async def checks(rows: Any) -> None:
+        ledger.open = True
+        await refuse_held(rows)
+
     monkeypatch.setattr(erasure_hold, "_default_client", lambda: ledger)
+    monkeypatch.setattr(documents, "_refuse_held", checks)
     _holds(monkeypatch, "")
     with pytest.raises(ErasureUnfinished):
         await PATHS[path](monkeypatch)
-    assert log == [] and ledger.reads == 2
+    assert log == []
 
 
 @pytest.mark.parametrize("path", list(PATHS))
