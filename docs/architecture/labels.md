@@ -669,23 +669,28 @@ nearest whatever the reader may see in them, and is named `filtered`, the reason
 withheld copy takes. The status of an index plans without the reader's removals
 and names neither. Every other candidate is re-read on `chunks` under the condition, and so
 is each chunk a page of a search parked: one hidden since the first call counts as
-`changed_since_page`. A keyed read of a document head applies `admits` to the row it
-returns, and a read of heads without text (`documents.revision_heads`, `admitted_heads`,
-`document_reads.document_heads`) leaves out a head the condition hides, so a hidden document
-answers as missing, at every time, and none of its drafts is served or counted. A count or
-list of open drafts judges each draft against every head, and leaves out the drafts at an
-address whose newest row the condition hides. An org-wide read never serves a shadow row; a
-member reads a labelled row by naming its namespace. A result kept for later requests, such
-as a repository's document listing, is kept and served only while the request reads the
-plain filter (`LabelScope.plain`), so one reader's rows never serve another. A count kept
-once per namespace for all its readers, such as the document sets of a catalogue card,
-counts only rows that carry no entry, with `empty(reach_removed)` in every org, one with
-no removal entry too: an entry can lapse while the count is kept, and the count would then
-hold a row that a reader who does not hold the entry is not served. A write that rewrites
-rows it already holds, or that refuses or scrubs by rows a plain read found, reads every
-row, so each rewrite carries the row's label columns and no refusal is skipped; so do a
-write's draft limits and its check that a row every reader of the namespace reads cites
-no one user's document.
+`changed_since_page`. A labelled document's parked chunk names the shadow that stores it,
+which the gate refuses every caller and which has no consent of its own (it resolves to the
+operator default): the page asks the reach of its target (`parked_reads._target`) and
+narrows its capture to the target's consent (`loom_search/parked._namespaces`), and reads
+the chunk under the target's scope, so a reader who holds its set is served it, and one who
+lost the set since is answered as for a chunk gone since, with the same reads. A keyed read
+of a document head applies `admits` to the row it returns, and a read of heads without text
+(`documents.revision_heads`, `admitted_heads`, `document_reads.document_heads`) leaves out
+a head the condition hides, so a hidden document answers as missing, at every time, and
+none of its drafts is served or counted. A count or list of open drafts judges each draft
+against every head, and leaves out the drafts at an address whose newest row the condition
+hides. An org-wide read never serves a shadow row; a member reads a labelled row by naming
+its namespace. A result kept for later requests, such as a repository's document listing,
+is kept and served only while the request reads the plain filter (`LabelScope.plain`), so
+one reader's rows never serve another. A count kept once per namespace for all its readers,
+such as the document sets of a catalogue card, counts only rows that carry no entry, with
+`empty(reach_removed)` in every org, one with no removal entry too: an entry can lapse
+while the count is kept, and the count would then hold a row that a reader who does not
+hold the entry is not served. A write that rewrites rows it already holds, or that refuses
+or scrubs by rows a plain read found, reads every row, so each rewrite carries the row's
+label columns and no refusal is skipped; so do a write's draft limits and its check that a
+row every reader of the namespace reads cites no one user's document.
 
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
