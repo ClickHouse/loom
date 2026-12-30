@@ -188,7 +188,7 @@ const sectionId = (title: string) => `curator-${title.toLowerCase().replaceAll("
 function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
   return (
-    <Panel as="section" id={sectionId(title)} tabIndex={-1} aria-labelledby={id}>
+    <Panel as="section" id={sectionId(title)} data-finding-title={title} tabIndex={-1} aria-labelledby={id}>
       <SectionHeading label={title} level={2} id={id} actions={actions} />
       {children}
     </Panel>
@@ -768,10 +768,23 @@ const openReportsOn = (count: number, key: string) =>
 
 /** A link into a tab of the Review queue: a modified click opens the address in a new
  *  tab, a plain one moves there. */
-function QueueLink({ query, label, children }: { query: Record<string, string>; label?: string; children: ReactNode }) {
+function QueueLink({
+  query,
+  holder,
+  label,
+  children,
+}: {
+  query: Record<string, string>;
+  holder?: string;
+  label?: string;
+  children: ReactNode;
+}) {
+  const action = JSON.stringify([holder, query]);
   const navigate = useStore((s) => s.navigate);
   return (
     <Link
+      key={action}
+      data-finding={action}
       href={navigationHref("admin:review_queue", query)}
       size="sm"
       aria-label={label}
@@ -787,9 +800,19 @@ function QueueLink({ query, label, children }: { query: Record<string, string>; 
 }
 
 /** The open reports on a fact or a document, as the link to them. */
-function ReportCount({ count, reportId, itemKey }: { count: number; reportId: string | undefined; itemKey: string }) {
+function ReportCount({
+  count,
+  reportId,
+  itemKey,
+  holder,
+}: {
+  count: number;
+  reportId: string | undefined;
+  itemKey: string;
+  holder: string;
+}) {
   return (
-    <QueueLink query={reportsQuery(count, reportId, itemKey)} label={openReportsOn(count, itemKey)}>
+    <QueueLink holder={holder} query={reportsQuery(count, reportId, itemKey)} label={openReportsOn(count, itemKey)}>
       <span className="tabular-nums">{fmtInt(count)}</span>
     </QueueLink>
   );
@@ -817,6 +840,7 @@ function ReportedDocuments({ reports }: { reports: CuratorReports }) {
                   component="button"
                   type="button"
                   data-row-open=""
+                  data-finding={`document:${d.source_uri}`}
                   size="sm"
                   weight="mono"
                   className="min-w-0 max-w-full break-all text-left"
@@ -827,7 +851,16 @@ function ReportedDocuments({ reports }: { reports: CuratorReports }) {
               ),
               overflowMode: "wrap",
             },
-            { label: <ReportCount count={d.count} reportId={d.ref} itemKey={d.source_uri} /> },
+            {
+              label: (
+                <ReportCount
+                  holder={`document:${d.source_uri}`}
+                  count={d.count}
+                  reportId={d.ref}
+                  itemKey={d.source_uri}
+                />
+              ),
+            },
           ],
         }))}
       />
@@ -931,6 +964,7 @@ function CorrectionLine({ finding, assist }: { finding: CuratorFinding; assist: 
       {said.words}{" "}
       {said.linked && (
         <QueueLink
+          holder={focusKey(finding)}
           query={{ tab: "corrections", correction: link.correction_id }}
           label={`Open the correction on ${finding.memory_key}`}
         >
@@ -976,7 +1010,7 @@ function FindingRows({
             items: [
               {
                 label: (
-                  <div key={focusKey(f)} data-finding-title={title} className="min-w-0">
+                  <div key={focusKey(f)} className="min-w-0">
                     <Link
                       component="button"
                       type="button"
@@ -1000,8 +1034,7 @@ function FindingRows({
                           component="button"
                           type="button"
                           size="sm"
-                          data-served=""
-                          data-finding={focusKey(f)}
+                          data-finding={`served:${focusKey(f)}`}
                           aria-label={`Served revisions of ${f.memory_key}`}
                           aria-describedby={`${writerId}-${index}`}
                           onClick={() => onServed(f)}
@@ -1034,7 +1067,7 @@ function FindingRows({
               {
                 label:
                   f.code === "problem_reported" && f.count > 0 ? (
-                    <ReportCount count={f.count} reportId={f.ref} itemKey={f.memory_key} />
+                    <ReportCount holder={focusKey(f)} count={f.count} reportId={f.ref} itemKey={f.memory_key} />
                   ) : f.count > 0 ? (
                     <span className="tabular-nums">{fmtInt(f.count)}</span>
                   ) : (
@@ -1335,7 +1368,7 @@ export function CuratorPanel() {
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [view, setView] = useState<CuratorView>("overview");
-  const focusSection = useRef<{ title: string; key?: string; served?: boolean } | null>(null);
+  const focusSection = useRef<{ title: string; key?: string } | null>(null);
   const show = (next: CuratorView) => {
     if (view === next) return;
     setAsked(null);
@@ -1348,13 +1381,13 @@ export function CuratorPanel() {
     if (!focus) return;
     focusSection.current = null;
     const target = document.getElementById(sectionId(focus.title));
-    const rows = openButtonRows(target);
     const key = focus.key;
-    const row = key === undefined ? rows[0] : rows.find(([, button]) => button.dataset.finding === key);
-    const link = row?.[1];
-    const action = focus.served
-      ? link?.closest("[data-finding-title]")?.querySelector<HTMLElement>("[data-served]")
-      : link;
+    const action =
+      key === undefined
+        ? openButtonRows(target)[0]?.[1]
+        : Array.from(target?.querySelectorAll<HTMLElement>("[data-finding]") ?? []).find(
+            (element) => element.dataset.finding === key,
+          );
     const next = action ?? target ?? document.getElementById("curator-report");
     next?.focus({ preventScroll: true });
     next?.scrollIntoView?.({ block: key === undefined ? "start" : "nearest" });
@@ -1457,7 +1490,6 @@ export function CuratorPanel() {
                   focusSection.current = {
                     title: section,
                     key: active.dataset.finding,
-                    served: active.hasAttribute("data-served"),
                   };
               }
               setStatus(fresh);

@@ -900,6 +900,59 @@ describe("CuratorPanel", () => {
     },
   );
 
+  it.each(["report", "correction", "report replaced", "correction replaced", "document replaced", "document"])(
+    "tracks the active finding's link during refresh (%s)",
+    async (mode) => {
+      const title = "Needs a second look";
+      const doc = mode.startsWith("document");
+      const plan = mode.startsWith("correction");
+      const fact = (user: string, id: string, ref: string) => ({
+        ...problem("tone", 1, ref),
+        user_id: user,
+        memory_id: id,
+        correction: correction({ correction_id: ref, plan_state: "awaiting_review", result: "awaiting_review" }),
+      });
+      const report = (items: CuratorFinding[], ref: string): CuratorStatus => ({
+        ...reported({
+          items,
+          reports: {
+            ...NO_REPORTS,
+            incorrect: 2,
+            documents: [{ source_uri: "plan.md", count: 1, ref }],
+          },
+        }),
+        mode: "assist",
+      });
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => held(id, "tone", { user_id: "another" }));
+      await show(report([fact("bob", "old", "bob-ref")], "doc-ref"));
+      await userEvent.click(within(card(title)).getByRole("button", { name: "tone" }));
+      const refresh = await screen.findByRole("button", { name: "Refresh findings" });
+      let finish!: (s: CuratorStatus) => void;
+      vi.mocked(curatorStatus).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await userEvent.click(refresh);
+      const name = plan ? "Open the correction on tone" : doc ? "1 open report on plan.md" : "1 open report on tone";
+      const links = () => within(card(title)).getAllByRole("link", { name });
+      must(links()[0], "first link").focus();
+      const replaced = mode.endsWith("replaced");
+      await act(async () =>
+        finish(
+          report(
+            [fact("alice", "old", "alice-ref"), fact("bob", "new", replaced ? "next-ref" : "bob-ref")],
+            replaced ? "new-doc" : "doc-ref",
+          ),
+        ),
+      );
+      expect(replaced ? card(title) : links()[doc ? 0 : 1]).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      const query = new URLSearchParams(window.location.search);
+      expect(query.get(plan ? "correction" : "report")).toBe(replaced ? null : doc ? "doc-ref" : "bob-ref");
+    },
+  );
+
   it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
     const title = "Needs a second look";
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
