@@ -42,9 +42,15 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Keep both, or import the notes into Loom and switch the client's memory off.
 - [Keep a hard constraint through context compaction](survive-context-compaction.md).
   Save the sentence before the window is folded, and read it back from Loom on the next turn.
+- [Switch between Claude Code and Codex without re-explaining everything](switch-between-claude-code-and-codex.md).
+  The session brief crosses clients. The working-memory note stays with the client that wrote it.
+- [Stop Claude Code from suggesting what you already ruled out](keep-rejected-approaches-after-compaction.md).
+  Record the rejected approach as a decision, and keep the dead end on the session brief.
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
+- [Keep spec-kit and OpenSpec specs from going stale after the code changes](keep-specs-in-sync-with-code.md).
+  Markdown under `specs/` and `openspec/` is a document, and a section that names code is marked when that code changes.
 - [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
   Which tool fits when internal engineering docs have to stay attached to the code
   a software factory's coding agents read.
@@ -80,6 +86,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Check an AI pull request or issue against what is already filed](check-pull-requests-for-duplicates.md).
+  `tracker.duplicate_check` returns `duplicate_of`, `related` or `none` for a draft.
 - [Feed the compiler tier from your build host](feed-the-compiler-tier.md).
   Build the SCIP index where the repository builds, and send it whole or as a delta.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).

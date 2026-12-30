@@ -17,11 +17,13 @@ test("english use-case, reference and operations routes include the use-case ind
   assert.ok(routes.includes("/docs/use-cases/development-knowledge"));
   assert.ok(routes.includes("/docs/use-cases/loom-lite"));
   assert.ok(routes.includes("/docs/use-cases/parallel-coding-agents"));
+  assert.ok(routes.includes("/docs/use-cases/flaky-tests-and-regressions"));
+  assert.ok(routes.includes("/docs/use-cases/security-review-for-regulated-teams"));
   assert.ok(routes.includes("/docs/reference/operations"));
   assert.ok(routes.includes("/docs/operations/deployment"));
   assert.equal(
     routes.filter((route) => route === "/docs/use-cases" || route.startsWith("/docs/use-cases/")).length,
-    17,
+    19,
   );
 });
 
