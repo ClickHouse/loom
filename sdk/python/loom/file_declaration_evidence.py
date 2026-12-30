@@ -108,6 +108,7 @@ def _definitions(
     rows: Mapping[str, _Declaration],
     spellings: set[tuple[bytes, int, int]],
     targets: Mapping[str, set[str]],
+    setters: set[str],
 ) -> Iterator[tuple[str, Site]]:
     bindings = _bindings(tree, namespace_only=True)
     for node in tree.body:
@@ -126,11 +127,11 @@ def _definitions(
         if isinstance(node, ast.ClassDef):
             if isinstance(tree, ast.Module) and row.kind == "class":
                 yield name, Site(row, ())
-                yield from _definitions(path, node, lines, name, rows, spellings, targets)
+                yield from _definitions(path, node, lines, name, rows, spellings, targets, setters)
         elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
             site = _body_site(row, node, spellings, targets.get(name, set()))
             if isinstance(tree, ast.Module):
-                site = site._replace(body=file_report_lead.body(node, lines, _digest))
+                site = site._replace(body=file_report_lead.body(node, lines, _digest, setters))
             yield name, site
 
 
@@ -266,13 +267,21 @@ def sites(
             targets[edge.caller.qualified].add(edge.target.name)
     verified: dict[str, Site] = {}
     try:
-        for path in sorted(paths):
+        modules = {path: source_tree(path, sources, trees) for path in sorted(paths)}
+        setters = file_report_lead.setter_names(modules, sources)
+        for path, tree in modules.items():
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
-            tree = source_tree(path, sources, trees)
             spellings = _spellings(sources[path], keys[path])
             sites_by_name = dict(
                 _definitions(
-                    path, tree, sources[path].split("\n"), module, rows, spellings, targets
+                    path,
+                    tree,
+                    sources[path].split("\n"),
+                    module,
+                    rows,
+                    spellings,
+                    targets,
+                    setters[path],
                 )
             )
             _check_reads(spellings, reads[path], sites_by_name)

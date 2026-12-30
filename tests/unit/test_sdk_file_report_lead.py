@@ -235,6 +235,12 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
         (source.replace(statement, "widget.surcharge: int"), ()),
         (source.replace(statement, "log_setattr(widget, 'surcharge', amount)"), ()),
         (source.replace(statement, "log.setattr(widget, 'surcharge', amount)"), ()),
+        (
+            source.replace(statement, "setattr(widget, 'surcharge', amount)").replace(
+                "subtotal = 0", "setattr = report"
+            ),
+            (),
+        ),
         (source.replace("get_receipt", "get_quote"), ()),
         (source.replace(statement, "setattr(widget, 'color', amount)"), ()),
         (source.replace(statement, "setattr(other, 'surcharge', widget.surcharge)"), ()),
@@ -247,6 +253,42 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
         ),
     ):
         files = _FILES | {_PATH: text}
+        local = _catalog(files).with_sources(files, expected_commit=_REV)
+        assert local and local._check_preview(query, "main", "code-parcel", _reply()) == expected
+
+
+@pytest.mark.parametrize(
+    ("binding", "accepted"),
+    [
+        ("apply = object.__setattr__", True),
+        ("apply = proxy.__setattr__", False),
+        ("apply = object.__setattr__\napply = log", False),
+        ("object = proxy\napply = object.__setattr__", False),
+        ("apply = object.__getattribute__", False),
+    ],
+)
+def test_verify_an_imported_setter_at_its_definition(binding: str, accepted: bool) -> None:
+    source = (
+        _FILES[_PATH]
+        .replace("for item in", "for widget in")
+        .replace("if item.widget:", "if widget.active:")
+        .replace("amount += item.surcharge", "apply(widget, 'surcharge', amount)")
+        .replace("item.coupon", "widget.member")
+        .replace("rate.check_again()", "rate.get_receipt(widget.member)")
+    )
+    query = (
+        "Calculating discounts twice leaves the shipment total unchanged. "
+        "How does a rule update the widget surcharge? Why does a member get a receipt?"
+    )
+    for other, expected in (
+        ("", (_PATH,) if accepted else ()),
+        ("apply = report\n", ()),
+        ("from .elsewhere import apply\n", ()),
+    ):
+        files = _FILES | {
+            _PATH: source + "\nfrom .fees import apply\n" + other,
+            _FEE: _FILES[_FEE] + binding + "\n",
+        }
         local = _catalog(files).with_sources(files, expected_commit=_REV)
         assert local and local._check_preview(query, "main", "code-parcel", _reply()) == expected
 

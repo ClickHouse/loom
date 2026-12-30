@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
+from loom.file_subjects import named_import
+from loom.file_validators import _bindings
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
@@ -80,8 +82,38 @@ class _Write(NamedTuple):
     line: int
 
 
+def setter_names(
+    modules: Mapping[str, ast.Module], sources: Mapping[str, str]
+) -> dict[str, set[str]]:
+    """Recognize a builtin or one direct import of a verified setter alias."""
+    bindings = {p: _bindings(t, namespace_only=True) for p, t in modules.items()}
+    aliases = []
+    for path, tree in modules.items():
+        bound = bindings[path]
+        if bound["object"] or bound["*"]:
+            continue
+        for node in tree.body:
+            match node:
+                case ast.Assign(
+                    [ast.Name(name)], ast.Attribute(ast.Name("object"), "__setattr__")
+                ) if bound[name] == 1:
+                    aliases.append((path, name))
+    result = {}
+    for path, tree in modules.items():
+        bound = bindings[path]
+        names = set() if bound["setattr"] or bound["*"] else {"setattr"}
+        if not bound["*"] and len(aliases) <= 16:
+            for origin, name in aliases:
+                if bound[name] == 1 and (
+                    origin == path or named_import(tree, path, origin, name, sources)
+                ):
+                    names.add(name)
+        result[path] = names
+    return result
+
+
 def _write(
-    node: ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Call, digest: _Digest
+    node: ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Call, digest: _Digest, setters: set[str]
 ) -> _Write | None:
     # An annotation without a value also gives its attribute a Store context.
     if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -95,7 +127,7 @@ def _write(
     elif (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "setattr"
+        and node.func.id in setters
         and len(node.args) == 3
         and not node.keywords
         and isinstance(node.args[1], ast.Constant)
@@ -138,7 +170,7 @@ def _outside(lines: list[str], first: int, last: int) -> tuple[int, int]:
 
 
 def body(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str], digest: _Digest
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str], digest: _Digest, setters: set[str]
 ) -> Body | None:
     """Keep call, condition and write positions within a single routine."""
     # Ignore very short wrappers and unbounded bodies.
@@ -157,6 +189,7 @@ def body(
     guards: list[tuple[frozenset[bytes], int, int]] = []
     writes: list[_Write] = []
     controls = set()
+    checked_scope = False
     for stmt in stmts:
         for node in ast.walk(stmt):
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -185,14 +218,17 @@ def body(
                 condition = node.test.id if isinstance(node.test, ast.Name) else node.test.attr
                 if last := node.body[-1].end_lineno:
                     guards.append((frozenset(terms.terms(condition, digest)), node.lineno, last))
-            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Call)):
-                if target := _write(node, digest):
-                    writes.append(target)
             if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
                 name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+                if not checked_scope and name in setters:
+                    setters = setters.difference(_bindings(fn, namespace_only=True))
+                    checked_scope = True
                 words = terms.terms(name, digest)
                 if len(words) >= 2:
                     calls.append((frozenset(words), node.func.lineno))
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Call)):
+                if target := _write(node, digest, setters):
+                    writes.append(target)
             if len(calls) + len(guards) + len(writes) > 128:
                 return None
     # The preview contains at most three numbered lines. Store no source text.
