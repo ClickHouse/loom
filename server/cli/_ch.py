@@ -511,7 +511,8 @@ async def connect_external(
 
 
 async def disconnect(ch: CHClient) -> None:
-    """Close the Postgres pool a command opened, then `ch`."""
+    """Close the Postgres pool a command opened, then the content shard clients it reached
+    and `ch`."""
     from server.core import pg, retirement
 
     pg.expect_deployment(None)
@@ -521,9 +522,20 @@ async def disconnect(ch: CHClient) -> None:
             await pg.close_pool()
     except BaseException:  # Keep the pool close failure while closing ClickHouse.
         with suppress(BaseException):
-            await ch.disconnect()
+            await _close_clickhouse(ch)
         raise
     else:
+        await _close_clickhouse(ch)
+
+
+async def _close_clickhouse(ch: CHClient) -> None:
+    """The content shard clients a command reached, none outside the Postgres authority,
+    then `ch`: an open client at loop close leaks its HTTP session."""
+    from server.core.ch import disconnect_content_shard_clients
+
+    try:
+        await disconnect_content_shard_clients()
+    finally:
         await ch.disconnect()
 
 
