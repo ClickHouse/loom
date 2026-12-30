@@ -15,7 +15,6 @@ from loom import file_passages as passages
 from loom.file_candidate_lines import _lines, _test_matches, _vector_head, _verified
 from loom.file_intent import _REFERENCE
 from loom.file_linked_preview import Assessment
-from loom.file_options import _nodes
 from loom.file_passages import Match
 from loom.file_selection import (
     _GO_FUNCTION,
@@ -174,6 +173,46 @@ def _mask_prose(node: Node, lines: list[str], masks: dict[int, bytearray]) -> No
         mask[left:right] = b"\x01" * (right - left)
 
 
+_NESTED = terms._ROUTINES | {
+    "class_body",
+    "formal_parameters",
+    "parameter_list",
+    "struct_type",
+    "interface_type",
+    "interface_declaration",
+    "type_alias_declaration",
+}
+_PROSE = {
+    "comment",
+    "jsx_text",
+    "html_character_reference",
+    "string",
+    "string_fragment",
+    "escape_sequence",
+    "regex",
+    "interpreted_string_literal",
+    "raw_string_literal",
+    "rune_literal",
+}
+
+
+def _direct_body(body: Node, lines: list[str], prose: dict[int, bytearray] | None) -> bool:
+    # A quote in JSX text can upset the lexical mask on later lines.
+    # Include comment nodes, even though the grammar treats them as extras.
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type in _NESTED:
+            return False
+        if node.type in _PROSE:
+            if prose is not None:
+                _mask_prose(node, lines, prose)
+        else:
+            # A template contains both string fragments and expressions.
+            pending.extend(node.named_children)
+    return True
+
+
 def _braced_owners(
     path: str,
     text: str,
@@ -209,25 +248,7 @@ def _braced_owners(
         owner = name.text.decode(), first, last
         if owner not in rows or not lines[first - 1].rstrip().endswith("{"):
             continue
-        # A method in an object literal has no function keyword. A type
-        # signature can also name parameters without executing anything.
-        for node in _nodes(
-            body,
-            *terms._ROUTINES,
-            "class_body",
-            "formal_parameters",
-            "parameter_list",
-            "struct_type",
-            "interface_type",
-            "interface_declaration",
-            "type_alias_declaration",
-            "jsx_text",
-        ):
-            if node.type != "jsx_text":
-                break
-            if prose is not None:
-                _mask_prose(node, lines, prose)
-        else:
+        if _direct_body(body, lines, prose):
             result.add(owner)
     return result
 

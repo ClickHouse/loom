@@ -673,3 +673,42 @@ def test_jsx_prose_does_not_hide_an_expression_on_the_same_line() -> None:
     pytest.importorskip("tree_sitter_javascript")
     body = "    const value = <b>見積金額 {item.surcharge + item.discount}</b>;\n    return value;"
     assert _script_lines(body, suffix="js")[0] == ("fees.js", (2,))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "const label = 'surcharge discount';",
+        'const label = "Don\'t apply surcharge discount";',
+        "const label = `Don't apply surcharge discount`;",
+        "const label = `Don't apply surcharge ${item.discount}`;",
+        "const label = /don't surcharge discount/i;",
+        "// Don't apply a surcharge discount",
+        "/* Don't apply a surcharge discount */",
+        "/* Don't apply a surcharge\n        discount */",
+    ],
+)
+def test_jsx_quotes_cannot_turn_literal_text_or_comments_into_actions(statement: str) -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    returned = "notice" if statement.startswith("/") else "label"
+    body = (
+        "    if (!item) { return null; }\n    const notice = <b>Don't forget!</b>;\n"
+        f"    {statement}\n    return {returned};"
+    )
+    assert not _script_lines(body, suffix="js")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "`Don't apply ${item.surcharge + item.discount}`",
+        "<b>Don't {item.surcharge + item.discount}</b>",
+    ],
+)
+def test_jsx_quotes_keep_embedded_javascript_expressions(value: str) -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    body = (
+        "    if (!item) { return null; }\n    const notice = <b>Don't forget!</b>;\n"
+        f"    const label = {value};\n    return label;"
+    )
+    assert _script_lines(body, suffix="js")[0] == ("fees.js", (4,))
