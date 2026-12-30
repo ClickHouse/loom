@@ -872,7 +872,12 @@ class _Unit:
                 # between passes of an absorb of every org it holds) is judged by its tally
                 # over this run's orgs too: the org's rows may sit in parts copied before.
                 now = self._kept(pid)
-                if now == (done[pid].rows, done[pid].checksum):
+                # A retry can update only its payload. A rename omits that field
+                # from the tally, so changed parts need a fresh copy.
+                if (
+                    now == (done[pid].rows, done[pid].checksum)
+                    and "payload" not in self.scoped_columns
+                ):
                     marked = _sealed_as(sets, done[pid].parts)
                     record(self.dst, self.a, self.table.name, pid, marked, now)
                     continue

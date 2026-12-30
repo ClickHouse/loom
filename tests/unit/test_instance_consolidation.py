@@ -4173,6 +4173,9 @@ def test_saved_activity_requires_a_mapped_user() -> None:
     }
     turn = activity._turn("s", d, row, user="mapped")
     assert turn.user_id == "mapped"
+    assert activity._turn("s", d, row, user="x" * 256).user_id == "x" * 256
+    with pytest.raises(TransferRefused, match="256"):
+        activity._turn("s", d, row, user="x" * 257)
     with pytest.raises(BundleError, match="saved"):
         activity._turn("s", d, row, user="-")
     with pytest.raises(BundleError, match="saved"):

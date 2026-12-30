@@ -113,6 +113,9 @@ def _turn(
         raise BundleError("an imported turn needs a thread, message id and timestamp")
     if row.get("is_saved") and (is_anonymous_user(user) or not row.get("saved_at")):
         raise BundleError("a saved turn needs an owner and a save timestamp")
+    # The saved-message operations must accept the owner, including for an unsave.
+    if row.get("is_saved") and len(user) > 256:
+        raise TransferRefused("a saved turn's mapped user id exceeds 256 characters")
     return ConversationImportInput(
         org=d.target_org,
         namespace=d.target,

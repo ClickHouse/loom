@@ -1911,6 +1911,36 @@ def _absorb_units(
     return {k: sorted(v) for k, v in out.items()}
 
 
+@pytest.mark.parametrize("table_name", ["memory_projection_failures", "memory_extraction_queue"])
+def test_a_rename_copies_retry_progress_even_when_only_the_payload_changed(
+    monkeypatch: pytest.MonkeyPatch, table_name: str
+) -> None:
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["west"], "r", "absorb:d:*", None, source_org="acme")
+    table = move_ch.Table(table_name, "MergeTree", (), "")
+    dst = argparse.Namespace(command=lambda sql: None)
+    unit = cc._Unit(a, None, dst, table, table, None)
+    parts = {"all": move_ch.Partition("all", "first", 1, 1, False, 1)}
+    done: dict[str, cc.Done] = {}
+
+    def record(dst: Any, run: Any, table: str, pid: str, sets: str, tally: Any) -> None:
+        done[pid] = cc.Done(sets, *tally)
+
+    monkeypatch.setattr(cc, "record", record)
+    monkeypatch.setattr(move_ch, "partitions", lambda *args: parts)
+    monkeypatch.setattr(cc, "_org_partitions", lambda *args: {"all": 1})
+    monkeypatch.setattr(move_ch, "create_staging", lambda *args: "staging")
+    monkeypatch.setattr(cc._Unit, "_kept", lambda self, pid: (1, 7))
+    monkeypatch.setattr(cc._Unit, "_copy", lambda self, pid, staging: (1, (1, 7)))
+    report = cc.TableReport(table_name)
+    unit.absorb(done, report)
+    unit.absorb(done, report)
+    assert report.rows == 1
+    parts["all"] = move_ch.Partition("all", "mutated", 1, 1, False, 2)
+    unit.absorb(done, report)
+    assert report.rows == 2
+
+
 _TOKENS = cc.Sealed({"github_token_enc": "code-repo-token"})
 
 
