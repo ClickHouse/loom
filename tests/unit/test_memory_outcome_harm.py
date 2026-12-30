@@ -62,8 +62,8 @@ def test_outcome_run_negative_emits_one_harm_per_resolved_row(env) -> None:
     fake, events = env
     fake.all.append(
         [
-            {"memory_id": "id-a", "memory_key": "k1"},
-            {"memory_id": "id-b", "memory_key": "k2"},
+            {"memory_id": "id-a", "memory_key": "k1", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "k2", "namespace": "n"},
         ]
     )
     out = asyncio.run(
@@ -88,13 +88,13 @@ def test_outcome_run_positive_and_used_are_unchanged(env) -> None:
     from server.memory.app.ops import handle_memory_outcome_run
 
     fake, events = env
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", memory_keys=["k1"])
         )
     )
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="used", memory_keys=["k1"])
@@ -366,9 +366,9 @@ def _paged_trace(
     return reads
 
 
-@pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
+@pytest.mark.parametrize("paged", [False, True], ids=["one-hidden", "a-page-of-hidden"])
 def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
-    env, monkeypatch, hidden
+    env, monkeypatch, paged
 ) -> None:
     """Fails when memory.outcome_run cuts the run's trace keys, to `max_keys` or to a read
     bound, before it leaves out the hidden ones: hidden keys that sort first take the
@@ -384,6 +384,9 @@ def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
 
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
     fake, events = env
+    # A page of hidden keys but 400: the first page serves 400 keys, short of the cut of
+    # 500, so the next page is read.
+    hidden = key_holders.TRACE_KEYS_PAGE - 400 if paged else 1
     secret = [f"a{i:05d}" for i in range(hidden)]
     shown = [f"b{i:04d}" for i in range(600)]
     reads = _paged_trace(fake, monkeypatch, secret + shown)

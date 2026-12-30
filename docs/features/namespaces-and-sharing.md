@@ -981,7 +981,8 @@ match) and lists each one that is not already copied with a `status` and a `reas
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
 and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's proposals nobody has decided yet.
+the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
+do not read too.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
@@ -1516,6 +1517,16 @@ to publish what the namespace committed
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
+
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
 
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a

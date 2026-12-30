@@ -316,11 +316,12 @@ function Answer({
   sessionReads: boolean;
   reach: Reach;
 }) {
-  // The memories were not read: an empty or short list says nothing of what the run read
-  // or reported of them.
-  const unread = relianceMemoriesUnread(answer) && (
+  // The memories were not judged: an empty or short list says nothing of what the run read
+  // or reported of them. Past a bound another try reads none either.
+  const memories = relianceMemoriesUnread(answer);
+  const unread = memories && (
     <p role="status" className="m-0 text-xs text-text-muted">
-      {words.MEMORIES_UNREAD}
+      {memories === "retry" ? `${words.MEMORIES_UNREAD} ${words.MEMORIES_RETRY}` : words.MEMORIES_UNREAD}
     </p>
   );
   // One state for a request of another namespace, one that never was, one that served

@@ -546,6 +546,24 @@ export const REPLAY_UNREAD_TIP =
  *  past its time folds by the stored lists), and the page cannot tell which. */
 export const FOLD_UNREAD = "Memory use was not read for this page, so closed runs may not be shown.";
 
+/** `FOLD_UNREAD` with its way out, over the page's rows or beside its filtered row. Its line
+ *  mounts empty and takes its text once it is on the page, so the live region announces it
+ *  each time it mounts: the page keys it by its place, so a search that empties a page
+ *  whose lists were also unread mounts it again rather than keeping a line that does not
+ *  change. */
+function FoldUnreadNotice({ showHidden }: { showHidden: { label: string; onClick: () => void } }) {
+  const [said, setSaid] = useState(false);
+  useEffect(() => setSaid(true), []);
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+      <span role="status" className="min-w-0 break-words">
+        {said && FOLD_UNREAD}
+      </span>
+      <Button type="secondary" label={showHidden.label} onClick={showHidden.onClick} />
+    </div>
+  );
+}
+
 function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
   // Unread lists say nothing of the run's memory use: the row is not drawn as hollow.
@@ -748,6 +766,9 @@ interface Shown {
   gradesMade: number;
   /** The server answered the rows' stored key lists unread. */
   listsUnread: boolean;
+  /** The rows were read with the memory-activity fold: what the page on screen was read
+   *  with, while a read with the toggle's new state is in flight. */
+  folded: boolean;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -1013,6 +1034,7 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
           coverage: p.coverage ?? null,
           gradesMade,
           listsUnread: p.listsUnread === true,
+          folded: hideConn,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -1132,9 +1154,10 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
       focusAfterUnfold();
     },
   };
-  // A folded page whose lists were not read says so over its rows and in place of its
-  // filtered empty state; its unfiltered empty state says it itself.
-  const foldUnread = error === null && shown !== null && hideConn && listsUnread && !(nothingShown && !searching);
+  // A folded page whose lists were not read says so over its rows and beside its filtered
+  // empty state's actions; its unfiltered empty state says it itself. The fold is the one
+  // the page on screen was read with, not the toggle's while its read is in flight.
+  const foldUnread = error === null && shown !== null && shown.folded && listsUnread && !(nothingShown && !searching);
   // A viewer's agent writes nothing here: no connect, and the words say who can.
   const writes = canWrite(roleHere);
   // Rows read for another search or filter are not counted as this one's matches.
@@ -1365,16 +1388,18 @@ function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
           <RunTable label="Runs" rows={[]} onOpen={openRun} order={order} onOrder={() => {}} loading />
         ))}
       {foldUnread && (
-        <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-          <span>{FOLD_UNREAD}</span>
-          <Button type="secondary" label={showHidden.label} onClick={showHidden.onClick} />
-        </div>
+        // Keyed by its place, over the rows or beside the filtered row, so it mounts again,
+        // and is announced again, when a search empties the page.
+        <FoldUnreadNotice key={nothingShown && searching ? "filtered" : "over"} showHidden={showHidden} />
       )}
       {/* Said only of a read of what is asked now: a new filter's read in flight is not it. */}
-      {nothingShown && searching && !foldUnread && (
+      {nothingShown && searching && (
         <ListState
           kind="filtered"
           things={hideConn ? "runs with reported memory use or writes" : "runs"}
+          // A fold whose lists were not read may have left out a run that matches: the row
+          // says that nothing is shown, not that nothing matches (`FOLD_UNREAD`).
+          lead={foldUnread ? "Nothing shown for" : undefined}
           // The typed words alone; with a status, grade or agent picked too, "the filters in force".
           filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
