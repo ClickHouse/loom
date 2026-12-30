@@ -169,22 +169,26 @@ def _reaches_export(row: dict[str, Any], selected: Mapping[str, Collection[str]]
     return not included or not set(names).isdisjoint(included)
 
 
+class _DependentErasure(TransferRefused):
+    """A pending request reaches an account or label discovered while copying."""
+
+
 async def refuse_unfinished_erasures(
     ch: Any,
     orgs: Sequence[str],
     *,
-    wait: int = 0,
+    wait: float = 0,
     selected: Mapping[str, Collection[str]] | None = None,
-) -> set[str]:
+) -> dict[str, dict[str, Any] | None]:
     """An export reads rows an unfinished erasure may still delete, and the target would
-    keep them: finish or settle every erasure of the selected orgs first. Returns the ids
-    of completed requests. Check the rest again with the full selection."""
+    keep them. Remember pending scopes even if their rows expire or complete
+    before we learn which accounts and labels the export carries."""
     until = time.monotonic() + wait
     while True:
         rows = await _erasures(ch, orgs)
         unfinished = [r for r in rows if r["state"] != "completed" and _reaches_export(r, selected)]
         if not unfinished:
-            return {r["id"] for r in rows if r["state"] == "completed"}
+            return {r["id"]: None if r["state"] == "completed" else r for r in rows}
         if (left := until - time.monotonic()) > 0:
             await asyncio.sleep(min(1.0, left))
             continue
@@ -198,12 +202,17 @@ async def refuse_unfinished_erasures(
 async def refuse_new_erasures(
     ch: Any,
     orgs: Sequence[str],
-    seen: set[str],
+    seen: Mapping[str, dict[str, Any] | None],
     *,
     selected: Mapping[str, Collection[str]] | None = None,
 ) -> None:
     """An erasure of the selected orgs that is not in `seen`, whatever its status and
     whenever it was stamped, may have deleted rows the export read after the first check."""
+    if prior := [r for r in seen.values() if r is not None and _reaches_export(r, selected)]:
+        raise _DependentErasure(
+            f"erasures reach additional accounts or label dependencies: {_listed(prior)}. "
+            "Retry after they finish or use --wait-for-erasures"
+        )
     if new := [
         r for r in await _erasures(ch, orgs) if r["id"] not in seen and _reaches_export(r, selected)
     ]:
@@ -1589,17 +1598,30 @@ async def export(
         pg.enabled() or settings.storage != "clickhouse"
     ):
         raise TransferRefused("--with-activity requires ClickHouse alone")
+    fenced = {org: set(namespaces) for org in orgs} if namespaces else None
+    until = time.monotonic() + wait_for_erasures
     with sequential_reads():
-        return await _export(
-            ch,
-            orgs=orgs,
-            namespaces=namespaces,
-            out=out,
-            with_memory_history=with_memory_history,
-            with_activity=with_activity or with_mirrored_turns,
-            with_mirrored_turns=with_mirrored_turns,
-            wait_for_erasures=wait_for_erasures,
-        )
+        while True:
+            erasures = await refuse_unfinished_erasures(
+                ch, orgs, wait=max(0.0, until - time.monotonic()), selected=fenced
+            )
+            try:
+                return await _export(
+                    ch,
+                    orgs=orgs,
+                    namespaces=namespaces,
+                    out=out,
+                    with_memory_history=with_memory_history,
+                    with_activity=with_activity or with_mirrored_turns,
+                    with_mirrored_turns=with_mirrored_turns,
+                    fenced=fenced,
+                    erasures=erasures,
+                )
+            except _DependentErasure:
+                # The writer discarded the partial bundle. Wait for the expanded
+                # selection, then reread even the grants from the beginning.
+                if time.monotonic() >= until:
+                    raise
 
 
 async def _export(
@@ -1611,14 +1633,11 @@ async def _export(
     with_memory_history: bool = False,
     with_activity: bool = False,
     with_mirrored_turns: bool = False,
-    wait_for_erasures: int = 0,
+    fenced: dict[str, set[str]] | None,
+    erasures: Mapping[str, dict[str, Any] | None],
 ) -> dict[str, Any]:
     from server.core import pg
 
-    requested = dict.fromkeys(orgs, namespaces) if namespaces else None
-    erasures = await refuse_unfinished_erasures(
-        ch, orgs, wait=wait_for_erasures, selected=requested
-    )
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
@@ -1655,8 +1674,9 @@ async def _export(
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     # Grants can bring in accounts outside the operator's selection. Check
     # those as well, before opening the bundle and again after the last read.
-    fenced = {o: set(ns) for o, ns in selected.items()} if requested else None
     if fenced:
+        for org, names in selected.items():
+            fenced[org].update(names)
         await refuse_new_erasures(ch, orgs, erasures, selected=fenced)
     await refuse_label_settings(selected, content, rows, grants)
     await refuse_shadow_refusals(ch, content)

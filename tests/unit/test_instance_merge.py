@@ -820,7 +820,46 @@ async def test_export_waits_for_completion_then_rechecks_for_new_requests(monkey
     with pytest.raises(TransferRefused, match="not completed"):
         await export.refuse_unfinished_erasures(None, ["acme"])
     seen = await export.refuse_unfinished_erasures(None, ["acme"], wait=10)
-    assert seen == {"first"}
+    assert set(seen) == {"first"}
     rows.append({**rows[0], "id": "second"})
     with pytest.raises(TransferRefused):
         await export.refuse_new_erasures(None, ["acme"], seen)
+
+
+@pytest.mark.asyncio
+async def test_an_indirect_erasure_uses_the_remaining_wait_then_restarts_the_export(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [dict(id="one", org="acme", scope_type="namespace", scope="account", state="queued")]
+    clock = [0.0]
+    copies = []
+
+    async def read(ch, orgs):
+        return [r.copy() for r in rows]
+
+    async def pause(delay):
+        assert delay == 0.5
+        clock[0] += delay
+        rows[0]["state"] = "completed"
+
+    async def copy(ch, *, fenced, erasures, **kwargs):
+        copies.append(rows[0]["state"])
+        clock[0] += 1.5
+        fenced["acme"].add("account")
+        await export.refuse_new_erasures(ch, ["acme"], erasures, selected=fenced)
+        return {"ok": True}
+
+    monkeypatch.setattr(export, "_erasures", read)
+    monkeypatch.setattr(export, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(export, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(export, "_export", copy)
+    args = dict(orgs=["acme"], namespaces=["team"], out=tmp_path)
+    with pytest.raises(TransferRefused, match="additional"):
+        await export.export(None, **args)
+    assert await export.export(None, **args, wait_for_erasures=2) == {"ok": True}
+    assert copies == ["queued", "queued", "completed"]

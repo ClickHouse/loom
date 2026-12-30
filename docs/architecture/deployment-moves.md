@@ -121,13 +121,16 @@ those turns. An unexpected widening still stops the write. The importer
 withholds the completion receipt for that namespace and leaves the
 bundle available for retry. Other namespaces complete independently.
 
-An explicit namespace export can proceed during a disjoint namespace,
-namespace list or session erasure. The first ledger read records only
-completed request ids. The export checks the other requests against the
+A local export of explicit namespaces can proceed during a disjoint namespace,
+namespace list or session erasure. The first ledger read records request
+ids and the scopes of unfinished requests. The export checks them against the
 requested names, then against the full selection including accounts,
 and again after the last read with the namespaces the memory labels name.
 A request that finished during the copy
-still counts. User, speaker, reserved and unknown scopes keep the
+still counts. A pending request that reaches a newly discovered account
+or label uses the remaining wait time. The writer discards the partial
+bundle and restarts the export from the first read. User, speaker,
+reserved and unknown scopes keep the
 org-wide check.
 
 The task row and the Keeper lease must agree on the inbox, id, fence and

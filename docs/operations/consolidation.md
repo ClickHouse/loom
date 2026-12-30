@@ -216,18 +216,24 @@ completed transfer.
 
 ### Wait for an erasure in progress
 
-Use `--namespace` to export unaffected namespaces while an erasure
-elsewhere in the same org runs. Loom checks the selected namespaces and
-the accounts their grants and ownership bring along. It also checks any
-namespace that an exported memory label names. A namespace, namespace
+Use `--namespace` with local `instance export` or `instance merge --from-env`
+to export unaffected namespaces while an erasure elsewhere in the same
+org runs. Remote `instance.export` and `instance merge --from URL` check
+the whole org because the source stores the bundle.
+
+Local exports check the selected namespaces and the accounts their
+grants and ownership bring along. They also check every namespace
+named by an exported memory label. A namespace, namespace
 list or session erasure must name only other ordinary namespaces. A user
 or speaker erasure, an unreadable scope or a reserved name still stops the
-export. A whole-org export or rename waits for every erasure to finish.
+export. A whole-org export or rename requires every erasure to finish.
 
 By default the command stops immediately on an unfinished request that
 can affect the transfer. For `instance export`, `instance merge --from-env`
 or `instance absorb --as-org`, add
-`--wait-for-erasures 300` to wait up to five minutes before copying.
+`--wait-for-erasures 300` to wait up to five minutes. If the export finds
+an affected account or label later, it discards the partial bundle, uses
+the remaining time to wait and starts the copy again.
 The command only checks progress. Leave the source worker running so it
 can finish the erasure. For a rename, use the wait on a `--live` pass
 and stop the source before the final pass. A timeout stops the transfer.
@@ -606,8 +612,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
 2. Stop writes to the source, and let the work it queued finish: captures waiting in the
    capture inbox (`SELECT count() FROM loom.capture_inbox WHERE org = 'acme'` reads 0),
    document ingestions, memory extraction and webhook deliveries. The bundle holds the
-   rows at the moment each section is read. An erasure requested while the export reads
-   refuses the export at its end, which removes what it wrote. One the source runs after
+   rows at the moment each section is read. A new erasure that can reach the exported
+   rows stops the export at its final check and removes the partial bundle.
+   An erasure the source runs after
    the export does not reach the bundle: export again, or run the same erasure on the
    target once the import finishes.
 3. Export, on the source:
