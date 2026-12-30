@@ -13,15 +13,15 @@ from __future__ import annotations
 import enum
 import json
 import logging
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal, label_scope, pg, session_sql
-from server.core.ch import caller_shaped, sequential_reads, statement_ceilings
+from server.core import ch_errors, governance_journal, label_scope, pg, session_sql
+from server.core.ch import caller_shaped, class_timeout_s, sequential_reads, statement_ceilings
 from server.core.datetimes import as_aware_utc
+from server.core.errors import BackendTimeoutError
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -49,8 +49,8 @@ DERIVED_LIMIT = 500
 RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
-# Bytes past which the receipt read of `receipted_items` spills its grouping to disk.
-# not a setting: a bound on one statement
+# Bytes past which the receipt read of `receipted_items` spills its grouping to disk; one
+# item's pairs are not split, so they can hold more. Not a setting: a bound on one statement.
 _RECEIPTS_SPILL_BYTES = 268_435_456
 
 RUN_COLUMNS = (
@@ -1013,6 +1013,13 @@ def request_label(
     )
 
 
+def _receipts_time_bound() -> float:
+    """The seconds the receipt read of `receipted_items` may run: the lower of the read
+    deadline and the caller-shaped time ceiling, each 0 meaning none (0: no bound)."""
+    bounds = (class_timeout_s("read"), float(settings.ch_caller_shaped_max_execution_s))
+    return min((b for b in bounds if b > 0), default=0.0)
+
+
 async def receipted_items(
     ch: Any,
     org: str,
@@ -1033,8 +1040,8 @@ async def receipted_items(
     a cut answer. `others` are the other namespaces the caller named and may read: a
     receipt of one counts only inside the label's window. `keys` keeps the items of those
     keys alone. A memory item of a namespace `memory_in` leaves out takes no place in the
-    limit. No caller-shaped row or memory ceiling refuses the read; its bounds, and why,
-    are at its statement."""
+    limit. No caller-shaped row or memory ceiling refuses the read; a read stopped at its
+    time bound raises `BackendTimeoutError`, as one past the read deadline does."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1097,20 +1104,24 @@ async def receipted_items(
                  last_served DESC, namespace, kind, item_key
         LIMIT {{lim:UInt32}}
         """
-    # The statement groups the receipts of every key under the label, those of keys whose
-    # items the caller is not served too. A caller-shaped ceiling counts every row and
-    # byte it takes, so its 422 would tell of them: it runs under no row or memory
-    # ceiling, and its grouping spills to disk past `_RECEIPTS_SPILL_BYTES`. Time is the
-    # bound it keeps: the caller-shaped time ceiling, or the read deadline where that is
-    # shorter, past which the op fails. Its time still grows with those receipts, and so
-    # do whether it ends inside that bound, whether the spill runs out of temporary disk,
-    # and its latency: no refusal follows them, but a failure past the bound can. The
-    # ceiling is whole seconds, a fraction rounded up, so it never reads as none.
-    with statement_ceilings(
-        max_execution_time=math.ceil(settings.ch_caller_shaped_max_execution_s),
-        max_bytes_before_external_group_by=_RECEIPTS_SPILL_BYTES,
-    ):
-        rows = await ch.query_all(statement, params=params)
+    # No caller-shaped row or memory ceiling: its 422 would follow the receipts of keys not
+    # served. The lower of the two time bounds holds, and none when both are 0.
+    # See docs/architecture/labels.md#reading-a-shadow.
+    try:
+        with statement_ceilings(
+            max_execution_time=settings.ch_caller_shaped_max_execution_s,
+            max_bytes_before_external_group_by=_RECEIPTS_SPILL_BYTES,
+        ):
+            rows = await ch.query_all(statement, params=params)
+    except Exception as e:  # narrowed to the statement's time limit, re-raised otherwise
+        if not ch_errors.timed_out(e):
+            raise
+        bound = _receipts_time_bound()
+        raise BackendTimeoutError(
+            f"ClickHouse read statement exceeded {bound:g} s",
+            statement_class="read",
+            timeout_s=bound,
+        ) from None
     return [
         Served(
             str(r["namespace"]),

@@ -363,13 +363,10 @@ class KeptCH:
     insert's and a mutation's are ignored, and a row is
     inlined between `$$` quotes, so a value holding `$$` cannot be inserted.
     Explicit asynchronous mutations finish before their local process closes. A read
-    runs under the server config at `config` where one is set, such as one that keeps a
-    query log."""
+    runs with the server configuration file `config`, if given."""
 
-    config: Path | None = None
-
-    def __init__(self, path: Path, *setup: str) -> None:
-        self.path = path
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        self.path, self.config = path, config
         self.tables: set[str] = set()
         self.create(*setup)
 

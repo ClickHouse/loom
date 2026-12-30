@@ -2801,9 +2801,8 @@ async def _served_receipts(
     memory item and no stored key and answer unread (`degraded` names
     `stored_keys_unread`); past the bound the items are read again without memory items,
     so the other items listed and `truncated` follow none of them. The reads are private
-    work: the bytes they read include those of the items left out. For the same reason
-    no caller-shaped row or memory ceiling refuses them (why: at the statement of
-    `receipted_items`)."""
+    work and run under no caller-shaped row or memory ceiling: the bytes they read
+    include those of the items left out (`receipted_items`)."""
     ns = input.namespace
     read = partial(
         runs_store.receipted_items,
