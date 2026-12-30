@@ -32,9 +32,7 @@ from contextvars import ContextVar, copy_context
 from datetime import date, timedelta
 from typing import Any, Protocol
 
-from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now
-from server.core.label_scope import LabelScope
 from server.core.read_envelope import continues
 from server.identity.app.request_scope import request_scope
 from server.memory.app import after_write, recall_credit
@@ -71,26 +69,13 @@ def _counted_agent(agent: str) -> bool:
     return not recall_credit.is_measurement_read(agent=agent)
 
 
-async def reader_label(org: str, names: Iterable[str]) -> LabelScope | None:
-    """The request's label condition over the targets of `names`, the namespaces a read's
-    answer returned rows of, which the pick of the row a served row lands on takes; None
-    for a request with no caller (a worker, auth off), which has no reader to hide a row
-    from and picks among every live row. A label state that cannot be read raises, and
-    the served row is not written."""
-    from server.auth.context import current_auth
-
-    if current_auth() is None:
-        return None
-    return await label_scope.scope(org, sorted({naming.target_of(ns) for ns in names}))
-
-
 def schedule_served(org: str, agent: str, keys: Iterable[tuple[str, str]]) -> None:
     """One served row per (namespace, key), in the background, on the newest live row of
-    the key inside the request's read scope and label condition (`reader_label`): a token
-    narrowed to one user records on its own copy, where its reads are read, and a reader
-    of a labelled copy on a copy its labels admit, never on one only another reader's
-    labels admit. The task keeps the request's context, so its condition is the
-    request's."""
+    the key inside the request's read scope and label condition
+    (`recall_credit.reader_label`): a token narrowed to one user records on its own copy,
+    where its reads are read, and a reader of a labelled copy on a copy its labels admit,
+    never on one only another reader's labels admit. The task keeps the request's
+    context, so its condition is the request's."""
     ns_keys: dict[str, list[str]] = {}
     for ns, key in dict.fromkeys(keys):
         ns_keys.setdefault(ns, []).append(key)
@@ -100,7 +85,7 @@ def schedule_served(org: str, agent: str, keys: Iterable[tuple[str, str]]) -> No
 
     async def _write() -> None:
         try:
-            label = await reader_label(org, ns_keys)
+            label = await recall_credit.reader_label(org, ns_keys)
             await served.record_served(org, ns_keys, agent=agent, scope=scope, label=label)
         except Exception as e:  # noqa: BLE001 — a served row must not fail the read
             log.warning("served-read log failed (non-fatal): %s", e)

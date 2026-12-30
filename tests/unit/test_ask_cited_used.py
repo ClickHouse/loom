@@ -49,7 +49,13 @@ def credit_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
     async def fake(
-        org: str, ns_keys: dict[str, list[str]], *, event_type: str, agent: str = "", ch: Any = None
+        org: str,
+        ns_keys: dict[str, list[str]],
+        *,
+        event_type: str,
+        agent: str = "",
+        label: Any = None,
+        ch: Any = None,
     ) -> int:
         calls.append({"org": org, "ns_keys": ns_keys, "event_type": event_type, "agent": agent})
         return sum(len(v) for v in ns_keys.values())
@@ -141,6 +147,51 @@ class _FakeCH:
         assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
         self.params = dict(params or {})
         return self.rows
+
+
+@pytest.mark.asyncio
+async def test_a_credit_with_a_caller_picks_its_row_under_the_callers_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cited-used credit of an ask whose request binds a principal gives the
+    pick no label condition, or one other than the loader's scope over the cited names: the
+    credit would land on the newest copy of a key whatever its label."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.operations.base import Role
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    labels: list[Any] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets)
+
+    async def fake(org: str, ns_keys: dict[str, list[str]], **kw: Any) -> int:
+        labels.append(kw["label"])
+        return 1
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(usage, "record_usage_for_keys", fake)
+    set_current_auth(
+        AuthInfo(
+            subject="reader",
+            org="o",
+            namespaces=("*",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        res = _res("Blue [m1]; Friday [m2].", ["m1", "m2"], namespaces={"m2": "other"})
+        ask_mod._schedule_cited_used(_input(), res)
+        await _drain()
+    finally:
+        set_current_auth(None)
+    assert asked == [("o", ("ns", "other"))]
+    assert labels == [LabelScope(targets=("ns", "other"))]
 
 
 @pytest.mark.asyncio

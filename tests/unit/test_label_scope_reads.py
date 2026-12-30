@@ -103,10 +103,10 @@ _BACKGROUND = (
     "called only by a background job, which serves no caller: the loader gives it the plain filter"
 )
 _USAGE_LEDGER = (
-    "picks the row a usage ledger write credits for keys already served, for a read with no "
-    "caller (a worker, auth off), which has no reader to hide a row from; a read with a "
-    "caller picks under its own condition (`_newest_admitted_ids`). It returns ids, never "
-    "row content"
+    "picks the row a usage ledger write credits for keys already served, for the usage "
+    "fold's acted credit, which a worker writes, and for a request with no caller (auth "
+    "off): neither has a reader to hide a row from. A request with a caller picks under its "
+    "own condition (`_newest_admitted_ids`). It returns ids, never row content"
 )
 _SERVED_HEADS = (
     "reads the heads of rows a serving read already admitted, to check the revision that "

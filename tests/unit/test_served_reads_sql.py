@@ -5,7 +5,7 @@ window memory.health reads."""
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +15,9 @@ from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import is_reserved_name, shadow_of
-from server.identity.domain.read_scope import ReadFilters
-from server.memory.store import served
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.store import served, worklist
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -165,18 +165,22 @@ def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
 
 def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
     """The key's served reads and their agents as the worklist's served order counts them
-    (`by_key_sql`) under the request's scope of `n`."""
-
-    async def by_key() -> list[dict[str, Any]]:
-        params: dict[str, Any] = {
-            "org": "o",
-            "since": naive_utc_now().date() - timedelta(days=30),
-        }
-        scope = await label_scope.scope("o", ["n"])
-        return await db.query_all(served.by_key_sql(scope, params, ""), params)
-
-    (key,) = asyncio.run(by_key())
-    return key["memory_key"], int(key["served"]), int(key["agents"])
+    (`by_key_sql`), read through the whole ranking statement of `n` (`worklist.ranked`),
+    whose own namespace condition binds its values beside the served order's: M1 is named
+    as changed evidence, so each live copy of it the request reads is a row."""
+    rows = asyncio.run(
+        worklist.ranked(
+            "o",
+            "n",
+            naive_utc_now().date() - timedelta(days=30),
+            10,
+            scope=WHOLE_NAMESPACE,
+            evidence_ids=[M1],
+            ch=db,  # type: ignore[arg-type]
+        )
+    )
+    (key,) = {(r["memory_key"], int(r["served_count"]), int(r["served_agents"])) for r in rows}
+    return key
 
 
 def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
@@ -214,12 +218,34 @@ def test_a_reader_of_both_copies_of_one_id_counts_each_read_once(
 def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
     labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the breakdown leaves out the reads of a row memory.get serves the
-    request: its writer's own row of a set it reads on its own rows alone, and the version
-    an open publication request lets it read."""
+    """Fails when the breakdown or the worklist's served order leaves out the reads of a
+    row memory.get serves the request: its writer's own row of a set it reads on its own
+    rows alone, and the version an open publication request lets it read."""
     _reading(monkeypatch, READ_SET, own_and_asked=True)
     expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
     assert _labelled_by_agent(labelled, "n") == expected
+    assert _worklist_served(labelled) == ("k", 12, 4)
+
+
+def _two_copies(tmp_path: Path, *setup: str) -> KeptCH:
+    """Key `k` in the shadow of `n` twice: S1, of `READ_SET` and the newer, and S2, of
+    `HIDDEN_SET`."""
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"), *setup)
+    shadow = shadow_of("n")
+
+    def memory(agent: str, mid: str, label_set_id: int, updated: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, value, version, updated_at, label_set_id) VALUES"
+            f" ('o', '{shadow}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
+            f" '{updated}', {label_set_id})"
+        )
+
+    db.create(
+        memory("a", S1, READ_SET, "2026-02-01 00:00:00"),
+        memory("b", S2, HIDDEN_SET, "2026-01-01 00:00:00"),
+    )
+    return db
 
 
 @pytest.mark.parametrize(
@@ -240,21 +266,8 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
     recorded on the newest live copy of the key in the shadow, one of a set that other
     reader reads: that reader's breakdown would name the first reader's agent. The shadow
     holds S1, of a set the second reader reads and newer, and S2, of one it does not."""
-    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    db = _two_copies(tmp_path)
     shadow = shadow_of("n")
-
-    def memory(agent: str, mid: str, label_set_id: int, updated: str) -> str:
-        return (
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            " memory_id, value, version, updated_at, label_set_id) VALUES"
-            f" ('o', '{shadow}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
-            f" '{updated}', {label_set_id})"
-        )
-
-    db.create(
-        memory("a", S1, READ_SET, "2026-02-01 00:00:00"),
-        memory("b", S2, HIDDEN_SET, "2026-01-01 00:00:00"),
-    )
     record = served.record_served("o", {shadow: ["k"]}, agent="p", label=label, ch=db)  # type: ignore[arg-type]
     asyncio.run(record)
     rows = asyncio.run(
@@ -264,6 +277,81 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
     _reading(monkeypatch, READ_SET)
     expected = [] if credited == S2 else [("p", 1)]
     assert _labelled_by_agent(db, "n") == expected
+
+
+# When the usage events of the next case are written.
+CREDITED_AT = datetime(2026, 3, 1, 12, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("label", "seen"),
+    [
+        # A reader of the hidden set alone: its credit lands on S2, which the other reader
+        # cannot read, and leaves S1's figures as they were.
+        (LabelScope(targets=("n",), shadows={shadow_of("n"): (HIDDEN_SET,)}), (0, None)),
+        # A credit with no caller lands on the newest copy, S1, as before.
+        (None, (1, CREDITED_AT)),
+    ],
+)
+def test_a_credited_search_raises_the_figures_of_a_copy_its_readers_labels_admit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    label: LabelScope | None,
+    seen: tuple[int, datetime | None],
+) -> None:
+    """Fails when the recall credit of a reader of `HIDDEN_SET` lands on S1, the newest
+    copy, whose set it does not read: memory.get of S1 by a reader of `READ_SET` floors its
+    `served_count` at S1's `recall_count` and takes its `last_recalled_at`
+    (`served_totals`), so it would count and date the hidden reader's search."""
+    from server.core import usage_counters
+    from server.memory.domain.served import served_totals
+    from server.memory.store import reads, usage
+
+    db = _two_copies(
+        tmp_path,
+        ddl("memory_usage_events"),
+        ddl("memory_usage_totals"),
+        view("memory_usage_totals_mv"),
+    )
+    shadow = shadow_of("n")
+
+    async def event(
+        *,
+        memory_id: str,
+        org: str,
+        namespace: str,
+        event_type: str,
+        event_count: int = 1,
+        agent: str = "",
+        **_: Any,
+    ) -> None:
+        row = {
+            "memory_id": memory_id,
+            "org": org,
+            "namespace": namespace,
+            "event_type": event_type,
+            "event_count": event_count,
+            "agent": agent,
+            "ts": CREDITED_AT,
+        }
+        await db.insert("loom.memory_usage_events", [row])
+
+    monkeypatch.setattr(usage, "record_usage_event", event)
+    credit = usage.record_usage_for_keys(
+        "o",
+        {shadow: ["k"]},
+        event_type="recall",
+        agent="p",
+        label=label,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert asyncio.run(credit) == 1
+    _reading(monkeypatch, READ_SET)
+    totals = asyncio.run(reads.usage_totals_by_id("o", shadow, [S1], ch=db))  # type: ignore[arg-type]
+    counted = usage_counters.raised({}, totals.get(S1))
+    rows = asyncio.run(served.served_by_agent("o", shadow, "k", ch=db))  # type: ignore[arg-type]
+    figures = served_totals(rows, counted["recall_count"], counted["last_recalled_at"])
+    assert (figures["served_count"], figures["last_served_at"]) == seen
 
 
 def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:

@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
@@ -425,20 +425,23 @@ async def record_usage_for_keys(
     event_type: str,
     agent: str = "",
     consumer: str | None = None,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Resolve (namespace, memory_key) pairs to live memory_ids and append one
     usage event of `event_type` per resolved row. Returns rows credited.
-    `consumer` as in `record_usage_event` (None = the request's).
+    `consumer` as in `record_usage_event` (None = the request's). `label`, the
+    reader's label condition (`recall_credit.reader_label`), keeps each pick on a
+    copy the reader's labels admit (`newest_key_ids`).
 
     One funnel for key-addressed usage credit: the search handler's recall
-    auto-touch and memory.ask's cited-key `used` credit resolve keys the same
-    way, so a tombstoned or unknown key is silently skipped in both rather
-    than raising in one."""
+    auto-touch and memory.ask's cited-key `used` credit and `contradicted` mark
+    resolve keys the same way, so a tombstoned or unknown key is silently skipped
+    in each rather than raising in one."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, ch=ch)
+    rows = await newest_key_ids(org, ns_keys, label=label, ch=ch)
     return await record_usage_for_rows(
         org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
     )
@@ -488,9 +491,11 @@ async def newest_key_ids(
     been served. `label`, the reader's label condition over the pairs' targets, keeps it
     inside the rows that reader's labels admit, as its point lookup renders them
     (`loom.memory`), so a read of a copy another reader may not see never lands on one that
-    reader sees; None for a reader with no caller, which picks among every live row. Under
-    Postgres, from the authority's heads by key; ClickHouse sorts `loom.memory` by key last,
-    so its read scans the namespace."""
+    reader sees: the served reads and the usage credits of a request with a caller pass it.
+    None for the usage fold's acted credit, which a worker writes, and for a request with no
+    caller (auth off): neither has a reader to hide a row from, so the pick is among every
+    live row. Under Postgres, from the authority's heads by key; ClickHouse sorts
+    `loom.memory` by key last, so its read scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
@@ -508,8 +513,9 @@ async def newest_key_ids(
 async def _newest_ids(
     ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """`newest_key_ids` for a read with no caller: the newest live row of each key in the
-    names asked."""
+    """`newest_key_ids` with no label condition, for the usage fold's acted credit and a
+    request with no caller (auth off): the newest live row of each key in the names
+    asked."""
     params: dict[str, Any] = {
         "org": org,
         "namespaces": sorted({ns for ns, _k in pairs}),
@@ -540,9 +546,16 @@ async def _newest_admitted_ids(
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` under the reader's label condition `label`, rendered as its point
     lookup renders it: the newest live row of each key, in each name the condition reads,
-    among the rows it admits; the caller keeps the names asked."""
+    among the rows it admits; the caller keeps the names asked. With no target asked the
+    condition reads the readable shadows alone, and with no shadow asked the targets' own
+    rows alone, so the pick scans no name it was not asked for."""
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in pairs})}
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    in_shadow = [naming.is_shadow(ns) for ns, _k in pairs]
+    if not any(in_shadow):
+        label = label_scope.without_shadows(label)
+    names = label_scope.namespaces_sql(
+        label, params, table="loom.memory", shadows_only=all(in_shadow)
+    )
     return await ch.query_all(
         f"""
         SELECT argMax(toString(memory_id), updated_at) AS memory_id, namespace, memory_key

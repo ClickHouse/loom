@@ -119,14 +119,17 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
     """Served reads per key on the days after `since`: `served`, the distinct `agents` among
     them and the newest read's `last_at`, over every live copy of the key that `label`'s
     namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
-    only, the newest inside its reader's scope); the condition's values are bound in
-    `params`. The ledger holds no label column, so it takes the namespace names alone, and
-    joins a copy by its name and id together: one id can be live under both names under
-    other labels, and a reader of both copies counts each read once. The inner id list
-    keeps the FINAL read to the rows served in the window."""
-    names = label_scope.namespaces_sql(label, params)
-    keys = label_scope.key_sql(label, params)
-    served_keys = label_scope.key_sql(label, params, alias="d")
+    only, the newest inside its reader's scope). The condition is rendered for
+    `loom.memory`, as the point lookup serves it (the caller's own rows and the versions it
+    asked for in a set it cannot read included), with its values bound in `params` under
+    prefixes of its own (`bs`, `bk`), apart from a statement's `ls` terms beside it. The
+    ledger holds no label column, so it takes the namespace names alone, and joins a copy
+    by its name and id together: one id can be live under both names under other labels,
+    and a reader of both copies counts each read once. The inner id list keeps the FINAL
+    read to the rows served in the window."""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory", prefix="bs")
+    keys = label_scope.key_sql(label, params, table="loom.memory", prefix="bk")
+    served_keys = label_scope.key_sql(label, params, alias="d", table="loom.memory", prefix="bk")
     return f"""
     SELECT c.memory_key AS memory_key, sum(d.served) AS served,
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
