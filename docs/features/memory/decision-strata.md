@@ -73,18 +73,20 @@ once, as the namespace's. Its item still names the per-item copy it was first sa
 which no reader is admitted to once its source is collection-wide, so it is listed to no
 one, counted in `hidden_items`, not claimed, and, as a per-item item, counted in no
 figure, the stored report's or any caller's. A narrowing takes a decision of the
-namespace's own documents out of the namespace into the mirror under an item's key, with
-its edges and review records: whole, with its id, or a part of it copied under a new id
-([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). An
-item drawn before then names the decision at the key it left. A decision that moved whole
-and kept its key, as a decision of an item's key does when narrowed back to that item (one
-a widening brought into the namespace), is read in the mirror at that key, and is listed
-and counted as the decision in the mirror is below. Any other such item names a key and id
-no store holds: it is listed to no one, counted in `hidden_items`, not claimed, and its
-review counts in no figure. The decision in the mirror is a per-item decision drawn from
-the mirror, whose item names the namespace's document it was first said in: it is listed,
-and its review is read and counts, in `precision_reviewed` and in a report's answer, only
-for a caller the list of the item it governs from admits, never in the stored report.
+namespace's own documents out of the namespace into the mirror, with its edges and review
+records: whole, with its id, or a part of it copied under a new id
+([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). Each
+precision item of the namespace is read in the mirror too, by its key and id, whatever the
+key. An item drawn before then names the decision at the key it left: one that moved whole
+and kept its key, as it does until every live server moves it under an item's key, and as
+a decision of an item's key does when narrowed back to that item (one a widening brought
+into the namespace), is read in the mirror at that key, and is listed and counted as the
+decision in the mirror is below. Any other such item names a key and id no store holds: it
+is listed to no one, counted in `hidden_items`, not claimed, and its review counts in no
+figure. The decision in the mirror, whatever its key, is a decision drawn from the mirror
+whose item names the namespace's document it was first said in: it is listed, and its
+review is read and counts, in `precision_reviewed` and in a report's answer, only for a
+caller the list of the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the

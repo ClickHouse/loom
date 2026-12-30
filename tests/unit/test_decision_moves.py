@@ -611,6 +611,48 @@ def test_a_link_set_not_sent_leaves_the_source_unpurged(world: _World) -> None:
     assert _names(world)[-4:] == ["links", "purge", "audit", "released"]
 
 
+def test_a_move_under_another_key_that_stops_removes_its_copy_there(world: _World) -> None:
+    """A move under another key (a narrowing's keeper) whose link set was not sent stops
+    before the source's purge. Fails when its copy is looked for, or removed, at the
+    source's key rather than the key it was written at, which would leave the copy at
+    that key beside the decision under the same memory id; or when a link another
+    decision holds to the copy is dropped, or kept naming the copy, rather than named at
+    the decision where it stays, at the source's key."""
+    held = (MIRROR, OTHER_KEY)
+    world.unsent = {NEW_KEY}
+    world.links = {
+        (MIRROR, KEY): [LINK],
+        held: [ScopeLink("restates", decision_address(COLLECTION, NEW_KEY))],
+    }
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "busy")
+    assert "purge" not in _names(world)
+    assert world.log[-2:] == [("undo", [NEW_KEY]), ("released", ID)]
+    assert world.links[held] == [ScopeLink("restates", decision_address(MIRROR, KEY))]
+    assert (world.target_versions, world.target_edges) == ([], False)
+
+
+def test_a_move_under_another_key_whose_source_is_gone_finishes_at_that_key(
+    world: _World,
+) -> None:
+    """A move under another key whose source rows went (its purge sent, not confirmed)
+    only finishes. Fails when its landed copy is looked for at the source's key, so the
+    source's purge is never finished or the move reads `gone`; when that purge names the
+    decision at the source's key in a link another decision holds to it; when the audit
+    row names another key than the one it moved to; or when edges a removal of the copy
+    left at that key, with no head there, are taken for a landed copy or removed at the
+    source's key."""
+    held = (COLLECTION, OTHER_KEY)
+    world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
+    world.links = {held: [ScopeLink("restates", decision_address(MIRROR, KEY))]}
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "")
+    assert world.log == [("purge", [MIRROR], "moved", None), ("audit", COLLECTION, "moved", ID)]
+    assert world.links[held] == [ScopeLink("restates", decision_address(COLLECTION, NEW_KEY))]
+    world.log.clear()
+    world.there = None
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "gone")
+    assert world.log == [("undo", [NEW_KEY])]
+
+
 def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _World) -> None:
     """Fails when a source whose head moved after the copy read it (a pin or an outcome,
     which take no review lease) is purged, which would lose that write, when the move is

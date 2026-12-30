@@ -36,7 +36,7 @@ from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_mirror, decision_sample
 from server.memory.app.decision_sample import MinedOn, Review
 from server.memory.domain.decision_people import PEOPLE_FIELDS
-from server.memory.domain.decision_scope import item_key
+from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_reviews as review_store
@@ -812,16 +812,30 @@ async def test_a_mirrored_decision_counts_only_while_the_item_it_governs_from_ad
     assert (admitted.figures["meeting"].decision_precision.n, admitted.caller_counted) == (1, 1)
 
 
+# A key a narrowing leaves a decision of the namespace's own items at in the mirror: under
+# a list origin's digest; the namespace key, as an earlier build's move kept it; or the
+# namespace key with a scope's or a list origin's digest and an older build's digest after
+# it, where that build copies a part.
+_MIRROR_KEYS = {
+    "under a list origin": item_key("P", "Q?", "drive/a"),
+    "a plain key": decision_key("P", "Q?"),
+    "after a scope's key": f"{decision_key('P', 'Q?')}~s0123abcd~{'e' * 16}",
+    "after an item's key": f"{item_key('P', 'Q?', 'drive/a')}~{'e' * 16}",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MIRROR_KEYS))
 async def test_a_decision_narrowed_into_the_mirror_counts_only_for_a_caller_its_list_admits(
-    world: World,
+    world: World, shape: str
 ) -> None:
-    """A decision of the namespace's own item that a narrowing copied into the mirror,
-    under a list origin's key and with its review records, reads its review there. Fails
-    when the review is read in the namespace alone, so it reads pending for every caller;
-    when it counts in the stored figures, which count no decision the mirror stores; or
-    when it counts or is read for a caller the list of the item it governs from refuses."""
+    """A decision of the namespace's own item that a narrowing moved or copied into the
+    mirror with its review records reads its review there, whatever its key. Fails when
+    the review is read in the namespace alone, so it reads pending for every caller, the
+    key shapes no per-item read derives among them; when it counts in the stored figures,
+    which count no decision the mirror stores; or when it counts or is read for a caller
+    the list of the item it governs from refuses."""
     world.mirror = MIRROR
-    own = {**_precision(0, "meeting", "calls"), "memory_key": item_key("P", "Q?", "drive/a")}
+    own = {**_precision(0, "meeting", "calls"), "memory_key": _MIRROR_KEYS[shape]}
     world.add(own)
     world.governs[own["memory_key"]] = "doc://m0#src"
     world.reviews[(MIRROR, own["memory_id"])] = Review("correct")
@@ -1774,15 +1788,15 @@ async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
 async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds_at_its_keys(
     world: World, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
-    """The decision of a precision item of the namespace's own keyed under a list origin
-    is checked in the mirror, which holds it once a narrowing copied it there. Fails when,
-    for a caller the list of the item that decision governs from refuses, a report's or a
-    get's statements that count in `Server-Timing`, or the tag they carry, differ between
-    a mirror that holds the key and one that does not."""
+    """The decision of a precision item of the namespace's own is checked in the mirror,
+    which holds it once a narrowing moved or copied it there. Fails when, for a caller the
+    list of the item that decision governs from refuses, a report's or a get's statements
+    that count in `Server-Timing`, or the tag they carry, differ between a mirror that
+    holds the key and one that does not."""
     from server.core.ch import current_query_tag, query_tag
 
     world.mirror = MIRROR
-    item = {**_precision(0, "meeting", "calls"), "memory_key": item_key("P", "Q?", "drive/a")}
+    item = _precision(0, "meeting", "calls")
     world.add(item)
     _real_checks(monkeypatch, governing=GOVERNING, opened=set())
     held: set[str] = set()

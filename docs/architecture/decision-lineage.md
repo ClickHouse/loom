@@ -1660,35 +1660,44 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** Every key a mirror holds carries a list origin's digest: a per-item
-  decision's (`item_key`), and a narrowed one's, which a narrowing derives from the
-  namespace decision's key (`under_origin`, [narrowing a source](#narrowing-a-source)),
-  for a part it copies and for a decision it moves whole with its memory id alike.
-  So no key of the whole namespace names a decision of the mirror, and a new decision of
-  the whole namespace, from the extractor or from `decision.record`, takes the key it
-  derives, with no read of a mirror: the key a writer is answered says nothing of what a
-  mirror holds, which the mirror's item lists may refuse that writer. A widening moves a
-  kept decision from the mirror into the namespace with its key
+- **Collisions.** Every key this build writes in a mirror carries a list origin's
+  digest: a per-item decision's (`item_key`), and a narrowed one's, which a narrowing
+  derives from the namespace decision's key (`under_origin`,
+  [narrowing a source](#narrowing-a-source)), for a part it copies and for a decision it
+  moves whole with its memory id alike, once every live server writes that form. A
+  mirror of an upgraded deployment may still hold decisions at keys of the whole
+  namespace, which an earlier build's narrowing moved there under their own key, and
+  copies at keys with a second suffix, where that build copied a part (rolling-upgrade
+  rule 1091). A new decision of the whole namespace, from the extractor or from
+  `decision.record`, takes the key it derives with no read of a mirror's decisions: the
+  key a writer is answered says nothing of what a mirror holds, which the mirror's item
+  lists may refuse that writer, and so it may share its key with such a mirror decision.
+  A widening moves a kept decision from the mirror into the namespace with its key
   ([path changes](#path-changes)), so the namespace may hold a per-item key. A new
   per-item decision whose key the namespace holds takes the key with `~s` and 8 hex of its
   scope's digest (`decision_scope.disambiguated`), so the namespace and the key name one
   decision. The extractor reports, links and later reconciles the decision under the key
   it was recorded at. A key that holds the writer's live decision is a revision of it and
   keeps its key, and so is a `~s` key that holds one, even once the namespace no longer
-  holds the plain key, so one statement of one scope stays one decision. With no live
-  decision at the plain key, `decision_scope_keys.recorded_key` reads, side by side, the
-  `~s` key in the mirror and the plain key in the namespace (`other_stores`); for a
-  decision of the whole namespace it reads neither. The extractor finds such a decision
-  before it places a per-item candidate (`decision_scope_keys.revised_keys`): one keyed
-  read per window of both keys of each candidate the support check keeps whose key the
-  document holds no row at and no earlier window read, whatever the run may read, as that
-  record write reads them, and none for a decision of the whole namespace. A candidate
-  whose `~s` key holds a live decision of its scope, and whose plain key holds none, is
-  placed and reconciled at the `~s` key, so a frozen or another writer's decision there is
-  compared as a stored row, never revised blind. A run that cannot read the keys stops
-  before it keeps the window's candidates, and writes and retires nothing. A per-item
-  decision is the extractor's alone (`scope` is no wire field), so no `decision.record`
-  answer names a `~s` key.
+  holds the plain key, so one statement of one scope stays one decision: a per-item one,
+  and one of the whole namespace that an earlier build recorded at a `~s` key while a
+  mirror held the plain key. With no live decision at the plain key,
+  `decision_scope_keys.recorded_key` reads, side by side, the `~s` key in the decision's
+  own store and, for a per-item decision, the plain key in the namespace; for a decision
+  of the whole namespace it reads only the namespace's own `~s` key, and only once the
+  namespace has had a mirror (`may_be_disambiguated`, one read of the mirror registry).
+  The extractor finds such a decision before it places a candidate
+  (`decision_scope_keys.revised_keys`): one keyed read per window of both keys of each
+  candidate the support check keeps whose key the document holds no row at and no
+  earlier window read, whatever the run may read, as that record write reads them, and
+  none for a decision of the whole namespace of a namespace that never had a mirror. A
+  candidate whose `~s` key holds a live decision of its scope, and whose plain key holds
+  none, is placed and reconciled at the `~s` key, so a frozen or another writer's
+  decision there is compared as a stored row, never revised blind. A run that cannot
+  read the keys stops before it keeps the window's candidates, and writes and retires
+  nothing. A per-item decision is the extractor's alone (`scope` is no wire field), so a
+  `decision.record` answer names a `~s` key only for a decision of the whole namespace an
+  earlier build recorded there.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -2166,31 +2175,38 @@ reader still reads, so it is split by version rather than moved whole.
   address its copy takes in the mirror (its address with the source's id): that copy,
   which carries its list, is sent after the switch, so no two items merge.
 - **The mirror's decisions.** Each list origin's part becomes a new decision of the mirror
-  at the collection decision's key under the part's list origin
-  (`decision_scope.under_origin`, then `decision_scope_keys.recorded_key`), which no
-  version's text changes. Its versions are written oldest first through the extractor's
-  write (`decision.copy_version`), with `scope` and `origin_item` the address of the part's
-  item in the mirror, which the per-item read admits the decision through, and the
-  decision's pin, the first under a key the mirror does not hold (`absent`) and each next
-  one at the previous one's hash. The decision's review records follow (`decision_moves`
-  store `copy_reviews`), each whole so that withdraws and clears fold on the copy as on
-  the decision, but with its reason and note kept only when the content it was made on
-  and the content it left are both the text of the part's versions: a person's words
-  about a version of another part, or one that stays, never reach the part's readers.
-  Then comes the attestation they project (`decision_review.project_copied`), and last
-  the part's edges with the copies' record ids; an edge that names only versions the
-  copy does not hold (a proposal's) is not copied, a copied edge keeps no quote of such
-  a version, which would read as a quote of the copy's active version, and a copy whose
-  review records were written short gets no edge, so it never reads as whole. A repeat
-  reads the copy an earlier run left: when it holds the part's first versions in order
-  (said at the same time, stating the same texts), cut off partway or outgrown by a
-  version its item supports since, the repeat writes the rest over the copy's served
-  hash, then the review records and every edge that names other versions than it should.
-  A copy that holds the part's edges, which go last, and a version said when each of the
-  part's versions was is whole: the repeat copies only the review records it lacks. So a
-  settle cut before it dropped the source's edges, after it purged versions whose copies
-  stay or stripped versions whose copies keep their words, is finished by the next run.
-  The mining of the item's copy derives the same key when the copy's list names no
+  at the collection decision's key under the part's list origin, which no version's text
+  changes: its base key with the digest (`decision_scope.under_origin`) once every live
+  server writes that form (`decision_gates.narrowing_keys_ready`), and before then the
+  whole key with the digest after it (`decision_scope.after_key`), as an older build
+  copies it (the two are one key for a key with no suffix); then
+  `decision_scope_keys.recorded_key`. A per-item decision a widening moved into the
+  collection, narrowed back to its own list origin, derives its own key, which the
+  collection holds, so its part's copy goes at that key disambiguated by the part's scope.
+  Its versions are written oldest first through the extractor's write
+  (`decision.copy_version`), with `scope` and `origin_item` the address of the part's item
+  in the mirror, which the per-item read admits the decision through, and the decision's
+  pin, the first under a key the mirror does not hold (`absent`) and each next one at the
+  previous one's hash. The decision's review records follow (`decision_moves` store
+  `copy_reviews`), each whole so that withdraws and clears fold on the copy as on the
+  decision, but with its reason and note kept only when the content it was made on and the
+  content it left are both the text of the part's versions: a person's words about a
+  version of another part, or one that stays, never reach the part's readers. Then comes
+  the attestation they project (`decision_review.project_copied`), and last the part's
+  edges with the copies' record ids; an edge that names only versions the copy does not
+  hold (a proposal's) is not copied, a copied edge keeps no quote of such a version, which
+  would read as a quote of the copy's active version, and a copy whose review records were
+  written short gets no edge, so it never reads as whole. A repeat reads the copy an
+  earlier run left: when it holds the part's first versions in order (said at the same
+  time, stating the same texts), cut off partway or outgrown by a version its item
+  supports since, the repeat writes the rest over the copy's served hash, then the review
+  records and every edge that names other versions than it should. A copy that holds the
+  part's edges, which go last, and a version said when each of the part's versions was is
+  whole: the repeat copies only the review records it lacks. So a settle cut before it
+  dropped the source's edges, after it purged versions whose copies stay or stripped
+  versions whose copies keep their words, is finished by the next run. A split begun at
+  the other key form, before or after the mark changed, goes on from its copy there (rule
+  1091). The mining of the item's copy derives the same key when the copy's list names no
   origin, so a split run after the copies retired (an owed one, below) can find there the
   decision the mirror mined from that copy, with its edge and no copy of the part, served
   or retired by the cascade, which keeps its records and turns its edges `retired`: the
@@ -2199,53 +2215,57 @@ reader still reads, so it is split by version rather than moved whole.
   too. While the key under the part's list origin holds no copy of the part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
-  edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`. A
-  split a build N-1 began for a decision whose key has a suffix of its own (a `~s` or a
-  widened key) goes on from the copy N-1 left at its own form of the key, the digest after
-  that suffix (rule 1091).
+  edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
-  then the decision moves whole ([path changes](#path-changes)) to the key the part's
-  list origin derives, as a copied part's does (`under_origin`; that key disambiguated by
-  the part's scope while another decision holds it, in the mirror or in the collection,
-  or once an earlier run's move wrote there: `decision_narrowing._keeper_key`, which
-  reads a row there as the decision's own when its memory id or record id is one the
-  collection's key holds, in any version or state), so the mirror holds no key of the
-  whole collection ([per-item decisions](#per-item-decisions), Collisions). Every memory version, a writer's own edit among them, every record,
-  review record and edge, and every row the decision's memory id or key names
-  (`decision_moves.MOVE_TABLES`: a change request, a code link, an event or instruction
-  reference, a belief source, its reinforcement and lexical statistics) goes with it,
-  renamed to that key, and each `restates` or `revises` link another decision holds to it
-  names it there. The move's first step runs under the review lease its copy holds, so
-  nothing mining writes before the copy goes with it: the decision is read again there,
-  unchanged and with still no version to stay, every proposal a document outside the
-  part stated is deleted, and then every edge of such a document is dropped in any state
-  (the other parts', the other sources', and one of the source's documents that supports
-  no version), last, so a delete that fails leaves every edge for the next run. A move an
-  earlier run stopped partway goes on from the rows it left, which keep the decision's
-  memory id and their record ids, as a copied part's never do, so they are not read as
-  that part's copy (`decision_narrowing._copied_before`). The key is read before the
-  lease: a move refused there because another decision took the key since leaves the
-  decision `busy`, and the next run reads the key again. With no such part, or when an
-  earlier run copied that part already (one whose settle then found no version left to
-  stay), every part is copied, that copy reused rather than made twice, and the decision
-  is purged from the collection, under its review lease and read again there unchanged, as
-  below. No part keeps the id then: moving the decision under it would take memory
-  versions that hold another part's text, whose redaction in place runs as a mutation the
-  move could copy before it applies. Nor does a copy take a row the decision's memory id
-  or key names, or a link another decision holds to it: each names the whole decision,
-  never a version, so no part can be told it is about, and a copy would show it to the
-  readers of a part it may not speak of. The purge deletes them, as a retired decision's
-  purge does. Either way, the other sources' documents whose live edges went with the
-  decision are asked to be mined again, as for a retired one, once the move is done or the
-  purge is confirmed, before the rows the change queued for the decision end; a move
-  stopped at its copy asks too, so the decision left in the collection gets those edges
-  back. One whose purge was not confirmed asks nothing, since a mining beside that purge
-  could write over the row it deletes, and a later run may hold those edges no more (the
-  move dropped them, or the purge landed since): the run counts each such document
-  (`Narrowed.unasked`, reported as for a retire), and the decision may come back only at
-  its next change. The switch's own run leaves the decision `purging`, named in its
-  `decisions_left`.
+  then the decision moves whole ([path changes](#path-changes)) to the decision's base key
+  with the part's list origin's digest (`under_origin`), so the mirror holds no key of the
+  whole collection ([per-item decisions](#per-item-decisions), Collisions). That is the
+  key a copy of the part takes, but for a per-item decision a widening moved into the
+  collection and narrowed back to its own list origin, which keeps its key while a copy of
+  its part goes beside it (above). It is that key disambiguated by the part's scope while
+  another decision holds it, in the mirror or in the collection, or once an earlier run's
+  move wrote there (`decision_narrowing._keeper_key`, which reads a row there as the
+  decision's own when its memory id or record id is one the collection's key holds, in any
+  version or state). Until every live server moves a decision there
+  (`decision_gates.narrowing_keys_ready`), the decision moves under its own key, as an
+  older build moves it, and a move begun there goes on there once the mark holds. Every
+  memory version, a writer's own edit among them, every record, review record and edge,
+  and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`: a
+  change request, a code link, an event or instruction reference, a belief source, its
+  reinforcement and lexical statistics) goes with it, renamed to that key, and each
+  `restates` or `revises` link another decision holds to it names it there. The move's
+  first step runs under the review lease its copy holds, so nothing mining writes before
+  the copy goes with it: the decision is read again there, unchanged and with still no
+  version to stay, every proposal a document outside the part stated is deleted, and then
+  every edge of such a document is dropped in any state (the other parts', the other
+  sources', and one of the source's documents that supports no version), last, so a delete
+  that fails leaves every edge for the next run. A move an earlier run stopped partway
+  goes on from the rows it left, whose records keep their ids, as a copied part's never
+  do, so they are not read as that part's copy (`decision_narrowing._copied_before`); its
+  copy, when the move stops before the collection's purge, is removed at the key it was
+  written at, and a link another decision holds to it names the decision in the collection
+  again. The key is read before the lease: a move refused there because another decision
+  took the key since leaves the decision `busy`, and the next run reads the key again.
+  With no such part, or when an earlier run copied that part already (one whose settle
+  then found no version left to stay), every part is copied, that copy reused rather than
+  made twice, and the decision is purged from the collection, under its review lease and
+  read again there unchanged, as below. No part keeps the id then: moving the decision
+  under it would take memory versions that hold another part's text, whose redaction in
+  place runs as a mutation the move could copy before it applies. Nor does a copy take a
+  row the decision's memory id or key names, or a link another decision holds to it: each
+  names the whole decision, never a version, so no part can be told it is about, and a
+  copy would show it to the readers of a part it may not speak of. The purge deletes them,
+  as a retired decision's purge does. Either way, the other sources' documents whose live
+  edges went with the decision are asked to be mined again, as for a retired one, once the
+  move is done or the purge is confirmed, before the rows the change queued for the
+  decision end; a move stopped at its copy asks too, so the decision left in the
+  collection gets those edges back. One whose purge was not confirmed asks nothing, since
+  a mining beside that purge could write over the row it deletes, and a later run may hold
+  those edges no more (the move dropped them, or the purge landed since): the run counts
+  each such document (`Narrowed.unasked`, reported as for a retire), and the decision may
+  come back only at its next change. The switch's own run leaves the decision `purging`,
+  named in its `decisions_left`.
 - **What stays.** Under the decision's review lease, with the decision read again and
   unchanged since its copies were made (its head version, its review records and its
   split), the collection's side is settled (`decision_removal.narrowing_plan`): each

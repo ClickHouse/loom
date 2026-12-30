@@ -109,11 +109,23 @@ def test_a_stored_record_names_its_scope() -> None:
 
 @pytest.fixture
 def stores(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The scope gate and the keys each store holds."""
-    world: dict[str, Any] = {"ready": True, "held": set(), "reads": [], "batches": []}
+    """The scope gate, every mirror the collection has had and the keys each store
+    holds."""
+    world: dict[str, Any] = {
+        "ready": True,
+        "mirrors": [MIRROR],
+        "held": set(),
+        "reads": [],
+        "batches": [],
+    }
 
     async def ready() -> bool:
         return bool(world["ready"])
+
+    async def every_mirror(org: str, namespace: str) -> list[str]:
+        assert namespace == COLLECTION
+        world["registry"] = world.get("registry", 0) + 1
+        return list(world["mirrors"])
 
     async def active_record(org: str, namespace: str, schema: str, key: str, **_: Any) -> Any:
         world["reads"].append((namespace, key))
@@ -128,6 +140,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [{"memory_key": key} for ns, _schema, key in refs if (ns, key) in world["held"]]
 
     monkeypatch.setattr(decision_scope_keys.decision_gates, "scope_ready", ready)
+    monkeypatch.setattr(decision_scope_keys.mirrors, "every_mirror", every_mirror)
     monkeypatch.setattr(decision_scope_keys, "active_record", active_record)
     monkeypatch.setattr(decision_scope_keys, "scoped_record_rows", scoped_record_rows)
     return world
@@ -150,14 +163,14 @@ def test_a_new_collection_decision_keeps_its_key_whatever_a_mirror_holds(
     """Fails when the key of a new decision of the whole collection depends on what a
     mirror holds: `decision.record` answers the key, so a writer the mirror's item lists
     refuse would learn that the mirror holds a decision of the same category and
-    scenario. Every key a mirror holds carries a list origin's digest, so no mirror key
-    collides with a collection key, and none is read."""
+    scenario. Only the collection's own disambiguated key is read, where an earlier build
+    recorded a decision while a mirror held the plain key; no mirror key is read."""
     key = scope.decision_key("Hiring", "Contractors")
     wide = scope.scope_of(COLLECTION)
     stores["held"].add((MIRROR, key))
     assert _free(key, wide) == key
-    assert stores["reads"] == [] and stores["batches"] == []
-    assert asyncio.run(decision_scope_keys.other_stores(wide)) == []
+    assert stores["reads"] == [(COLLECTION, scope.disambiguated(key, wide))]
+    assert stores["batches"] == []
 
 
 def test_a_new_per_item_decision_keeps_its_key_unless_the_collection_holds_it(
@@ -170,35 +183,50 @@ def test_a_new_per_item_decision_keeps_its_key_unless_the_collection_holds_it(
     assert _free(key, item) == scope.disambiguated(key, item)
 
 
+@pytest.mark.parametrize("per_item", [False, True])
 def test_a_decision_at_its_disambiguated_key_is_revised_there_once_the_key_is_free(
-    stores: dict[str, Any],
+    stores: dict[str, Any], per_item: bool
 ) -> None:
-    """Fails when a per-item decision recorded at its disambiguated key while the
-    collection held its key gets a second live decision at the plain key once the
-    collection's decision is retired or moved, or when that decision's record is not the
-    one a record revises."""
-    at = scope.item_scope(COLLECTION, MIRROR, "C0456", ITEM)
+    """Fails when a decision recorded at its disambiguated key gets a second live decision
+    at the plain key, or when that decision's record is not the one a record revises: a
+    per-item one recorded there while the collection held its key, once the collection's
+    decision is retired or moved, and one of the whole collection an earlier build
+    recorded there while a mirror held the plain key."""
+    at = (
+        scope.item_scope(COLLECTION, MIRROR, "C0456", ITEM)
+        if per_item
+        else scope.scope_of(COLLECTION)
+    )
     key = at.key("Hiring", "Contractors")
     moved = scope.disambiguated(key, at)
-    stores["held"].add((COLLECTION, key))
-    assert _free(key, at) == moved
+    if per_item:
+        stores["held"].add((COLLECTION, key))
+        assert _free(key, at) == moved
     stores["held"] = {(at.store, moved)}
     found, record = _recorded(key, at)
     assert found == moved and record is not None
 
 
-def test_no_key_is_read_before_the_gate(stores: dict[str, Any]) -> None:
-    """Fails when a key is read before every live server reads a scoped key, or a
-    per-item decision's other store is not its collection once they do."""
+def test_no_key_is_read_before_the_gate_or_in_a_collection_that_never_had_a_mirror(
+    stores: dict[str, Any],
+) -> None:
+    """Fails when a key or the mirror registry is read before every live server reads a
+    scoped key, or a key is read for a decision of a collection that never had a mirror,
+    which no build recorded at a disambiguated key. A mirror since written `deleted`
+    still counts (`every_mirror`): a decision recorded beside it may stand at its
+    disambiguated key. A per-item decision reads no registry."""
     item = scope.item_scope(COLLECTION, MIRROR, "C0456", ITEM)
+    wide = scope.scope_of(COLLECTION)
     key = item.key("Hiring", "Contractors")
     stores["held"].add((COLLECTION, key))
     stores["ready"] = False
-    assert _free(key, item) == key
-    assert stores["reads"] == []
-    assert asyncio.run(decision_scope_keys.other_stores(item)) == []
-    stores["ready"] = True
-    assert asyncio.run(decision_scope_keys.other_stores(item)) == [COLLECTION]
+    assert _free(key, item) == key and _free(key, wide) == key
+    assert stores["reads"] == [] and "registry" not in stores
+    stores["ready"], stores["mirrors"] = True, []
+    assert _free(key, wide) == key
+    assert stores["reads"] == [] and stores["registry"] == 1
+    assert asyncio.run(decision_scope_keys.may_be_disambiguated("acme", item))
+    assert stores["registry"] == 1
 
 
 @pytest.mark.parametrize("per_item", [False, True])
