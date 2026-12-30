@@ -68,9 +68,10 @@ from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
-from server.knowledge.store import document_links
+from server.knowledge.store import document_links, document_parses
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
+from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
@@ -111,10 +112,6 @@ class WriteContext:
     # stamps on the item's record; None for a write that stored no new chunks, whose
     # record keeps its part
     keys_digest: str | None = None
-    # the write was decided over none above a document its writer is not served
-    # (`writes._seen`): its anchoring reads that document's parse record as none
-    # (`WaveReads.set_aside`)
-    unserved_record: bool = False
 
     @classmethod
     def stored(
@@ -131,7 +128,6 @@ class WriteContext:
         anchor_at: Mapping[str, str] | None = None,
         draft_clears: frozenset[tuple[str, str]] | None = None,
         keys_digest: str | None = None,
-        unserved_record: bool = False,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
@@ -151,7 +147,6 @@ class WriteContext:
             anchor_at,
             draft_clears,
             keys_digest,
-            unserved_record,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:
@@ -302,7 +297,6 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     await _outdate_drafts(ctxs, at)
     try:
         shared = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
-        shared.set_aside((c.org, c.namespace, c.source_uri) for c in ctxs if c.unserved_record)
         plans = await _planned(ctxs, at, shared)
         if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
             # noted here, in the request's context: the plans ran in tasks of their own
@@ -493,43 +487,64 @@ async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]
 
 @dataclass(frozen=True)
 class EndedLineage:
-    """The derived_from edges `end_left_behind` ended, as it wrote them. A delete leaves
-    them live and inert for a restore, so a write whose row is known not to have landed
-    writes them back (`take_back`); the rest of what it ended is the delete's own
-    effects, which stay."""
+    """What of `end_left_behind`'s writes is taken back (`take_back`) when the write stores
+    nothing: the derived_from edges it ended, which a delete leaves live and inert for a
+    restore, and, once its insert succeeded, the parse record it stored as one no parse
+    carries on from, with the document version that record held. A failed end takes back
+    the edges alone: its record is as it was, or marked by an insert it saw fail, which
+    may have landed. A write whose row is known not to have landed takes back both. The
+    rest of what it ended is the delete's own effects, which stay."""
 
     edges: tuple[LinkRow, ...] = ()
+    record: tuple[ParseRow, int] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.edges) or self.record is not None
 
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
-        and actor, as private work. A failure is logged and leaves them ended: the caller
-        answers its own failure. Its callers start it only when there are edges."""
+        and actor, and the record one its document's next parse carries on from again
+        (`document_parses.carried_again`), as private work. A failure is logged and leaves
+        them as the end wrote them: the caller answers its own failure. Its callers start
+        it only when it holds either."""
         live = [document_links.link_row(e, tombstoned_at=None) for e in self.edges]
+        parses = (
+            [document_parses.carried_again(*self.record, at=naive_utc_now_ms())]
+            if self.record is not None
+            else []
+        )
         try:
             with private_work(logs_after=True), op_named():
-                await mark_writes.write_wave(WavePlan(links=live))
+                await mark_writes.write_wave(WavePlan(links=live, parses=parses))
         except Exception as e:  # noqa: BLE001 — the write's own failure is what its caller answers
-            log.warning("derived_from edges a write ended stay ended: %s", type(e).__name__)
+            log.warning("what a write over a hidden document ended stays: %s", type(e).__name__)
 
 
 NOTHING_ENDED: Final = EndedLineage()
 
 
 async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
-    """End what `prior`, a deleted document its writer is not served, left at its address,
-    under the address's claim, which the caller holds, right before that writer's row is
-    stored there (`writes.commit_text`): its delete's effects again, which a delete whose
-    effects were deferred or are still to publish has not written (its open drafts
-    outdated, its live anchors and parse record tombstoned, its open marks closed, its
+    """End what `prior`, a deleted document its writer is not served, left at its
+    address, under the address's claim, which the caller holds, right before that
+    writer's row is stored there (`writes.commit_text`): its delete's effects again,
+    which a delete whose effects were deferred or are still to publish has not written
+    (its open drafts outdated, its live anchors tombstoned, its open marks closed, its
     replaces and rests_on edges ended), and its derived_from edges, which a delete leaves
-    live and inert for a restore. The new document then holds none of its edges or
-    marks, and the write's own outdating finds none of its drafts (`_outdate_drafts`).
-    Each version keeps `prior`'s identity and names `actor`. Its statements run as private
-    work, so the request's counted work, spans and metrics leave them out, and its logs
-    come after it. Any failure raises: nothing is stored over state the new document
-    would take, or whose cost the request would count, and the derived_from edges it may
-    have ended are taken back. Returns those edges, which a row that then does not land
-    takes back too."""
+    live and inert for a restore. Its parse record is stored as one no later parse
+    carries on from (`document_parses.left_behind`), so whatever anchors the new document
+    (the write's effects, a retry's, the reconcile's once a row still to publish is
+    published) reads none and writes past it. The new document then holds none of its
+    edges, marks or section keys, and the write's own outdating finds none of its drafts
+    (`_outdate_drafts`). Each version keeps `prior`'s identity and names `actor`. Its
+    statements run as private work, so the request's counted work, spans and metrics
+    leave them out, and its logs come after it. Any failure raises: nothing is stored
+    over state the new document would take, or whose cost the request would count, and
+    the derived_from edges it may have ended are taken back (`EndedLineage.take_back`).
+    The marker goes in on its own, once the rest of its wave is in, as a parse record
+    lands last: a failure before it leaves the record as it was, live when the delete's
+    effects never ran, so the reconcile still runs them; one that may have stored it
+    leaves it marked. Returns those edges and, once its insert succeeded, that record,
+    which a row known not to have landed takes back."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
@@ -537,10 +552,16 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
         # Not best effort, as the wave's is: a draft left open would cost the write's own
-        # outdating a read and an insert. Each it stores outdated reads so already.
+        # outdating a read and an insert. A draft it stores outdated already reads so: its
+        # document is deleted.
         await drafts.outdate_after([_written(ctx)], at=at)
         wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)])
         plan = await _plan(ctx, at, None, wave)
+        record = None  # the marker the end stores, and the document version it replaces
+        if (rec := wave.record(ctx.org, ctx.namespace, ctx.source_uri)) is not None:
+            marker = document_parses.left_behind(rec, at, actor=actor)
+            record = (marker, rec["doc_version"])
+            plan = replace(plan, parse=None)  # stored on its own, once the rest is in
         links = LinkWave(ctx.org, at)
         # No open mark: the delete plan closes them, as a delete's own effects do.
         await link_effects.plan_links(links, [ctx.item(plan)], {}, links_open=wave.links_open)
@@ -551,8 +572,11 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     try:
         with private_work(logs_after=True), op_named():
             await anchoring.write_plans([plan], links=edges)
+            if record is not None:
+                await document_parses.insert([record[0]])
+                ended = replace(ended, record=record)
     except BaseException:  # re-raised: the write stores nothing, so the edges come back
-        if ended.edges:
+        if ended.edges:  # never a record: it is taken only once its insert succeeded
             # Holding the claim until they are back, however often the request is cancelled.
             await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise

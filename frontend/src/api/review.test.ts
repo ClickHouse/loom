@@ -6,6 +6,7 @@ import {
   decideProposals,
   listMemoryDuplicates,
   listProposals,
+  resolveMemoryDuplicate,
 } from "./review";
 
 afterEach(() => {
@@ -17,6 +18,38 @@ const scope = { org: "acme", namespace: "team" };
 
 // The tab's copy names what each call reads, so the call must send it.
 describe("review requests", () => {
+  it("checks the revision of the selected copy in every decision", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const group = {
+      canonical_id: "first",
+      canonical_agent: "bot",
+      canonical_key: "rule",
+      dup_count: 2,
+      bulk_revision: "group",
+      duplicates: ["a", "b"].map((memory_id) => ({
+        memory_id,
+        memory_key: "rule",
+        agent: memory_id,
+        pair_revision: "revision-" + memory_id,
+      })),
+    };
+    for (const decision of ["keep_canonical", "keep_duplicate", "keep_both"] as const) {
+      await resolveMemoryDuplicate(scope, group, "b", decision);
+    }
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual(
+      ["keep_canonical", "keep_duplicate", "keep_both"].map((decision) => ({
+        ...scope,
+        consumer: "loom-ui",
+        canonical_id: "first",
+        confirm_canonical_key: "rule",
+        duplicate_id: "b",
+        decision,
+        if_match_pair: "revision-b",
+      })),
+    );
+  });
+
   it.each(["preview", "apply"])("does not retry a busy %s after the preview closes", async (step) => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () =>

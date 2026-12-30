@@ -72,6 +72,11 @@ parse record in this order:
    one apart), within 64 unmatched sections and 8,000 words on each side.
 5. Any other section gets a key from its path and ordinal, with `~2`, `~3` when taken.
 
+The previous record may be a deleted document's tombstone. One that a write over a
+deleted document its writer is not served stored as a record no parse carries on from
+(`document_parses.left_behind`, [labels](labels.md)) counts as none, so every section
+takes its key by rule 5.
+
 The preamble's key is `^`, the document level's `''`. A section's address is how a
 person names it: its title when no other heading has it, else its heading path, with
 ` [n]` for the n-th of same-named siblings.

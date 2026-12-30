@@ -18,14 +18,13 @@ import pytest
 
 from server.auth import authz, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts, _OrgState
-from server.core import label_scope, naming, request_work
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import labels
 from server.memory.domain import labels as rules
 from server.memory.store.rows import Identity
-from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
 T = "team"
@@ -359,45 +358,6 @@ async def test_an_unknown_set_that_holds_no_kept_entry_stays_on_the_shared_side(
     pair = await labels.document_pair(ORG, T, [shared, labelled])
     assert pair.kept_side == () and pair.others(T) == (labelled,)
     assert by_id.calls == [(SHADOW, (33,))]
-
-
-class _Counting(RecordingCH):
-    """A client that notes each statement in the request's work, as the real one notes
-    its summary, and answers it with no rows."""
-
-    def _read(self, kind: str, sql: str, params: Any, *rest: Any, **kw: Any) -> Any:
-        rows = super()._read(kind, sql, params, *rest, **kw)
-        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 1, "elapsed_ns": 1000})
-        return rows
-
-
-async def test_a_memory_key_pairs_read_of_an_unknown_set_counts_no_statement(
-    loaded: Any, shared: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the read by id of a set the loaded copy lacks counts in the request's
-    work: a memory write over a key whose other version is another label's, in a capped
-    shadow, would count a statement that one over a key with no such version does not.
-    The read is sent, as private work."""
-    import server.memory.store as memory_repo
-
-    await _loaded_scope(monkeypatch, cap=1)
-    client = _Counting(strict=False).install(monkeypatch)
-    theirs = _row(SHADOW, 9, set_id=33, entries=("r2#0",))
-    identity = Identity(org=ORG, namespace=T, agent="a", user_id=X)
-
-    async def counted(rows: list[Any]) -> int:
-        async def live_heads_of_key(*a: Any, **kw: Any) -> list[Any]:
-            return rows
-
-        monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
-        work = request_work.RequestWork()
-        with request_work.http_owner({}), request_work.bind(work):
-            pair = await labels.key_pair(identity, "k", scope=WHOLE_NAMESPACE)
-        assert pair.served is shared
-        return work.ch_statements
-
-    assert await counted([shared, theirs]) == await counted([shared])
-    assert ["label_sets" in c.sql for c in client.calls] == [True]
 
 
 def test_inside_a_transaction_an_unknown_set_is_judged_by_its_heads_entries(

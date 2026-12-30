@@ -1,13 +1,16 @@
-"""A labelled document write over a head its writer is not served sends, outside private
-work, the statements a write at the same address holding nothing sends, and answers and
-stores the same: what depends on the hidden document (its removal, under the write's
-name or the other one, the whole-row read of a head that names a person, its open
-drafts, the retirement of its held rows, the reads its parse record would add to the
-write's anchoring, the read of its label set by id, the read of the address under the
-other name that a kept version would call for under the claim) runs as private work or
-not at all, and none of its held values is placed again in the new document. The
-`Server-Timing` of `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
-whatever the address holds.
+"""A labelled document write over a head its writer is not served that stores its row
+sends, outside private work, the statements a write at the same address holding nothing
+sends, and answers and stores the same: what depends on the hidden document (its removal,
+under the write's name or the other one, the whole-row read of a head that names a person,
+its open drafts, the retirement of its held rows, the reads its parse record would add to
+the anchoring of the write, of a retry of it or of the reconcile of a row still to
+publish, the read of its label set by id, the read of the address under the other name
+that a kept version would call for under the claim) runs as private work or not at all,
+and none of its held values is placed again in the new document. A live document a hold
+keeps refuses the write 422 `row_key_held`, and one an erasure under way leaves live at
+the address refuses it 409; neither stores anything. The `Server-Timing` of
+`knowledge.upsert` and `knowledge.bulk_add` carries no store part, whatever the address
+holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
 ClickHouse client, and each one a pooled Postgres connection reports
@@ -16,19 +19,29 @@ chunk stores are in memory (`DocumentWrites`), with no client below them: a call
 them counts as the statements its store function sends, none for a call whose list of
 addresses, rows or hashes is empty, since each such function returns before its first
 statement (`_MODELLED`). The confirm reads the Postgres authority adds for a head in its
-state are not counted.
+state are not counted. Each write runs with its own request work, so a memo one read fills
+serves the request's later reads.
 
-A defect these fail on: a write that removes a live hidden head, under its own name or
-the other one, or re-reads its address after, re-reads a hidden head whole because it
-names a person, reads a hidden head's label set by id, reads the address under the other
-name under its claim because a kept version it is not served is there, outdates the
-hidden document's open drafts or retires its held rows, as counted work; one that skips
-the chunk count a write at an empty address sends; one whose own anchoring reads anchor
-rows or edges because the address holds a hidden document's parse record, or carries that
-record's section keys; one that places a hidden document's held row again, retires the
-write's own held row with the hidden document's, or retires held rows when its own row
-did not land; and an answer whose store part tells the statements or bytes a hidden
-document cost."""
+A defect these fail on: a write that removes a live hidden head, under its own name or the
+other one, or re-reads its address after, re-reads a hidden head whole because it names a
+person, reads a hidden head's label set by id, reads the address under the other name
+under its claim because a kept version it is not served is there, outdates the hidden
+document's open drafts or retires its held rows, as counted work; one that skips the chunk
+count a write at an empty address sends; anchoring, by the write, a retry of it or the
+reconcile of its row once published, that reads anchor rows or edges because the address
+holds a hidden document's parse record, or carries that record's section keys, and a
+`marks.confirm` or a move before that reconcile that keys the text or carries code state
+from that record; an end that leaves that record at another instant than its delete's, so
+a restore finds none of the anchor rows, edges and marks that delete left; a write whose
+row is known not to have landed that leaves it as one no parse carries on from, an end cut
+before it stores that record that leaves it a tombstone, so the reconcile no longer runs
+the effects of a delete that did not land, and a parse past the revive window or after a
+failed revive, or the owner's next write after a row that may have landed, that carries
+its section keys; one that places a hidden document's held row again, retires the write's
+own held row with the hidden document's, or retires held rows when its own row did not
+land; one over a live hidden document a hold keeps, or an erasure under way leaves live,
+that stores a document row or a parse record; and an answer whose store part tells the
+statements or bytes a hidden document cost."""
 
 from __future__ import annotations
 
@@ -38,36 +51,61 @@ import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, NamedTuple, cast
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope, per_item_scope, pg, request_work, set_ids
+from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
+from server.core.errors import ValidationError
 from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
-from server.knowledge.app import screening, writes
-from server.knowledge.domain import screen
+from server.knowledge.app import (
+    anchor_reconcile,
+    anchoring,
+    document_effects,
+    mark_writes,
+    marks_confirm,
+    screening,
+    writes,
+)
+from server.knowledge.app.anchor_pass import AnchorPassResult
+from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.mark_writes import WavePlan
+from server.knowledge.domain import marks, screen
+from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.domain.drafts import DraftRow
+from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import document_drafts, document_parses, held_items
+from server.knowledge.store import (
+    document_drafts,
+    document_links,
+    document_marks,
+    document_parses,
+    held_items,
+)
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.document_marks import DocIdentity
+from server.knowledge.store.documents import DocumentRow, ReconcileRow
+from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.observability.event_args import request_work_columns
 from server.settings import settings
 from server.transport.http import server_timing_header
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.ch_fake import RecordingCH, write_attempt
 from tests.unit.document_store_fake import DocumentWrites
 from tests.unit.test_label_one_document import ANOTHER, CALLER, _read_as
 from tests.unit.test_link_effects import (
@@ -80,9 +118,11 @@ from tests.unit.test_link_effects import (
     _publication_pending,
 )
 
-# Admits no labelled document; its loader read the shadow's sets, the hidden one's (7) too.
-UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})})
+UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={})  # admits no labelled document
+# admits the shadow's documents of no label (the write's own), and none of another label
+OWN = label_scope.LabelScope(targets=(NS,), shadows={HIDDEN[0]: (0,)})
 MINE = "# Mine\n\nMy own text.\n"
+THEIRS = "# Mine\n\nTheir text.\n"  # the hidden document's text (`_their_parse`)
 _DIFFER = {"doc_id", "revision"}  # the hidden head's revision still numbers the write's
 _TABLE = re.compile(r"\bloom\.(\w+)")
 _LINKS = document_parses._LINK_FIELDS  # an `md_links` element's fields, in column order
@@ -95,12 +135,24 @@ def _size(answer: Any) -> int:
     return len(json.dumps(answer, default=str))
 
 
+def _names_decisions(r: dict[str, Any]) -> bool:
+    """Whether a record names the decisions property, as `document_parses.currency` reads it."""
+    warned = json.loads(r.get("link_warnings") or "[]")
+    return (
+        "decisions" in r.get("properties", {})
+        or any(s.startswith("decisions:") for s in r.get("properties_skipped", ()))
+        or any(w.get("key") == "decisions" for w in warned)
+    )
+
+
 class _Seam(RecordingCH):
     """The ClickHouse client every store reaches (`ch.get_client`), answering a read no
     route names with no rows. Each statement is noted in the request's work as the client
     notes its summary, its bytes those of its answer, and kept in `sent`; each insert
-    lands in `tables`, from which the routes answer each address's newest parse record
-    and each draft's newest version."""
+    lands in `tables`, from which the routes answer each address's newest parse record,
+    each draft's newest version, the held rows and a document's anchor rows, edges, open
+    marks and the episodes its delete closed (`_OF_DOCUMENTS`), and the retirement of
+    held rows deletes from it."""
 
     def __init__(self) -> None:
         super().__init__(strict=False)
@@ -109,6 +161,8 @@ class _Seam(RecordingCH):
         self.on("FROM loom.document_parses FINAL", self._parses)
         self.on("FROM loom.document_drafts FINAL", self._drafts)
         self.on("placeholder_ref IN {refs:Array(String)}", self._held_by_ref)
+        for needle, table in _OF_DOCUMENTS.items():
+            self.on(needle, self._of_documents(table))
 
     def note(self, what: str, answer: Any = None) -> None:
         self.sent.append((what, codes_only()))
@@ -129,7 +183,26 @@ class _Seam(RecordingCH):
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
         self.note(f"execute {_table(sql)}")
+        if sql.startswith(f"DELETE FROM {held_items.TABLE} "):
+            self._retire(params or {})
         return await super().execute(sql, params, **kw)
+
+    def _retire(self, params: dict[str, Any]) -> None:
+        """`held_items.retire_absent`'s DELETE, applied: each held row of the documents
+        named whose reference their text does not keep goes."""
+        kept = {tuple(pair) for pair in params["kept"]}
+
+        def goes(r: dict[str, Any]) -> bool:
+            return (
+                (r["org"], r["namespace"]) == (params["org"], params["ns"])
+                and r["source_uri"] in params["uris"]
+                and r["state"] == "held"
+                and (r["source_uri"], r["placeholder_ref"]) not in kept
+            )
+
+        self.tables["knowledge_held_items"] = [
+            r for r in self.tables["knowledge_held_items"] if not goes(r)
+        ]
 
     async def insert(
         self,
@@ -144,9 +217,9 @@ class _Seam(RecordingCH):
         await super().insert(table, rows, settings, **kw)
 
     def newest(self, table: str, keep: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
-        """The newest version of each row of `table` that `keep` keeps, by its key: every
-        column but the version and what a version changes."""
-        key = ("org", "namespace", "source_uri", "draft_id")
+        """The newest version of each row of `table` that `keep` keeps, by the table's sort
+        key (`_KEYS`), as a FINAL read keeps it."""
+        key = _KEYS[table]
         found: dict[tuple[Any, ...], dict[str, Any]] = {}
         for r in self.tables[table]:
             k = tuple(str(r.get(c, "")) for c in key)
@@ -155,15 +228,17 @@ class _Seam(RecordingCH):
         return list(found.values())
 
     def _parses(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """`document_parses.records`, its named tuples as the driver reads them (dicts)."""
-        uris = set(params.get("uris", ()))
+        """`document_parses.records` of `ns`'s `uris`, or the `currency` of the records of
+        `keys`, its named tuples as the driver reads them (dicts); only the live ones when
+        the read says so."""
+        keys = {tuple(k) for k in params.get("keys", ())}
+        named = {(params.get("ns"), u) for u in params.get("uris", ())} | keys
         rows = self.newest(
             "document_parses",
-            lambda r: (
-                (r["org"], r["namespace"]) == (params["org"], params.get("ns"))
-                and r["source_uri"] in uris
-            ),
+            lambda r: r["org"] == params["org"] and (r["namespace"], r["source_uri"]) in named,
         )
+        if "tombstoned_at IS NULL" in sql:
+            rows = [r for r in rows if r["tombstoned_at"] is None]
         return [
             r
             | {
@@ -171,6 +246,7 @@ class _Seam(RecordingCH):
                 "fm_links": [{"kind": k, "address": a} for k, a in r["fm_links"]],
                 "md_links": [dict(zip(_LINKS, x, strict=True)) for x in r["md_links"]],
             }
+            | ({"names_decisions": _names_decisions(r)} if keys else {})
             for r in rows
         ]
 
@@ -189,6 +265,40 @@ class _Seam(RecordingCH):
             rows = [r for r in rows if r["state"] == "open"]
         return [r | {"bytes": len(r["content"].encode())} for r in rows]
 
+    def _of_documents(self, table: str) -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+        """A read of `table`'s rows of the documents it names (`docs`, or the `uris` of
+        `ns`, or its `uri`): each row's newest version in the code namespaces and of the
+        edge kinds it names, then only the live ones when it says so, or the episodes
+        closed `document_deleted` since its instant; live rows first."""
+
+        def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            named = {tuple(d) for d in params.get("docs", ())} | {
+                (params.get("ns"), u) for u in params.get("uris", [params.get("uri")])
+            }
+
+            def keep(r: dict[str, Any]) -> bool:
+                return (
+                    r["org"] == params["org"]
+                    and (r["namespace"], r["source_uri"]) in named
+                    and r.get("code_namespace") in params.get("cns", [r.get("code_namespace")])
+                    and r.get("kind") in params.get("kinds", [r.get("kind")])
+                )
+
+            rows = self.newest(table, keep)
+            if "tombstoned_at IS NULL" in sql:
+                rows = [r for r in rows if r["tombstoned_at"] is None]
+            if "since" in params:
+                rows = [
+                    r
+                    for r in rows
+                    if r["closed_how"] == "document_deleted"
+                    and r["closed_at"] is not None
+                    and r["closed_at"] >= params["since"]
+                ]
+            return sorted(rows, key=lambda r: r.get("tombstoned_at") is not None)
+
+        return read
+
     def _held_by_ref(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """`held_items.held_by_ref`: the address's held rows of the references asked for,
         one page."""
@@ -200,6 +310,43 @@ class _Seam(RecordingCH):
             and r["placeholder_ref"] in params["refs"]
             and r["state"] == "held"
         ]
+
+
+# Each table's sort key: a FINAL read keeps the newest version of each.
+_KEYS = {
+    "document_parses": ("org", "namespace", "source_uri"),
+    "document_drafts": ("org", "namespace", "source_uri", "draft_id"),
+    "document_anchors": (
+        "org",
+        "code_namespace",
+        "path",
+        "qualified_name",
+        "namespace",
+        "source_uri",
+        "anchor_key",
+    ),
+    "document_links": ("org", "namespace", "source_uri", "kind", "edge_id"),
+    "document_marks": ("org", "namespace", "source_uri", "cause", "mark_id"),
+    "document_open_marks": ("org", "namespace", "source_uri", "section_key", "cause"),
+}
+# The reads of a document's code state the seam answers from what was stored: the anchor
+# rows (`document_anchors.for_documents`), the edges (`document_links.of_documents`), the
+# open marks (`document_marks.open_rows_of_documents`) and the episodes a delete closed
+# (`document_marks.closed_by_delete`). Any other read of those tables answers no rows.
+_OF_DOCUMENTS = {
+    "FROM loom.document_anchors FINAL WHERE 1 AND org = {org:String}"
+    " AND code_namespace IN {cns:Array(String)} AND namespace = {ns:String}"
+    " AND source_uri IN {uris:Array(String)}": "document_anchors",
+    "FROM loom.document_links FINAL WHERE org = {org:String}"
+    " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    " AND kind IN {kinds:Array(String)}": "document_links",
+    "FROM loom.document_open_marks FINAL WHERE org = {org:String}"
+    " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    " AND tombstoned_at IS NULL LIMIT": "document_open_marks",
+    " AND closed_how = 'document_deleted' AND closed_at >= {since:DateTime64(3)}": (
+        "document_marks"
+    ),
+}
 
 
 def _table(sql: str) -> str:
@@ -297,18 +444,29 @@ def _counted(sent: Sent) -> Counter[str]:
     return Counter(what for what, private in sent if not private)
 
 
-def _body(content: str = MINE) -> KnowledgeUpsertInput:
+def _body(content: str = MINE, **fields: Any) -> KnowledgeUpsertInput:
     return KnowledgeUpsertInput(
-        org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content=content
+        org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content=content, **fields
     )
 
 
-async def _write(seam: _Seam, content: str = MINE) -> tuple[KnowledgeUpsertOutput, Sent]:
-    """The labelled write of `content` at the hidden document's address, and the
-    statements it sent."""
+async def _sent[T](seam: _Seam, op: Callable[[], Awaitable[T]]) -> tuple[T, Sent]:
+    """`op`'s answer and the statements it sent, run as one HTTP request with its own work
+    (`request_work.http_owner`, `request_work.RequestWork`): a memo one of its reads fills
+    serves its later reads, as in a served request."""
     start = len(seam.sent)
-    out = await writes.handle_knowledge_upsert(_body(content), scope=UNSERVED)
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        out = await op()
     return out, seam.sent[start:]
+
+
+async def _write(
+    seam: _Seam, content: str = MINE, *, scope: label_scope.LabelScope = UNSERVED, **fields: Any
+) -> tuple[KnowledgeUpsertOutput, Sent]:
+    """The labelled write of `content` (and `fields`) at the hidden document's address,
+    under `scope`, and the statements it sent."""
+    body = _body(content, **fields)
+    return await _sent(seam, lambda: writes.handle_knowledge_upsert(body, scope=scope))
 
 
 def _removal_runs(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> None:
@@ -342,10 +500,19 @@ def _world(
     monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False
 ) -> tuple[DocumentWrites, _Seam]:
     """The documents in memory, under either authority, a removal that lands, and the
-    seam; `_counting` is the caller's, once its own fakes are in."""
+    seam; `_counting` is the caller's, once its own fakes are in. Under Postgres the
+    label sets are Postgres's: a read of some by id is one statement there, and finds
+    none."""
     _anchoring_reads(monkeypatch)
     docs = DocumentWrites(monkeypatch, postgres=postgres)
     _removal_runs(monkeypatch, postgres=postgres)
+    if postgres:
+
+        async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+            request_work.note_pg_statement(0.0)
+            return {}
+
+        monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     return docs, _seam(monkeypatch)
 
 
@@ -540,6 +707,25 @@ async def test_a_write_over_a_hidden_head_outdates_its_drafts_as_private_work(
     assert [p for w, p in over_hidden if w == "insert document_drafts"] == [True]
 
 
+async def _their_parse(docs: DocumentWrites, seam: _Seam, *, removed: bool) -> dict[str, Any]:
+    """The hidden document, live for the write to remove or else deleted before, whose
+    own write recorded its parse: its section has its own key, and its record counts
+    anchors, was written by an older parse version and by a clock ahead of this one.
+    Returns that record."""
+    await writes.handle_knowledge_upsert(_body(THEIRS))
+    (theirs,) = seam.tables["document_parses"]
+    theirs |= {
+        "sections": [s._replace(key="their-section") for s in theirs["sections"]],
+        "explicit_anchors": 2,
+        "parse_version": 1,
+        "version": theirs["version"] + AHEAD_NS,
+    }
+    row = docs.documents[HIDDEN[1]]
+    gone = {} if removed else {"version": row.version + 1, "superseded_at": AT}
+    docs.documents[HIDDEN[1]] = row.model_copy(update={"label_set_id": 7, **gone})
+    return theirs
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
@@ -554,21 +740,7 @@ async def test_a_write_over_a_hidden_head_anchors_as_over_no_parse_record(
     over no record, and its record goes past the hidden one's version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
-    # The hidden document's own write recorded its parse; its section has its own key.
-    await writes.handle_knowledge_upsert(_body("# Mine\n\nTheir text.\n"))
-    (theirs,) = seam.tables["document_parses"]
-    seam.tables["document_parses"] = [
-        theirs
-        | {
-            "sections": [s._replace(key="their-section") for s in theirs["sections"]],
-            "explicit_anchors": 2,
-            "parse_version": 1,
-            "version": theirs["version"] + AHEAD_NS,  # stored by a clock ahead of this one
-        }
-    ]
-    row = docs.documents[HIDDEN[1]]
-    gone = {} if removed else {"version": row.version + 1, "superseded_at": AT}
-    docs.documents[HIDDEN[1]] = row.model_copy(update={"label_set_id": 7, **gone})
+    await _their_parse(docs, seam, removed=removed)
     out, over_hidden = await _write(seam)
     mine = docs.documents[HIDDEN[1]]
     (record,) = seam.newest("document_parses", lambda r: r["source_uri"] == HIDDEN[1])
@@ -581,6 +753,555 @@ async def test_a_write_over_a_hidden_head_anchors_as_over_no_parse_record(
     assert (record["doc_version"], record["tombstoned_at"]) == (mine.version, None)
     (fresh,) = seam.newest("document_parses", lambda r: r["source_uri"] == HIDDEN[1])
     assert [s.key for s in record["sections"]] == [s.key for s in fresh["sections"]]
+
+
+def _held_by_a_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hold of the target covers the address, under every read of the target's holds."""
+
+    async def held_set(org: str, namespace: str) -> Any:
+        return SimpleNamespace(covers=lambda names, uri: True)
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+async def test_a_write_over_a_live_head_a_hold_keeps_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a live document its writer is not served, which a hold of
+    the target covers, stores its row above that document or writes anything over it:
+    the document stays under the hold with its anchors, open marks and edges at the
+    address, which a row above it would put under a document its readers are served. The
+    write is refused 422 `row_key_held`, which names no hold, and stores no document row
+    and no parse record: the hidden document's live record is still the address's
+    newest, with no tombstoned version past it."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    theirs = await _their_parse(docs, seam, removed=True)
+    before, parses = docs.documents[HIDDEN[1]], list(seam.tables["document_parses"])
+    _held_by_a_hold(monkeypatch)
+    written = len(docs.log)
+    with pytest.raises(ValidationError) as refused:
+        await _write(seam)
+    assert refused.value.extra == {"reason": "row_key_held"}
+    assert "row written" not in docs.log[written:]
+    assert docs.documents[HIDDEN[1]] == before
+    assert seam.tables["document_parses"] == parses
+    assert _record(seam) == theirs and theirs["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+async def test_a_write_over_a_live_head_an_erasure_refuses_the_removal_of_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a live document its writer is not served, whose removal an
+    erasure of that document refuses (`DocumentErased` at the tombstone's commit under
+    the Postgres authority: the erasure's Postgres step ran, its ClickHouse step not yet,
+    so the address still reads the live row), lands above that row or ends what that
+    document left: the end would outdate its drafts and store versions of its record,
+    anchors, marks and edges for a document under erasure, and the row would land above
+    a document still live in ClickHouse. The write is refused 409 (`HeadMoved`) and
+    writes nothing."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    await _their_parse(docs, seam, removed=True)
+    before, chunks = docs.documents[HIDDEN[1]], len(docs.chunks)
+    stored = {table: len(rows) for table, rows in seam.tables.items() if rows}
+    committed = documents_repo.insert_one
+
+    async def erased(row: Any, **kw: Any) -> None:
+        if row["superseded_at"] is not None and row["source_uri"] == HIDDEN[1]:
+            raise DocumentErased()
+        await committed(row, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", erased)
+    written = len(docs.log)
+    with pytest.raises(HeadMoved):
+        await _write(seam)
+    assert "row written" not in docs.log[written:]
+    assert docs.documents[HIDDEN[1]] == before
+    assert {table: len(rows) for table, rows in seam.tables.items() if rows} == stored
+    assert len(docs.chunks) == chunks
+
+
+EFFECTS_FAILED = "the effects failed"
+
+
+def _rows_pending(monkeypatch: pytest.MonkeyPatch, *, effects: bool = False) -> list[bool]:
+    """While the switch it returns holds True, each live row stored at the hidden
+    document's address commits under the Postgres authority, which the caller's world
+    holds, and is still to publish (`PublicationPending`). The write runs what follows
+    its row before it answers that refusal (`writes._after_text_commit`), its effects
+    among them, which fail unless `effects`: the address is then not yet anchored, as
+    after effects cut or failed, and the delivery worker's reconcile, or a retry of the
+    write, anchors it later. Set before `_counting` or after it: the counting wrapper
+    notes an insert that raises too."""
+    switch = [False]
+    committed = documents_repo.insert_one
+    published = document_effects.after_publish
+
+    async def insert_one(row: Any, **kw: Any) -> None:
+        await committed(row, **kw)
+        if switch[0] and row["superseded_at"] is None and row["source_uri"] == HIDDEN[1]:
+            raise PublicationPending()
+
+    async def after_publish(ctx: WriteContext) -> Any:
+        if switch[0] and not effects and ctx.source_uri == HIDDEN[1]:
+            raise RuntimeError(EFFECTS_FAILED)
+        return await published(ctx)
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(document_effects, "after_publish", after_publish)
+    return switch
+
+
+async def _still_to_publish(seam: _Seam, switch: list[bool]) -> int | None:
+    """The write with `derived_from`, by a writer served its own documents, its row
+    committed and still to publish and its effects failed, which its refusal holds for
+    its caller to raise (`PublicationPending.unapplied`). Returns the `doc_version` of
+    the address's parse record, None for none: over a hidden document the end's marker
+    (`document_parses.LEFT_BEHIND`), at an empty address none, as no effect of the write
+    ran."""
+    switch[0] = True
+    try:
+        with pytest.raises(PublicationPending) as refused:
+            await _write(seam, scope=OWN, derived_from=[])
+    finally:
+        switch[0] = False
+    assert str(refused.value.unapplied) == EFFECTS_FAILED
+    records = seam.newest("document_parses", lambda r: r["source_uri"] == HIDDEN[1])
+    return int(records[0]["doc_version"]) if records else None
+
+
+async def _reconciled(docs: DocumentWrites, seam: _Seam) -> Sent:
+    """The anchor reconcile of the address's document, as it runs once the delivery
+    worker published the row (`anchor_reconcile.focus`), and the statements it sent."""
+    row = docs.documents[HIDDEN[1]]
+    behind = ReconcileRow(
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        version=row.version,
+        revision=row.revision,
+        content_sha256=row.content_sha256,
+        tags=list(row.tags),
+        actor=row.actor,
+        superseded_at=row.superseded_at,
+        auto_anchors_off=row.auto_anchors_off,
+        hidden_json=row.hidden_json,
+        content_bytes=len(row.content.encode()),
+    )
+    start = len(seam.sent)
+    await anchor_reconcile._reconcile_rows(ORG, [behind], AnchorPassResult(), links_open=False)
+    return seam.sent[start:]
+
+
+def _record(seam: _Seam) -> dict[str, Any]:
+    (record,) = seam.newest("document_parses", lambda r: r["source_uri"] == HIDDEN[1])
+    return record
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_retry_of_a_write_still_to_publish_anchors_as_over_no_parse_record(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when a write over a document its writer is not served, whose own row commits
+    under the Postgres authority and is still to publish and whose effects failed, so the
+    address is not yet anchored, is sent again with its `derived_from`, and the retry,
+    which stores no text and applies the links (`writes._rebuild`), anchors over that
+    document's parse record: it counts a read of the record's anchor rows and of the
+    edges, and the record's section keys carry to the new document's sections. The retry
+    plans as over no record, as at an empty address, and its record goes past the hidden
+    one's version."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    switch = _rows_pending(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    theirs = await _their_parse(docs, seam, removed=removed)
+    assert await _still_to_publish(seam, switch) == document_parses.LEFT_BEHIND
+    out, over_hidden = await _write(seam, scope=OWN, derived_from=[])
+    record = _record(seam)
+    _emptied(docs, seam)
+    assert await _still_to_publish(seam, switch) is None
+    first, at_empty = await _write(seam, scope=OWN, derived_from=[])
+    assert out.outcome == "unchanged"
+    assert _counted(over_hidden) == _counted(at_empty)
+    assert out.model_dump(exclude=_DIFFER) == first.model_dump(exclude=_DIFFER)
+    assert [s.key for s in record["sections"]] == [s.key for s in _record(seam)["sections"]]
+    assert record["tombstoned_at"] is None and record["version"] > theirs["version"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_the_reconcile_of_a_write_still_to_publish_anchors_as_over_no_parse_record(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when the anchor reconcile of a write over a document its writer is not
+    served, whose own row committed under the Postgres authority and was published later
+    by the delivery worker, and whose effects failed, so the address is not yet anchored,
+    plans over that document's parse record: it reads the record's anchor rows and the
+    edges, and the record's section keys carry to the new document's sections. It plans as
+    over no record, as at an empty address, with the same statements, and its record goes
+    past the hidden one's version."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    switch = _rows_pending(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    theirs = await _their_parse(docs, seam, removed=removed)
+    assert await _still_to_publish(seam, switch) == document_parses.LEFT_BEHIND
+    mine = docs.documents[HIDDEN[1]]
+    over_hidden = await _reconciled(docs, seam)
+    record = _record(seam)
+    _emptied(docs, seam)
+    assert await _still_to_publish(seam, switch) is None
+    at_empty = await _reconciled(docs, seam)
+    assert Counter(w for w, _ in over_hidden) == Counter(w for w, _ in at_empty)
+    assert (record["doc_version"], record["tombstoned_at"]) == (mine.version, None)
+    assert [s.key for s in record["sections"]] == [s.key for s in _record(seam)["sections"]]
+    assert record["version"] > theirs["version"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_confirm_before_the_reconcile_keys_the_text_as_over_no_parse_record(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when `marks.confirm`, on a document written over one its writer is not served
+    and not yet anchored (its row still to publish, the write's effects failed), keys the
+    text from that document's parse record (`marks_confirm._sections`): it would resolve a
+    section by the hidden document's key, which the record the reconcile writes does not
+    hold. It keys the text as at an empty address."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    switch = _rows_pending(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    await _their_parse(docs, seam, removed=removed)
+    assert await _still_to_publish(seam, switch) == document_parses.LEFT_BEHIND
+    over_hidden = await marks_confirm._sections(docs.documents[HIDDEN[1]])
+    _emptied(docs, seam)
+    assert await _still_to_publish(seam, switch) is None
+    at_empty = await marks_confirm._sections(docs.documents[HIDDEN[1]])
+    assert [s.key for s in over_hidden] == [s.key for s in at_empty]
+
+
+async def _moved(seam: _Seam, src: DocumentRow) -> Sent:
+    """The statements carrying `src`'s code state to another address sends
+    (`anchoring.carry_code_state`, as `knowledge.move` runs it)."""
+    dst = src.model_copy(update={"source_uri": "kb/moved.md"})
+    at = naive_utc_now_ms()
+    _, sent = await _sent(
+        seam, lambda: anchoring.carry_code_state(src, dst, actor=src.actor, at=at)
+    )
+    return sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "deleted-before"])
+async def test_a_move_before_the_reconcile_carries_as_from_no_parse_record(
+    monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    """Fails when a move of a document written over one its writer is not served and not
+    yet anchored (its row still to publish, the write's effects failed) carries code state
+    from that document's parse record: the record counts anchors, so the move reads the
+    address's anchor rows, which a move from an address that holds no record does not. It
+    carries as from no record."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    switch = _rows_pending(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    await _their_parse(docs, seam, removed=removed)
+    assert await _still_to_publish(seam, switch) == document_parses.LEFT_BEHIND
+    over_hidden = await _moved(seam, docs.documents[HIDDEN[1]])
+    _emptied(docs, seam)
+    assert await _still_to_publish(seam, switch) is None
+    at_empty = await _moved(seam, docs.documents[HIDDEN[1]])
+    assert _counted(over_hidden) == _counted(at_empty)
+
+
+def _code_mark(at: datetime) -> Mark:
+    """An open code mark of the hidden document's section, one part for a symbol."""
+    change = PartChange(
+        key="k1",
+        kind="symbol",
+        channel="inline",
+        declared="src/billing.py#charge",
+        state="changed",
+        change_kind="body",
+        commit="c" * 40,
+        author="ada",
+        place=None,
+        was=None,
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=HIDDEN[0],
+        source_uri=HIDDEN[1],
+        cause="code",
+        section_key="their-section",
+        section_path=("Mine",),
+        section_sha256="h1",
+        at=at,
+        mark_id="their-mark",
+    )
+    assert m is not None
+    return m
+
+
+async def _their_code_state(docs: DocumentWrites, seam: _Seam, *, effects_ran: bool) -> DocumentRow:
+    """The hidden document of `_their_parse`, with an anchor row, a rests_on edge and an
+    open code mark its own write stored, then deleted: its delete's effects tombstoned the
+    row and the record, ended the edge and closed the mark `document_deleted`, at one
+    instant, or they did not run, and all of it is live. Returns the deleted document."""
+    await _their_parse(docs, seam, removed=True)
+    live = docs.documents[HIDDEN[1]]
+    at = naive_utc_now_ms()
+    anchor = anchor_row(
+        version=1,
+        org=ORG,
+        namespace=HIDDEN[0],
+        source_uri=HIDDEN[1],
+        anchor_key="k1",
+        code_namespace="",
+        path="src/billing.py",
+        qualified_name="charge",
+        anchored_commit="a" * 40,
+        baseline_commit="a" * 40,
+    )
+    edge = document_links.link_row(
+        org=ORG,
+        namespace=HIDDEN[0],
+        source_uri=HIDDEN[1],
+        kind="rests_on",
+        edge_id=str(uuid.uuid4()),
+        target_namespace="team-arch",
+        target_uri="decision:" + "a" * 16,
+        target_revision=3,
+    )
+    wave = WavePlan(anchors=[anchor], links=[edge])
+    identity = DocIdentity(live.agent, live.user_id, live.session_id)
+    wave.marks.add(ORG, identity, before=None, after=_code_mark(at), actor=live.actor)
+    await mark_writes.write_wave(wave, at=at)
+    deleted_at = naive_utc_now_ms().replace(microsecond=0)  # stored to the second
+    gone = live.model_copy(update={"version": live.version + 1, "superseded_at": deleted_at})
+    docs.documents[HIDDEN[1]] = gone
+    if effects_ran:
+        await document_effects.after_delete(
+            WriteContext.deleted(live, route="knowledge.delete", actor=live.actor)
+        )
+    return gone
+
+
+async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool) -> None:
+    """The labelled write at the address, its row's insert cut off once the end of the
+    hidden document ran: refused before the client sent it, so the row is known not to
+    have landed, or sent and answered by a failure (`ch.write_attempts`), so it may have
+    landed, and did not."""
+    stored = writes.documents_repo.insert_one
+
+    async def fails(row: Any, **_: Any) -> None:
+        with write_attempt() if sent else nullcontext():
+            raise RuntimeError("the insert was cut off")
+
+    monkeypatch.setattr(writes.documents_repo, "insert_one", fails)
+    with pytest.raises(RuntimeError, match="cut off"):
+        await _write(seam)
+    monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
+
+
+async def _end_cut(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, marker: bool) -> None:
+    """The labelled write at the address, the end of the hidden document cut off: at its
+    first insert, of the episodes of the marks it closes (`document_marks.insert`), before
+    anything of its wave lands, or once the insert of the record it stores as one no
+    parse carries on from landed and was answered by a failure. Only that one insert
+    fails, so what the end takes back lands. The end refuses the write, which stores
+    nothing."""
+    module = document_parses if marker else document_marks
+    inserted = module.insert
+    left = [1]  # the inserts still to cut
+
+    async def cut(*a: Any, **kw: Any) -> None:  # (table, rows) of the marks, (rows) of a record
+        if left and not marker and a[0] == document_marks.EPISODES:
+            left.pop()
+            raise RuntimeError("the insert was cut off")
+        await inserted(*a, **kw)
+        if left and marker and any(r["doc_version"] == document_parses.LEFT_BEHIND for r in a[0]):
+            left.pop()
+            raise RuntimeError("the insert was cut off")
+
+    monkeypatch.setattr(module, "insert", cut)
+    with pytest.raises(RuntimeError, match="cut off"):
+        await _write(seam)
+    monkeypatch.setattr(module, "insert", inserted)
+
+
+async def _first_keys(docs: DocumentWrites, seam: _Seam) -> list[str]:
+    """The section keys a first write of the hidden document's text gives, the address
+    then emptied."""
+    await writes.handle_knowledge_upsert(_body(THEIRS))
+    keys = [s.key for s in _record(seam)["sections"]]
+    _emptied(docs, seam)
+    return keys
+
+
+def _code_state(seam: _Seam) -> tuple[datetime | None, datetime | None, datetime | None]:
+    """When the hidden document's anchor row was tombstoned, its edge ended and its mark
+    closed: None for each that is live (open)."""
+    (anchor,) = seam.newest("document_anchors", lambda r: r["source_uri"] == HIDDEN[1])
+    (edge,) = seam.newest("document_links", lambda r: r["source_uri"] == HIDDEN[1])
+    (mark,) = seam.newest("document_open_marks", lambda r: r["source_uri"] == HIDDEN[1])
+    return anchor["tombstoned_at"], edge["tombstoned_at"], mark["tombstoned_at"]
+
+
+def _revive_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The restore's read of the episodes its delete closed fails: `anchoring.revive`
+    raises, which the restore logs and stands (`document_effects.guarded`)."""
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the episodes read failed")
+
+    monkeypatch.setattr(document_marks, "closed_by_delete", fails)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize(
+    ("effects_ran", "later", "revive_fails"),
+    [
+        (True, timedelta(0), False),
+        (False, timedelta(0), False),
+        (True, anchoring._REVIVE_WITHIN, False),
+        (True, timedelta(0), True),
+    ],
+    ids=["delete-effects-ran", "delete-effects-deferred", "past-the-revive-window", "revive-fails"],
+)
+async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_left(
+    monkeypatch: pytest.MonkeyPatch, effects_ran: bool, later: timedelta, revive_fails: bool
+) -> None:
+    """Fails when the parse record that ending a hidden document stores as one no parse
+    carries on from (`document_parses.left_behind`) takes an instant other than the one
+    the document's delete tombstoned it at, whether that delete's effects ran or the end
+    ran them: once a write whose row may have landed, and did not, leaves the document at
+    its address and it is restored, the restore (`anchoring.revive`) would find none of
+    the anchor rows, edges and marks that delete tombstoned, ended or closed at that
+    instant. Within the revive window all of them come back with the record, at the
+    restored version, and the restored document's parse carries the record's section
+    keys. Past it, or when the revive fails, the record stays as the end left it, none of
+    them comes back, and that parse keys the text as a first write does."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    first = await _first_keys(docs, seam)
+    hidden = await _their_code_state(docs, seam, effects_ran=effects_ran)
+    await _stored_nothing(monkeypatch, seam, sent=True)
+    left = _record(seam)
+    restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
+    docs.documents[HIDDEN[1]] = restored
+    ctx = WriteContext(
+        ORG,
+        HIDDEN[0],
+        HIDDEN[1],
+        "knowledge.restore",
+        "human:hid",
+        hidden,
+        restored,
+        inert_edges="revive",
+    )
+    if revive_fails:
+        _revive_fails(monkeypatch)
+    revive = anchoring.revive(hidden, restored, actor="human:hid", at=naive_utc_now_ms() + later)
+    ran = await document_effects.guarded(revive, ctx)
+    revived, state = _record(seam), _code_state(seam)
+    await document_effects.after_publish(ctx)
+    keys = [s.key for s in _record(seam)["sections"]]
+    gone_at = left["tombstoned_at"]
+    assert gone_at is not None and not document_parses.carried_on(left)
+    assert ran is not revive_fails
+    if later or revive_fails:
+        assert revived == left
+        assert state == (gone_at, gone_at, gone_at)
+        assert keys == first != ["their-section"]
+    else:
+        assert (revived["doc_version"], revived["tombstoned_at"]) == (restored.version, None)
+        assert document_parses.carried_on(revived)
+        assert state == (None, None, None)
+        assert keys == ["their-section"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "known-not-landed",
+        "may-have-landed",
+        "end-cut-before-its-record",
+        "end-cut-after-its-record",
+    ],
+)
+async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_its_record_says(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """Fails when the next write at a hidden document's address by that document's own
+    writer, once a write over the deleted document that stored nothing ended it, keys its
+    text other than the record that end left says. The record of this document, whose
+    delete's effects never ran, is live. A write whose row is known not to have landed
+    puts back the record the end stored as one no parse carries on from, a tombstone once
+    the end ran the delete's effects (`EndedLineage.take_back`), and an end cut before
+    that record leaves it live, so the owner's write carries its section keys. A row that
+    may have landed, or an end whose record insert may have landed, leaves it as one no
+    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
+    text as a first write does. Its record is current, at its version."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    first = await _first_keys(docs, seam)
+    theirs = await _their_parse(docs, seam, removed=False)
+    if cut.startswith("end-cut-"):
+        await _end_cut(monkeypatch, seam, marker=cut == "end-cut-after-its-record")
+    else:
+        await _stored_nothing(monkeypatch, seam, sent=cut == "may-have-landed")
+    left = _record(seam)
+    await writes.handle_knowledge_upsert(_body(THEIRS))
+    record = _record(seam)
+    marked = cut in ("may-have-landed", "end-cut-after-its-record")
+    assert (left == theirs) is (cut == "end-cut-before-its-record")
+    assert (left["tombstoned_at"] is None) is (cut == "end-cut-before-its-record")
+    assert document_parses.carried_on(left) is not marked
+    assert left["doc_version"] == (document_parses.LEFT_BEHIND if marked else theirs["doc_version"])
+    assert [s.key for s in record["sections"]] == (first if marked else ["their-section"])
+    assert (record["doc_version"], record["tombstoned_at"]) == (
+        docs.documents[HIDDEN[1]].version,
+        None,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_an_end_cut_before_its_record_leaves_the_delete_effects_to_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a deleted document its writer is not served, whose delete's
+    effects never ran (its anchor row, edge, open mark and record still live), and whose
+    end is cut off before the record it stores (here at its first insert, the episode of
+    the mark it closes), leaves that record a tombstone: the reconcile runs a deleted
+    document's effects only while its record is live, so that document's anchor row
+    would stay live, its edge live and its mark open. The record, the row, the edge and
+    the mark still read as the delete left them, and the reconcile then runs the
+    delete's effects: the anchor row tombstoned, the edge ended, the mark closed and the
+    record a tombstone."""
+    docs, seam = _world(monkeypatch)
+    await _counting(docs, seam, monkeypatch)
+    await _their_code_state(docs, seam, effects_ran=False)
+    theirs = _record(seam)
+    await _end_cut(monkeypatch, seam, marker=False)
+    left, state = _record(seam), _code_state(seam)
+    await _reconciled(docs, seam)
+    after = _record(seam)
+    assert left == theirs and left["tombstoned_at"] is None
+    assert state == (None, None, None)
+    assert None not in _code_state(seam)
+    assert after["tombstoned_at"] is not None and after["version"] > left["version"]
+    assert document_parses.carried_on(after)
 
 
 def _held_row(head: DocumentRow) -> dict[str, Any]:
@@ -678,21 +1399,20 @@ async def test_a_write_over_a_hidden_head_keeps_the_held_rows_of_its_own_values(
     row is in over it, retires the write's own held row too: the new text holds a value
     the screen held, whose row the write stored, and only the hidden document's rows go.
     The retirement deletes each held row at the address whose reference it does not
-    keep."""
+    keep, as private work."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     own = _holding(monkeypatch)
-    retired = _retirements(monkeypatch)
     seam.on("max(version) + 1) AS v", lambda sql, params: [{"v": 2}])  # `next_version`
     theirs = _held_row(_hidden(docs, removed=removed, content=f"# Theirs\n\nThe key: {HELD}\n"))
     seam.tables["knowledge_held_items"].append(theirs)
-    out, _ = await _write(seam, f"# Mine\n\nMy key: {CLOUD}\n")
+    out, sent = await _write(seam, f"# Mine\n\nMy key: {CLOUD}\n")
     assert out.outcome == "published"
-    (mine,) = [r for r in seam.tables["knowledge_held_items"] if r is not theirs]
-    assert (mine["placeholder_ref"], mine["state"], mine["removed"]) == (own, "held", 0)
-    assert retired == [({HIDDEN[1]: [own]}, True)]
-    kept = retired[0][0][HIDDEN[1]]
-    assert mine["placeholder_ref"] in kept and theirs["placeholder_ref"] not in kept
+    # What the address holds once the retirement ran: the write's own row alone.
+    (mine,) = seam.tables["knowledge_held_items"]
+    held = (mine["source_uri"], mine["placeholder_ref"], mine["state"], mine["removed"])
+    assert held == (HIDDEN[1], own, "held", 0)
+    assert [private for what, private in sent if what == "execute knowledge_held_items"] == [True]
 
 
 SHADOW = HIDDEN[0]
@@ -771,11 +1491,16 @@ async def _bulk_op(uri: str = HIDDEN[1]) -> KnowledgeBulkAddOutput:
 
 
 async def _op_world(
-    monkeypatch: pytest.MonkeyPatch, label: LabelSet, op: Callable[[str], Awaitable[Any]]
+    monkeypatch: pytest.MonkeyPatch,
+    label: LabelSet,
+    op: Callable[[str], Awaitable[Any]],
+    *,
+    postgres: bool = False,
 ) -> tuple[DocumentWrites, _Seam, dict[str, dict[str, DocumentRow]]]:
-    """`_world` with the target's and the shadow's documents apart and the op's label
-    steps; then `op` at another address, left out, reads what the op reads once."""
-    docs, seam = _world(monkeypatch)
+    """`_world`, under either authority, with the target's and the shadow's documents
+    apart and the op's label steps; then `op` at another address, left out, reads what
+    the op reads once."""
+    docs, seam = _world(monkeypatch, postgres=postgres)
     await _counting(docs, seam, monkeypatch)
     names = _two_names(docs, monkeypatch)
     _labelled_as(monkeypatch, label)
@@ -789,14 +1514,6 @@ def _theirs(**over: Any) -> DocumentRow:
     """Another label's live document at the address, in the shadow."""
     fields = {"namespace": SHADOW, "label_set_id": 7, "user_id": "hid", "superseded_at": None}
     return _doc(HIDDEN[1], **(fields | over))
-
-
-async def _sent(seam: _Seam, op: Callable[[], Awaitable[Any]]) -> tuple[Any, Sent]:
-    """`op`'s answer inside an HTTP request, as the op runs, and the statements it sent."""
-    start = len(seam.sent)
-    with request_work.http_owner({}):
-        out = await op()
-    return out, seam.sent[start:]
 
 
 @pytest.mark.asyncio
@@ -824,9 +1541,47 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
 
 
+async def _pending_op() -> None:
+    """`_upsert_op`, its row committed and still to publish (`_rows_pending`), which it
+    answers."""
+    with pytest.raises(PublicationPending):
+        await _upsert_op()
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_pending_write_removes_a_hidden_document_under_the_other_name_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.upsert` stored in the target over another label's document
+    in its derived shadow, which its writer is not served, whose row commits under the
+    Postgres authority and is still to publish, removes that document as counted work
+    before it answers its refusal, under its own claim (`writes._retire_beside`): the
+    reads of both names and its removal run only because it is there, and a write at an
+    empty address sends none of them. It goes as private work, its tombstone also still to
+    publish, and the write's effects store its parse record before the refusal."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=True)
+    switch = _rows_pending(monkeypatch, effects=True)
+    switch[0] = True
+    theirs = _theirs()
+    names[SHADOW][HIDDEN[1]] = theirs
+    _, over_hidden = await _sent(seam, _pending_op)
+    gone, mine = names[SHADOW][HIDDEN[1]], names[NS][HIDDEN[1]]
+    parsed = seam.newest(
+        "document_parses", lambda r: (r["namespace"], r["source_uri"]) == (NS, HIDDEN[1])
+    )
+    _emptied(docs, seam, names)
+    _, at_empty = await _sent(seam, _pending_op)
+    assert _counted(over_hidden) == _counted(at_empty)
+    assert [r["doc_version"] for r in parsed] == [mine.version]
+    assert gone.superseded_at is not None and gone.version > theirs.version
+    assert (mine.namespace, mine.superseded_at, mine.label_set_id) == (NS, None, 0)
+    assert ("store documents.insert_one", True) in over_hidden  # its tombstone
+
+
 async def _timed(op: Callable[[], Awaitable[Any]]) -> tuple[Any, str, int]:
     """`op`'s answer, its `Server-Timing`, and how many ClickHouse statements its work
-    counted."""
+    counted, run as one HTTP request."""
     work = request_work.RequestWork()
     with request_work.http_owner({}), request_work.bind(work):
         out = await op()
@@ -912,25 +1667,24 @@ _SETS: dict[int, list[str]] = {
 _BY_ID = {False: "read label_sets", True: "postgres statement"}
 
 
-def _sets_answered(seam: _Seam, monkeypatch: pytest.MonkeyPatch) -> None:
+def _sets_answered(seam: _Seam, monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> None:
     """A read of label sets by id (`namespace_labels.sets_by_id`) answers `_SETS`: through
-    the seam under ClickHouse, and under Postgres as one pooled statement the seam counts
-    (`request_work.note_pg_statement`)."""
+    the seam under ClickHouse, and under Postgres, in place of `_world`'s read that finds
+    none, as one statement there that the seam counts (`request_work.note_pg_statement`)."""
 
     def by_id(ids: Any) -> list[dict[str, Any]]:
         wanted = {set_ids.u64(int(i)) for i in ids}
         return [{"label_set_id": i, "input_namespaces": e} for i, e in _SETS.items() if i in wanted]
 
     seam.on("FROM loom.label_sets FINAL", lambda sql, params: by_id(params["ids"]))
-    fetch_rows = pg.fetch_rows
+    if not postgres:
+        return
 
-    async def pg_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.label_sets" not in sql:
-            return await fetch_rows(sql, *args)
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
         request_work.note_pg_statement(1.0)
-        return [r | {"label_set_id": set_ids.pg_int64(r["label_set_id"])} for r in by_id(args[2])]
+        return {r["label_set_id"]: tuple(r["input_namespaces"]) for r in by_id(ids)}
 
-    monkeypatch.setattr(pg, "fetch_rows", pg_rows)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
 
 
 def _kept_by(person: str, label: int) -> DocumentRow:
@@ -945,7 +1699,7 @@ async def _claim_world(
     id answered (`_sets_answered`)."""
     docs, seam = _world(monkeypatch, postgres=postgres)
     await _counting(docs, seam, monkeypatch)
-    _sets_answered(seam, monkeypatch)
+    _sets_answered(seam, monkeypatch, postgres=postgres)
     return seam, _two_names(docs, monkeypatch)
 
 
