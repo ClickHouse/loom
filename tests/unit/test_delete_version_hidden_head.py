@@ -1,17 +1,16 @@
-"""memory.delete_version's check over a key stored in a derived shadow, in a request whose
-label scope reads one of the shadow's label sets and not another. The check reads the
-key's newest version, and its recovery of a missing tombstone the key's head, under the
-shadow's name whatever its caller reads, so a write it did not see stays above its
+"""memory.delete_version's check over a key stored in a derived shadow, in a request
+whose label scope reads one of the shadow's label sets and not another. The check reads
+the key's newest version, and its recovery of a missing tombstone the key's head, under
+the shadow's name whatever its caller reads, so a write it did not see stays above its
 tombstone, and judges them by the request's label scope of the shadow's target, which
-also leaves out a version of the namespace itself that carries a removal entry the
-caller does not hold. A head that scope leaves out answers as no head, with the same
-statements; a newest version it leaves out answers `found=false`, as another remover's
-tombstone does. Such an answer, hidden row or not, leaves its statement counts and bytes
-read out of `Server-Timing` and its ledger row, and no audit row of the call takes a
-hidden label or removal entry. A scope
-that cannot be loaded leaves the check owed. The worker that finishes an owed check has no
-caller and judges every row. The rows live in loom.memory on clickhouse-local; the
-Postgres authority's head read is answered by a fake."""
+also leaves out a version of the namespace itself that carries a removal entry the caller
+does not hold. A head that scope leaves out answers as no head, with the same statements;
+a newest version it leaves out answers `found=false`, as another remover's tombstone
+does. Such an answer, hidden row or not, leaves its statement counts and bytes read out
+of `Server-Timing` and its ledger row, and no audit row of the call takes a hidden label
+or removal entry. A scope that cannot be loaded leaves the check owed. The worker that
+finishes an owed check has no caller and judges every row. The rows live in loom.memory
+on clickhouse-local; the Postgres authority's head read is answered by a fake."""
 
 from __future__ import annotations
 
@@ -462,9 +461,10 @@ class _Unloadable(Exception):
 async def test_a_scope_that_cannot_be_loaded_leaves_the_check_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails when the check, unable to load the label scope it judges a newer version by,
-    answers anything but the deferred 503 or marks the check done: it would answer on a
-    version it cannot tell its caller is served, and no retry or worker would run it."""
+    """Fails when the check after a written tombstone, unable to load the label scope it
+    judges a newer version by, answers anything but the deferred 503 or marks the check
+    done: it would answer on a version it cannot tell its caller is served, and no retry
+    or worker would run it. The tombstone writes the check's row with it."""
     ch = _world(monkeypatch, tmp_path / "run")
     read = time.time_ns() - 10_000_000_000
     await ch.insert("loom.memory", [_row(read, SEEN, "Tuesdays")])
@@ -473,16 +473,15 @@ async def test_a_scope_that_cannot_be_loaded_leaves_the_check_owed(
     async def unloadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         raise _Unloadable
 
-    async def written_first(existing: Any, **kw: Any) -> None:
+    async def then_written(existing: Any, **kw: Any) -> None:
+        await write_row(existing, **kw)
+        # Another writer's version commits below the tombstone just written, and from the
+        # check on, the scope cannot be loaded.
         newer = _row(int(kw["version"]) - 1_000, UNSEEN, "Thursdays")
         await KeptCH.insert(ch, "loom.memory", [newer])
-        try:
-            await write_row(existing, **kw)
-        finally:
-            # From the check on, written or refused, the scope cannot be loaded.
-            monkeypatch.setattr(label_scope, "_loader", unloadable)
+        monkeypatch.setattr(label_scope, "_loader", unloadable)
 
-    monkeypatch.setattr(hm, "_write_tombstone_row", written_first)
+    monkeypatch.setattr(hm, "_write_tombstone_row", then_written)
     with pytest.raises(hm._DeleteDeferred) as raised:
         await _as(CALLER, _delete(read))
     cause = raised.value.__cause__
@@ -774,8 +773,9 @@ async def test_every_answer_of_a_key_moved_on_withholds_its_store_parts(
     """Fails when the answer of a key that moved on names what its statements counted and
     read in `Server-Timing` or its ledger row: a newest version its caller is not served
     and another remover's tombstone both answer `found=false` after different statements,
-    so their counts would tell the two apart. A delete that stands keeps them. The newest version
-    (`newest`) is stored below the delete's tombstone, which is not in the key's history."""
+    so their counts would tell the two apart. A delete that stands keeps them. The newest
+    version (`newest`) is stored below the delete's tombstone, which is not in the key's
+    history."""
     ch = _world(monkeypatch, tmp_path / "run")
     rows = [_row(_READ, SEEN, "Tuesdays")]
     if newest is not None:

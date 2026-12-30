@@ -4067,14 +4067,16 @@ tombstoned one included.
   on, and every recovery that reads the head, holds its store figures back
   (`request_work.withhold_store_parts`): neither its `Server-Timing` nor its ledger row
   in `loom.agent_events` carries a statement count, rows or bytes read. Two channels can
-  still tell them apart: the response time, with the ledger row's timings (`latency_ms`
-  and the stage timings), and `cost.summary`, whose `compute_cpu_s` joins the ClickHouse
-  CPU of each request. A later `memory.history` of the key answers as it did before the
-  call, since the check writes back the row that was already the key's head: a head the
-  caller is not served hides the key's history, as the head check of every read of the
-  past has it. A scope that cannot be loaded fails the check, which stays owed. The
-  `delete_version_check` worker, which finishes an owed check for the system, has no
-  caller and judges every row it reads.
+  still tell them apart, and a recovery's hidden head from no head, whose read returns a
+  row in one case and none in the other: the response time, with the ledger row's
+  timings (`latency_ms`, the stage timings and `out_ch_share_wait_ms`), and
+  `cost.summary`, whose `compute_cpu_s` joins the ClickHouse CPU of each request. A
+  later `memory.history` of the key answers as it did before the call, since the check
+  writes back the row that was already the key's head: a head the caller is not served
+  hides the key's history, as the head check of every read of the past has it. A scope
+  that cannot be loaded fails the check, which stays owed. The `delete_version_check`
+  worker, which finishes an owed check for the system, has no caller and judges every
+  row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
