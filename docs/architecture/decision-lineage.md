@@ -1300,9 +1300,10 @@ rest on it (`server/knowledge/app/resting_documents.py`). Reads of
 order, 1,000 rows, then twice as many each time up to 10,000, each from the last document
 the one before took, until they hold 1,000 documents that `link_targets.readable_rows`
 lets the caller know of, or the rows end. A document the caller may not read takes no
-place among those 1,000. Each read compares its cursor column by column, so of the R
-documents resting on the keys it reads at most the R rows from its cursor on, over at most
-4 + ⌈(R − 15,000)/10,000⌉ reads. Their rows include documents the caller may not read, so
+place among those 1,000. Each read compares its cursor column by column and reads the
+rows of the keys past it, in whole granules of each part, every version and ended edge
+included; for R documents resting on the keys, the reads number at most
+5 + ⌊(R − 15,000)/10,000⌋. Their rows include documents the caller may not read, so
 these reads, and the checks and withheld-copies reads of what they found, count in no part
 of the request (`item_links_read.uncounted`). A check keeps what it notes only for a
 namespace with a document kept. The heads of the documents kept
