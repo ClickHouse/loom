@@ -266,13 +266,20 @@ describe("OrgEmbeddingEndpoint", () => {
 
   it("shows a failed content read with its Retry instead of hiding the content endpoint", async () => {
     const content: Route = { ...UNSET, role: "content", model: "bge-m3", dims: 1024 };
+    let answer: (r: Route) => void = () => {};
     vi.mocked(api.getOrgEmbeddingEndpoint)
       .mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "try again" }))
-      .mockResolvedValueOnce(content);
+      .mockReturnValueOnce(new Promise<Route>((resolve) => (answer = resolve)));
     render(<OrgEmbeddingEndpoint routeRole="content" />);
     expect(await screen.findByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await userEvent.click(retry);
+    await waitFor(() => expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledTimes(2));
+    // The section and its Retry stay while the retry is outstanding.
+    expect(screen.getByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
+    expect(retry).toBeInTheDocument();
+    answer(content);
     expect(await screen.findByText("bge-m3 (1024 dimensions)")).toBeInTheDocument();
-    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });

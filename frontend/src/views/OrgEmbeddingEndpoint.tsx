@@ -134,11 +134,15 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
   // Why the last Test failed or did not run; the next action clears it.
   const [refusal, setRefusal] = useState("");
 
+  // A failed read keeps its Retry until the next read answers.
   useAbortableEffect(
     (signal, live) => {
-      setError(null);
       getOrgEmbeddingEndpoint(org, role, { signal })
-        .then((r) => live() && setRoute(r))
+        .then((r) => {
+          if (!live()) return;
+          setRoute(r);
+          setError(null);
+        })
         .catch((e) => live() && setError(e));
     },
     [reload],

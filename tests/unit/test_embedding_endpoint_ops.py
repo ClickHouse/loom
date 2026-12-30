@@ -229,9 +229,9 @@ def test_the_content_route_names_its_model_and_never_fails_on_refused_settings(
     table, org_admin, settings_override, monkeypatch
 ) -> None:
     """Fails when the content route's read does not name the content endpoint's model, or
-    when content settings the boot allows without content namespaces (an empty model under
-    the compatible provider, a previous model without its URL) fail its read or a clear of
-    it, or a set of it answers anything but a refusal that names the setting."""
+    when a content model the boot allows without content namespaces (an empty one under
+    the compatible provider) fails its read or a clear of it, or a set of it answers
+    anything but a refusal that names the setting."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -253,12 +253,6 @@ def test_the_content_route_names_its_model_and_never_fails_on_refused_settings(
     out = _read(role="content")
     assert (out.state, out.model, out.dims) == ("not_verified", "", 0)
     with pytest.raises(ValidationError, match="LOOM_CONTENT_EMBEDDING_MODEL") as refused:
-        _set(role="content", api_key=None)
-    assert refused.value.extra["reason"] == "embedding_route_refused"
-    settings_override(content_embedding_model="bge-m3", content_embedding_previous_model="old")
-    out = _read(role="content")
-    assert (out.model, out.dims) == ("", 0)
-    with pytest.raises(ValidationError, match="PREVIOUS_BASE_URL") as refused:
         _set(role="content", api_key=None)
     assert refused.value.extra["reason"] == "embedding_route_refused"
 

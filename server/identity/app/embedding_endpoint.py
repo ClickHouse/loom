@@ -83,8 +83,7 @@ def _deployment_refusal(role: str) -> str:
             )
         try:
             settings.content_model()
-            settings.content_previous_model()
-        except ValueError as e:  # a boot with no content namespaces allows these
+        except ValueError as e:  # a boot with no content namespaces allows this
             return str(e)
         if not settings.content_embedding_max_input_tokens:
             return (
@@ -163,7 +162,7 @@ def current_space(role: str) -> str:
 
     try:
         model = settings.content_model()
-    except ValueError:  # content settings Health names as their own problem
+    except ValueError:  # a boot with no content namespaces allows this; a set says why
         return ""
     return content_space(model, settings.content_embedding_base_url)
 
