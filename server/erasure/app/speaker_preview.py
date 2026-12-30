@@ -965,8 +965,9 @@ async def _continue(
     namespace, in that of a document this call's pages name (`Resolver.add`), and, for a
     call that adds rows, in that of a document on the page it lists as recorded so far
     (`speaker_added.refuse_listed`, which also opens `added_cursor`). The listing asks
-    again once the rows are recorded (`speaker_added.listing`) and refuses then only where
-    a grant, a declaration or the record changed while the call ran."""
+    again once the rows are recorded (`speaker_added.listing`) and refuses then only
+    where a grant, a declaration or the record changed while the call ran, or a grant
+    that could not be read before the add was read after it."""
     org, preview_id = input.org, str(input.preview_id)
     record = await speaker_added.person_record(org, preview_id)
     reach = await _authorized_namespaces(

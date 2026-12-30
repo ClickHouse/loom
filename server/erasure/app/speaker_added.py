@@ -252,7 +252,8 @@ async def _reads(
 def note_unchecked() -> None:
     """The answer's `degraded` note that a grant deciding whether the caller reads or may
     erase an added row could not be read: its key answered `missing`, its row left out,
-    or its row labelled `not_erased_outside`."""
+    its row labelled `not_erased_outside`, or the page a call lists was not judged whole
+    before the call recorded a row."""
     degradations.partial("erasure", "added_rows_unchecked", "a grant could not be read")
 
 
@@ -831,9 +832,9 @@ async def refuse_listed(org: str, preview_id: str, cursor: str | None) -> None:
     page as recorded so far. Every row recorded before the call that its listing shows
     is on that page: a row the call adds moves recorded rows off the page's end, never
     onto it, and each document the call records is in a namespace `Resolver.add` asks
-    for. No row past the page is read, and no head or text: a call whose rows move a
-    document of such a namespace off the page is refused here though its own listing
-    would not show it, as the call that lists the next page is."""
+    for. No row past the page is judged, and no head or text is read: a call whose rows
+    move a document of such a namespace off the page is refused here though its own
+    listing would not show it, as a call that only lists from the same cursor is."""
     page, _more = await _listed_page(org, preview_id, cursor)
     shown = await _shown(org, page)
     await refuse_hidden_classes(org, _document_namespaces(shown), PREVIEW_OP)
@@ -850,11 +851,11 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
     withholds from the caller now (a copy whose source is unverified, or one the caller's
     label scope leaves out), as a key sent now would answer `missing`. A field class
     hidden from the request in the namespace of a document the caller is shown refuses
-    the call before a text is read (`refuse_hidden_classes`): the lines are not masked.
-    A call that adds rows asks this of the page as recorded before it records one
-    (`refuse_listed`), so the check here refuses such a call only where a grant, a
-    declaration or the record changed while it ran; the rows it recorded stay in the
-    record."""
+    the call before a text is read (`refuse_hidden_classes`): the lines are not masked. A
+    call with `preview_id` that adds rows asks this of the page as recorded before it
+    records one (`refuse_listed`), so the check here refuses such a call only where a
+    grant, a declaration or the record changed while it ran, or a grant that could not be
+    read before the add was read after it; the rows it recorded stay in the record."""
     rows = await _shown(org, page)
     await refuse_hidden_classes(org, _document_namespaces(rows), PREVIEW_OP)
     current: dict[tuple[str, str], _Current] = {}

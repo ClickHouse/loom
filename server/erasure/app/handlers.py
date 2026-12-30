@@ -1215,7 +1215,8 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     carried = person.loom_users if person is not None else ()
     read = await _read_pages(export, sections, cursor.after if cursor else None)
     # A person's fields, beside the sections on its first page. Every read of the page
-    # comes before its first audit row: one that refuses or fails leaves none written.
+    # comes before its first `memory.sensitive_read` row: one that refuses or fails
+    # leaves none of those written.
     person_fields: dict[str, Any] = {}
     if person is not None and cursor is None:
         person_fields = person_export.fields(person, await person_export.matched_ids(person))

@@ -1493,21 +1493,22 @@ caller no longer reads, or never did, is left out of the list, its text unread, 
 added it. So is a row carrying a removal the caller's label scope does not hold, by the
 removals the record kept, a row deleted since included (`speaker_added._shown`), and a
 row a read withholds from the caller now, a copy or a row its label scope leaves out: a
-key sent now would answer `missing`, so the list names it no more than a read would. A
-call reads one page of 500 recorded rows: a page the caller is shown none of lists none
+key sent now would answer `missing`, so the list names it no more than a read would. The
+listing reads one page of 500 recorded rows: a page the caller is shown none of lists none
 and still names the next, so the list never ends early and no call reads more than a
-page's heads. The cursor in `added_next` holds the last row read, sealed for its purpose
-under the signing root (`secrets_at_rest.seal_handle`), so it names no row to whoever
-holds it, and opens only for the preview it was issued for. The hash still covers every
-recorded row. A namespace whose grant could
-not be read is read as one the caller does not read: its keys answer `missing` and its
-rows are left out, and the answer's `degraded` notes say rows went unchecked, the request
-counted as the server's failure. A memory id sent with no namespace whose holder's grant
-could not be read answers `missing` with the same note, which names no id. A call that
-only lists a later page (`added_cursor` and no pages) answers `preview_sha256` `''` and
-counts the rows without reading them, so a client that follows every page reads the
-record once: it keeps the hash of the call that added the last pages, which covers every
-row.
+page's heads. A call with `preview_id` that adds rows reads the same page once more before
+it records one, for its cursor and the field classes
+([field classes](sharing.md#field-classes)). The cursor in `added_next` holds the last row
+read, sealed for its purpose under the signing root (`secrets_at_rest.seal_handle`), so it
+names no row to whoever holds it, and opens only for the preview it was issued for. The
+hash still covers every recorded row. A namespace whose grant could not be read is read as
+one the caller does not read: its keys answer `missing` and its rows are left out, and the
+answer's `degraded` notes say rows went unchecked, the request counted as the server's
+failure. A memory id sent with no namespace whose holder's grant could not be read answers
+`missing` with the same note, which names no id. A call that only lists a later page
+(`added_cursor` and no pages) answers `preview_sha256` `''` and counts the rows without
+reading them, so a client that follows every page reads the record once: it keeps the hash
+of the call that added the last pages, which covers every row.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from

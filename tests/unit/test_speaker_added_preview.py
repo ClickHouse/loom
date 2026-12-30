@@ -454,24 +454,31 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     field classes of the page it lists, as recorded so far, before it records a row.
     Fails when such a call, refused for a class hidden in `b` where the page holds a
     document or for a cursor this op did not issue, changes the record or the added
-    rows' part of the hash, or reads a head; when the same call is not served, with its
-    row recorded, once the grant lists the class; or when the check reads a recorded row
-    past the page the call lists."""
-    one, two = "doc://made-up/one", "doc://made-up/two"
+    rows' part of the hash, or reads a head; when the refusal for the class names
+    neither the op nor the namespace; when a call that adds rows through a
+    `carried_cursor` alone is not refused the same way; when a call made while the
+    classes of `b` cannot be read answers other than 503 `field_classes_unavailable`,
+    changes the record or reads a head; when the same call is not served, with its row
+    recorded, once the grant lists the class; when a call is refused for a document of
+    `b` its caller is not shown, lists it or does not record its own row; or when the
+    check reads a recorded row past the page the call lists."""
+    one, two, three = "doc://made-up/one", "doc://made-up/two", "doc://made-up/three"
     monkeypatch.setitem(TEXTS, ("a", one), f"owner: {EMAIL}")
     monkeypatch.setitem(TEXTS, ("b", two), f"owner: {EMAIL}")
+    monkeypatch.setitem(TEXTS, (NS, three), f"owner: {EMAIL}")
     parties_world(
         monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
     )
     read: list[tuple[str, tuple[str, ...]]] = []
     heads = docs.derived_heads
+    unread: set[str] = set()  # the namespaces the caller does not read
 
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         read.append((ns, tuple(uris)))
         return await heads(org, ns, uris)
 
     async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
-        return ns == NS or role == Role.VIEWER
+        return ns not in unread and (ns == NS or role == Role.VIEWER)
 
     async def administers(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
         return ns == NS
@@ -479,6 +486,17 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
 
+    async def unreadable(org: str, subject: str) -> grant_cache.GrantMap:
+        raise ConnectionError("down")
+
+    def for_the_class(found: AuthInsufficientError) -> None:
+        assert found.status_code == 403
+        assert found.extra == {"reason": "field_class_not_granted"}
+        assert "erasure.speaker_preview" in found.message and "namespace 'b'" in found.message
+
+    # A completed erasure whose copy of its record holds a document of the searched
+    # namespace, and the call that carries it into this record.
+    carrying = _carrying(world, monkeypatch, {(NS, "drive://eng/sheet"): "document"}, [])
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
     monkeypatch.setattr(authz, "row_reach", reads)
     monkeypatch.setattr(authz, "row_in_scope", administers)
@@ -515,8 +533,24 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     read.clear()
     with pytest.raises(AuthInsufficientError) as refused:
         await preview(PAGES[0])
-    assert refused.value.status_code == 403
-    assert refused.value.extra == {"reason": "field_class_not_granted"}
+    for_the_class(refused.value)
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # A call that adds rows through a `carried_cursor` alone is refused the same way.
+    with pytest.raises(AuthInsufficientError) as carried:
+        await preview(carried_cursor=carrying.arguments["carried_cursor"])
+    for_the_class(carried.value)
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # The classes of `b` unreadable: the call answers 503, with nothing recorded and no
+    # head read.
+    monkeypatch.setattr(grant_cache, "grant_map", unreadable)
+    with pytest.raises(field_masking.FieldClassesUnavailable) as unavailable:
+        await preview(PAGES[0])
+    assert unavailable.value.status_code == 503
+    assert unavailable.value.extra["reason"] == "field_classes_unavailable"
     assert world.item_store == stored and read == []
     assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
 
@@ -538,9 +572,22 @@ async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_
     assert set(added()) == {("a", one), ("b", two), (NS, "drive://eng/sheet")}
     assert await speaker_added.added_part(ORG, PREVIEW_ID) != part
 
-    # The check reads the page the call lists and no row past it: with the class hidden
-    # again, a call whose page ends before the document of `b` is served and records.
+    # Only the rows the caller is shown are judged: with the class hidden again and `b`
+    # not read by the caller, a call that adds a document of the searched namespace is
+    # served, lists no row of `b` and records its row.
     monkeypatch.setattr(grant_cache, "grant_map", no_grants)
+    unread.add("b")
+    shown = await preview(AddedRowsPage(namespace=NS, documents=[three]))
+    assert [(r.namespace, r.key) for r in shown.added_rows] == [
+        ("a", one),
+        (NS, three),
+        (NS, "drive://eng/sheet"),
+    ]
+    assert (NS, three) in added()
+    unread.clear()
+
+    # The check reads the page the call lists and no row past it: with the class still
+    # hidden, a call whose page ends before the document of `b` is served and records.
     monkeypatch.setattr(ar, "ADDED_LISTED", 1)
     out = await preview(AddedRowsPage(namespace=NS, documents=["drive://eng/hidden"]))
     assert [(r.namespace, r.key) for r in out.added_rows] == [("a", one)]
