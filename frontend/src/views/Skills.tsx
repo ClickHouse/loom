@@ -944,7 +944,7 @@ function SkillPage({ address }: { address: string }) {
         )}
         <StaleBadges codes={staleCodes} />
       </PageHeader>
-      {team && <RetryNamespaceAccess key={namespace} read={roleRead} namespace={namespace} />}
+      {detail && team && <RetryNamespaceAccess key={namespace} read={roleRead} namespace={namespace} />}
       <StaleMeanings codes={staleCodes} className="mb-3" />
       {forkAgain && (
         <div className="mb-3">

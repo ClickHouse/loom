@@ -4,6 +4,7 @@ import type { NamespaceRoleRead } from "../lib/namespaceRole";
 import { rolePerRow } from "../lib/role";
 import { forgetUnreadRoles } from "../lib/sharedReads";
 import { recoverMemberships } from "../lib/recoverMemberships";
+import { retrySignInCheck } from "../lib/tokenElsewhere";
 import { focusViewHeading } from "../lib/place";
 import { useIdentity, useStore } from "../lib/state";
 import { BusyButton } from "./ui/BusyButton";
@@ -29,6 +30,12 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
   async function retry() {
     setPhase("checking");
     try {
+      const checking = retrySignInCheck();
+      if (checking) {
+        await checking;
+        setPhase(useStore.getState().myNamespaces ? "ready" : "failed");
+        return;
+      }
       forgetUnreadRoles(org);
       const rows = await recoverMemberships(org);
       setPhase(unreadRole(rows) ? "failed" : "ready");

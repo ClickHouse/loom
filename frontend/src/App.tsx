@@ -37,7 +37,6 @@ import {
   needsMemoryNamespace,
   needsNamespace,
   reachableNamespaces,
-  roleWord,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -49,7 +48,6 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { entry, pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
-import { allows, isMinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -580,41 +578,27 @@ export default function App() {
           };
           try {
             const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
-            // Keep approvals in the list until the notice is ready. A reload while
-            // reading the grant pages must leave the next boot a request to announce.
+            // Leave a notice for a reload during the grant read. Its suffix keeps
+            // a new request for the same role distinct from the one that ended.
             const notices = ended.flatMap(({ namespace, asked }) => {
               const row = mine.find((m) => m.namespace === namespace && m.status !== "pending" && !m.pending_role);
               if (!row || row.role === "jwt" || row.inherited) return [];
-              return [{ namespace, role: row.role, kind: row.kind, asked, key: entry(namespace, asked) }];
+              return [{ namespace, role: row.role, kind: row.kind, asked, key: `${entry(namespace, asked)}::notice` }];
             });
             localStorage.setItem(PENDING_KEY, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
             if (!notices.length) return;
             window.addEventListener("pagehide", onHide);
-            const { grantOrigin } = await import("./lib/grantPages");
-            for (const { namespace: ns, role, kind, asked, key } of notices) {
-              const origin = await grantOrigin({ org: effectiveOrg, namespace: ns }, w.subject || "").catch(() => null);
+            const { requestNotice } = await import("./lib/grantPages");
+            for (const item of notices) {
+              const { key } = item;
+              const notice = await requestNotice(effectiveOrg, w.subject || "", item);
               // A cancelled fetch can still settle as the browser closes the page.
               if (leaving || signIn !== latestSignIn.current || storedToken() !== sent) return;
               // Another tab may have withdrawn this request or filed a new one.
               const remaining = readWaiting(PENDING_KEY);
               if (!remaining?.includes(key)) continue;
               localStorage.setItem(PENDING_KEY, JSON.stringify(remaining.filter((e) => e !== key)));
-              if (origin?.self) continue;
-              const granter = origin?.granter ?? "";
-              const word = (value: string) => roleWord(kind, value);
-              if (isMinRole(asked) && allows(asked, role)) {
-                toast(
-                  granter
-                    ? `${granter} approved your ${word(asked)} request on ${ns}`
-                    : `Your ${word(asked)} request on ${ns} was approved`,
-                  "ok",
-                );
-              } else if (granter) {
-                toast(
-                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(role)} there`,
-                  "info",
-                );
-              }
+              if (notice) toast(notice.message, notice.tone);
             }
           } catch {
             /* notification check is best-effort */

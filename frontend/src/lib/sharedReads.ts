@@ -66,8 +66,18 @@ export function forgetUnreadRoles(org: string): void {
   if (cache.get(key)?.memberships?.token_roles_read === false) forgetShared(key);
 }
 
+let checkingIdentity: (() => boolean) | undefined;
+
+/** A new sign-in may keep the page, but its membership list needs its own claims. */
+export function pauseMemberships(whileChecking: () => boolean): void {
+  invalidateShared();
+  checkingIdentity = whileChecking;
+}
+
 /** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
+  if (checkingIdentity?.()) return Promise.reject(new Error("Checking the new sign-in."));
+  checkingIdentity = undefined;
   // A second token for the same person may carry narrower roles. Check both an
   // answer already held and one that all the page's panels are still waiting for.
   const sent = storedToken();

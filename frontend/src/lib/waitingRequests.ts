@@ -12,7 +12,8 @@ export function pendingKey(subject: string | undefined, org: string): string {
   return `loom_pending_v2_${encodeURIComponent(org)}/${encodeURIComponent(subject || "")}`;
 }
 
-/** One recorded request: `<namespace>::<role asked for>`. */
+/** One recorded request: `<namespace>::<role asked for>`. Boot appends `::notice`
+ *  while reading who granted it. Both forms keep the namespace and role first. */
 export const entry = (ns: string, role: string) => `${ns}::${role}`;
 export const namespaceOf = (e: string) => e.split("::")[0];
 

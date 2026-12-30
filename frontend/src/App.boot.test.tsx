@@ -429,12 +429,12 @@ describe("boot order", () => {
       () => window.dispatchEvent(new Event("pagehide")),
     );
     await until(() => grantsRead(read, "lab"));
-    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["lab::writer"]);
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["lab::writer::notice"]);
     expect(screen.queryByText("ann approved your writer request on lab")).toBeNull();
   });
 
-  it("keeps a request withdrawn or filed while it reads a granter", async () => {
-    // lab was approved since the last visit; ops still waits.
+  it.each(["beta", "lab"])("keeps a request withdrawn or filed while it reads a granter on %s", async (next) => {
+    // A writer request on lab ended. A second one can ask for the same role.
     localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
     const granter = deferred();
     const read = vi.fn(async (input: RequestInfo | URL) => {
@@ -448,33 +448,47 @@ describe("boot order", () => {
       if (path === "namespace.list_mine")
         return json({
           ...GENERIC,
-          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+          rows: [
+            ...MINE,
+            member("lab", next === "lab" ? "viewer" : "writer"),
+            { ...member("ops", "viewer"), pending_role: "writer" },
+          ],
         });
       if (path === "grants.list") return granter.promise;
       if (path === "namespace.cancel_request")
         return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
       if (path === "namespace.join")
-        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
+        return json({ joined: false, namespace: next, role: "writer", status: "pending", requested_role: "writer" });
       return json(GENERIC);
     });
     vi.stubGlobal("fetch", read);
     render(<App />);
     await until(() => read.mock.calls.some(([u]) => String(u).includes("grants.list")));
     // A reload before the grant answers must leave the next boot a request to announce.
-    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toContain("lab::writer");
-    // While lab's granter is read, the person withdraws ops and files a request on beta.
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toContain("lab::writer::notice");
+    // While lab's granter is read, the person withdraws ops and files a request on the other namespace or again on lab.
     await act(async () => {
       await withdrawRequest(ORG, "ops");
-      await joinMembership(ORG, "beta", { role: "writer" });
+      await joinMembership(ORG, next, { role: "writer" });
     });
     granter.resolve(
       json({
         ...GENERIC,
-        rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+        rows: [
+          {
+            subject: "alice",
+            role: next === "lab" ? "viewer" : "writer",
+            status: "active",
+            granted_by: "ann",
+            granted_at: "",
+          },
+        ],
       }),
     );
-    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+    await settle(4);
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([`${next}::writer`]);
+    if (next === "lab") expect(screen.queryByText(/request on lab/)).toBeNull();
+    else expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
   });
 
   it("keeps a request withdrawn or filed while it reads the membership list", async () => {

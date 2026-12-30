@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { recoverMemberships } from "./recoverMemberships";
+import { whoamiWhenReady } from "./session";
+import { heldRole } from "./role";
+import { invalidateShared } from "./sharedReads";
 import { useStore } from "./state";
-import { tokenChangedElsewhere } from "./tokenElsewhere";
+import { retrySignInCheck, tokenChangedElsewhere } from "./tokenElsewhere";
 
 // Another tab signs the same person in again: their new whoami decides the page's roles,
 // though the membership read after it fails.
@@ -9,13 +13,13 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   storedToken: () => "same-person",
   ownsToken: () => true,
-  listMine: async () => {
+  listMine: vi.fn(async () => {
     throw new Error("list_mine is down");
-  },
+  }),
 }));
 vi.mock("./session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session")>()),
-  whoamiWhenReady: async () => ({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] }),
+  whoamiWhenReady: vi.fn(async () => ({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] })),
   sessionEndedNote: () => {},
 }));
 
@@ -31,6 +35,64 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
+  it.each(["pending", "unavailable", "retried"])(
+    "blocks role checks while replacement claims are %s",
+    async (state) => {
+      vi.useFakeTimers();
+      const previous = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"] };
+      const scoped = { ...previous, roles: [], ns_roles: { team: "viewer" } };
+      const grant = row("team", "admin");
+      const unread = Object.assign([{ ...grant, token_role: null }], { token_roles_read: false });
+      const mine = vi.mocked(listMine).mockClear().mockResolvedValue(unread);
+      let ready!: (w: WhoAmI) => void;
+      const verify = vi.mocked(whoamiWhenReady);
+      if (state !== "pending") verify.mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(scoped);
+      else
+        verify.mockReturnValueOnce(
+          new Promise<WhoAmI>((resolve) => {
+            ready = resolve;
+          }),
+        );
+      useStore.setState({
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        whoami: previous,
+        myNamespaces: [grant],
+        sessionExpired: false,
+      });
+      const change = tokenChangedElsewhere("same-person", null);
+      try {
+        if (state !== "pending") await change;
+        const answer = await recoverMemberships("dev").catch(() => null);
+        const { whoami, myNamespaces } = useStore.getState();
+        expect(whoami).toMatchObject({ subject: "ada", org: "dev" });
+        expect(whoami && heldRole(whoami, myNamespaces, "team")).toBeNull();
+        expect(answer).toBeNull();
+        expect(myNamespaces).toBeNull();
+        expect(mine).not.toHaveBeenCalled();
+        if (state === "unavailable") {
+          await vi.advanceTimersByTimeAsync(30_000);
+        } else if (state === "retried") {
+          await retrySignInCheck();
+          expect(vi.getTimerCount()).toBe(0);
+        } else {
+          ready(scoped);
+          await change;
+        }
+        expect(useStore.getState().whoami).toBe(scoped);
+        expect(useStore.getState().myNamespaces).toBe(unread);
+        expect(heldRole(scoped, unread, "team")).toBeNull();
+      } finally {
+        ready?.(scoped);
+        await change;
+        vi.useRealTimers();
+        mine.mockReset();
+        verify.mockReset();
+        invalidateShared();
+        useStore.setState({ whoami: null, myNamespaces: null });
+      }
+    },
+  );
+
   it("drops what the org admin role reached or was refused once the same person's whoami lacks it", async () => {
     const own = row("team", "admin");
     useStore.setState({
