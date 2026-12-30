@@ -1674,9 +1674,11 @@ def _current(r: dict[str, Any], now: datetime) -> bool:
     )
 
 
-def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
+    """A row read at a namespace's keys, under the namespace it is stored in, a derived
+    shadow's with its label set: a read that serves it notes both for its run's record."""
     return record_kinds.KindHead(
-        namespace=namespace,
+        namespace=str(r["namespace"]),
         agent=str(r["agent"]),
         user_id=str(r["user_id"]),
         session_id=str(r["session_id"]),
@@ -1692,6 +1694,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
         source_class=str(r["source_class"]),
+        label_set_id=int(r.get("label_set_id") or 0),
     )
 
 
@@ -1707,9 +1710,10 @@ async def kind_heads(
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
-    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
-    duplicate or a proposal too), expired or past its validity or not, as a worklist
-    ranking lists them.
+    their value, each under the namespace it is stored in, a derived shadow's row with its
+    label set, which a read that serves it notes for its run's record. With `held`, every
+    row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a proposal
+    too), expired or past its validity or not, as a worklist ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
@@ -1814,7 +1818,7 @@ async def _kind_heads(
     if served:
         for r in rows:
             audit_label.note({**r, "org": org})
-    return [_kind_head(namespace, r) for r in rows]
+    return [_kind_head(r) for r in rows]
 
 
 # not settings: a user's experiment keys read in one namespace, and the namespaces read
