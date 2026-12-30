@@ -1286,64 +1286,80 @@ The other labelled tables follow the same placement:
   still stands. A statement that only names keys or versions, or reads a fact of a key's
   whole history (whether any version is `high`, the newest version an expiry anonymized),
   reads the names alone, and the text of a version is read again under the whole
-  condition. The bounds a read at a past time judges a key by (`past_time.bounds_and_heads`)
-  take its newest version, its newest delete, the next version above the bound and the
-  newest version's content and status from the versions the condition admits. A hidden
-  version under the key's other name, above every version the reader reads, then neither
-  makes the history look current for a readable head whose history row is missing (the
-  key answers `pending`), nor changes `since` or `superseded_at`. The rule dates a status
-  by the version below among those versions (`status_dated`), and of rows that share a
-  version it walks one the condition admits first (`app.past_time.judge`). The statement
-  that names the keys of `memory.list` at a past time (`past_time.scope_reduction`) tests
-  the whole condition on each version too, and names a key only when the condition admits
-  a version of it that may decide at the bound. With `known_as_of` alone that is the key's
-  head then. With `as_of` it is the head too when every row of the head version starts by
-  the world time, to the second (its stated start, else its temporal anchor, else the
-  key's first write), and for every world time past the end of a `DateTime` column;
-  otherwise, and for every world time before 1970, it is any live version not below the
-  key's last delete then. A bounded correction does not change which: `memory.amend`
-  writes the copy above it with a start no earlier than the span's end, and writes both in
-  one microsecond. Where rows share a version, one the condition admits is enough, and the
+  condition. The bounds a read at a past time judges a key by
+  (`past_time.bounds_and_heads`) take its newest version, its newest delete, the next
+  version above the bound, the newest version's content and status, and its first write
+  from the versions the condition admits. A hidden version under the key's other name,
+  above every version the reader reads, then neither makes the history look current for a
+  readable head whose history row is missing, nor changes `since` or `superseded_at`: the
+  key answers `pending` on a read by key, on the head check of a search, and on
+  `memory.history`, which then lists none of its versions (`app.past_time.history_guard`).
+  A hidden version first written before the bound does not make a key with no version then
+  answer `not_retained`. The rule dates a status by the version below among those versions
+  (`status_dated`), lifts a version's start to the end of a bounded correction's span only
+  when the correction is the version below it among them, and of rows that share a version
+  walks one the condition admits first (`app.past_time.judge`). The statement that names
+  the keys of `memory.list` at a past time (`past_time.scope_reduction`) tests the whole
+  condition on each version too, and names a key only when the condition admits a version
+  of it that may decide at the bound. With `known_as_of` alone that is the key's head
+  then. With `as_of` it is the head too when every row of the head version starts by the
+  world time, to the second (its stated start, else its temporal anchor, else the key's
+  first write), and for every world time past the end of a `DateTime` column; otherwise,
+  and for every world time before 1970, it is any live version not below the key's last
+  delete then. A bounded correction does not change which: `memory.amend` writes the copy
+  above it with a start no earlier than the span's end, and writes both in one
+  microsecond. Where rows share a version, one the condition admits is enough, and the
   head the statement tests, whether its rows differ (the page's `below_precision`) and its
   count of rows are those of the rows the condition admits (`past_time._reduced`). A
   hidden row of the head's version then neither turns down a head the reader reads nor
   flags the key. Under a scope that reads no label column the statement tests nothing by
-  label, since the names admit every row it reads. A key left out takes no place among
-  the keys a page names and checks, so the page sends the statements, with their
-  parameters, and answers with the coverage of a namespace without it. The statement that
-  reads the heads the history holds no row of (`past_time.heads_behind`) counts only the
-  history rows the condition admits, so a key whose versions are all hidden, with a
-  readable head today the history lacks, adds a `pending` gap as it does in a namespace
-  without those versions. For a list it also reads the readable heads of the keys the
-  naming statement leaves out for a hidden version that decides at the bound, where a
-  namespace without the hidden versions names the key: the readable versions alone pass
-  the naming statement's test. It counts such a key as `pending` when that head is above
-  every history row the condition admits, and as `retention_window` when the window
-  removes that head (`past_time._WINDOW_DUE`). The head check answers before the label
-  check, so a read by key answers so, and the namespace without the hidden versions
-  counts the key so. For that it aggregates the versions in the page's range by key, as
-  the naming statement does, and holds no more than that statement over the same range.
-  Both statements still read every version in the scope's range, hidden ones included,
-  with their label columns, and the naming statement with `as_of` their start columns
-  too, so the rows and bytes they add to `Server-Timing` still grow with hidden
-  versions. Some keys whose deciding version is hidden are still
-  named, read and then dropped: with `as_of`, a key whose head starts after the world
-  time and whose readable live version does not decide, which also answers with a `cut`
-  gap and counts toward the 1,000 keys a page judges without listing when its 256 newest
-  counted versions are hidden and none of them decides. A key readable at the bound whose
-  every head today is hidden is named too, and the head check drops it. One key the read
-  lists is not named: a hidden version a restore wrote with a
-  snapshot's older first write, the head at the bound, whose first write the retention
-  window has passed but not that of a readable version below it. The read drops the
-  restored version before the rule runs and serves the one below, while the statement
-  judges the restored head. Where the namespace's history starts, which a read at a past
-  time reports as `before_retained_history` and `retained_from`, is read under the whole
-  condition on each version (`past_time.oldest_version`, `before_retained_history`), and a
-  read that found only versions the condition leaves out at the bound asks it as a read
-  that found none. Those statements pass over the versions the condition leaves out, so
-  they run as private work under the op's name and count in no `Server-Timing`. The
-  statements that read the versions of a key a read asks for (`past_time.versions_at`),
-  its bounds (`past_time.bounds_and_heads`) and the identity a read by key widens to
+  label, since the names admit every row it reads. A key left out takes no place among the
+  keys a page names and checks, so the page sends the statements, with their parameters,
+  and answers with the coverage of a namespace without it. The statement that reads the
+  heads the history holds no row of (`past_time.heads_behind`) counts only the history
+  rows the condition admits, so a key whose versions are all hidden, with a readable head
+  today the history lacks, adds a `pending` gap as it does in a namespace without those
+  versions. For a list it also reads the readable heads of the keys the naming statement
+  leaves out for a hidden version that decides at the bound, where a namespace without the
+  hidden versions names the key: the readable versions alone pass the naming statement's
+  test, and the condition admits one of them that may decide (`past_time._admitted` over
+  those versions). It counts such a key as `pending` when that head is above every history
+  row the condition admits, and as `retention_window` when the window removes that head
+  (`past_time._WINDOW_DUE`), whenever that head was first written, since that namespace
+  names the key for its life at the bound. The head check answers before the label check,
+  so a read by key answers so, and that namespace counts the key so. Under a user erasure
+  the fence drops such a key when a readable version of it at or below the bound was
+  written by a consolidation, as that namespace's read drops it
+  (`past_time.Head.consolidated`). Only a key with a hidden version counted at the bound
+  can be such a key, so the statement groups by key those keys alone, found in the
+  partitions written by the settle window after the bound: it reads the history's range
+  three times, the third time only those partitions, and holds one row a grouped key
+  beside the set of the history's keys. Two counts of a page still differ from that
+  namespace's. A key so counted takes no place among the 1,000 keys a page judges without
+  listing, where that namespace names and judges it. Under a per-item scope the statement
+  keeps such a key by the label columns of its head today (`keeps`), where that
+  namespace's page judges it by its newest readable version at the bound (`lists`), which
+  differ when the key's label set changed between the two. Both statements still read
+  every version in the scope's range, hidden ones included, with their label columns, and
+  the naming statement with `as_of` their start columns too, so the rows and bytes they
+  add to `Server-Timing` still grow with hidden versions. Some keys whose deciding version
+  is hidden are still named, read and then dropped: with `as_of`, a key whose head starts
+  after the world time and whose readable live version does not decide, which also answers
+  with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its
+  256 newest counted versions are hidden and none of them decides. A key readable at the
+  bound whose every head today is hidden is named too, and the head check drops it. One
+  key the read lists is not named: a hidden version a restore wrote with a snapshot's
+  older first write, the head at the bound, whose first write the retention window has
+  passed but not that of a readable version below it. The read drops the restored version
+  before the rule runs and serves the one below, while the statement judges the restored
+  head. Where the namespace's history starts, which a read at a past time reports as
+  `before_retained_history` and `retained_from`, is read under the whole condition on each
+  version (`past_time.oldest_version`, `before_retained_history`), and a read that found
+  only versions the condition leaves out at the bound asks it as a read that found none.
+  Those statements pass over the versions the condition leaves out, so they run as private
+  work under the op's name and count in no `Server-Timing`. The statements that read the
+  versions of a key a read asks for (`past_time.versions_at`), its bounds
+  (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
   judge the version that decides whatever the caller may read: the bytes read that
   `Server-Timing` sums for such a key grow with its hidden versions by design. A read by

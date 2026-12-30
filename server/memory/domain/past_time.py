@@ -203,14 +203,14 @@ def decide[R: HeldVersion](
     `exact_version` asks for that one revision whatever came after it. `truncated`
     says `rows` holds only the newest versions up to the caller's bound. `readable` holds
     the rows of `rows` the caller may read, every one when None: a status is dated by the
-    version below among those alone (`_status_dated`), so one the caller may not read
-    dates none."""
+    version below among those alone (`_status_dated`), and the start of a version is
+    lifted to the end of a bounded correction's span only when the version below it among
+    those is the correction, so one the caller may not read changes neither."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
-    dated_by = (
-        newest_first
-        if readable is None
-        else sorted(readable, key=lambda r: r.version, reverse=True)
-    )
+    held = None if readable is None else list(readable)
+    dated_by = newest_first if held is None else sorted(held, key=lambda r: r.version, reverse=True)
+    # The rows the caller may read, by identity: rows that share a version may differ.
+    kept = None if held is None else {id(r) for r in held}
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:
         start, basis = world_start(row)
@@ -273,7 +273,7 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        below = live[i + 1] if i + 1 < len(live) else None
+        below = next((r for r in live[i + 1 :] if kept is None or id(r) in kept), None)
         if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
             # The copy `memory.amend` writes two stamps above a correction holds from the
             # span's end at the earliest, whatever start the build that wrote it gave it.
