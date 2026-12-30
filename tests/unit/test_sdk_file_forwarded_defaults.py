@@ -837,3 +837,113 @@ def test_a_forwarded_literal_cannot_be_reassigned_before_a_guard(
         .replace("    parcel =", "    if threshold is None: raise ValueError\n    parcel =")
     )
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "wrapper,direct,passed,setup,expected",
+    [
+        ("", ", backup=None", "", "", ()),
+        ("", "", "", "backup = None", ()),
+        ("", "", "", "backup = order", ()),
+        (", fallback=None", ", *, backup", ", backup=fallback", "", ()),
+        (", fallback", ", *, backup", ", backup=fallback", "", _PAIR),
+        (", fallback", ", *, backup", ", backup=fallback", "backup = None", ()),
+    ],
+)
+def test_the_checked_object_needs_a_live_input(
+    wrapper: str, direct: str, passed: str, setup: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True" + wrapper)
+        .replace("verify=False", "verify=False" + direct)
+        .replace("verify=verify)", "verify=verify" + passed + ")")
+        .replace("parcel.inspect(order,", "parcel.inspect(backup,")
+    )
+    if setup:
+        source = source.replace("if verify:", setup + "\n    if verify:")
+    receiver = _RECEIVER.replace("if order.ready:\n            ", "").replace(
+        "if not check_labels", "if order is None or not check_labels"
+    )
+    _check_bindings(source, expected=expected, receiver=receiver)
+
+
+@pytest.mark.parametrize("before", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "order.labels = []",
+        "order.ready = False",
+        "alias = order\n    alias.labels = []",
+        "setattr(order, 'ready', False)",
+        "order.labels.clear()",
+        "order.labels[:] = []",
+        "if len(order.labels) > 1: raise RuntimeError",
+        "if not order.ready: raise RuntimeError",
+        "assert strict",
+        "try:\n        raise ValueError\n    finally:\n        pass",
+    ],
+)
+def test_the_input_and_the_failure_must_reach_the_guard(before: str, statement: str) -> None:
+    source = _SOURCE.replace("verify=True", "verify=True, strict=False").replace(
+        "verify=False", "verify=False, strict=False"
+    )
+    _check_bindings(source.replace(before, statement + "\n    " + before))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "saved = other.inspect",
+        "parcel.validate(order, order.limit, True)",
+        "result = parcel.validate(order, order.limit, True)",
+        "validate(order)",
+        "prepare(order.labels)",
+    ],
+)
+def test_an_earlier_check_can_explain_the_failure(call: str) -> None:
+    _check_bindings(_SOURCE.replace("if verify:", call + "\n    if verify:"))
+
+
+def test_a_changed_attribute_can_feed_a_local_in_the_delegate() -> None:
+    receiver = _RECEIVER.replace(
+        "if len(order.labels)", "box = order.box\n        if len(box.labels)"
+    )
+    _check_bindings(_SOURCE, receiver=receiver, expected=_PAIR)
+    _check_bindings(
+        _SOURCE.replace("if verify:", "order.box = other\n    if verify:"), receiver=receiver
+    )
+
+
+@pytest.mark.parametrize(
+    "runtime,initializer,expected",
+    [
+        ("current = CurrentOrder()", "", _PAIR),
+        ("current = None", "", ()),
+        ("current = CurrentOrder()\ncurrent = None", "", ()),
+        ("current = CurrentOrder()", "from . import dispatch\ndispatch.current = None", ()),
+    ],
+)
+def test_a_runtime_input_must_have_one_live_binding(
+    runtime: str, initializer: str, expected: tuple[str, ...]
+) -> None:
+    source = "from .runtime import current\n" + _SOURCE.replace(
+        "parcel.inspect(order,", "parcel.inspect(current,"
+    )
+    _check_bindings(
+        source,
+        initializer,
+        expected,
+        **{"shop/runtime.py": "from carriers import CurrentOrder\n" + runtime + "\n"},
+    )
+
+
+def test_large_preambles_cannot_expand_the_control_flow_search() -> None:
+    source = _SOURCE.replace("    if verify:", "    note = 0\n" * 1024 + "    if verify:")
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize(
+    "expression", ["order.ready in ()", "order.ready and False", "order.ready == False == True"]
+)
+def test_an_unproven_guard_cannot_select_the_delegate(expression: str) -> None:
+    _check_bindings(_SOURCE, receiver=_RECEIVER.replace("order.ready", expression))

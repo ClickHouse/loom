@@ -168,7 +168,9 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
     return None if isinstance(value, ast.expr) else bool(value)
 
 
-def _blocked(body: list[ast.stmt], known: Mapping[str, object], depth: int = 0) -> bool:
+def _blocked(
+    body: list[ast.stmt], known: Mapping[str, object], earlier: set[str], depth: int = 0
+) -> bool:
     if depth > 8:
         return True
     for step in body:
@@ -179,39 +181,94 @@ def _blocked(body: list[ast.stmt], known: Mapping[str, object], depth: int = 0) 
         exits = {
             branch
             for branch, steps in ((True, step.body), (False, step.orelse))
-            if _blocked(steps, known, depth + 1)
+            if _blocked(steps, known, earlier, depth + 1)
         }
         if not exits:
             continue
         choice = _truth(step.test, known)
         if choice in exits or len(exits) == 2:
             return True
-        # A condition made only of known values must be decidable.
-        if choice is None and all(
-            node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)
-        ):
-            return True
+        if choice is None:
+            # An earlier exit on the same field could explain the failure.
+            earlier.update(n.attr for n in ast.walk(step.test) if isinstance(n, ast.Attribute))
+            if all(node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)):
+                return True
     return False
 
 
-def _unobstructed(
-    fn: _Function, writes: Counter[str], values: Mapping[str, object], flag: str, *names: str
-) -> bool:
-    # Even an unchanged boolean default can select an earlier exit.
+def _setup(
+    fn: _Function,
+    writes: Counter[str],
+    values: Mapping[str, object],
+    flag: str,
+    source: str,
+    receiver: str = "",
+    constructor: ast.Call | None = None,
+    method: str = "",
+) -> set[str] | None:
+    """Accept local setup and conditional result configuration before the call."""
+    # Bound the control flow analysis even if several wrappers share this body.
+    reads = methods = 0
+    for count, node in enumerate(ast.walk(fn), 1):
+        if count > 1024 or isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr)):
+            return None
+        reads += _name(node) == flag
+        methods += isinstance(node, ast.Attribute) and node.attr == method
     flags = {key for key, value in values.items() if isinstance(value, bool)}
     known = {k: v for k, v in values.items() if writes[k] == 1 and not isinstance(v, ast.expr)}
-    return (
-        not fn.decorator_list
-        and not fn.args.posonlyargs
-        and all(writes[n] == 1 for n in (*flags, *names))
-        and not _blocked(fn.body[:-1], known)
-        and sum(_name(n) == flag for n in ast.walk(fn)) == 1
-        and not any(
-            isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom, ast.Return))
-            for step in fn.body[:-1]
-            for n in ast.walk(step)
-        )
-    )
+    earlier: set[str] = set()
+    body = _body(fn)[: -2 if receiver else -1]
+    if (
+        fn.decorator_list
+        or fn.args.posonlyargs
+        or any(writes[n] != 1 for n in flags)
+        or (receiver and writes[receiver] != 1)
+        or (method and methods != 1)
+        or reads != 1
+        or _blocked(body, known, earlier)
+    ):
+        return None
+    pending = list(body)
+    top_level = set(body)
+    while pending:
+        step = pending.pop()
+        match step:
+            case ast.If(test, yes, no):
+                pending.extend(yes)
+                pending.extend(no)
+                value = test
+            case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
+                if not isinstance(target, (ast.Name, ast.Attribute)):
+                    return None
+                while isinstance(target, ast.Attribute):
+                    earlier.add(target.attr)
+                    target = target.value
+                if not isinstance(target, ast.Name):
+                    return None
+            case ast.Expr(ast.Call(ast.Attribute(obj, _)) as value) if (
+                receiver and step not in top_level
+            ):
+                while isinstance(obj, ast.Attribute):
+                    obj = obj.value
+                if _name(obj) != receiver:
+                    return None
+            case ast.Pass() | ast.Raise():
+                continue
+            case _:
+                return None
+        if value is None:
+            continue
+        uses_input = calls = False
+        for node in ast.walk(value):
+            if isinstance(node, ast.Call) and node is not constructor:
+                calls = True
+            if isinstance(node, ast.Attribute) and receiver and _name(node.value) == receiver:
+                earlier.add(node.attr)
+            if isinstance(node, ast.Name) and node.id == source:
+                uses_input = True
+        if uses_input and (calls or isinstance(value, ast.Name)):
+            return None
+    return earlier
 
 
 def _computed(fn: _Function, name: str, writes: int) -> set[str]:
@@ -239,6 +296,8 @@ def _computed(fn: _Function, name: str, writes: int) -> set[str]:
 class _Arguments(NamedTuple):
     literals: dict[str, ast.Constant]
     fields: set[str]
+    earlier: set[str]
+    imported: str
 
 
 def _keyword_literals(
@@ -248,7 +307,7 @@ def _keyword_literals(
     call: ast.Call,
     outer: Counter[str],
     inner: Counter[str],
-) -> _Arguments | None:
+) -> tuple[dict[str, ast.Constant], set[str]] | None:
     """Carry explicit values and defaults through unchanged parameters."""
     names = {k.arg: k.value.id for k in call.keywords if k.arg and isinstance(k.value, ast.Name)}
     if len(call.keywords) > 16:
@@ -296,7 +355,7 @@ def _keyword_literals(
         if not isinstance(supplied, ast.Constant):
             return None
         literals[key] = supplied
-    return _Arguments(literals, fields)
+    return literals, fields
 
 
 def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _Arguments] | None:
@@ -346,26 +405,37 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
         outer[direct.name]
         or inner[_name(direct.returns)]
         or any(outer[name] != 1 for arg in passed.values() if (name := _name(arg)) in left)
-        or not _unobstructed(wrapper, outer, left, flag)
-        or not _unobstructed(direct, inner, effective, flag, receiver)
         or not (call := _call(invocation))
         or not isinstance(call.func, ast.Attribute)
         or _name(call.func.value) != receiver
+        or len(call.args) != 1
+        or not (obj := _name(call.args[0]))
         or len(call.keywords) < 2
-        or sum(
-            isinstance(node, ast.Attribute) and node.attr == call.func.attr
-            for node in ast.walk(direct)
-        )
-        != 1
     ):
+        return None
+    source = _name(passed.get(obj))
+    required = {a.arg for a in wrapper.args.args + wrapper.args.kwonlyargs} - left.keys()
+    if obj in passed:
+        if obj in right or inner[obj] != 1 or source not in required or outer[source] != 1:
+            return None
+    elif inner[obj]:
         return None
     for step in direct.body[:-2]:
         name, expr = _assigned(step)
         if name == receiver and isinstance(expr, ast.Call):
             if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
                 return None
+            before = _setup(wrapper, outer, left, flag, source or obj)
+            setup = _setup(direct, inner, effective, flag, obj, receiver, expr, call.func.attr)
+            if before is None or setup is None:
+                return None
             arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
-            return (expr, invocation, arguments) if arguments else None
+            if arguments:
+                return (
+                    expr,
+                    invocation,
+                    _Arguments(*arguments, before | setup, "" if source else obj),
+                )
     return None
 
 
@@ -441,13 +511,49 @@ def _constructed(
     )
 
 
+def _imported_input(trees: Mapping[str, ast.Module], path: str, name: str) -> bool:
+    """A runtime object can also come from a unique sibling module binding."""
+    tree = trees[path]
+    if not _unique(tree, name):
+        return False
+    for node in tree.body:
+        if (
+            not isinstance(node, ast.ImportFrom)
+            or node.level != 1
+            or not node.module
+            or not node.module.isidentifier()
+            or not any(a.name == name and not a.asname for a in node.names)
+        ):
+            continue
+        target = path.rpartition("/")[0] + "/" + node.module + ".py"
+        sibling = trees.get(target)
+        if (
+            not sibling
+            or not _eligible(target)
+            or not named_import(tree, path, target, name, trees.keys())
+        ):
+            return False
+        for step in sibling.body:
+            key, value = _assigned(step)
+            if key == name and isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+                factory = value.func.id
+                return _unique(sibling, name, factory) and any(
+                    isinstance(item, ast.ImportFrom)
+                    and not item.level
+                    and any(a.name == factory and not a.asname for a in item.names)
+                    for item in sibling.body
+                )
+    return False
+
+
 def _rejection(
     fn: _Function, inputs: set[str], keywords: Mapping[str, ast.expr]
-) -> tuple[str, bool] | None:
+) -> tuple[str, bool, set[str]] | None:
     """A check must reject the collection supplied to the guarded call."""
     if _bindings(fn)["len"] or not inputs:
         return None
-    objects = set(inputs)
+    objects = dict.fromkeys(inputs, "")
+    fields: set[str] = set()
     values: dict[str, ast.expr] = {
         name: d for name, d in _defaults(fn).items() if isinstance(d, ast.Constant)
     }
@@ -455,10 +561,10 @@ def _rejection(
     checked: set[str] = set()
     for step in _body(fn):
         match step:
-            case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), _)) if (
+            case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), attr)) if (
                 source in inputs and alias not in objects and alias not in keywords
             ):
-                objects.add(alias)
+                objects[alias] = attr
                 continue
             case ast.If(condition, [ast.Return() | ast.Raise() as action], []):
                 pass
@@ -478,6 +584,7 @@ def _rejection(
                     | ast.Compare(ast.Name(key), [ast.Eq()], [ast.Constant(0)])
                 ):
                     if key in objects:
+                        fields.add(objects[key])
                         continue
                     value = values.get(key)
                     if value is None:
@@ -496,8 +603,9 @@ def _rejection(
                 ):
                     continue
                 case ast.Compare(
-                    ast.Attribute(ast.Name(obj), _), [ast.NotEq()], [ast.Constant()]
+                    ast.Attribute(ast.Name(obj), attr), [ast.NotEq()], [ast.Constant()]
                 ) if obj in objects:
+                    fields.update((objects[obj], attr))
                     continue
                 case ast.Compare(
                     ast.Call(ast.Name("len"), [ast.Attribute(ast.Name(obj), field)], []),
@@ -510,6 +618,7 @@ def _rejection(
                     and keywords.keys() <= checked
                     and rejected is None
                 ):
+                    fields.update((objects[obj], field))
                     if (isinstance(op, ast.Gt) and count == 1) or (
                         isinstance(op, ast.GtE) and count == 2
                     ):
@@ -521,7 +630,8 @@ def _rejection(
                 case _:
                     return None
         if rejected:
-            return rejected
+            fields.discard("")
+            return *rejected, fields
     return None
 
 
@@ -625,19 +735,30 @@ def _delegate(
     method: _Function,
     params: frozenset[str],
     items: tuple[tuple[str, ast.expr], ...],
-) -> tuple[_Declaration, str, bool, str] | None:
+) -> tuple[_Declaration, str, bool, set[str], str] | None:
     keywords = dict(items)
     inputs = set(params.difference(keywords))
     body = _body(method)
+    guard = ""
     if body and isinstance(body[0], ast.If):
-        test = body[0].test
-        subject = test.left if isinstance(test, ast.Compare) else test
-        if (
-            body[0].orelse
-            or not isinstance(subject, ast.Attribute)
-            or _name(subject.value) not in inputs
-        ):
+        match body[0].test:
+            case ast.Attribute() as subject:
+                pass
+            case ast.Compare(
+                ast.Attribute() as subject, [ast.Eq() | ast.NotEq()], [ast.Constant()]
+            ):
+                pass
+            case ast.Compare(
+                ast.Attribute() as subject,
+                [ast.In()],
+                [ast.Set(choices) | ast.Tuple(choices) | ast.List(choices)],
+            ) if choices and all(isinstance(item, ast.Constant) for item in choices):
+                pass
+            case _:
+                return None
+        if body[0].orelse or _name(subject.value) not in inputs:
             return None
+        guard = subject.attr
         body = body[0].body
     helper = ""
     for step in body:
@@ -666,6 +787,8 @@ def _delegate(
         ):
             return None
         rejection = _rejection(fn, inputs, keywords)
+        if rejection and guard:
+            rejection[2].add(guard)
         return (row, *rejection, helper) if rejection else None
     return None
 
@@ -770,10 +893,14 @@ def sites(
             or _bindings(trees[owner.path])["len"]
             or not _imports(trees, outer.path, owner)
             or not _constructed(trees, outer.path, owner, constructor)
+            or arguments.imported
+            and not _imported_input(trees, inner.path, arguments.imported)
             or not (rejection := delegate_check(row.path, method, frozenset(bound), items))
         ):
             continue
-        delegate, subject, empty, helper = rejection
+        delegate, subject, empty, fields, helper = rejection
+        if not arguments.earlier.isdisjoint(fields | arguments.fields | {row.name, delegate.name}):
+            continue
         words = tuple(terms(subject))
         if len(words) == 1 and any(
             kw.arg
@@ -788,6 +915,8 @@ def sites(
                 bindings = {owner.name}
                 if helper:
                     bindings.add(helper)
+                if arguments.imported:
+                    bindings.add(arguments.imported)
                 if isinstance(constructor.func, ast.Attribute):
                     bindings.update((_name(constructor.func.value), constructor.func.attr))
                 pending.append((site, (outer, inner, row, delegate), bindings, arguments.fields))
