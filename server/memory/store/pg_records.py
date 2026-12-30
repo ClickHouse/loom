@@ -554,14 +554,16 @@ _WRITER_LIVE = (
     f"AND NOT {_KEPT_ROW})"
 )
 # The memory head of head `r`'s writer at its key that its record is read by, as
-# `_WRITER_HEAD_COLUMNS` FROM loom.memory_current m `_WRITER_HEAD_OF`: the writer's live
-# shared row in the derived shadow, where a labelled write stores the row that keeps the
-# record live (`_WRITER_LIVE`), else its row under the namespace. It is read as a row of the
-# namespace the record is kept in, with its removals and without its label set and entries,
-# which only a shadow's rows take: on ClickHouse a decision's record carries its row's
-# removals alone (`decision._write_decision`). Each statement names the table itself, so
-# the census of label reads (`tests/unit/label_reads.py`) sees the read in a module that
-# imports it.
+# `_WRITER_HEAD_COLUMNS` FROM loom.memory_current m `_WRITER_HEAD_OF`: the writer's newest
+# shared version under either name, live first, deleted or not. A labelled write stores
+# the row in the derived shadow and deletes the namespace's version, so the shadow's
+# version, live or deleted after it, is the newer, and its removals hide the record; a
+# person's kept version, its person's own, is never read. It is read as a row of the
+# namespace the record is kept in, with its removals and without its label set and
+# entries, which only a shadow's rows take: on ClickHouse a decision's record carries its
+# row's removals alone (`decision._write_decision`). Each statement names the table
+# itself, so the census of label reads (`tests/unit/label_reads.py`) sees the read in a
+# module that imports it.
 _WRITER_HEAD_COLUMNS = (
     "SELECT r.namespace AS namespace, m.memory_id, m.content_sha256, "
     "CASE WHEN m.namespace = r.namespace THEN m.row "
@@ -572,8 +574,8 @@ _WRITER_HEAD_OF = (
     f"AND m.namespace IN (r.namespace, r.namespace || '{SHADOW_SUFFIX}') "
     "AND m.memory_key = r.memory_key AND m.agent = r.identity_agent "
     "AND m.user_id = r.user_id AND m.session_id = r.session_id "
-    f"AND (m.namespace = r.namespace OR (m.row->>'tombstoned_at' IS NULL AND NOT {_KEPT_ROW})) "
-    "ORDER BY m.namespace = r.namespace LIMIT 1"
+    f"AND (m.namespace = r.namespace OR NOT {_KEPT_ROW}) "
+    "ORDER BY (m.row->>'tombstoned_at' IS NULL) DESC, m.version DESC LIMIT 1"
 )
 # The label fields of that head, as a record write reads the head it replaces and a
 # retirement the heads it deletes: its record is read by that row (`_served`), and the
@@ -608,9 +610,9 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     values appended to `args`. Its record is a typed copy of its writer's memory row at the
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with: the
-    writer's live shared row in the derived shadow when a labelled write stored it there,
-    else its row under the namespace (`_WRITER_HEAD_OF`). '' when the scope leaves out no row
-    of the namespace."""
+    writer's newest shared version at the key under the namespace or its derived shadow,
+    live first, deleted or not (`_WRITER_HEAD_OF`). '' when the scope leaves out no row of
+    the namespace."""
     scope = await label_scope.scope(org, [namespace])
     if not scope.narrows:
         return ""

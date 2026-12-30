@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
+from server.core.naming import RESERVED_NAME_PATTERN, target_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
@@ -25,15 +26,15 @@ from server.memory.store.sql import SHARED_ROW_SQL
 # not a setting: the orgs one read of the namespace directory takes
 ORGS_READ: Final = 100_000
 
-# Each open row's owner tags joined to the bound (tag, person) pairs, by place (the bound
-# namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
-# person (`uniqExact` over its sort key), however many of the person's keys it holds, and
-# the oldest by said time names the person's entry, ties broken by key then id, with its
-# whole writer, since rows of one key from other writers may name other owners, and the
-# class that row stores, which its decision is read by. FINAL keeps each row's newest
-# version, so a tag a later write replaced matches nothing.
+# Each open row's owner tags joined to the bound (tag, person) pairs, in the bound namespace
+# (`count_by_owner`): a row counts once per person (`uniqExact` over its sort key), however
+# many of the person's keys it holds, and the oldest by said time names the person's entry,
+# ties broken by key then id, with its whole writer, since rows of one key from other
+# writers may name other owners, and the class that row stores, which its decision is read
+# by. FINAL keeps each row's newest version, so a tag a later write replaced matches
+# nothing.
 _COUNT: Final = f"""
-SELECT /*place*/ AS place, o.person AS person,
+SELECT {{place:String}} AS place, o.person AS person,
        uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open,
        min(m.said) AS oldest_at,
        argMin(m.memory_key, (m.said, m.memory_key, m.memory_id)) AS oldest_key,
@@ -52,6 +53,22 @@ FROM (
 INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
 GROUP BY place, person
 ORDER BY oldest_at, person, place"""
+# The same pairs' open rows over every namespace of the org, a derived shadow's counted in
+# its target's, labelled or not, by place and person (`open_by_target`): the decision
+# cascade's gauge, which an operator reads and which carries no content. A mirror, a code
+# store and the org's vocabulary are no place.
+_BY_TARGET: Final = f"""
+SELECT m.place AS place, o.person AS person,
+       uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open
+FROM (
+  SELECT {target_sql()} AS place, namespace, agent, user_id, session_id, memory_key,
+         arrayJoin(arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags)) AS tag
+  FROM loom.memory FINAL
+  WHERE org = {{org:String}} AND NOT match({target_sql()}, {{reserved:String}}) AND /*open*/
+) AS m
+INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
+GROUP BY place, person
+ORDER BY place, person"""
 
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> str:
@@ -141,7 +158,7 @@ async def open_owned_rows(
 
 
 class OwnerCount(NamedTuple):
-    namespace: str  # one namespace's read counts its shadow's rows in it
+    namespace: str  # the namespace read, its shadow's rows counted in it
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
@@ -153,36 +170,28 @@ class OwnerCount(NamedTuple):
 
 async def count_by_owner(
     org: str,
-    namespace: str | None,
+    namespace: str,
     owners: Mapping[str, int],
     *,
     ch: _CHClient | None = None,
 ) -> list[OwnerCount]:
     """The open decisions of each person among `owners` (an owner tag to the number of the
-    person it names, each above 0), oldest first, under the request's label condition: in
-    `namespace`, one count per person, or with None one per person and namespace of `org`.
-    One namespace's condition also lets in the rows of its derived shadow the request
-    reads, which count in the namespace's; an org-wide one reads no shadow. One statement;
-    none for no owners."""
+    person it names, each above 0) in `namespace`, one count per person, oldest first,
+    under the request's label condition, which also lets in the rows of its derived
+    shadow the request reads: they count in the namespace's. One statement; none for no
+    owners."""
     if not owners:
         return []
-    params: dict[str, Any] = {"org": org}
-    if namespace is None:
-        place = "m.namespace"
-    else:
-        params["place"] = namespace
-        place = "{place:String}"
+    params: dict[str, Any] = {"org": org, "place": namespace}
     tags = sorted(owners)
     pairs = ch_params.bound_rows(
         params, "owners", ("tag", "person"), ("String", "UInt32"), [(t, owners[t]) for t in tags]
     )
     sql = await label_scope.filled(
-        _COUNT.replace("/*place*/", place)
-        .replace("/*open*/", open_owned_sql(params, tags))
-        .replace("/*owners*/", pairs),
+        _COUNT.replace("/*open*/", open_owned_sql(params, tags)).replace("/*owners*/", pairs),
         params,
         org=org,
-        targets=None if namespace is None else [namespace],
+        targets=[namespace],
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
@@ -198,6 +207,26 @@ async def count_by_owner(
         )
         for r in rows
     ]
+
+
+async def open_by_target(
+    org: str, owners: Mapping[str, int], *, ch: _CHClient | None = None
+) -> list[tuple[str, int, int]]:
+    """(namespace, person, open) for each person among `owners` (an owner tag to the number
+    of the person it names, each above 0) and namespace of `org` holding their open
+    decisions, the rows of a namespace's derived shadow counted in the namespace's, labelled
+    or not: the decision cascade's gauge, which carries no content (`_BY_TARGET`). One
+    statement; none for no owners."""
+    if not owners:
+        return []
+    params: dict[str, Any] = {"org": org, "reserved": RESERVED_NAME_PATTERN}
+    tags = sorted(owners)
+    pairs = ch_params.bound_rows(
+        params, "owners", ("tag", "person"), ("String", "UInt32"), [(t, owners[t]) for t in tags]
+    )
+    sql = _BY_TARGET.replace("/*open*/", open_owned_sql(params, tags)).replace("/*owners*/", pairs)
+    rows = await (ch or _default_client()).query_all(sql, params)
+    return [(str(r["place"]), int(r["person"]), int(r["open"])) for r in rows]
 
 
 async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:

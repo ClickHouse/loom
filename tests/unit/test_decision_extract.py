@@ -124,6 +124,7 @@ def _row(key: str, **over: Any) -> _Row:
         status="active",
         entities=[],
         reach_removed=[],
+        input_namespaces=(),
     )
     base.update(over)
     base.setdefault("memory_id", f"id-{key}-{base['agent']}")
@@ -512,8 +513,10 @@ class _World:
             return [CorpusChunk(uri, 0, BODY, ("Spilling", "Final DISTINCT"))]
 
         async def writer(org, ns, key, ch=None):
+            # Live while its writer's row stands under the namespace or its derived shadow.
             world.writer_reads.append(key)
-            here = any(r.memory_key == key and r.namespace == ns for r in world.rows)
+            names = (ns, f"{ns}~derived")
+            here = any(r.memory_key == key and r.namespace in names for r in world.rows)
             return world.records[key][0] if key in world.records and here else None
 
         def same(ident, r):
@@ -6243,6 +6246,27 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     report = await _run()
     assert report.records == [] and world.recorded == [] and world.deletes == []
     assert report.races == [f"{_key(c)}: deleted since the run read it"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_candidate_over_the_extractors_decision_stored_in_the_shadow_leaves_it(
+    monkeypatch, dry_run: bool
+) -> None:
+    """The candidate's key holds the extractor's own decision, whose row a labelled write
+    stored in the namespace's derived shadow; its record stays in the namespace, live
+    while that row stands. The run reads no row there. Fails when it records the
+    candidate over the key, which memory.set would land beside the shadow's row over text
+    the run never read, deletes anything, or reports the decision as deleted since the
+    run read it: it is left whole, as `deferred`, with why."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), namespace="ns~derived")
+    report = await _run(dry_run=dry_run)
+    assert world.recorded == [] and world.deletes == [] and report.races == []
+    (rec,) = report.records
+    assert (rec.memory_key, rec.action) == (_key(c), "deferred")
+    assert rec.note.startswith("a labelled write stored it apart")
 
 
 @pytest.mark.asyncio

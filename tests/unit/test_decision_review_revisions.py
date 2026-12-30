@@ -552,10 +552,11 @@ async def test_a_caller_not_served_a_shadow_decision_is_answered_as_for_a_missin
     out (`reads.live_heads`), so either no namespace holds the id for the caller (`none`),
     or the namespace does, as a revision that moved the id leaves it under both names,
     and the read by id finds no head the caller reads (`namespace`). Fails when the answer
-    differs from the one for an id no namespace holds, in its detail or its
-    `Server-Timing` store parts, which a missing row's answer leaves out; when anything
-    is written or audited; or when a read beyond the lookup by id runs before the
-    refusal, which no missing id costs."""
+    differs from the one for an id with nothing to serve under the same holder (one no
+    namespace holds, or one whose namespace holds no live head, a decision deleted
+    since): in its detail, its `Server-Timing` store parts, which a missing row's answer
+    leaves out, or the reads it makes before the refusal; or when anything is written or
+    audited."""
     from server.core import request_work
 
     _stored_in_shadow(people, monkeypatch)
@@ -585,14 +586,17 @@ async def test_a_caller_not_served_a_shadow_decision_is_answered_as_for_a_missin
             withheld = request_work.store_parts_withheld()
         return e.value.to_detail(), withheld, list(calls)
 
+    served = dr.live_head_by_id
     if holder == "none":
         people.m.op.held.clear()
     else:
         monkeypatch.setattr(dr, "live_head_by_id", unread)
     hidden = await send()
-    people.m.op.held.clear()
+    if holder == "namespace":
+        monkeypatch.setattr(dr, "live_head_by_id", served)
+        del people.m.op.world.heads[MID]
     missing = await send()
-    assert hidden[:2] == missing[:2] and hidden[1]
+    assert hidden == missing and hidden[1]
     assert hidden[2] == (
         ["namespace_for_id"] if holder == "none" else ["namespace_for_id", "live_head_by_id"]
     )

@@ -5749,6 +5749,7 @@ ac01a7123177	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String}
 ac0f7fea4442	WITH ( SELECT groupArray((subject, relation, object, weight, facet_only)) FROM ( SELECT subject, relation, object, sum(co_occur) AS weight, countIf(provenance != ?) = ? AS facet_only FROM loom.entity_
 ac113311e99d	SELECT org, namespace, hold_no, state, reason, targets, placed_by, placed_at, updated_by, updated_at, released_by, released_at, erased_at, version FROM loom.legal_holds FINAL WHERE org = {org:String}
 ac12484ebc62	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
+ac18ff23572a	SELECT m.place AS place, o.person AS person, uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open FROM ( SELECT replaceRegexpOne(namespace, ?, ?) AS place, namespace, agent,
 ac1a35d8876e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 ac1bdbfc7678	DELETE FROM loom.item_links WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String} AND (namespace, owner_uri, asserter, relation, to_key, from_key) IN {keys:Array(Tuple(St
 ac1d838387d8	SELECT namespace, memory_key, groupArray(toString(memory_id)) AS mids, max(pinned) AS pinned, max(evidence_count) AS evidence_count, max(reinforcement_count) AS reinforcement_base FROM loom.memory FIN
@@ -7948,7 +7949,6 @@ ecb3d4c672c5	SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(?))), max(vers
 ecbcf4ca3679	SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash FROM loom.audit_log WHERE org = {org:String} AND namespace IN {ns_list:Array(String)} ORDER BY ts DESC, request_id DESC, row
 ecc4ad5f336b	SELECT namespace, state_key, state_value, detail FROM loom.code_index_state FINAL WHERE org = {org:String} AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}
 ecca5dfd1b39	DELETE FROM loom.label_item_sets WHERE org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)} AND item_set_id IN {sets:Array(UInt64)} SETTINGS lightweight_deletes_sync = ?
-ecd4b24e59a2	SELECT m.namespace AS place, o.person AS person, uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open, min(m.said) AS oldest_at, argMin(m.memory_key, (m.said, m.memory_key, m
 ecd8a2930232	SELECT namespace, source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND em
 ecdc68c592b2	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 ecde991d1c1b	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r

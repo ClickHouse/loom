@@ -272,9 +272,13 @@ write and the requirement, hypothesis and experiment ops pass those of the row t
 records](#typed-records)). A removal the row takes after its record was written leaves
 the stored record as it was, so while the record is its key's active record,
 `memory.record.query`, at present and at a past time, and `memory.record.history` judge it
-by that row too, as the Postgres reads judge a head: they serve no version of a record
-whose writer's row, its newest version at the key, deleted or not, the request's label
-scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
+by that row too: they serve no version of a record whose writer's row under the record's
+namespace, its newest version at the key, deleted or not, the request's label scope leaves
+out (`record_query.hidden_records`). The Postgres reads judge a head by its writer's
+newest shared version at the key under the namespace or its derived shadow, live first,
+deleted or not (`pg_records._WRITER_HEAD_OF`), so a decision whose row a labelled write
+moved into the shadow is judged there by the shadow's row, and on ClickHouse by the
+version the move deleted in the namespace. The check reads the writer and key of
 each active record asked, then those rows' label columns, two reads for the whole page,
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
@@ -778,14 +782,19 @@ the namespace. A decision's record is kept in the namespace whichever name holds
 and stays live while its writer's shared row is live under either name: the reads of a
 record's live writer, the check a decision write makes once its record is written and the
 retirements that follow a delete or a supersede read both names, and a person's kept
-version keeps no record live (`records._LIVE_KIND_ROWS`, `pg_records._WRITER_LIVE`). The
-record carries that row's removals on ClickHouse, and a Postgres head is read by them: by
-the writer's live shared row in the shadow, else its row in the namespace, read as a row
-of the namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). The
-review queue and the trust fields read the caller's grants on the namespace, and offer,
-refuse and name on a decision stored in a shadow what they do on one stored in the
-namespace, `owner_inactive` included, which a correction settles. The trust fields read a
-decision's edges, active record, re-derivations and proposals under the namespace's key,
+version keeps no record live (`records._LIVE_KIND_ROWS`, `pg_records._WRITER_LIVE`). On
+ClickHouse a record written beside the shadow's row carries that row's removals; one a
+labelled move left behind keeps those of the version the move deleted in the namespace,
+which the record reads judge it by ([every rewrite carries
+them](#every-rewrite-carries-them)). A Postgres head is read by the writer's newest shared
+version at the key under either name, live first, deleted or not, read as a row of the
+namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). Under Postgres a
+decision write over a head stored in the shadow waits for every live server to read a head
+so (`rollout_incomplete`, [rolling upgrades](rolling-upgrades.md)). The review queue and
+the trust fields read the caller's grants on the namespace, and offer, refuse and name on
+a decision stored in a shadow what they do on one stored in the namespace,
+`owner_inactive` included, which a correction settles. The trust fields read a decision's
+edges, active record, re-derivations and proposals under the namespace's key,
 whichever name holds its row, as `decision.review` and the queue do. A caller not served
 the shadow's row is answered as for an id no namespace holds, before any read of the
 decision's record. `memory.get`, which serves a person their kept version of a decision
@@ -1116,7 +1125,8 @@ The other labelled tables follow the same placement:
   (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
   the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
-  its record is, never by the label it stores, which its close publishes
+  its record is (its newest shared version under the namespace or its derived shadow,
+  live first, deleted or not), never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
   `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
@@ -1878,7 +1888,10 @@ person. Who reads such a decision is the current list of the item it governs fro
   decisions go to another namespace whose readers do not all read the document's),
   nothing is mined and the run reports why: a decision's record is kept in the namespace
   itself with no label entry, so every reader of the namespace would read the decision's
-  text in it, whichever name held its row.
+  text in it, whichever name held its row. A candidate whose key holds the extractor's own
+  decision, its row stored in the derived shadow by a labelled write and its record live
+  in the namespace, leaves that decision and its edge whole (`deferred`): the run reads no
+  row there, and its write over the key would land beside that row.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record

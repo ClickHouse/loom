@@ -472,12 +472,14 @@ def test_a_decision_is_written_under_the_namespace_it_is_stored_for(env) -> None
     assert calls["set"] == []
 
 
-def test_a_pending_rewrite_reads_its_row_under_the_name_it_landed(monkeypatch) -> None:
+def test_a_decision_writes_head_is_read_under_the_name_it_lands(monkeypatch) -> None:
     """Under Postgres a 'high' row's publication may be pending, and the decision write
-    reads the row as the authority holds it before it writes the record. Fails when that
-    read names the namespace alone: a rewrite of a decision a labelled write stored in the
-    derived shadow lands there, so the write would take its row for deleted, retire the
-    record and answer 409. A person's kept version beside it is never the row."""
+    reads the row as the authority holds it before it writes the record; while an older
+    build may serve, it reads the head it writes over first. Fails when that read names
+    the namespace alone: a rewrite of a decision a labelled write stored in the derived
+    shadow lands there, so the write would take its row for deleted, retire the record and
+    answer 409, or write a record an older build serves. A person's kept version beside it
+    is never the row."""
     from server.core import label_scope
     from server.memory.app import decision as h
     from server.memory.store import MemoryRow
@@ -515,18 +517,68 @@ def test_a_pending_rewrite_reads_its_row_under_the_name_it_landed(monkeypatch) -
     target = ("o", "n", "claude", "-", "-", "decision:k")
     shadow = ("o", "n~derived", "claude", "-", "-", "decision:k")
     held[shadow] = head("n~derived", 5, ["r1#0"])
-    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
     assert asked == [[target, shadow]]
     assert row is not None and (row["namespace"], row["version"]) == ("n~derived", 5)
     # Both names hold a shared head: the newest is the one the write stored.
     held[target] = head("n", 4, [])
-    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
     assert row is not None and row["namespace"] == "n~derived"
     held[shadow] = head("n~derived", 6, [label_scope.kept_entry("ana")])
-    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    row = asyncio.run(h._writer_head("o", "n", writer, "decision:k"))
     assert row is not None and row["namespace"] == "n"
     del held[target]
-    assert asyncio.run(h._pending_row("o", "n", writer, "decision:k")) is None
+    assert asyncio.run(h._writer_head("o", "n", writer, "decision:k")) is None
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_under_postgres_a_decision_over_a_shadow_version_waits_for_every_server(
+    env, monkeypatch, ready
+) -> None:
+    """Under Postgres an older build judges a decision's record by its writer's row under
+    the namespace alone. Fails when, before every live server judges it by its row under
+    either name (`decision_gates.shadow_records_ready`), a decision write over a version a
+    labelled write stored in the derived shadow writes its row or record, or answers
+    anything but 503 `rollout_incomplete`: an older build would serve that record to a
+    reader the shadow row's removals leave out. A write over the namespace's version is
+    not held, and once every server is ready the head is not read first."""
+    from server.core.errors import OverloadedError
+
+    ch, calls, h = env
+    key = decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    heads = {"n~derived": {"namespace": "n~derived"}}
+    asked: list[Any] = []
+
+    async def rows_by_identity(idents, **_k):
+        asked.extend(idents)
+        return {
+            i: SimpleNamespace(
+                model_dump=lambda ns=i[1]: dict(heads[ns]), input_namespaces=(), version=1
+            )
+            for i in idents
+            if i[1] in heads
+        }
+
+    async def gate() -> bool:
+        return ready
+
+    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(h.decision_gates, "shadow_records_ready", gate)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
+    if not ready:
+        with pytest.raises(OverloadedError) as held:
+            asyncio.run(h.handle_decision_record(record_input()))
+        assert (held.value.status_code, held.value.to_detail()["reason"]) == (
+            503,
+            "rollout_incomplete",
+        )
+        assert calls["set"] == [] and calls["record"] == [] and calls["schema"] == []
+        assert asked == [("o", ns, "claude", "-", "-", key) for ns in ("n", "n~derived")]
+        heads = {"n": {"namespace": "n"}}
+    asked.clear()
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    assert out.memory_key == key and [r.memory_key for r in calls["record"]] == [key]
+    assert len(asked) == (0 if ready else 2)
 
 
 @pytest.mark.parametrize("postgres", [False, True])
@@ -538,9 +590,20 @@ def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, post
 
     ch, calls, h = env
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: postgres))
+    _fleet_judges_shadow_records(monkeypatch, h)
     asyncio.run(h.handle_decision_record(record_input()))
     assert calls["flags"] == [(True, False)]
     assert len(calls.get("tombstone", [])) == (0 if postgres else 1)
+
+
+def _fleet_judges_shadow_records(monkeypatch, h) -> None:
+    """Every live server judges a Postgres record by its writer's row under either name
+    (`decision_gates.shadow_records_ready`): a decision write reads no head first."""
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(h.decision_gates, "shadow_records_ready", ready)
 
 
 def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
@@ -570,6 +633,7 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
         }
 
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+    _fleet_judges_shadow_records(monkeypatch, h)
     monkeypatch.setattr(write_mod, "handle_memory_set", pending_set)
     monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
     return asked
@@ -663,6 +727,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
         asked = _publication_pending(monkeypatch, h, {key: again})
     else:
         monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+        _fleet_judges_shadow_records(monkeypatch, h)
     ch.retired.add(key)
     superseded: list[Any] = []
 

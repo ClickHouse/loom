@@ -313,17 +313,19 @@ async def gauge_orgs(refused: Collection[str]) -> list[str]:
 
 async def aged_open(org: str, now: datetime) -> tuple[dict[str, int], bool]:
     """The open decisions of `org` whose owner's account left longer than
-    `memory_decision_owner_inactive_alert_days` before `now`, by namespace, and whether the
-    count is a floor: past the people one directory read takes, the read leaves out those
-    who left longest ago. The reads `inactive_keys` makes when its answer is not kept (the
-    directory, and a key statement for each RESOLVE_CHUNK people whose keys are not), and,
-    with someone who left that long ago, one statement over their tags alone."""
+    `memory_decision_owner_inactive_alert_days` before `now`, by namespace, a derived
+    shadow's counted in its namespace's, labelled or not (`store.open_by_target`), and
+    whether the count is a floor: past the people one directory read takes, the read
+    leaves out those who left longest ago. The reads `inactive_keys` makes when its answer
+    is not kept (the directory, and a key statement for each RESOLVE_CHUNK people whose
+    keys are not), and, with someone who left that long ago, one statement over their tags
+    alone."""
     inactive = await inactive_keys(org)
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
     aged = owner_tags([p for p in inactive.people if p.since <= cutoff])
     if not aged:
         return {}, inactive.capped
     found: Counter[str] = Counter()
-    for c in await store.count_by_owner(org, None, aged):
-        found[c.namespace] += c.open
+    for namespace, _person, count in await store.open_by_target(org, aged):
+        found[namespace] += count
     return dict(found), inactive.capped

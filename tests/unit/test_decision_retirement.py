@@ -18,7 +18,7 @@ from server.memory.app import decisions as svc
 from server.memory.app.kind_records import ensure_kind_schema
 from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.record_kinds import KINDS
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec, view
 from tests.unit.decision_inputs import record_input
 
 _KEY = decision_key("deploy", "Roll back or hotfix the image?")
@@ -1626,59 +1626,111 @@ async def test_a_persons_kept_version_in_the_shadow_keeps_no_record_live(local: 
     assert await _history() == ["tombstoned", "active"]
 
 
-def _set_where_served(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """memory.set reduced to where a write with no label of its own stores its row: under
-    the name the key's served version is stored in, with that version's label columns
-    (`labels.stored_label`), after its `if_match_sha256` check over that version. Returns
-    the inputs."""
-    from server.memory.app.write import served_sha256
-    from server.memory.store import memory_rows_by_identity_keys
+@pytest.mark.asyncio
+async def test_a_supersede_keeps_the_record_while_its_writers_shadow_row_stands(
+    local: KeptCH,
+) -> None:
+    """decision.record `supersedes` closes a record whose writer's row stands no more
+    (`_STANDING_WRITERS`). Fails when it reads the namespace's rows alone, so it closes
+    the record of a decision whose row a labelled write moved into the derived shadow and
+    which still stands there; or when it keeps a record once that row is superseded."""
+    from server.memory import store as memory_repo
 
-    seen: list[Any] = []
+    version = await _write_decision_rows(local, "claude")
+    await _moved_to_shadow(local, version)
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 3, status="superseded"
+    )
+    assert await _history() == ["active"]
+    retired = _stored_apart(_memory_row("claude", "decision", version + 4))
+    retired["status"] = "superseded"
+    await local.insert("loom.memory", [retired])
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 5, status="superseded"
+    )
+    assert await _history() == ["superseded", "active"]
 
-    async def _set(inp: Any) -> Any:
-        seen.append(inp)
-        assert inp._label is None  # a rewrite computes no label of its own
-        idents = [
-            (inp.org, ns, inp.agent, inp.user_id, inp.session_id, inp.memory_key)
-            for ns in (inp.namespace, f"{inp.namespace}~derived")
-        ]
-        heads = await memory_rows_by_identity_keys(idents)
-        (served,) = heads.values()
-        if served_sha256(served) != inp.if_match_sha256:
-            raise AssertionError("the rewrite is not over the version it read")
-        row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
-        row.update(
-            namespace=served.namespace,
-            label_set_id=served.label_set_id,
-            input_namespaces=list(served.input_namespaces),
-            memory_key=inp.memory_key,
-            memory_id=str(served.memory_id),
-            value=inp.value,
-            tags=list(inp.tags),
-        )
-        await ch.insert("loom.memory", [row])
-        return SimpleNamespace(
-            version=row["version"], noop=False, memory_id=row["memory_id"], _row=row
-        )
 
-    monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
-    return seen
+# What memory.set reads and writes beside the memory, record and blacklist tables.
+_SET_TABLES = (
+    "label_sets",
+    "namespace_types",
+    "namespaces",
+    "namespace_incarnations",
+    "conflict_allowlist",
+    "acl_versions",
+)
+
+
+def _memory_set_on_local(monkeypatch: pytest.MonkeyPatch, shadow_sets: tuple[int, ...]) -> None:
+    """memory.set as it runs, on clickhouse-local, around what this database does not
+    keep: an embedder that answers a fixed vector, a conflict check that finds no peer,
+    the audit row, the usage event and the entity projection recorded nowhere, and every
+    live server at this build. The request reads the shadow's label sets `shadow_sets`."""
+    from dataclasses import replace
+
+    import server.memory.app.handlers as mem_handlers
+    from server.core import instances, label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.app import conflicts as cf
+    from server.memory.app import set_commit
+    from server.memory.domain.conflicts import ConflictResult
+
+    class _Embedder:
+        model_name, dim = "fake", 3
+
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            return [[0.1, 0.2, 0.3] for _ in texts]
+
+        async def embed(self, text: str) -> list[float]:
+            return [0.1, 0.2, 0.3]
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    async def _clear(**_: Any) -> ConflictResult:
+        return ConflictResult(verdict="clear", peers=[])
+
+    async def _audit(event_type: str, **_: Any) -> str:
+        return "hash"
+
+    async def _every_server(_migration: int) -> bool:
+        return True
+
+    async def _scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        reads = LabelScope(targets=targets)
+        if targets:
+            reads = replace(reads, shadows={f"{t}~derived": shadow_sets for t in targets})
+        return reads
+
+    monkeypatch.setattr(mem_handlers, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr("server.memory.app.write.get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(cf, "check_on_commit", _clear)
+    monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
+    monkeypatch.setattr("server.observability.audit.emit", _audit)
+    monkeypatch.setattr("server.memory.store.record_usage_event", _none)
+    monkeypatch.setattr(set_commit, "_project_set_entities_fail_open", _none)
+    monkeypatch.setattr(instances, "fleet_at_cached", _every_server)
+    monkeypatch.setattr(label_scope, "_loader", _scope)
 
 
 @pytest.mark.asyncio
-async def test_a_rewrite_of_a_decision_stored_in_the_shadow_keeps_its_row_there_and_its_record(
+async def test_a_rewrite_over_a_shadow_head_lands_there_through_memory_set_with_its_record(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """decision.review's correction of a decision whose row a labelled write stored in the
-    derived shadow (`rewrite_decision`). Fails when the version is written under any name
-    but the namespace, so the row would not land beside its label, or the record would
-    land in the shadow, where no read finds it; or when the closing check of the write
-    retires the new record because the namespace holds no live row of the writer."""
+    """decision.review's correction of a decision a labelled write stored in the derived
+    shadow, through memory.set as it runs (`set_kind_row`). Fails when the version lands
+    under any name but the shadow's, or without the shadow head's label; when the record
+    lands anywhere but the namespace; or when the write's closing check retires it."""
     from server.memory.app import decision as h
     from server.memory.app.write import served_sha256
     from server.memory.store import memory_rows_by_identity_keys, records
 
+    local.create(ddl_less_vector_codec("memory_embeddings"), *(ddl(t) for t in _SET_TABLES))
+    await local.insert(
+        "loom.label_sets",
+        [{"org": "o", "namespace": _SHADOW, "label_set_id": 21, "input_namespaces": ["r1#0"]}],
+    )
     await ensure_kind_schema("o", "n", KINDS["decision"])
     version = await _write_decision_rows(local, "claude")
     await _moved_to_shadow(local, version)
@@ -1686,7 +1738,7 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_keeps_its_row_there_
     row = (await memory_rows_by_identity_keys([ident]))[ident]
     writer = await records.live_writer_record("o", "n", _KEY)
     assert writer is not None
-    seen = _set_where_served(local, monkeypatch)
+    _memory_set_on_local(monkeypatch, (21,))
     await h.rewrite_decision(
         row,
         writer,
@@ -1694,13 +1746,13 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_keeps_its_row_there_
         tags=["decision"],
         if_match_sha256=served_sha256(row),
     )
-    assert [i.namespace for i in seen] == ["n"]
     live = await local.query_all(
-        "SELECT namespace, label_set_id FROM loom.memory FINAL "
+        "SELECT namespace, label_set_id, input_namespaces, value FROM loom.memory FINAL "
         "WHERE memory_key = {key:String} AND tombstoned_at IS NULL",
         {"key": _KEY},
     )
-    assert live == [{"namespace": _SHADOW, "label_set_id": 21}]
+    assert [(r["namespace"], r["input_namespaces"]) for r in live] == [(_SHADOW, ["r1#0"])]
+    assert "hotfix" in live[0]["value"]
     stored = await local.query_all(
         "SELECT namespace, status, record_json FROM loom.memory_records FINAL "
         "WHERE memory_key = {key:String} ORDER BY version",

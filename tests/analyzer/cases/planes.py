@@ -2794,15 +2794,15 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """The open decisions of each owner who left, in one namespace and across the org, each
-    with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
-    open owned decisions, of those owners and of any owner, from the first and from a
-    cursor (`open_owned_rows`)."""
+    """The open decisions of each owner who left in one namespace, each with the class its
+    oldest decision's row stores (`count_by_owner`), and across the org, a shadow's in its
+    namespace's (`open_by_target`); then a namespace's open owned decisions, of those
+    owners and of any owner, from the first and from a cursor (`open_owned_rows`)."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
     await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
-    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
+    await decision_owners.open_by_target(ORG, owners, ch=ch)
     await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
     await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
     after = (_DT, "decision:a", "m-1")
