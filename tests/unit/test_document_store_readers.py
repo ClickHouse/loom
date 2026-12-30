@@ -364,8 +364,8 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.item_links_read._readable_heads",
+        "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
-        "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_audits._read",
         "knowledge.app.link_audits._readable",
@@ -429,6 +429,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.inspect._Inspect.one",
     ),
     "knowledge.app.copy_freshness.kept": "bound",
+    # The copy of a namespace's documents into its content shard.
+    "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "knowledge.app.consolidate._blocked": "count",
     "knowledge.app.consolidate._opened": "count",
     "knowledge.app.consolidate._repoint": "retirement and sync",
@@ -579,8 +581,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._readable_heads",
+        "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
-        "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
@@ -710,6 +712,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
+    "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
@@ -728,7 +731,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.app.writes.unpublished_head": "writer",
@@ -751,6 +753,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # An export writes each mirrored document's address with hashes of its text and of its
+    # readers; an import checks its own copy against them, and accepts no wider reader list.
+    "server/cli/instance_mirrored.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
     # inventory the table whose stamped row is a removal; neither reads one.
     "server/core/governance_fields.py": "text",
@@ -848,6 +853,9 @@ TABLE_MODULES: dict[str, str] = {
     # A mirror's access-set audit reads its live documents' access keys to find the copy
     # rows of one source whose set is not their document's; it serves no row.
     "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
+    # The copy of a namespace's documents into its content shard, a withheld copy's too, and
+    # the counts it is checked by; it serves no row.
+    "server/knowledge/store/content_cutover.py": "retirement and sync, count",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",
@@ -892,6 +900,10 @@ TABLE_MODULES: dict[str, str] = {
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
+    # A stale_since page reads the documents its marks belong to only to keep those the
+    # label condition admits; the list's document term carries the bound.
+    "server/knowledge/store/document_marks.py": "through: "
+    "knowledge.app.document_reads.run_checked_list",
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",

@@ -606,5 +606,5 @@ def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
     monkeypatch.setattr(kh, "unpublished_head", unpublished_head)
     monkeypatch.setattr(kh, "head_refusal", head_refusal)
     body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE)
-    _refusal(kh._delete(body, "route", shadow))
+    _refusal(kh._delete(body, "route", shadow, scope=LabelScope(targets=("a",))))
     assert asked == [(shadow, {ONE: 0})] and refused == [shadow]

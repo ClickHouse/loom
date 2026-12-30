@@ -1290,13 +1290,16 @@ its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
 when the pool runs out, and opening a connection when the pool replaces one that idled out
-or expired; a wait that got none counts too. A cursor's statements and those on a connection
-outside the pool are not counted. The figures cover the request up to its answer, while
-`app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
-after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
-handler, and statements on connections held at the same time each add their own time. A
-`/v1/{op}` call sends `Server-Timing` only on success, so a wait that ended in a 503
-`POSTGRES_UNAVAILABLE` shows only in its ledger row.
+or expired; a wait that got none counts too. The row of a held request, whose
+`Server-Timing` leaves out the store parts, has none of the three
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
+statements in `system.query_log` by request id. A cursor's statements and those on a
+connection outside the pool are not counted. The figures cover the request up to its
+answer, while `app` is the handler alone; storing the answer under an `Idempotency-Key`
+for a replay comes after and is in neither. `pg` can exceed `app`: it counts the key's
+claim before the handler, and statements on connections held at the same time each add
+their own time. A `/v1/{op}` call sends `Server-Timing` only on success, so a wait that
+ended in a 503 `POSTGRES_UNAVAILABLE` shows only in its ledger row.
 
 A searchable `memory.set` with no `Idempotency-Key` runs its statements on pooled
 connections from four checkouts one after another: the head, the policy generations, the
@@ -3841,7 +3844,8 @@ its own served version. The chunks `knowledge.outline` and `knowledge.synthesize
 those of the document `knowledge.get` serves there (`source_claims.served_document`), the
 one whose row holds the higher version among those the caller may read: none when that
 document has no chunk under the server's model. `knowledge.inspect` lists each as a
-document of its own.
+document of its own, and words a history's notes from the head of the name that stores
+it.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any

@@ -565,6 +565,8 @@ def child_env(spec: dict, settings: dict, *, ca: bool = False) -> dict:
         "TMPDIR": str(Path(spec["workdir"]) / "tmp"),
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPYCACHEPREFIX": str(Path(spec["workdir"]) / "bytecode"),
+        # Importing `server` sets it, and the driver's birth hashes the environment after that.
+        "ORT_DISABLE_TELEMETRY": "1",
         "GITHUB_ACTIONS": os.environ.get("GITHUB_ACTIONS", ""),
         "CI": os.environ.get("CI", ""),
         **{

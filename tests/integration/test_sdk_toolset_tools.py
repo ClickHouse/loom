@@ -45,7 +45,7 @@ MAX_PAGES = 60
 # The namespaces a token reads for the wide search, past the memory fan-out's default limit.
 FANOUT = 200
 # A live query's answer names the request that made it.
-REQUEST_ID = re.compile(r'"request_id":\s*"[^"]*"')
+REQUEST_ID = re.compile(r'"request_id":\s*"[^"]*"|^Request id: \S+$', re.M)
 
 
 @dataclass
@@ -158,7 +158,8 @@ async def test_a_call_reads_the_raw_tools_call_text(tenant: Tenant) -> None:
         texts: dict[str, str] = {}
         for name, arguments, sent in calls:
             texts[name] = await tools.execute(name, json.loads(json.dumps(arguments)))
-            assert texts[name] == await tenant.text(name, sent, query), name
+            raw = await tenant.text(name, sent, query)
+            assert REQUEST_ID.sub("", texts[name]) == REQUEST_ID.sub("", raw), name
         assert DOC in texts["loom_search"]
         # An operation no source of the tenant serves, answered alike but for the id of
         # the request that answered it.
@@ -202,7 +203,12 @@ async def test_a_search_over_200_namespaces_fans_out_past_its_limit(
     )
     async with _agent(tenant, token) as agent, agent.tools(toolset="context") as tools:
         text = await tools.execute("loom_search", {"query": "deploy window"})
-    legs = _answer(text)["coverage"]["legs"]
+    # The text a model reads names the unread leg; its legs are in the structured answer.
+    assert "memory (too many namespaces)" in text, text
+    wide = Tenant(tenant.base, tenant.org, tenant.ns, token)
+    call = {"name": "loom_search", "arguments": {"query": "deploy window"}}
+    answer = await wide.mcp("tools/call", call, "toolset=context")
+    legs = answer["structuredContent"]["coverage"]["legs"]
     memory = next(leg for leg in legs if leg["leg"] == "memory")
     # The fan-out reached past its limit, so the search spanned the token's namespaces.
     assert (memory["state"], memory["reason"]) == ("partial", "fanout_limit")

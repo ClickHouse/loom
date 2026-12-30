@@ -19,7 +19,7 @@ from pydantic import create_model
 
 from server.auth import fanout as auth_fanout
 from server.auth.fanout import Fanout, Split
-from server.core import diagnostics
+from server.core import diagnostics, request_work
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
@@ -45,7 +45,7 @@ from server.knowledge.app.item_links_read import disjoint
 from server.knowledge.domain import addresses
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.domain.findings import finding_address
-from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink, merge_forms
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
@@ -773,11 +773,6 @@ def _shadowed(world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, shadow: bool
         world.doc(P, ns=SHADOW, title="P, derived")
         world.doc("docs/s.md", ns=SHADOW)
         world.link(P, P, "docs/s.md", ns=SHADOW)
-    readable = world.readable
-
-    async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
-        targets = set(targets)
-        return await readable(org, targets) | {t for t in targets if t[0] == SHADOW}
 
     async def scope(org: str, targets: Any) -> LabelScope:
         shadows = {SHADOW: (0,)} if shadow else {}
@@ -785,7 +780,6 @@ def _shadowed(world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, shadow: bool
             targets=tuple(sorted(targets or ())), unheld={"pub": (REMOVAL,)}, shadows=shadows
         )
 
-    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(item_links_read.label_scope, "scope", scope)
 
 
@@ -807,6 +801,84 @@ async def test_a_hit_expands_the_item_its_reader_may_read_at_its_address(
 
     assert _others(served) == (["docs/s.md"] if shadow else [])
     assert "linked_cut" not in served
+
+
+X, H = "docs/x.md", "docs/h.md"
+OPEN, HIDDEN = 7, 8  # the reader may read the first label set, not the second
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_hit_drawn_from_a_shadow_expands_its_item_under_the_reader_s_labels(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A search draws a labelled document from its target's shadow, and its hit names the
+    shadow until the reply presents the target. Fails when the hit is refused by reach on
+    the shadow, which carries no linked item; or when the shadow joins the read's scope as
+    a namespace of its own, whose rows the label scope then keeps whatever set they carry:
+    the hit carries the link to a document of a set the reader lacks, and the link that
+    document asserts."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.doc(Q)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.doc(H, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(X, X, Q, ns=SHADOW)
+    world.link(X, X, H, ns=SHADOW)
+    world.link(H, H, X, ns=SHADOW, relation="mentions")
+
+    linked = await _linked(monkeypatch, op, X, SHADOW)
+
+    assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, Q)]
+    assert [i["node"]["namespace"] for i in linked] == ["pub"]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_hit_drawn_from_a_shadow_follows_its_target_s_relations(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A labelled document's hit follows the relations its target registers, where its
+    fetch reads it, and its cut's `next` reads it there. Fails when the hit is placed and
+    followed under the shadow it names, which registers no relation: the hit carries no
+    linked item, or a `next` addressed to the shadow, which the gate refuses every
+    caller."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.registries["pub"] = relations.index((relations.RelationDef("tracks"),))
+    world.doc(Q)
+    world.doc(R)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.link(X, X, Q, ns=SHADOW, relation="tracks")
+    world.link(X, X, R, ns=SHADOW, relation="tracks")
+    expand = {"links": {"limit": 1, "relations": ["tracks"]}}
+
+    if op == "knowledge.search":
+        [served] = (await _knowledge(monkeypatch, [_hit(X, ns=SHADOW)], expand=expand))["results"]
+    else:
+        dumped = [{**DUMPED, "namespace": SHADOW, "source_uri": X}]
+        [served] = (await _query(monkeypatch, dumped, expand=expand))["knowledge"]["results"]
+
+    assert len(served["linked"]) == 1
+    assert served["linked_cut"]["next"]["arguments"]["namespace"] == "pub"
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_an_expansion_notes_the_labelled_rows_it_serves_on_the_run_s_record(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an expansion notes no row it serves: the hit's linked item is a labelled
+    document's title, and the link it asserts carries its attributes, but the run's record
+    holds only what the search noted of its hits, so a write drawn from the answer carries
+    no label. A document of a set the reader lacks is served nothing and noted nowhere."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.doc(H, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(X, X, P, ns=SHADOW, attributes={"note": "from X"})
+    world.link(H, H, P, ns=SHADOW, relation="mentions")
+
+    with request_work.collect_served() as served:
+        linked = await _linked(monkeypatch, op)
+
+    assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, P)]
+    assert served.label_sets == {(SHADOW, OPEN)}
+    assert "pub" in served.namespaces
 
 
 # --- a field class hidden from the request ------------------------------------------------
@@ -1459,21 +1531,36 @@ async def test_an_edge_records_no_item_the_links_read_did_not_resolve(
     assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P)]]
 
 
-def test_a_link_a_read_keeps_records_the_item_a_form_past_its_bound_found() -> None:
-    """A read that stopped before its rows ended keeps the links up to its bound, and a
-    form keyed past the bound is joined into a link it keeps: what that link names
-    records where the item the later form found is stored. Fails when the places are
-    gathered from the kept links alone."""
+def test_a_bounded_read_records_the_places_of_the_forms_up_to_its_last_link() -> None:
+    """A bounded read keeps the links up to its last one, each joined of the address
+    forms up to it alone: a form keyed past it, which a read gathers or not as the rows
+    its checks dropped fall, is neither joined into a link it keeps nor recorded among
+    the places what that link names was found. Fails when a kept link joins it."""
     kept, later = ("references", 1, 1), ("references", 1, 2)
-    found = {
-        kept: item_links_read.Resolved(Q, "team", "team", Q, "live"),
-        later: item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
-    }
+    seed = item_links_read.SeedRef("pub", P, P, "pub", (9,))
 
-    named = item_links_read._one_item_per_address(found, kept)
+    def form(other_key: int, authority: str) -> LogicalLink:
+        return LogicalLink(
+            9, "out", other_key, Q, "references", (LINEAGE_ASSERTER,), (("pub", P),),
+            authority, "stated", {}, None, None, AT,
+        )  # fmt: skip
 
-    assert list(named) == [kept]
-    assert named[kept].also_found == (("pub", Q),)
+    read = item_links_read._Read(
+        seed,
+        [],
+        parts=[form(1, "lead"), form(2, "strong")],
+        resolved={
+            kept: item_links_read.Resolved(Q, "team", "team", Q, "live"),
+            later: item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
+        },
+    )
+    read.links = merge_forms(read.parts, read.nodes)
+
+    got = item_links_read._served(read, 0, None, {}, {}, False)
+
+    assert [(x.link, x.authority) for x in got.links] == [(kept, "lead")]
+    assert (got.degree, got.degree_bounded, got.last_key) == (1, True, kept)
+    assert list(got.resolved) == [kept] and got.resolved[kept].also_found == ()
 
 
 def _held_in_both(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
@@ -1815,7 +1902,7 @@ def test_what_an_address_names_keeps_the_places_each_link_recorded() -> None:
         ("references", 1, 2): item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
     }
 
-    named = item_links_read._one_item_per_address(found, None)
+    named = item_links_read._one_item_per_address(found)
 
     assert {link: end.also_found for link, end in named.items()} == {
         ("fixes", 1, 1): (("team", R),),

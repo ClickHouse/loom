@@ -54,9 +54,20 @@ VTT = """WEBVTT
 
 @pytest.fixture(autouse=True)
 def fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake model chosen on purpose: the extractor refuses one it fell back to."""
+    """The fake model chosen on purpose: the extractor refuses one it fell back to. Each of
+    its calls reports usage, as a provider's client does: the fake sends no request, so it
+    reports none, and a pass with no spend books no ledger row."""
+    from server.llm.fake import FakeLLMClient
+    from server.observability import cost_accumulator
     from server.settings import Settings, settings
 
+    answer = FakeLLMClient.complete
+
+    async def billed(self: FakeLLMClient, *args: Any, **kwargs: Any) -> Any:
+        cost_accumulator.report_llm("gpt-6.1-sol", 1000, 100)
+        return await answer(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeLLMClient, "complete", billed)
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
 

@@ -698,6 +698,8 @@ async def _proof(
 
 
 async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
+    from server.core import pg
+
     conn = ch = None
     failure: BaseException | None = None
     try:
@@ -721,6 +723,14 @@ async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
     try:
         if conn is not None:
             await _close_pg(conn)
+    except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
+        if failure is None:
+            failure = error
+    try:
+        # The proof's reads of the live processes open the process's pool on this loop. The
+        # driver runs on a loop of its own, whose close refuses while another holds one.
+        async with asyncio.timeout(IO_S):
+            await pg.close_pool()
     except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
         if failure is None:
             failure = error
@@ -1308,7 +1318,9 @@ async def _verify(
                 record["targets"] in (None, 0)
                 and record["attempts"] in (None, 0)
                 and record["last_error"] in (None, ""),
-                "delivery settled without failure",
+                # `last_error` is an error's type and code, never its text (`record_failure`).
+                f"delivery settled without failure: targets={record['targets']}, "
+                f"attempts={record['attempts']}, last_error={record['last_error']!r}",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
             revision = pg_memory.decode_stored(
