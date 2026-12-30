@@ -27900,7 +27900,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1094. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
+1095. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
       migration, setting or wire field; the label a destination row stores, the user a
       kept one is filed under, the move's audit receipt and its refusals differ by build).
       On N the destination of a move that sends a `value` is labelled as `memory.set`
