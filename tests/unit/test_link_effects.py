@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, label_scope, leases, naming
+from server.core import ch, governance_journal, label_scope, leases, naming
 from server.core.ch import sequential_reads_active
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_anchors import MarkRef
@@ -41,6 +41,7 @@ from server.knowledge.app import (
     anchor_reconcile,
     anchoring,
     document_effects,
+    legal_holds,
     link_effects,
     link_targets,
     mark_writes,
@@ -1533,8 +1534,8 @@ async def test_a_bulk_entry_over_a_document_its_writer_is_not_served_inherits_no
         return {}  # deferred
 
     monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
-    monkeypatch.setattr(writes.governance_journal, "removal", journal_removal)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(governance_journal, "removal", journal_removal)
     monkeypatch.setattr(writes, "_delete_stored", effects_not_landed)
     inserted: list[tuple[str, str, bool, bool]] = []  # (table, document row in, private, op)
     landed = store._landed
@@ -1573,6 +1574,71 @@ async def test_a_bulk_entry_over_a_document_its_writer_is_not_served_inherits_no
     differ = {"source_uri", "revision"}
     assert over_hidden.model_dump(exclude=differ) == first.model_dump(exclude=differ)
     assert docs.documents[page[1]].content == "# Mine\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_batch_ends_what_every_hidden_document_left_in_one_wave(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch writes over two documents of the target under a removal entry its writer
+    does not hold: a live one, which it removes with its delete's effects deferred, and
+    one deleted before. Fails when an edge of either stays live, or when their ends take
+    more than one insert of edges before the rows land: one wave ends what every such
+    document left, whatever their number."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch)
+    removal = "fin#0:default_label"  # a removal entry of the target the writer does not hold
+    pages = [(NS, "kb/live.md"), (NS, "kb/deleted.md")]
+    for (_, uri), gone in zip(pages, [None, AT], strict=True):
+        docs.documents[uri] = _doc(uri, superseded_at=gone, user_id="hid", reach_removed=[removal])
+    store.edges = [_edge("h1", A, pages[0], user_id="hid"), _edge("h2", B, pages[1], user_id="hid")]
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
+
+    async def held_set(org: str, namespace: str) -> Any:
+        return SimpleNamespace(covers=lambda names, uri: False)
+
+    @asynccontextmanager
+    async def journal_removal(path: str, **_: Any) -> Any:
+        yield []
+
+    async def effects_deferred(
+        org: str, namespace: str, uris: list[str], latest: list[DocumentRow], **_: Any
+    ) -> dict[str, int]:
+        for doc in latest:
+            gone = {"version": doc.version + 1, "superseded_at": AT}
+            docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+        return {}
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(governance_journal, "removal", journal_removal)
+    monkeypatch.setattr(writes, "_delete_stored", effects_deferred)
+    before_rows: list[str] = []  # each table inserted into before the rows land
+    landed = store._landed
+
+    def recorded(table: str, rows: Any) -> None:
+        if rows and all(docs.documents[uri].reach_removed for _, uri in pages):
+            before_rows.append(table)
+        landed(table, rows)
+
+    monkeypatch.setattr(store, "_landed", recorded)
+    entries = [{"source_uri": uri, "title": "Mine", "content": "# Mine\n"} for _, uri in pages]
+    out = await writes.handle_knowledge_bulk_add(
+        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+    )
+    assert [(o.outcome, o.revision) for o in out.outcomes or []] == [("published", 3)] * 2
+    assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == []
+    assert {(e["edge_id"], e["user_id"]) for e in store.edges} == {("h1", "hid"), ("h2", "hid")}
+    assert before_rows.count(document_links.TABLE) == 1
 
 
 @pytest.mark.asyncio

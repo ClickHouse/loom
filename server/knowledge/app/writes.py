@@ -34,7 +34,7 @@ from contextlib import (
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeGuard
 
 from server.auth.machines import is_machine_subject
 from server.core import (
@@ -834,7 +834,7 @@ async def _entries_holds_kept(
     """`_holds_kept` for a bulk write's `entries` over `stored`, the documents at their
     addresses by source_uri, of which `seen` holds the ones the call decides over
     (`_seen_all`), from one read of the holds: the documents the caller is served, the
-    refusal counting `named`, the entries of the request, so its wording depends on no
+    refusal counting `named`, every entry of the batch, so its wording depends on no
     entry another check refused, nor on how many are over a document the caller is not
     served. Those are decided per entry from the held set (`_unserved_held`)."""
     writes = {
@@ -2409,7 +2409,7 @@ async def _store_without_hidden_lineage(
     """`_store_text` over `head`, the row taking none of what a deleted document there left
     when the write decided over it as none (`seen` None, `_hidden_lineage_ended`). Each
     failure raises as `_store_text` raised it."""
-    left = {} if seen is not None or head is None or _live_id(head) else {head.source_uri: head}
+    left = [head] if _left_behind(head, seen) else []
     row = _RowSent()
     async with _hidden_lineage_ended(left, row):
         await _store_text(
@@ -2425,40 +2425,37 @@ async def _store_without_hidden_lineage(
         )
 
 
+def _left_behind(head: DocumentRow | None, seen: DocumentRow | None) -> TypeGuard[DocumentRow]:
+    """Whether `head`, the row a write's version goes above, is a deleted document the
+    write decided over as none (`seen` None, its caller not being served it), whose
+    state the write ends before it stores (`_hidden_lineage_ended`)."""
+    return seen is None and head is not None and not _live_id(head)
+
+
 @asynccontextmanager
-async def _hidden_lineage_ended(
-    left: Mapping[str, DocumentRow], row: _RowSent
-) -> AsyncIterator[None]:
+async def _hidden_lineage_ended(left: Sequence[DocumentRow], row: _RowSent) -> AsyncIterator[None]:
     """The block, the store of the rows `row` follows, with none of what each document of
-    `left` left at its address (by source_uri): a deleted document there that the write
-    decided over as none, the caller not being served it. What it left ends right before
-    the block, so a write refused before it ends nothing (`document_effects.end_left_behind`),
-    and rows known not to have landed (`_RowSent.none_landed`) take their derived_from
-    edges back (`EndedLineage.take_back`), as an end that fails takes back its own. An
-    address whose head moved (HeadMoved, `_RowSent.moved`) keeps them ended, another
-    version holding it, and so do rows that are in (PublicationPending, OlderNotRetired).
-    Each failure raises as the block raised it."""
-    ended: dict[str, document_effects.EndedLineage] = {}
+    `left` left at its address (`_left_behind`). What they left ends right before the
+    block, in one wave, so a write refused before it ends nothing
+    (`document_effects.end_left_behind`), and rows known not to have landed
+    (`_RowSent.none_landed`) take their derived_from edges back (`EndedLineage.take_back`),
+    as an end that fails takes back its own. An address whose head moved (HeadMoved,
+    `_RowSent.moved`) keeps them ended, another version holding it, and so do rows that
+    are in (PublicationPending, OlderNotRetired). Each failure raises as the block raised
+    it."""
+    ended = document_effects.EndedLineage()
     try:
-        for uri, head in left.items():
-            ended[uri] = await document_effects.end_left_behind(head, actor=writer_actor())
+        if left:
+            ended = await document_effects.end_left_behind(left, actor=writer_actor())
         yield
     except (PublicationPending, documents_repo.OlderNotRetired):
         raise  # the rows are in: what they ended stays ended
     except BaseException as e:  # re-raised: rows known not to have landed give them back
-        moved = row.moved | ({e.source_uri} if isinstance(e, HeadMoved) else set())
-        back = [lineage for uri, lineage in ended.items() if lineage.edges and uri not in moved]
-        if back and row.none_landed(e):
+        back = ended.without(row.moved | ({e.source_uri} if isinstance(e, HeadMoved) else set()))
+        if back.edges and row.none_landed(e):
             # Under the claim to its end, however often the request is cancelled.
-            await finish_cleanup(_taken_back(back), name="knowledge.write.ended_lineage")
+            await finish_cleanup(back.take_back(), name="knowledge.write.ended_lineage")
         raise
-
-
-async def _taken_back(ended: Sequence[document_effects.EndedLineage]) -> None:
-    """`EndedLineage.take_back` of each of `ended`, one after another; each logs its own
-    failure."""
-    for lineage in ended:
-        await lineage.take_back()
 
 
 async def _after_text_row_in(
@@ -5327,15 +5324,15 @@ async def _store_bulk_under_claim(
     Each entry decides over its head as the caller is served it (`_seen_all` under
     `b.scope`), as a single write does (`commit_text`): over a head the caller is not
     served it settles, is judged, inherits and answers as over no document, and once
-    decided to store, that head, when live, is removed unserved and the row lands above
-    what the address then holds (`_over_unserved`), with none of what a deleted document
-    there left (`_hidden_lineage_ended`). An entry over such a head that the target's
-    holds keep, read again under the claims whatever the entries are over when the scope
-    may hide a head (`_Bulk.hides_heads`, `_holds_under_claim`), is refused 422
-    `row_key_held` and stores nothing (`_unserved_held`); one whose head's removal is
-    refused stores nothing and answers as a single write does (`_head_stayed`); the other
-    entries go on. No head here is a kept version: the batch reads the target alone, and
-    a kept version is stored apart.
+    decided to store, that head, when live, is removed unserved before any draft is
+    stored, and the row lands above what the address then holds (`_over_unserved`), with
+    none of what a deleted document there left (`_hidden_lineage_ended`). An entry over
+    such a head that the target's holds keep, read again under the claims whatever the
+    entries are over when the scope may hide a head (`_Bulk.hides_heads`,
+    `_holds_under_claim`), is refused 422 `row_key_held` and stores nothing
+    (`_unserved_held`); one whose head's removal is refused stores nothing and answers as
+    a single write does (`_head_stayed`); the other entries go on. No head here is a kept
+    version: the batch reads the target alone, and a kept version is stored apart.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here. The entries of a commit whose rows are in answer `published`
@@ -5355,7 +5352,7 @@ async def _store_bulk_under_claim(
     unserved: dict[str, _KnowledgeBulkEntryOutcome] = {}
     if b.hides_heads:
         unserved = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
-    # The refusal counts every entry of the request, so a refused one changes no word of it.
+    # The refusal counts every entry of the batch, so a refused one changes no word of it.
     await _entries_holds_kept(org, ns, every, heads.rows, seen, named=len(b.input.entries))
     if unserved:
         b.outcomes.update(unserved)
@@ -5396,6 +5393,15 @@ async def _store_bulk_under_claim(
             and not _keyed_alike(keyed_for[uri], b.plans[uri])
         ):
             raise HeadMoved(uri)
+    # The heads the entries to store go over, before any draft is stored: a removal no
+    # removal of the namespace passes refuses the call with no draft stored.
+    storing = [
+        (entry, text)
+        for entry, text in writing
+        if entry.source_uri not in b.outcomes and entry.source_uri not in judged.drafts
+    ]
+    over = await _over_unserved(b, [entry for entry, _ in storing], heads.rows, seen)
+    storing = [(entry, text) for entry, text in storing if entry.source_uri not in b.outcomes]
     await _hold_drafts(
         b,
         [
@@ -5411,9 +5417,6 @@ async def _store_bulk_under_claim(
             why = _KnowledgeEntryRefusal(code=OverloadedError.code, reason="rules_changed")
             revision = write_outcome.live_of(seen.get(e.source_uri)).revision
             b.outcomes[e.source_uri] = _entry_outcome(e.source_uri, "refused", revision, why)
-    storing = [(entry, text) for entry, text in writing if entry.source_uri not in b.outcomes]
-    over = await _over_unserved(b, [entry for entry, _ in storing], heads.rows, seen)
-    storing = [(entry, text) for entry, text in storing if entry.source_uri not in b.outcomes]
     stored = [
         _bulk_version(b, entry, text, seen.get(entry.source_uri), over[entry.source_uri])
         for entry, text in storing
@@ -5447,11 +5450,8 @@ async def _store_bulk_under_claim(
     )
     # What a deleted document the call is not served left at an address an entry stores
     # over ends right before the store, as under a single write.
-    left = {
-        uri: head
-        for uri, head in ((entry.source_uri, over[entry.source_uri]) for entry, _ in storing)
-        if uri not in seen and head is not None and not _live_id(head)
-    }
+    stored_at = {entry.source_uri for entry, _ in storing}
+    left = [h for u, h in over.items() if u in stored_at and _left_behind(h, seen.get(u))]
     row = _RowSent()
     async with _hidden_lineage_ended(left, row):
         stored, committed = await _insert_answered(b, stored, carried, over, values, row)
@@ -5579,7 +5579,8 @@ async def _remove_unserved_many(
     and named in no answer, count or audit row's label. Answers the refusal of each one
     that stays, by source_uri (`_removed_unserved`). A refusal of that commit that names
     one of them, which wrote nothing, has each one removed alone, so a document that
-    stays keeps no other there; one that no removal of the namespace passes raises."""
+    stays keeps no other there; one that no removal of the namespace passes raises, and
+    the documents removed alone before it stay removed."""
     with suppress(DocumentErased):  # one of several erased since: which one is not known
         if (refusal := await _removed_unserved(org, namespace, docs)) is None:
             return {}

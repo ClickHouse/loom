@@ -2,9 +2,13 @@
 `knowledge.bulk_add` entry over a head under a removal its caller does not hold settles,
 is judged, inherits and answers as over no document, before its claims and under them,
 and that head goes under the claim before the entry's row lands above it, its revision
-numbered past it: the batch removes every such head at once. An entry over such a head
-that a hold keeps, or whose removal is refused, is refused 422 `row_key_held` alone, as a
-single write is, and the other entries land. `knowledge.bulk_delete` deletes the document
+numbered past it: the batch removes every such head at once, before it stores any draft.
+An entry over such a head that a hold keeps is refused 422 `row_key_held` alone, as a
+single write is; one whose head's removal the store refuses answers as a single write
+does (`row_key_held` for a hold placed since, its own 409 or a guarded write's conflict
+for a moved head), and the other entries land. Holds the store cannot read and an
+unfinished erasure refuse the whole call, and the heads removed alone before such a
+refusal stay removed. `knowledge.bulk_delete` deletes the document
 its caller is served where it is stored, the target's derived shadow included and first,
 and answers a document its caller is not served as a missing one, judging, deleting and
 counting none of it and sending the statements a missing one sends; the internal callers
@@ -38,13 +42,14 @@ from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeBulkDeleteInput
 from server.knowledge.api.ops_knowledge import knowledge_bulk_delete
-from server.knowledge.app import document_effects, document_rules, legal_holds
+from server.knowledge.app import document_effects, document_rules, drafts, legal_holds
 from server.knowledge.app import writes as kh
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, hold_label
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
+from server.knowledge.store import document_drafts
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
@@ -457,7 +462,25 @@ def test_a_guarded_entry_whose_head_moved_at_its_removal_answers_the_conflict_of
     assert (out.written, removed.commits, removed.tombstones) == ([], 1, [])
 
 
-@pytest.mark.parametrize("why", ["holds unread", "erasure unfinished"])
+# The refusals no removal of the namespace passes: what the call raises, and the store's
+# refusal of a removal.
+_NAMESPACE_WIDE: dict[str, tuple[type[LoomServerError], Callable[[str], LoomServerError]]] = {
+    "holds unread": (HoldsUnreadableError, lambda uri: HoldsUnreadableError("cut off")),
+    "erasure unfinished": (ErasureUnfinished, lambda uri: ErasureUnfinished("an erasure runs")),
+}
+
+
+def _refused_for_the_namespace(why: str, e: pytest.ExceptionInfo[LoomServerError]) -> None:
+    """`e` is a single write's answer to its removal meeting the refusal `why`: 503
+    `HOLDS_UNREADABLE` worded as the write's own hold check, or the erasure's refusal as
+    raised."""
+    if why == "holds unread":
+        assert e.value.status_code == 503 and "couldn't check legal holds" in str(e.value)
+    else:
+        assert str(e.value) == "an erasure runs"
+
+
+@pytest.mark.parametrize("why", list(_NAMESPACE_WIDE))
 def test_a_refusal_no_removal_of_the_namespace_passes_refuses_the_whole_batch(
     monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
@@ -472,20 +495,109 @@ def test_a_refusal_no_removal_of_the_namespace_passes_refuses_the_whole_batch(
     _hide(store)
     _hide(store, OTHER)
     before = dict(store.documents)
-    cases: dict[str, tuple[type[LoomServerError], Callable[[str], LoomServerError]]] = {
-        "holds unread": (HoldsUnreadableError, lambda uri: HoldsUnreadableError("cut off")),
-        "erasure unfinished": (ErasureUnfinished, lambda uri: ErasureUnfinished("an erasure runs")),
-    }
-    raised, refusal = cases[why]
+    raised, refusal = _NAMESPACE_WIDE[why]
     removed = _removing(monkeypatch, store, refused=frozenset({URI, OTHER}), refusal=refusal)
     _lacks_the_removal(monkeypatch)
     with pytest.raises(raised) as e:
         _bulk_new((URI, None), (OTHER, None))
-    if why == "holds unread":
-        assert e.value.status_code == 503 and "couldn't check legal holds" in str(e.value)
-    else:
-        assert str(e.value) == "an erasure runs"
+    _refused_for_the_namespace(why, e)
     assert (store.documents, removed.commits, removed.tombstones) == (before, 1, [])
+
+
+def _drafts_held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Agent drafts on for an agent's write, and the address of each draft version the
+    drafts store writes, in order. The planned publish of a draft closes nothing."""
+    drafted: list[str] = []
+
+    async def rules_for_many(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        return {ns: review_rules_of([], "agent_drafts") for ns in namespaces}
+
+    async def insert(rows: list[Any], **_: Any) -> None:
+        drafted.extend(r.source_uri for r in rows)
+
+    async def dry_run(*_: Any, **__: Any) -> Any:
+        return drafts._DryRun()
+
+    monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+    monkeypatch.setattr(document_drafts, "insert", insert)
+    monkeypatch.setattr(drafts, "_dry_run", dry_run)
+    return drafted
+
+
+DRAFTED = "docs://drafted.md"  # a document the caller is served, which its edit drafts
+
+
+@pytest.mark.parametrize("why", ["none", *_NAMESPACE_WIDE])
+def test_a_refusal_no_removal_of_the_namespace_passes_comes_before_any_draft_is_stored(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Under Agent drafts an agent's batch edits a document it is served, held as its
+    draft, and writes over two heads it is not served, judged as new documents and
+    stored. Fails when the store's refusal of their removal for the whole namespace comes
+    after the draft is stored, or when the call stores the draft or anything else then:
+    the heads are removed before any draft is stored. With no refusal, the draft is held
+    and the two land."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI, OTHER, DRAFTED)
+    hidden = {URI: _hide(store), OTHER: _hide(store, OTHER)}
+    before = dict(store.documents)
+    if why == "none":
+        removed = _removing(monkeypatch, store)
+    else:
+        refusal = _NAMESPACE_WIDE[why][1]
+        removed = _removing(monkeypatch, store, refused=frozenset(hidden), refusal=refusal)
+    _lacks_the_removal(monkeypatch)
+    drafted = _drafts_held(monkeypatch)
+    if why == "none":
+        out = _bulk_new((URI, None), (OTHER, None), (DRAFTED, None))
+        answers = {o.source_uri: (o.outcome, o.revision) for o in out.outcomes or []}
+        assert answers == {
+            URI: ("published", hidden[URI].revision + 1),
+            OTHER: ("published", hidden[OTHER].revision + 1),
+            DRAFTED: ("draft", before[DRAFTED].revision),
+        }
+        assert (drafted, store.documents[DRAFTED], removed.commits) == (
+            [DRAFTED],
+            before[DRAFTED],
+            1,
+        )
+        return
+    with pytest.raises(_NAMESPACE_WIDE[why][0]) as e:
+        _bulk_new((URI, None), (OTHER, None), (DRAFTED, None))
+    _refused_for_the_namespace(why, e)
+    assert (drafted, store.documents, removed.commits, removed.tombstones) == ([], before, 1, [])
+
+
+@pytest.mark.parametrize("why", list(_NAMESPACE_WIDE))
+def test_a_refusal_no_removal_of_the_namespace_passes_met_removing_each_head_alone(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The store refuses the batch's one commit of the heads its caller is not served for
+    OTHER's moved head, lets URI's head go alone, then refuses OTHER's alone for the whole
+    namespace. Fails when the call answers other than that refusal, stores a row of an
+    entry, or gives URI's head back: the call stops at the refusal, and the head removed
+    before it stays removed, as after a single write that removed it."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI, OTHER)
+    hidden = {URI: _hide(store), OTHER: _hide(store, OTHER)}
+    raised, wide = _NAMESPACE_WIDE[why]
+    refusals: list[str] = []
+
+    def refusal(uri: str) -> LoomServerError:
+        refusals.append(uri)
+        return HeadMoved(uri) if len(refusals) == 1 else wide(uri)
+
+    removed = _removing(monkeypatch, store, refused=frozenset({OTHER}), refusal=refusal)
+    _lacks_the_removal(monkeypatch)
+    with pytest.raises(raised) as e:
+        _bulk_new((URI, None), (OTHER, None))
+    _refused_for_the_namespace(why, e)
+    assert (refusals, removed.commits) == ([OTHER, OTHER], 3)  # together, URI, OTHER
+    assert removed.of() == [(URI, hidden[URI].doc_id, hidden[URI].revision)]
+    assert store.documents[URI] == removed.tombstones[0]
+    assert store.documents[URI].version > hidden[URI].version
+    assert store.documents[OTHER] == hidden[OTHER]
 
 
 @pytest.mark.parametrize("address", ["over a hidden head", "empty"])

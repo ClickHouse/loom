@@ -29009,10 +29009,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `row_key_held` for a hold placed since, its own 409 for a head moved since or one
       ClickHouse does not hold, the `conflict` for an entry that sends
       `expected_revision`, and 503 for the whole call when the store cannot read the holds
-      or an erasure of the namespace is unfinished. N-1 refuses a dropped held `source:`
-      tag of a hidden document for the whole call, 423 `LEGAL_HOLD` naming the hidden
-      address and, for a namespace admin, its hold ids. N counts every entry of the
-      request in the words of a hold refusal over the documents its caller is served and
+      or an erasure of the namespace is unfinished, before the batch stores any draft; a
+      document it removed alone before that refusal stays removed. N-1 refuses a dropped
+      held `source:` tag of a hidden document for the whole call, 423 `LEGAL_HOLD` naming
+      the hidden address and, for a namespace admin, its hold ids. N counts every entry of
+      the batch in the words of a hold refusal over the documents its caller is served and
       names no hidden document there. `knowledge.bulk_delete` on N deletes the document
       its caller is served at each address under the name it is stored under, the target's
       derived shadow first, and answers an address where its caller is served no live
