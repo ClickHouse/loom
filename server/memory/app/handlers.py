@@ -2073,6 +2073,48 @@ async def handle_memory_delete_version(
         raise
 
 
+async def _retry_owed_check(input: MemoryDeleteVersionInput) -> MemoryDeleteVersionOutput:
+    """The answer of a call that finds no head it is served, under the key lock: a retry of
+    a delete of this version whose check is owed (it answered 503) runs the check now and
+    answers as the delete would have; any other call answers `found=false`, as for no
+    check."""
+    import server.memory.store as memory_repo
+
+    # What this reads and sends depends on a check of a version the caller may not be
+    # served, as the call's read of the key's head depends on a head it may not be served,
+    # so its store figures are held back whatever it finds.
+    request_work.withhold_store_parts()
+    # The lookup names this call's choice. A check of the other choice is another
+    # removal's, left to its own retry or the worker: until it has run, this call
+    # answers as a read of the key does, which finds no row. So a caller that asked
+    # for a refusal is never told its text is refused when the open check records none.
+    # The version may be stored under the namespace or its derived shadow, and its
+    # check is filed under that name. Both names are looked up whatever the first
+    # holds, so the statements sent and a failure of either do not depend on where a
+    # check the caller may not be served is filed.
+    find = pg_delete_checks.find_open if pg.enabled() else memory_repo.find_delete_check
+    found = []
+    for name in naming.key_names(input.namespace):
+        ident = (input.org, name, input.agent, input.user_id, input.session_id)
+        found.append(
+            await find(
+                *ident,
+                input.memory_key,
+                checked=int(input.version),
+                refuse_value=not input.withdraw_version,
+            )
+        )
+    check = next((c for c in found if c is not None), None)
+    if check is not None and not check["done"]:
+        try:
+            answer = await rerun_delete_check(check, as_caller=True)
+        except Exception as e:  # served the version: the worker finishes the check
+            raise _check_deferred(e) from e
+        if answer is not None:
+            return answer
+    return MemoryDeleteVersionOutput(tombstoned=False, found=False)
+
+
 async def _delete_version_locked(
     input: MemoryDeleteVersionInput, identity: Identity
 ) -> MemoryDeleteVersionOutput:
@@ -2083,41 +2125,7 @@ async def _delete_version_locked(
         identity, input.memory_key, fresh=True, strong=True, scope=request_scope()
     )
     if existing is None:
-        # A retry of a delete of this version whose check is owed (it answered 503)
-        # runs the check now and answers as the delete would have. What it reads and
-        # sends depends on a check of a version the caller may not be served, as the read
-        # above depends on a head it may not be served, so its store figures are held back
-        # whatever it finds.
-        request_work.withhold_store_parts()
-        # The lookup names this call's choice. A check of the other choice is another
-        # removal's, left to its own retry or the worker: until it has run, this call
-        # answers as a read of the key does, which finds no row. So a caller that asked
-        # for a refusal is never told its text is refused when the open check records none.
-        # The version may be stored under the namespace or its derived shadow, and its
-        # check is filed under that name. Both names are looked up whatever the first
-        # holds, so the statements sent and a failure of either do not depend on where a
-        # check the caller may not be served is filed.
-        find = pg_delete_checks.find_open if pg.enabled() else memory_repo.find_delete_check
-        found = []
-        for name in naming.key_names(input.namespace):
-            ident = (input.org, name, input.agent, input.user_id, input.session_id)
-            found.append(
-                await find(
-                    *ident,
-                    input.memory_key,
-                    checked=int(input.version),
-                    refuse_value=not input.withdraw_version,
-                )
-            )
-        check = next((c for c in found if c is not None), None)
-        if check is not None and not check["done"]:
-            try:
-                answer = await rerun_delete_check(check, as_caller=True)
-            except Exception as e:  # served the version: the worker finishes the check
-                raise _check_deferred(e) from e
-            if answer is not None:
-                return answer
-        return MemoryDeleteVersionOutput(tombstoned=False, found=False)
+        return await _retry_owed_check(input)
     # The call's audit row, a deferred one too, names the row it acts on to its readers.
     audit_label.note(existing)
     if existing.version != input.version:
@@ -2136,7 +2144,7 @@ async def _delete_version_locked(
     # retry or the worker finishes that delete. Under Postgres the tombstone's commit
     # inserts the check's job, so both land or neither does. The check holds the
     # caller's choice, which a tombstone its recovery writes reads.
-    check = {
+    check: dict[str, Any] = {
         "org": existing.org,
         "namespace": existing.namespace,
         "agent": existing.agent,
