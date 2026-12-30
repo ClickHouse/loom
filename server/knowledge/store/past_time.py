@@ -20,7 +20,9 @@ out the chunks of the kept sets the request does not read first
 (`label_scope.unkept_and`), so another person's kept revision decides nothing a reader is
 answered. Every other hidden ingestion stays and still hides the document, and so does a
 kept revision whose set the term does not name: one past a capped shadow's cut under the
-Postgres label-set store, or one stored since the scope's copy of the sets was loaded. The
+Postgres memory authority, or, on a shadow loaded whole, one stored since the scope's copy
+of the sets was loaded. `passages_of_revision` adds the term where it finds the newest
+alone: the label condition over the chunks it serves leaves those sets out already. The
 other statements read rows under the whole label condition, which leaves such a revision
 out (`passages_named`, `retired_in_second`, `other_model_ingestions`, `retained_from`,
 `holds_imported`, `document_ingestions`), or read beside them what holds no label column:
@@ -205,15 +207,17 @@ async def passages_of_revision(
     when the reader may not see it, nothing is returned, never an older ingestion. Another
     person's kept revision is no ingestion of the document, though it may record the same
     number, as a write numbers its revision from the head under the name it is stored in:
-    its chunks are left out before the newest is found (`label_scope.unkept_and`)."""
+    its chunks are left out where the newest is found (`label_scope.unkept_and`), and the
+    label condition over the chunks served leaves out every set the request does not
+    read."""
     params: dict[str, Any] = {"org": org, "uri": source_uri, "rev": revision, "em": model}
     scope = await label_scope.scope(org, [namespace])
-    unkept = label_scope.unkept_and(scope, namespace, params)
     of_revision = (
         f"org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
         f" AND source_uri = {{uri:String}} AND doc_superseded_at IS NULL"
-        f" AND {_REVISION} = {{rev:UInt64}}{unkept}"
+        f" AND {_REVISION} = {{rev:UInt64}}"
     )
+    unkept = label_scope.unkept_and(scope, namespace, params)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_PASSAGE} FROM loom.chunks
@@ -222,7 +226,7 @@ async def passages_of_revision(
               SELECT max(doc_version),
                      argMax(toString(embedding_model),
                             (doc_version, embedding_model = {{em:String}}))
-              FROM loom.chunks WHERE {of_revision}
+              FROM loom.chunks WHERE {of_revision}{unkept}
               HAVING count() > 0
           )
         ORDER BY chunk_idx

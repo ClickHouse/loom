@@ -1163,19 +1163,22 @@ The other labelled tables follow the same placement:
   the reads leave out the chunks of the shadow's kept sets the request does not read
   before they find the newest (`label_scope.unkept_and`), so such a reader gets the answer
   a namespace that never held the kept revision gives. Its holder reads it as any
-  ingestion live then, and every other hidden ingestion stays and hides the document where
-  it is the newest. The term is sent whenever the read names a set of the shadow, so the
-  statement never depends on whether anyone keeps a revision. On a shadow loaded whole,
-  and on a capped one under the Postgres memory authority, it binds the ids of the loaded
-  kept sets the request does not read, an empty list when there are none, in as many
-  parameters as they take (`ch_params.one_of`); on a capped shadow under ClickHouse's
-  label-set store it reads, in a subquery of `label_sets`, the shadow's sets that hold a
-  kept entry and that the shadow's term does not read, and binds no other person's set.
-  A kept set the term does not name is not left out, and its revision hides what is
-  older: one stored since the scope's copy of the shadow's sets was loaded, on a shadow
-  loaded whole, until the label set watermark moves or the copy's TTL passes; and, under
-  the Postgres memory authority, one past a capped shadow's cut. Either serves less, never
-  more. `kept` is no part of `cache_key`: nothing caches the answers of these reads.
+  ingestion live then under a mode that reads its set; under per-item `none` a kept set
+  that carries items is left out for its holder too. Every other hidden ingestion stays
+  and hides the document where it is the newest. The term is sent whenever the read names
+  a set of the shadow, as every read of a capped shadow whose sets are stored in
+  ClickHouse does, since its term judges the sets in SQL; so the statement text never
+  depends on whether anyone keeps a revision. On a shadow loaded whole, and on a capped
+  one under the Postgres memory authority, it binds the ids of the loaded kept sets the
+  request does not read, an empty list when there are none, in as many parameters as they
+  take (`ch_params.one_of`); on a capped shadow under ClickHouse's label-set store it
+  reads, in a subquery of `label_sets`, the shadow's sets that hold a kept entry and that
+  the shadow's term does not read, and binds no other person's set. A kept set the term
+  does not name is not left out, and its revision hides what is older: one stored since
+  the scope's copy of the shadow's sets was loaded, on a shadow loaded whole, until the
+  label set watermark moves or the copy's TTL passes; and, under the Postgres memory
+  authority, one past a capped shadow's cut. Either serves less, never more. `kept` is no
+  part of `cache_key`: nothing caches the answers of these reads.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

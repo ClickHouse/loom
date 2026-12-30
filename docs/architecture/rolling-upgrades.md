@@ -28015,16 +28015,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or `revision`, and the ingestions `knowledge.search` with `known_as_of` judges its
       hits by, find a document's newest ingestion live then, or the newest that records
       the revision asked, before they apply the caller's label condition. N leaves out
-      the chunks of the shadow's kept sets the caller does not read first. N-1 counts
-      them, so for a reader of another label set of the shadow a kept revision newer than
-      the shared one live then, or than the shared one that records the revision asked (a
-      kept revision is numbered from its own head, so it can record the same number),
-      hides the document: N-1 answers
-      `found: false` and drops the search hit where N serves the shared passages. The
-      holder of the kept set, and a reader of no set of the shadow, are answered alike on
-      both builds. The reads write nothing, so a rollback needs no step, and no operator
-      step is needed. `tests/unit/test_document_past_time.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      first the chunks of the shadow's kept sets the caller does not read. N-1 counts
+      them, so a kept revision the caller does not read hides the document where it is
+      newer than the shared one live then, or than the shared one that records the
+      revision asked (a kept revision is numbered from its own head, so it can record the
+      same number): N-1 answers `found: false` and drops the search hit where N serves the
+      shared passages. The builds answer differently for three kinds of caller: a reader
+      of another label set of the shadow; the kept set's holder under per-item `none`
+      when the set carries items, which that mode does not read; and, on a shadow capped
+      past `SETS_READ_MAX` whose sets are stored in ClickHouse, any reader of the
+      namespace, since every read of such a shadow judges its sets in SQL and takes the
+      term, whether the caller reads a loaded set of it or none. The holder under any
+      other mode, and a reader of no set of a shadow loaded whole, are answered alike on
+      both builds. The reads write
+      nothing, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_document_past_time.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

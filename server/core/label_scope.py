@@ -1120,8 +1120,8 @@ class LabelScope:
     shadow the loader read to the id of every set it loaded, and `kept` to those whose
     entries hold a kept entry, readable by the request or not: a keyed write never removes
     a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
-    a shadow's `loaded` lacks is read by its id before a pair is split; a read at a past
-    time leaves out the rows of those the request does not read (`unkept_and`). `org` and
+    a shadow's `loaded` lacks is read by its id before a pair is split; a document read at a
+    past time leaves out the rows of those the request does not read (`unkept_and`). `org` and
     `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
     ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
     `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
@@ -1871,49 +1871,34 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
-def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
-    """The kept sets of `target`'s shadow (`LabelScope.kept`) that a read of `target` under
-    the request's mode (`request_mode`), on a table that names no writer, does not read, as
-    `namespaces_sql` renders it there: other people's own revisions of what the request
-    reads the shared ones of. Empty when the read names no set of the shadow, since it then
-    reads none of the shadow's rows (`key_sql`). Only sets the loader read are among them:
-    a kept set past a capped shadow's cut, or stored since the copy the scope was built
-    from was loaded, is not. The loader puts each loaded set the request may read in
-    `shadows` (`auth.namespace_labels._readable_sets`), so a kept set the request reads is
-    never among these."""
-    shadow = naming.shadow_of(target)
-    kept = scope.kept.get(shadow, frozenset())
-    if not kept:
-        return frozenset()
-    render = _render(scope, Rows.ADMITTED, "", "")
-    read = _readable_shadows(scope, [target], render.mode, render.owns)
-    if not read:
-        return frozenset()
-    return kept.difference(i for s in read for i in s.ids)
+def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "") -> str:
+    """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow
+    (`LabelScope.kept`) that a read of `target` under the request's mode (`request_mode`),
+    on a table that names no writer, does not read, as `namespaces_sql` renders it there:
+    other people's own revisions of what the request reads the shared ones of. Over the
+    columns of the alias `of` (`"c."`), its values set in `params` under names that start
+    with `uk_`. A read at a past time that finds a document's newest ingestion across the
+    names it reads, and only then applies the condition, adds it, so another person's kept
+    revision decides nothing for this reader (`knowledge.store.past_time`).
 
+    '' when the read names no set of the shadow, which it then reads no row of (`key_sql`);
+    a capped shadow whose sets are stored in ClickHouse is read by every request through
+    its term's subquery. Otherwise the term is sent whatever the shadow keeps, so the
+    statement, and the columns it reads, never depend on whether another person keeps
+    anything:
 
-def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], of: str = "") -> str:
-    """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow a read
-    of `target` does not read (`kept_unread`), over the columns of the alias `of` (`"c."`),
-    its values set in `params` under names that start with `uk_`. A read at a past time
-    that finds a document's newest ingestion across the names it reads, and only then
-    applies the condition, adds it, so another person's kept revision decides nothing for
-    this reader (`knowledge.store.past_time`).
-
-    '' when the read names no set of the shadow, which it then reads no row of (`key_sql`).
-    Otherwise the term is sent whatever the shadow keeps, so the statement, and the columns
-    it reads, never depend on whether another person keeps anything:
-
-    - a shadow the loader read whole binds the ids of `kept_unread`, an empty list when
-      there are none, in as many parameters as they take (`ch_params.one_of`);
+    - a shadow the loader read whole binds the ids of its loaded kept sets the read does
+      not read, an empty list when there are none, in as many parameters as they take
+      (`ch_params.one_of`). The loader puts each loaded set the request may read in
+      `shadows` (`auth.namespace_labels._readable_sets`), so none of those is bound;
     - a capped shadow whose sets are stored in ClickHouse (`admit`) reads, in a subquery of
       `loom.label_sets`, the shadow's sets that hold a kept entry and that its term
       (`_shadow_term`) does not read: removed, carrying items, or holding an entry the
       request does not hold (`_admitted_sql`), less the checked per-item sets the term
       binds. It binds no id of another person's set;
     - a capped shadow under the Postgres memory authority, which keeps the sets in Postgres
-      (no `admit`) and reads only the sets the loader read, binds the ids of `kept_unread`
-      as a whole shadow does.
+      (no `admit`) and reads only the sets the loader read, binds the ids as a whole shadow
+      does.
 
     A kept set the term does not name stays and hides what is older, as any hidden
     revision does: one past a capped shadow's cut under the Postgres memory authority, and
@@ -1943,7 +1928,7 @@ def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], of: str =
             " AND label_set_id NOT IN {uk_i:Array(UInt64)})"
         )
     else:
-        unread = sorted(kept_unread(scope, target))
+        unread = sorted(scope.kept.get(shadow.name, frozenset()).difference(shadow.ids))
         sets, bound = ch_params.one_of(f"{of}label_set_id", unread, "uk_sets", of="UInt64")
         params |= bound
     return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
