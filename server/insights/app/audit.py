@@ -152,7 +152,7 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
 # not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
 # The source ids one mirror check reads to hash a link's stored forms with: the namespace's
-# sources of the link's kind and its worker sources, active and retired. More is refused.
+# sources of the link's kind, worker sources left out, active and retired. More is refused.
 # not a setting: bounds the keyed hashes one check computes and sends
 MAX_MIRROR_SOURCES = 1000
 
@@ -225,14 +225,17 @@ async def _mirror_match(
     org: str, namespace: str, value: str, mirrors_held: Sequence[str]
 ) -> audit_repo.DocumentMatch:
     """The purge rows of `mirrors_held` about the document `value` names. A mirror stores a
-    copy at `mirror_uri(address, source_id)`. A value that ends in a source's id is such an
-    address: each address it may name is taken with that id alone, and no registry is
-    read. Any other value's addresses are taken with the id of each source of the
-    namespace of the link's kind and of each worker source (every source for a value that
-    is no link), active or retired, whatever its access now: a purge can follow a
-    retirement or an access change. Its cost: one registry statement, and the hashes of
-    (addresses x (ids + 1)) forms, keyed in each mirror; past MAX_MIRROR_SOURCES ids the
-    check is refused rather than answered in part, and the stored address still answers."""
+    copy at `mirror_uri(address, source_id)`. A value that ends in a source's id (a `#`
+    and a lower-case dashed UUID) is such an address: each address it may name is taken
+    with that id alone, and no registry is read. Any other value's addresses are taken
+    with the id of each source of the namespace of the link's kind (every source for a
+    value that is no link), active or retired, whatever its access now: a purge can
+    follow a retirement or an access change. A worker source stores its copies at
+    addresses the server builds (`assigned_source.copy_uri`), never at a link's, so its
+    id is not taken with a link and its copy answers to its stored address alone. Its
+    cost: one registry statement, and the hashes of (addresses x (ids + 1)) forms, keyed
+    in each mirror; past MAX_MIRROR_SOURCES ids the check is refused rather than answered
+    in part, and the stored address still answers."""
     given = mirror_source_id(value)
     # A stored address is read as the address before its source's id, with that id alone.
     bare = value.strip().removesuffix(mirror_uri_suffix(given)) if given else value
@@ -298,11 +301,12 @@ def _matched_on(
     would tell how many sources and mirrors the namespace has had."""
     keyed: set[str] = set()
     earlier: set[str] = set()
+    sha256s = set(document.sha256s)
     for row in page:
         subject = json_object(row.subject)
         if (k := subject.get("address_hmac")) in document.sha256_of:
             keyed.add(k)
-        if (h := subject.get("address_sha256")) in document.sha256s:
+        if (h := subject.get("address_sha256")) in sha256s:
             earlier.add(h)
     sha256_of = {k: document.sha256_of[k] for k in sorted(keyed)}
     return _matched(

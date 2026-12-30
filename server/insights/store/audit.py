@@ -148,8 +148,8 @@ class DocumentMatch(NamedTuple):
 def _purge_match(document: DocumentMatch) -> tuple[str, dict[str, Any]]:
     """The term that keeps the purge rows naming one of `document`'s hashes, and its
     parameters. A mirror's check takes each form of an address with the id of every source
-    of its kind and every worker source, in every mirror (`audit._mirror_match`), so each
-    list is bound in as many parameters as it needs (`ch_params.one_of`)."""
+    of its kind, in every mirror (`audit._mirror_match`), so each list is bound in as many
+    parameters as it needs (`ch_params.one_of`)."""
     keyed, by_key = ch_params.one_of(
         "JSONExtractString(subject, 'address_hmac')", document.hmacs, "doc_k"
     )

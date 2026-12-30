@@ -745,7 +745,7 @@
  "registered_source_ids": [
   [
    "query_all",
-   "SELECT DISTINCT toString(source_id) AS source_id FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND ((CASE WHEN source_kind = '' THEN kind ELSE source_kind END) = {kind:String} OR (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')) ORDER BY source_id LIMIT {lim:UInt32}",
+   "SELECT DISTINCT toString(source_id) AS source_id FROM loom.knowledge_sources WHERE org = {org:String} AND namespace = {ns:String} AND (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) = {kind:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY source_id LIMIT {lim:UInt32}",
    "",
    {
     "kind": "gdrive",

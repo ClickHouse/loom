@@ -27959,37 +27959,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       matches both forms; `audit.mirror_purges` with `document` does the same in each of the
       namespace's mirrors, each address the value may name taken with the source id a stored
       address ends in, or else with the id of every source of the namespace of the link's
-      kind and of every worker source, as a mirror stores a copy at `<address>#<source id>`,
-      and answers only the hashes its page's rows matched on. N's day check
-      (`document_source` with `document_day`) takes the hashes the day's `.removed` and
-      `.deferred` rows hold, in either form, and computes the keyed hash of each sha256
-      among them with no other read, 100 transcripts at most, so it reads the purge and the
-      released hold's delete N writes of a document whose row N-1 wrote. Both checks answer
-      `document_hmacs` beside `document_sha256s`, and `document_sha256_of`, the sha256 of
-      the address each keyed hash names. N's dashboard and `loom audit document` group and
-      word a row by either form and pair a row of one form with a row of the other through
-      `document_sha256_of`, so a day's rows of one transcript make one group and a purge row
-      takes its source from the removal row of its own address, never from that of another
-      address the checked value names. A day's check does not read a row N-1 wrote during
-      the rollout about a document whose `.removed` or `.deferred` row N wrote. N-1 matches
-      only the sha256 fields, so a check that lands on N-1 does not find N's rows. N-1's
-      dashboard and `loom audit document` read only the sha256 fields and ignore
-      `document_hmacs` and `document_sha256_of`: on N's rows a day's check draws no group, a
-      purge row takes no source, and an exclusion row that let the document back in reads as
-      its exclusion. Both builds share the root secret. A rotation of it gives every address
-      another keyed value: an address check matches no keyed row written before it, and a
-      day's check, which reads the values the day's rows hold, misses the rows written after
-      it about a document removed or deferred before it. An absorb from another installation
-      copies the team's rows as stored, keyed under the team's root secret: the team runs
-      the document checks it needs on its own deployment before the absorb, and N's absorb
-      plan says so. N also marks the `add` and `remove` of `knowledge.source.exclude` and
-      the `document` of `audit.list` and of `audit.mirror_purges` `LEDGER_HIDDEN`, as rule
-      712 marks its fields, so the `args` of N's ledger row of such a call and their digest
-      keep none of them, and those of an `audit.list` call no argument the op does not
-      declare; N-1 keeps them, and a row N-1 wrote keeps its digest. A rollback leaves N's
-      rows stored, found by N's check once N serves again.
-      `tests/unit/test_document_audit_hash.py`, `tests/unit/test_audit_document_filter.py`,
-      `tests/unit/test_audit_mirror_purges.py`, `tests/unit/test_source_exclusions.py`,
+      kind, as a mirror stores a native source's copy at `<address>#<source id>` (a worker
+      source's copy answers to its stored address alone), and answers only the hashes its
+      page's rows matched on. N's day check (`document_source` with `document_day`) takes
+      the hashes the day's `.removed` and `.deferred` rows hold, in either form, and
+      computes the keyed hash of each sha256 among them with no other read, 100 transcripts
+      at most, so it reads the purge and the released hold's delete N writes of a document
+      whose row N-1 wrote. Both checks answer `document_hmacs` beside `document_sha256s`,
+      and `document_sha256_of`, the sha256 of the address each keyed hash names. N's
+      dashboard and `loom audit document` group and word a row by either form and pair a row
+      of one form with a row of the other through `document_sha256_of`, so a day's rows of
+      one transcript make one group and a purge row takes its source from the removal row of
+      its own address, never from that of another address the checked value names. A day's
+      check does not read a row N-1 wrote during the rollout about a document whose
+      `.removed` or `.deferred` row N wrote. N-1 matches only the sha256 fields, so a check
+      that lands on N-1 does not find N's rows. N-1's dashboard and `loom audit document`
+      read only the sha256 fields and ignore `document_hmacs` and `document_sha256_of`: on
+      N's rows a day's check draws no group, a purge row takes no source, and an exclusion
+      row that let the document back in reads as its exclusion. Both builds share the root
+      secret. A rotation of it gives every address another keyed value: an address check
+      matches no keyed row written before it, and a day's check, which reads the values the
+      day's rows hold, misses the rows written after it about a document removed or deferred
+      before it. An absorb from another installation copies the team's rows as stored, keyed
+      under the team's root secret: the team runs the document checks it needs on its own
+      deployment before the absorb, and N's absorb plan says so. N also marks the `add` and
+      `remove` of `knowledge.source.exclude` and the `document` of `audit.list` and of
+      `audit.mirror_purges` `LEDGER_HIDDEN`, as rule 712 marks its fields, so the `args` of
+      N's ledger row of such a call and their digest keep none of them, and those of an
+      `audit.list` call no argument the op does not declare; N-1 keeps them, and a row N-1
+      wrote keeps its digest. A rollback leaves N's rows stored, found by N's check once N
+      serves again. `tests/unit/test_document_audit_hash.py`,
+      `tests/unit/test_audit_document_filter.py`, `tests/unit/test_audit_mirror_purges.py`,
+      `tests/unit/test_source_exclusions.py`,
       `tests/unit/test_document_verdict_fixtures.py`,
       `tests/unit/test_sdk_audit_command.py`, `frontend/src/views/admin/auditGroups.test.ts`
       and `frontend/src/views/admin/CheckDocument.test.tsx` check both forms, and

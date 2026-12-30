@@ -450,15 +450,15 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
 
 
 async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: int) -> list[str]:
-    """The id of each row of the namespace, active or retired: of `kind` and every worker
-    row, or of every kind when `kind` is '', sorted, `limit` at most."""
+    """The id of each row of the namespace, active or retired: of `kind`, no worker row
+    among them, or of every kind when `kind` is '', sorted, `limit` at most."""
     if not _held(org, namespace, kind):
         return []
     args: list[Any] = [org, namespace]
     of_kind = ""
     if kind:
         args.append(kind)
-        of_kind = f" AND ({MERGED_KIND} = $3 OR {WORKER_HISTORY})"
+        of_kind = f" AND {MERGED_KIND} = $3 AND NOT {WORKER_HISTORY}"
     args.append(limit)
     found = await pg.fetch(
         f"SELECT source_id::text AS source_id FROM {TABLE} "

@@ -187,12 +187,12 @@ async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 
-async def test_a_mirror_checks_source_ids_read_each_kinds_rows_and_every_workers(
+async def test_a_mirror_checks_source_ids_read_each_kinds_rows_but_a_workers(
     ch: Any,
 ) -> None:
     """A mirror check's source ids: of the namespace's rows, active or not and whatever
-    their access, those of the kind and every worker row, whatever its kind; every row for
-    no kind, `limit` at most; another namespace's none."""
+    their access, those of the kind, a worker row left out whatever its kind; every row
+    for no kind, `limit` at most; another namespace's none."""
     org = unique_org("sources-pg")
     worker, elsewhere = (
         "00000000-0000-4000-8000-0000000000c4",
@@ -209,11 +209,11 @@ async def test_a_mirror_checks_source_ids_read_each_kinds_rows_and_every_workers
     def ids(kind: str, limit: int = 10) -> Any:
         return sources.registered_source_ids(org, NS, kind, limit=limit, ch=ch)
 
-    assert await ids("gdrive") == [SOURCE_ID, worker]
-    assert await ids("slack") == [OTHER_ID, worker]
+    assert await ids("gdrive") == [SOURCE_ID]
+    assert await ids("slack") == [OTHER_ID]
     assert await ids("") == [SOURCE_ID, OTHER_ID, worker]
     assert await ids("", limit=2) == [SOURCE_ID, OTHER_ID]
-    assert await ids("notion") == [worker]
+    assert await ids("notion") == []
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 

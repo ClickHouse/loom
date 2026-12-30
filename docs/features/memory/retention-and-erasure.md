@@ -2123,9 +2123,9 @@ stores each copy at its address followed by `#<source id>`, and its row is keyed
 mirror's reserved name, which no answer gives, so check those documents with the op's
 `document` rather than offline. Give the stored address (`<address>#<source id>`), whose
 forms the server takes with that source's id alone, or the Drive or Slack link, each address
-of which it takes with the id of every source of the namespace of the link's kind and of
-every worker source, removed ones included; it hashes each form in each of the namespace's
-mirrors. A copy of a registration an owner's erasure deleted, or of an earlier registration
+of which it takes with the id of every source of the namespace of the link's kind, removed
+ones included; it hashes each form in each of the namespace's mirrors. A worker source's
+copy, a copy of a registration an owner's erasure deleted, or one of an earlier registration
 of a name added again, is found by its stored address alone ([reading the
 trail](../observability/audit.md#reading-the-trail)).
 
