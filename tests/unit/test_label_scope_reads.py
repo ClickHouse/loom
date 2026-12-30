@@ -132,7 +132,8 @@ _ADMITTED = (
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
-    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+    "and `upstream_reads.pg_head_versions` judges each, so the list a hidden head is under "
+    "answers as missing"
 )
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
@@ -152,7 +153,8 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "plan's test of the keys it located and a sync's of the memories its stored refs name "
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
@@ -215,7 +217,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
             "server.knowledge.store.chunks:count_active_for_doc",
-            "server.knowledge.store.chunks:count_matching_chunk_hashes",
             "server.knowledge.store.chunks:count_revision",
             "server.knowledge.store.chunks:count_version",
             "server.knowledge.store.chunks:delete_versions",
@@ -577,7 +578,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
-            "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
         ),
@@ -1088,7 +1088,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),
@@ -1340,6 +1339,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (

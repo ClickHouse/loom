@@ -43,6 +43,8 @@ def _takes_stripes(call: ast.Call) -> bool:
         return True
     if name != "publication":
         return False
+    if isinstance(func, ast.Attribute) and ast.unparse(func.value) == "team_promotion":
+        return False  # a team promotion's checks and lease, no stripes
     given = {k.arg: ast.unparse(k.value) for k in call.keywords}
     delivered = given.get("delivered")
     # `content=not delivered` makes every call one of the two modes.

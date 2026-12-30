@@ -1197,7 +1197,7 @@ async def live_writer_head(
     live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
     row = await pg.fetchrow(
         "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at, "
-        "r.source_class "
+        "r.source_class, r.record_id::text AS rid, r.version "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = $4 AND {live} ORDER BY r.version DESC LIMIT 1",
         org,

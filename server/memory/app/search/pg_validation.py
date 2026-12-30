@@ -75,8 +75,11 @@ async def admit(
 async def admit_review_rows(
     org: str, namespaces: Sequence[str], *, check_markers: bool = False
 ) -> bool:
-    """Wait for committed memory rows and return whether the queue needs sequential reads.
-    A missing proposal or duplicate could otherwise look like an empty queue.
+    """Wait for committed memory rows and return whether the read needs sequential reads,
+    refusing while a delivery owing one is parked: for a read whose answer turns on a row
+    ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
+    queue, and a writer's row that took a removal could leave a past-time record query's
+    history start counting a record the reader may not read.
     """
     listing = await unconfirmed.listing()
     owed = pg_memory.MEMORY_ROW
@@ -109,8 +112,9 @@ async def admit_seen(
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    Review queues require every delivery through that generation, including
-    any that parked while the wait ran."""
+    With `require_published_history`, which `admit_review_rows` passes, every delivery
+    through that generation must be published, including any that parked while the wait
+    ran."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
@@ -128,7 +132,7 @@ async def admit_seen(
             ):
                 failure = "unpublished"
                 raise ProjectionBehindError(
-                    "A memory delivery has not reached the review queue yet. Try again shortly."
+                    "A memory delivery has not reached ClickHouse yet. Try again shortly."
                 )
         if confirming is not None:
             await wait_confirmed(

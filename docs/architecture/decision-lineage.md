@@ -892,12 +892,21 @@ answers a platform admin alone.
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
-between the two leaves a record the purge finds. Under the Postgres authority the removal
+between the two leaves a record the purge finds. The delete is handed the version the
+removal read of each address, the one its record holds (`removed_version`), and
+tombstones an address only at that version, under either authority: when the delete finds
+an address at another version under the sources' claims, written or deleted after the
+removal read it, it deletes and records nothing of its page and the removal answers the
+409 of a moved head (`HeadMoved`). The records written stay `removed`, each naming the
+document its removal read: at an address whose head is another document by then, the
+purge deletes only the versions below that head's revision (below); the removal's caller
+asks again and decides on what the address holds then. The purge's repair hands its
+delete the version it read in the same way. Under the Postgres authority the removal
 first asks, in the read a list delete uses, whether an address of the call (one it was
 given, or the summary's address of a recording's transcript it was given) has a head
 above the row it read of it, or a head and no row. With one, the whole call is refused
-with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
-read) before it writes a record, a tombstone or an audit row ([storage
+with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read)
+before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_hmac`, a hash of its address keyed by the root secret, never by
@@ -1742,8 +1751,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   checked, and a `search.query` hit names the quote's read in the namespace, through its
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
-  which would name the decisions it ranked that the caller may not read; the decisions
-  served are credited no recall and recorded in no exposure row (see Counts below). The
+  which would name the decisions it ranked that the caller may not read. A timeout
+  while checking a candidate's owner or reviewers could also identify a match. The
+  ranking keeps its warnings private and keeps a partial answer out of Loom's
+  caches. When the vector search fails, both reads report `item_decisions_dropped`
+  with the reason `vector_leg_empty`. The warning stays the same if a separate
+  lookup finds a decision, including one that the reader cannot open. Checks on
+  admitted records still report failures.
+  The decisions served are credited no recall and recorded
+  in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
@@ -1792,15 +1808,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   Loom omits them whenever the filters allow `memory.sensitive_read`, even on an empty
   page. This keeps the counts from disclosing a read the page cannot show. A lookup
   such as `memory.get_by_id` also omits them when it clears the row's namespace on a miss
-  (`request_work.drop_row_namespace`). So a refused or orphaned decision leaves the answer
-  exactly as a key nobody holds leaves it. A request cut to an
-  audience, a request of no per-item scope and a failed read admit none, and a list or
-  timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
-  the plan before it reads), so their answer is the same whatever the mirror holds. A
-  failed read of the plan, or of its check, fails a list that folds (503), whose pages
-  would skip what it did not read; a timeline then serves the collection's events alone
-  and names `item_decisions_dropped` in `degraded`, and a list that only counts serves its
-  page with no count in `applied`.
+  (`request_work.drop_row_namespace`). The request's ledger row leaves out the same
+  figures (`event_args.request_work_columns`): no statement count, rows, bytes, time or
+  refusal of its ClickHouse or Postgres statements and no wait for a pooled connection,
+  since an admin of the namespace reads the row through `erasure.export`. So a refused or
+  orphaned decision leaves the answer exactly as a key nobody holds leaves it. A request
+  cut to an audience, a request of no per-item scope and a failed read admit none, and a
+  list or timeline reads none of the mirror for the first two (`decision_mirror.read_leg`
+  prepares the plan before it reads), so their answer is the same whatever the mirror
+  holds. A failed read of the plan, or of its check, fails a list that folds (503), whose
+  pages would skip what it did not read; a timeline then serves the collection's events
+  alone and names `item_decisions_dropped` in `degraded`, and a list that only counts
+  serves its page with no count in `applied`.
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
@@ -3043,16 +3062,21 @@ matches its statement or outcome (a deletion's or an erasure's content refusal) 
 expiry anonymized it (its memory versions at or below the key's newest anonymized one). A
 version with no text has a sentence that quotes none. The walk's nodes count against
 `MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
-both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
-than one read takes. The answer notes every row it serves for the run's record under the
-namespace it is stored in, with its label columns: the walk's rows, a decision end's, the
-decision row a version is shown on, each version a row's facts are read from, the older
-version of a row's id under the other name that cuts it, each writer record a
-hypothesis's stated status is served from, each experiment an assessment counts and the
-ends of each suggestion. The seed's decision and a version's statement and stamp, read
-without them, record their namespace's removal summary ([recording the labelled rows a
-run read](labels.md#recording-the-labelled-rows-a-run-read)). A failed read of the leg
-serves the walk alone and is named `memory.chain: decision_links_unread`.
+both walks placed, and the leg sets `cut` when it stops at it or a node holds a decision
+link past those its read kept, read past them together (`holds_more`), never for a read
+that held every link of its node. The answer notes every row it serves for the run's
+record under the namespace it is stored in, with its label columns: the walk's rows, a
+decision end's, the decision row a version is shown on, each version a row's facts are
+read from, the older version of a row's id under the other name that cuts it, each writer
+record a hypothesis's stated status is served from, each experiment an assessment counts
+and the ends of each suggestion. The seed's decision and a version's statement and stamp,
+read without them, record their namespace's removal summary ([recording the labelled rows
+a run read](labels.md#recording-the-labelled-rows-a-run-read)). Each link a side keeps
+notes the row of each item asserting it that is no decision, so a write drawn from the
+chain carries a labelled document's label set. A cut side tells that links exist past
+those it serves, so it notes those rows of every link it read and of each link found past
+a node's read, with the row of each such link's other end that is no decision. A failed
+read of the leg serves the walk alone and is named `memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

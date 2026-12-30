@@ -3170,6 +3170,14 @@ async def _record_writers(client: _SettingsRecorder) -> None:
         )
 
 
+async def _record_history_start(client: _SettingsRecorder) -> None:
+    """Where the record history starts, for a past-time record query whose label scope
+    leaves out a removal: it leaves out the records whose writer's memory row carries one,
+    judged as `hidden_records` judges them."""
+    label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+    await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
+
+
 async def _accountable_reread(client: _SettingsRecorder) -> None:
     """A user erasure's read again, under a namespace's sources lease, of the rows whose
     bindings name the person: the live rows it writes `<erased>` on. It reads at
@@ -3342,6 +3350,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
+    "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
     ),
@@ -3585,6 +3594,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
+    # The rows a person's removal erases, and the grants it revokes under each spelling in
+    # any case (`person.remove`).
+    "rows a person owns": lambda c: namespaces_repo.owned_by(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "grant spellings of a person": lambda c: grants_store.grant_spellings_in_org(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
     "grants a spelling folds onto": lambda c: grants_store.covering(
@@ -4822,6 +4843,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Which active records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
+    # The record history's start leaves out those records by the same rows.
+    "record history start under a removal": _record_history_start,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

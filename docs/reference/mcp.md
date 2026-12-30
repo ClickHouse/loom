@@ -294,8 +294,9 @@ value that is not printable ASCII is sent as `=?base64?<Base64 of its UTF-8>?=`,
 strictly. Before anything runs, a request without the two `_meta` fields is HTTP 400
 with error `-32602`, a header that is missing or differs from the body HTTP 400 with
 error `-32020`, and a `_meta` revision that is not a served stateless one HTTP 400 with
-error `-32022`, on every method but `server/discover`. A stateless request is not
-batched: a batch entry whose `_meta` names a revision is refused `-32600`.
+error `-32022`, whose `data.supported` lists the served ones, on `server/discover` too. A
+stateless request is not batched: a batch entry whose `_meta` names a revision is refused
+`-32600`.
 
 - **Answers.** Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`
@@ -1336,7 +1337,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
-| `assistant`, `standard` | 39 | 73,608 | 73.6 | 18,402 |
+| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
 | `all`, `standard` | 89 | 154,113 | 154.1 | 38,528 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
@@ -1350,12 +1351,12 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
-| `assistant`, `compact` | 39 | 58,746 | 58.7 | 14,686 |
+| `assistant`, `compact` | 39 | 58,777 | 58.8 | 14,694 |
 | `all`, `compact` | 89 | 114,211 | 114.2 | 28,552 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,588 | 39.6 | 9,897 |
-| `all`, `full` | 89 | 741,750 | 741.8 | 185,437 |
+| `all`, `full` | 89 | 741,820 | 741.8 | 185,455 |
 | `coding+tracker`, `standard` | 34 | 53,585 | 53.6 | 13,396 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 176,968 | 177.0 | 44,242 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |

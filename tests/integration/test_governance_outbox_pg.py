@@ -133,7 +133,7 @@ def _memory_removal() -> Any:
         agent="a",
         user_id="u1",
         session_id="s1",
-        in_pg_commit=True,
+        at_store_write=True,
     )
 
 
@@ -243,7 +243,7 @@ def _demotion() -> Any:
         namespace="ns",
         body={"memory_keys": ["k"]},
         actor="user:a",
-        in_pg_commit=True,
+        at_store_write=True,
     )
 
 
@@ -288,7 +288,7 @@ async def _deleted_heads() -> int:
 
 def _document_removal() -> Any:
     return governance_journal.removal(
-        "knowledge.delete", org="o", namespace="ns", body={"addresses": ["a"]}, in_pg_commit=True
+        "knowledge.delete", org="o", namespace="ns", body={"addresses": ["a"]}, at_store_write=True
     )
 
 

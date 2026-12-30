@@ -817,13 +817,6 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
-    # The memory keys the hit's leg read it as quoting (`SearchHit.derived_from`): the
-    # memories a session digest compressed, the memory a current-state observation repeats.
-    # Private and never on the wire, and the wire's `derived_from` is not filled from it: a
-    # cached model response of memory.ask lists the hit under them
-    # (`ask.synthesis._quoted_keys`). Empty on every other hit, and on a hit a later page
-    # reads back.
-    _row_derived_from: tuple[str, ...] = ()
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None
@@ -1196,8 +1189,12 @@ class _MemorySearchHit(
     # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
     # search.query with `include_scoped`, only when true.
     fact_scope_ended: bool = False
-    # For a digest hit (source="summary"): the memory keys it compressed;
-    # empty for every other row.
+    # The keys of the memories the hit quotes under its own key: for a digest hit
+    # (source="summary") the memory keys it compressed, for a current-state observation
+    # (source="observation") the key of the memory row it repeats, as stored, and for a
+    # derived aggregate (source="derived") the keys of the memories whose derived facts
+    # its excerpt lists or reads a sum's unit from. Empty for every other row. A cached
+    # model response of memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)
@@ -1491,7 +1488,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # temporal_diff) over per-occurrence rows — what the vector planes structurally
     # can't produce. None otherwise / on no match. Shape:
     #   {op, count, sum, avg, first_at, last_at, span_days, subject, predicate,
-    #    category, items: [...]}
+    #    category, items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
+    # An item names the memory its derived fact was read from (`memory_key`).
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold

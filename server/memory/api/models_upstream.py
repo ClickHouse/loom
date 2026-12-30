@@ -82,7 +82,11 @@ class UpstreamChange(BaseModel):
     # premise and this row's key as its note.
     change: ChangeKind
     changed_at: datetime
-    # Who made the change; null for retired and expired, which name no writer.
+    # Who made the change; null for retired and expired, which name no writer, and for a
+    # change made where a version's stated end or expiry passed and handed the row to its
+    # version under the other name (a person's kept version or the shared one beside it),
+    # which nobody wrote: revised, or refuted, set_aside or reinstated whose run starts or
+    # ends there.
     changed_by: str | None = None
     # Under refuted and set_aside, what refuted the row or why it was set aside; absent
     # under every other change.
