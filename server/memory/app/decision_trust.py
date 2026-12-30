@@ -37,6 +37,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Final, NamedTuple, TypeGuard, cast
 
@@ -45,7 +46,9 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core import request_work
+from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
+from server.core.hashing import served_content_sha256
 from server.core.naming import is_mirror_name, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
@@ -134,7 +137,11 @@ from server.memory.store import (
 )
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import guidance_heads
-from server.memory.store.records import DecisionRecord, active_decision_records
+from server.memory.store.records import (
+    DecisionRecord,
+    active_decision_records,
+    decision_record_lock,
+)
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.base import Role
@@ -220,6 +227,7 @@ class TrustFields:
     confirmation: Confirmation = field(default_factory=Confirmation)
     reviews: list[ReviewEntry] | None = None  # only for a read with include_reviews
     review_text: DecisionReviewText | None = None  # only for an edit by id
+    review_record_version: str | None = None
     # Only for a read with `with_actions`: the caller's review actions and refusals.
     review_actions: list[str] | None = None
     review_refusals: dict[str, str] | None = None  # action -> reason
@@ -1123,7 +1131,13 @@ async def trust_fields(
         )
         if reviewed
         else skipped(None),
-        _records_round(org, decisions, with_addresses=with_addresses, timeout_s=timeout_s)
+        _records_round(
+            org,
+            decisions,
+            with_addresses=with_addresses,
+            timeout_s=timeout_s,
+            editing=review_item is not None,
+        )
         if people_wanted or actions
         else skipped(_Records({}, {}, {})),
         _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
@@ -1242,8 +1256,12 @@ async def _set_reviews(
     if review_item is not None:
         for row in decisions:
             mid = str(_field(row, "memory_id"))
-            if mid in out and "correct" in (out[mid].review_actions or ()):
-                out[mid].review_text = _review_text(row, records.held.get(mid), review_item)
+            if mid not in out or not out[mid].review_actions:
+                continue
+            active = records.held.get(mid)
+            out[mid].review_record_version = review_record_stamp(active)
+            if "correct" in (out[mid].review_actions or ()):
+                out[mid].review_text = _review_text(row, active, review_item)
 
 
 async def _reviewing(
@@ -1379,6 +1397,14 @@ class ActiveRecord(NamedTuple):
         return cls(str(rec.record_id), fields, people, agent, rec.version, rec.source_class)
 
 
+def review_record_stamp(active: ActiveRecord | None) -> str:
+    """A change in grants can select another record with the same version.
+    Bind the check to both fields without exposing the record ID."""
+    if active is None:
+        return "absent"
+    return served_content_sha256([active.record_id, str(active.version)])
+
+
 def _review_text(row: Row, active: ActiveRecord | None, item: str) -> DecisionReviewText | None:
     """Only the record for the row and source the caller just read. A rewrite can
     replace the statement or move the record between these two reads."""
@@ -1407,7 +1433,12 @@ class _Records(NamedTuple):
 
 
 async def _records_round(
-    org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
+    org: str,
+    decisions: Sequence[Row],
+    *,
+    with_addresses: bool,
+    timeout_s: float | None,
+    editing: bool = False,
 ) -> _Records:
     """The active record of each decision, its writer's: its id, the version a mined
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
@@ -1426,15 +1457,18 @@ async def _records_round(
         by_ns.setdefault(ns, {})[(agent, user_id, session_id, key)] = str(_field(r, "memory_id"))
     names = sorted(by_ns)
     try:
-        found = await asyncio.gather(
-            *(
-                _bounded(
-                    active_decision_records(org, ns, sorted({w[3] for w in by_ns[ns]})),
-                    timeout_s,
+        # Once the preceding writer releases the key, a replica can still have the
+        # previous record. The edit needs the owner the writer just stored.
+        with own_write_reads() if editing else nullcontext():
+            found = await asyncio.gather(
+                *(
+                    _bounded(
+                        active_decision_records(org, ns, sorted({w[3] for w in by_ns[ns]})),
+                        timeout_s,
+                    )
+                    for ns in names
                 )
-                for ns in names
             )
-        )
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "people_unread", e)
         return _Records({}, {}, {})
@@ -2339,21 +2373,29 @@ async def _row_trust(
 ) -> RowTrust:
     if not _reads_trust(row, want):
         return RowTrust()
-    found = trust_fields(
-        org,
-        [row],
-        with_links=True,
-        with_reviews=with_reviews,
-        with_actions=True,
-        want=want,
-        review_item=review_item,
+    # A writer stores the new row before its record. An edit must not pair the
+    # new version with the preceding owner while the writer finishes.
+    guard = (
+        decision_record_lock(org, row.namespace, row.memory_key)
+        if review_item is not None
+        else nullcontext()
     )
-    if not guidance_op:
-        return RowTrust((await found).get(str(row.memory_id)))
-    head = guidance_head(row)
-    trust, reads = await asyncio.gather(
-        found, _guidance_reads(org, [head], timeout_s=ROW_GUIDANCE_TIMEOUT_S, op=guidance_op)
-    )
+    async with guard:
+        found = trust_fields(
+            org,
+            [row],
+            with_links=True,
+            with_reviews=with_reviews,
+            with_actions=True,
+            want=want,
+            review_item=review_item,
+        )
+        if not guidance_op:
+            return RowTrust((await found).get(str(row.memory_id)))
+        head = guidance_head(row)
+        trust, reads = await asyncio.gather(
+            found, _guidance_reads(org, [head], timeout_s=ROW_GUIDANCE_TIMEOUT_S, op=guidance_op)
+        )
     return RowTrust(trust.get(str(row.memory_id)), head, reads)
 
 

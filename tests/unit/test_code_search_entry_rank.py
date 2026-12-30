@@ -302,6 +302,91 @@ async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Pack
     assert packages.manifest_reads == 0
 
 
+async def test_preview_can_keep_a_matching_test_for_the_second_behavior(
+    packages: _Packages,
+) -> None:
+    packages.rows = (
+        chunk_row(
+            "t", "src/route_test.go", "app::TestDuplicateRoute", 1, lex_score=9.0, distance=0.1
+        ),
+        chunk_row("a", "src/dispatch.go", "app::Dispatch", 1, lex_score=8.0, distance=0.2),
+        chunk_row("b", "src/table.go", "app::Insert", 1, lex_score=7.0, distance=0.3),
+        chunk_row("c", "src/extra.go", "app::Initialize", 1, lex_score=6.0, distance=0.4),
+    )
+    query = "When do two registrations conflict? How does the first one survive?"
+    assert (await _tour(packages, query=query, bodies="preview", top_k=3))[0] == "src/route_test.go"
+    assert (await _tour(packages, query=query, top_k=3))[0] == "src/dispatch.go"
+
+
+async def test_preview_keeps_a_better_match_ahead_of_a_common_word(packages: _Packages) -> None:
+    packages.rows = (
+        chunk_row("a", "src/build.py", "app::evolve", 1, lex_score=9.0, distance=0.1),
+        chunk_row("b", "src/model.py", "app::member", 1, lex_score=8.0, distance=0.2),
+    )
+    query = "What does a record copy keep? What happens to a member that the caller omits?"
+    assert (await _tour(packages, query=query, bodies="preview"))[0] == "src/build.py"
+    assert (await _tour(packages, query=query))[0] == "src/model.py"
+
+
+@pytest.mark.parametrize("path", ["src/route_test.go", "src/test_route.py", "src/route.spec.ts"])
+def test_only_a_test_found_by_both_legs_keeps_its_preview_score(path: str) -> None:
+    query = "How are duplicate registrations handled?"
+    for via in ("both", "lexical", "vector"):
+        unit = CodeUnit(path=path, score=1.0, via=via)
+        ranked = _apply_fusion_signals([unit, _u("src/other.ts", 0.9)], query, file_preview=True)
+        assert (ranked[0].path == path) == (via == "both")
+
+
+def test_preview_counts_the_other_matches_in_a_supported_test_file() -> None:
+    first = CodeUnit(path="src/jobs_test.go", score=1.0, via="both")
+    second = CodeUnit(path=first.path, score=0.7, via="lexical")
+    rival = _u("src/util.go", 1.05)
+    query = "How are duplicate registrations handled?"
+    for group in ([first, second], [second, first]):
+        ranked = _apply_fusion_signals([rival, *group], query, file_preview=True)
+        assert ranked[0].path == first.path
+    # A match in one file cannot lift the other tests beside it.
+    second = second.model_copy(update={"path": "src/other_test.go"})
+    ranked = _apply_fusion_signals([rival, first, second], query, file_preview=True)
+    assert ranked[0].path == rival.path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/tests/route_test.go",
+        "src/__tests__/route.spec.ts",
+        "src/__mocks__/route.spec.ts",
+        "src/e2e/route.spec.ts",
+        "cypress/e2e/route.bench.ts",
+        "cypress/route.stories.ts",
+        "src/specs/route.spec.ts",
+        "src/unit-tests/route_test.go",
+        "src/bench/route_test.go",
+        "src/route.bench.ts",
+        "src/route.stories.ts",
+        "docs/route.ts",
+        ".github/workflows/run.yml",
+        "package-lock.json",
+    ],
+)
+def test_a_preview_still_demotes_auxiliary_paths(path: str) -> None:
+    unit = CodeUnit(path=path, score=1.0, via="both")
+    ranked = _apply_fusion_signals(
+        [unit, _u("src/other.ts", 0.9)], "how is a duplicate rejected", file_preview=True
+    )
+    assert ranked[0].path == "src/other.ts"
+
+
+async def test_a_tour_preview_keeps_the_manifest_lead(packages: _Packages) -> None:
+    assert (await _tour(packages, bodies="preview"))[0] == "src/first.ts"
+    unit = CodeUnit(path="src/route_test.go", score=1.0, via="both")
+    ranked = _apply_fusion_signals(
+        [unit, _u("src/other.ts", 0.9)], "where does this repo start?", file_preview=True
+    )
+    assert ranked[0].path == "src/other.ts"
+
+
 async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
     packages: _Packages,
 ) -> None:
