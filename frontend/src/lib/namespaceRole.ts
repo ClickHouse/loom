@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
+import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import { currentMine, invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { adminOn, heldRole, rolePerRow } from "./role";
+import { adminOn, heldRole, rolePerRow, rowRole } from "./role";
 import { repoRoleWord } from "./namespace";
-import { keepRoleLimits } from "./recoverMemberships";
 
 /**
  * The caller's role on one namespace — what the role chip next to ScopeBadge shows and
@@ -107,6 +106,38 @@ export interface NamespaceRoleRead {
   rows: MyNamespaceEntry[] | null;
 }
 
+// A panel can be the first to get a role after boot failed. Keep restrictions
+// for that sign-in even when the shared request expires. Never reuse its grants.
+const limits = new WeakMap<WhoAmI, { org: string; names: ReadonlySet<string> }>();
+
+function restricted(who: WhoAmI, rows: MineRows): Set<string> {
+  const names = new Set(rows.denied);
+  for (const row of rows) {
+    if (rowRole(who, row, rows) === "none" || row.token_role === "viewer" || row.token_role === "writer") {
+      names.add(row.namespace);
+    }
+  }
+  return names;
+}
+
+/** Only a new answer for this namespace can lift an earlier restriction.
+ *  A list can be complete and still omit a formerly listed namespace. */
+export function keepRoleLimits(org: string, who: WhoAmI, rows: MineRows, confirmed?: string) {
+  const now = useStore.getState();
+  if (now.whoami !== who || now.identity?.org !== org || now.sessionExpired) return;
+  const prior = limits.get(who);
+  const blocked = now.myNamespaces ? restricted(who, now.myNamespaces) : new Set(prior?.org === org ? prior.names : []);
+  if (now.reachRefused) blocked.add(now.reachRefused);
+  for (const row of rows) {
+    if (row.added || row.status === "pending") continue;
+    const direct = row.role !== "jwt" && !rolePerRow(who) && rows.token_roles_read !== false;
+    if (row.token_role || (direct && (row.namespace !== now.reachRefused || confirmed === row.namespace)))
+      blocked.delete(row.namespace);
+  }
+  if (blocked.size || rows.denied) rows.denied = blocked;
+  limits.set(who, { org, names: restricted(who, rows) });
+}
+
 export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRoleRead {
   const whoami = useStore((s) => s.whoami);
   const org = useStore((s) => s.identity?.org);
@@ -142,8 +173,12 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
   // A retry can reject this same answer after a namespace switch.
   const answered = fetched !== null && fetched.org === org && fetched.whoami === whoami;
   const rows = stored ?? (answered && currentMine(fetched.org, fetched.request) ? fetched.rows : null);
+  const prior = whoami && !rows ? limits.get(whoami) : undefined;
   return {
-    role: roleOnNamespace(whoami, rows, namespace ?? ""),
+    role:
+      prior && prior.org === org && namespace && prior.names.has(namespace)
+        ? "none"
+        : roleOnNamespace(whoami, rows, namespace ?? ""),
     loading: needsFetch && !!org && !answered,
     rows,
   };

@@ -1,4 +1,5 @@
 import { ApiError, getNamespace, listOrgNamespaces, type MyNamespaceEntry, type OrgNamespace } from "../api";
+import { isCollectionName, landableClaims, reachableNamespaces } from "./namespace";
 import { readsOrg } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
@@ -45,7 +46,16 @@ export async function reachAtBoot(org: string, linked: string | null, saved: str
     readable = await opens(linked).catch(stillReaches);
     if (!readable && stillReaches()) useStore.getState().setReachRefused(linked);
   }
-  if (!readable && saved && saved !== linked && stillReaches()) {
+  const mine = useStore.getState().myNamespaces;
+  if (
+    !readable &&
+    saved &&
+    saved !== linked &&
+    stillReaches() &&
+    mine &&
+    !isCollectionName(saved) &&
+    !reachableNamespaces(landableClaims(whoami?.namespaces ?? [], mine), mine).has(saved)
+  ) {
     await opens(saved).catch(() => undefined); // a saved pick without a row is passed over
   }
   return readable;

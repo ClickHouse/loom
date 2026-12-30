@@ -2342,6 +2342,55 @@ describe("a refused token", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "loom_token_v1", oldValue, newValue: token }));
   }
 
+  it.each(["/memories", "/admin/review_queue"])(
+    "ignores the original membership read on %s after a new sign-in",
+    async (path) => {
+      const first = deferred();
+      const before = path === "/memories";
+      const api = fetch;
+      let requests = 0;
+      window.history.replaceState(null, "", path + "?namespace=" + NS);
+      if (before) localStorage.setItem("loom_kinds_v1", JSON.stringify({ [NS]: "memory" }));
+      else localStorage.removeItem("loom_namespace_v1");
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) {
+          if (++requests === 1) return first.promise;
+          return json(GENERIC);
+        }
+        if (url.includes("whoami") && storedToken() === fresh)
+          return json({
+            authenticated: true,
+            subject: "alice",
+            org: ORG,
+            namespaces: ["*"],
+            roles: ["ADMIN"],
+            reads_org: true,
+          });
+        if (url.includes("namespace.get")) return new Response("{}", { status: 403 });
+        return api(input, init);
+      });
+      render(<App />);
+      await until(() => !!useStore.getState().whoami && requests === 1);
+      expect(useStore.getState().identity?.namespace).toBe(before ? NS : undefined);
+      await act(async () => storeElsewhere(fresh));
+      await until(() => !!vi.mocked(reloadPage).mock.calls.length || !!useStore.getState().whoami?.reads_org);
+      first.resolve(json({ ...GENERIC, rows: MINE }));
+      await settle();
+      const current = useStore.getState();
+      if (before) {
+        expect(current.deniedNamespace).toBe(NS);
+        expect(current.myNamespaces?.length).toBe(0);
+        expect(current.identity?.namespace).toBe("");
+        expect(reloadPage).not.toHaveBeenCalled();
+      } else {
+        expect(reloadPage).toHaveBeenCalled();
+        expect(current.identity).toBeNull();
+      }
+      expect(requests).toBe(1);
+    },
+  );
+
   it("mid-session says so in a card over the page, which stays as it was", async () => {
     await expireMidSession();
     const card = screen.getByTestId("session-expired-bar");

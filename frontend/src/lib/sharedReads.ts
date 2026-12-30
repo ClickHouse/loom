@@ -65,9 +65,12 @@ export function forgetUnreadRoles(org: string): void {
 }
 
 let checkingIdentity: (() => boolean) | undefined;
+// A session can be replaced even while the first page has no identity.
+export let membershipSession = 0;
 
 /** A new sign-in may keep the page, but its membership list needs its own claims. */
 export function pauseMemberships(whileChecking: () => boolean): void {
+  membershipSession++;
   invalidateShared();
   checkingIdentity = whileChecking;
 }

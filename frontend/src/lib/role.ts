@@ -253,8 +253,12 @@ export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | nul
   return adminOn(whoami, namespace) ? "admin" : held;
 }
 
+// An unverified replacement sign-in has no roles to offer. Its empty map
+// must be distinct from a signed token with its own per-namespace roles.
+export const checkingRoles: Record<string, string> = Object.freeze({});
+
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (!whoami) return false;
+  if (!whoami || whoami.ns_roles === checkingRoles) return false;
   const held = heldRole(whoami, mine, namespace);
   return held ? held === "admin" : mine === null || tokenRolesUnread(whoami, mine);
 }

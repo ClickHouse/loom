@@ -467,6 +467,36 @@ describe("useNamespaceRoleRead", () => {
     expect(result.current.role).toBe("admin");
   });
 
+  it.each([null, "viewer", "writer"] as const)("respects a %s limit with a missing replacement", async (token_role) => {
+    signIn();
+    const admin = { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true };
+    const sealed = row("sealed", "jwt");
+    useStore.setState({ whoami: admin });
+    listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role }], true));
+    const { result, rerender } = renderHook(() => useNamespaceRoleRead("sealed"));
+    await act(async () => {});
+    expect(result.current.role).toBe(token_role ?? "none");
+    resetNamespaceRoleCache();
+    let fail!: (reason: Error) => void;
+    listMine.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    const refresh = recoverMemberships("dev");
+    rerender();
+    const pending = result.current;
+    fail(new Error("offline"));
+    await expect(refresh).rejects.toThrow("offline");
+    rerender();
+    expect(pending.rows).toBeNull();
+    expect(pending.role).toBe("none");
+    expect(result.current.rows).toBeNull();
+    expect(result.current.role).toBe("none");
+
+    listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role: "admin" as const }], true));
+    await act(async () => {
+      await recoverMemberships("dev");
+    });
+    expect(result.current.role).toBe("admin");
+  });
+
   it("keeps a verified denial from the fallback after the cache expires", async () => {
     signIn();
     const admin = { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true };

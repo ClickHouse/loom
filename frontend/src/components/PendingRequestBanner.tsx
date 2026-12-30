@@ -17,7 +17,7 @@ export function PendingRequestBanner() {
   const [entry, setEntry] = useState<MyNamespaceEntry | null>(null);
 
   useEffect(() => {
-    if (!identity) {
+    if (!identity?.namespace) {
       setEntry(null);
       return;
     }
@@ -28,14 +28,16 @@ export function PendingRequestBanner() {
         const here = rows.find((r) => r.namespace === identity.namespace);
         setEntry(here && (here.pending_role || here.status === "pending") ? here : null);
       })
-      .catch(() => setEntry(null));
+      .catch(() => {
+        if (!cancelled) setEntry(null);
+      });
     return () => {
       cancelled = true;
     };
     // A memory write cannot change membership — no memoriesVersion here.
   }, [identity?.org, identity?.namespace]);
 
-  if (!entry || !identity) return null;
+  if (!entry || !identity || entry.namespace !== identity.namespace) return null;
   return (
     <Suspense fallback={null}>
       {/* Keyed by namespace: a Dismiss holds until the namespace changes. */}

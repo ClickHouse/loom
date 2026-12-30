@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
-import { sharedMine, sharedHealth } from "./lib/sharedReads";
+import { membershipSession, sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
 import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
@@ -36,7 +36,6 @@ import {
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
-  reachableNamespaces,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -442,6 +441,8 @@ export default function App() {
 
         setAuthed(true);
         setWhoami(w);
+        const session = membershipSession;
+        const current = () => signIn === latestSignIn.current && session === membershipSession;
         // Saved pick → the user's own namespace → first real claim → none. Access comes
         // from the JWT `namespaces` claim AND namespaces joined from Namespaces in your org
         // (loom.namespace_grants, not in the JWT), so list_mine is consulted too — else a
@@ -476,7 +477,9 @@ export default function App() {
         try {
           // The one list_mine every asker joins — here the read that started before whoami.
           const joined = joinsEarly ? await earlyMine : null;
+          if (!current()) return;
           mine = joined ?? (await sharedMine(effectiveOrg));
+          if (!current()) return;
           membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
           rememberKinds(mine); // the next visit's deep link knows its kind
@@ -485,6 +488,7 @@ export default function App() {
         } finally {
           useStore.setState({ membershipSettled: true });
         }
+        if (!current()) return;
         // A link's namespace opens when the account can read it, and is never saved as the
         // pick. One it cannot read leaves the page on the namespace a visit without the
         // link opens, behind a page that says so (`ViewSwitch`). Every address the app writes
@@ -498,17 +502,14 @@ export default function App() {
         // rule would pass over behind no link or a denied one, read namespace.get first
         // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
         // it, and a failed load leaves the link as the claims and grants decided.
-        const savedUnreached =
-          !!known &&
-          !!saved &&
-          !isCollectionName(saved) &&
-          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
-        if (known && readsOrg(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/ownReach").then(
-            (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
+        const ownReach = () => import("./lib/ownReach");
+        if (known && readsOrg(w) && !readable && (linked || saved)) {
+          readable = await ownReach().then(
+            (m) => current() && m.reachAtBoot(effectiveOrg, linked, saved),
             () => false,
           );
         }
+        if (!current()) return;
         // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
@@ -551,14 +552,15 @@ export default function App() {
               () => setup,
             );
           }
+          if (!current()) return;
           bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
         // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
         // up: a link to one opens through namespace.get above, a pick as that link would.
         if (hasOwnReach(w))
-          void import("./lib/ownReach").then(
-            (m) => m.reachOrg(effectiveOrg),
+          void ownReach().then(
+            (m) => (current() ? m.reachOrg(effectiveOrg) : undefined),
             () => undefined,
           );
 
@@ -589,7 +591,7 @@ export default function App() {
               PENDING_KEY,
               waitingBefore ?? waitingNow,
               mine,
-              () => !leaving && signIn === latestSignIn.current && storedToken() === sent,
+              () => !leaving && current() && storedToken() === sent,
               toast,
             );
           } catch {

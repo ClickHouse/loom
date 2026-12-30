@@ -2,7 +2,7 @@
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
 import { openedOrg } from "./openedOrg";
-import { hasOwnReach, readsOrg } from "./role";
+import { checkingRoles, hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
@@ -45,7 +45,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   }
   // Keep the page mounted without the previous sign-in's claims or grants.
   // The same person can now be using a token with less access.
-  const checking: WhoAmI = { authenticated: true, subject: before.subject, org: before.org, ns_roles: {} };
+  const checking: WhoAmI = { authenticated: true, subject: before.subject, org: before.org, ns_roles: checkingRoles };
   const pending = () => s().whoami === checking;
   pauseMemberships(pending);
   s().setMyNamespaces(null);
@@ -74,7 +74,8 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   }
   const org = openedOrg(now) || now.org || "dev";
   const sameOrg = () => !s().identity || s().identity?.org === org;
-  if (now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "") || !sameOrg()) {
+  // A boot still choosing its landing page cannot resume under the old claims.
+  if (!s().identity || now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "") || !sameOrg()) {
     reloadPage();
     return;
   }

@@ -5,7 +5,7 @@ import { getNamespace, listMine, type MyNamespaceEntry, storedToken, type WhoAmI
 import { reloadPage } from "./navigation";
 import { recoverMemberships } from "./recoverMemberships";
 import { whoamiWhenReady } from "./session";
-import { heldRole } from "./role";
+import { heldRole, isNamespaceAdmin } from "./role";
 import { holdsAdminGrant } from "./namespaceUpdate";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
@@ -213,6 +213,18 @@ describe("tokenChangedElsewhere", () => {
           mine.mockResolvedValueOnce(Object.assign([row("team", "jwt")], { token_roles_read: false }));
           const partial = await recoverMemberships("dev");
           expect(heldRole(check.whoami!, partial, "team")).toBe("none");
+          invalidateShared();
+          get.mockResolvedValueOnce(null);
+          const direct = () => Object.assign([row("team", "viewer")], { token_roles_read: true });
+          mine.mockResolvedValueOnce(direct());
+          const denied = await recoverMemberships("dev");
+          expect(heldRole(check.whoami!, denied, "team")).toBe("none");
+          expect(get).toHaveBeenCalledTimes(2);
+          invalidateShared();
+          mine.mockResolvedValueOnce(direct());
+          const allowed = await recoverMemberships("dev");
+          expect(heldRole(check.whoami!, allowed, "team")).not.toBe("none");
+          expect(get).toHaveBeenCalledTimes(3);
         } else {
           if (result === "unavailable") {
             expect(useStore.getState().whoami?.roles).toBeUndefined();
@@ -424,6 +436,7 @@ describe("tokenChangedElsewhere", () => {
         const { whoami, myNamespaces } = useStore.getState();
         expect(whoami).toMatchObject({ subject: "ada", org: "dev" });
         expect(whoami && heldRole(whoami, myNamespaces, "team")).toBeNull();
+        expect(isNamespaceAdmin(whoami, myNamespaces, "team")).toBe(false);
         expect(answer).toBeNull();
         expect(myNamespaces).toBeNull();
         expect(mine).not.toHaveBeenCalled();
