@@ -26,24 +26,29 @@ that exits 4 had an unknown outcome: run the same command again.
   claims) and `orgs` that match the org: its tokens go by their `org` claim to the org's
   cell, so from the flip C2 verifies them. `plan` names an issuer C2 lacks, and `apply`
   checks again before its drain.
-- Every content namespace of the org is `active`, and C2 holds under the same id, and has
-  backed up, each of the org's dedicated shards and each pooled shard its namespaces sit on.
-  Register each at C2 under its id, or move a namespace off a pooled shard only C1 holds to
-  one both cells hold, before `plan`:
+- Every content namespace of the org is `active`, and C2 holds under the same id each of the
+  org's dedicated shards and each pooled shard its namespaces sit on, and has backed each up
+  since C1 last restored it or moved one of the org's namespaces onto it. Register each at
+  C2 under its id, with the services C1 holds for a warehouse C2 has not registered, or move
+  a namespace off a pooled shard only C1 holds to one both cells hold, before `plan`:
 
   ```bash
   loom content shard add --shard 281474976710657 --warehouse pool-1 --database pool_1 \
     --writer pool-1-writer:9440 --search pool-1-search:9440 --apply   # at C2
   loom content shard add --dedicated --org acme --shard 281474976710660 \
-    --warehouse acme-1 --database acme_1 --writer acme-1-writer:9440 --apply   # at C2
+    --warehouse acme-1 --database acme_1 --writer acme-1-writer:9440 \
+    --search acme-1-search:9440 --apply                                # at C2
   loom content move --namespace acme/docs --to 281474976710657       # at C1
   ```
 
-  C2's content backups start the first backup of each at their next hourly look, unless a
-  ClickHouse Cloud service backs its warehouse up. `plan` names each namespace or shard that
-  is not ready ([content shards](../architecture/cells.md#content-shards)). Removal deletes
-  C1's backups of the dedicated shards, at C1's `LOOM_CONTENT_BACKUP_DESTINATION`, with the
-  credentials it runs with.
+  A warehouse whose ClickHouse Cloud service backs it up also takes `--cloud-service`. C2's
+  content backups start the first backup of each at their next hourly look and the next one
+  every `LOOM_CONTENT_BACKUP_HOURS`, so after a namespace move onto a shard `plan` can wait
+  that long, unless a ClickHouse Cloud service backs its warehouse up. `plan` names each
+  namespace or shard that is not ready, with the command that registers a missing shard
+  ([content shards](../architecture/cells.md#content-shards)). Removal deletes C1's backups
+  of the dedicated shards, at C1's `LOOM_CONTENT_BACKUP_DESTINATION`, with the credentials
+  it runs with.
 
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).

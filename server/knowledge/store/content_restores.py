@@ -166,6 +166,25 @@ async def restores(conn: Any = None) -> Restores:
     return Restores(frozenset(skipped), ended, replaced)
 
 
+async def copy_whole_runs(source: Any, target: Any, shards: Sequence[int]) -> None:
+    """Copy each finished whole shard run on `source` that restored one of `shards`, or
+    restored a shard into one, to `target`, another cell's Postgres, which holds those
+    shards under the same ids: `target` then refuses, as `source` does, a backup of the
+    shard a run restored into that started before the run ended (`restores`). A run
+    `target` holds already stays."""
+    rows = await source.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_restores WHERE org = '' AND step = 'done' "
+        "AND (shard = ANY($1::bigint[]) OR target = ANY($1::bigint[]))",
+        list(shards),
+    )
+    for r in rows:
+        await target.execute(
+            f"INSERT INTO loom.content_restores ({_COLUMNS}) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org, run_id) DO NOTHING",
+            *(r[name] for name in _COLUMNS.split(", ")),
+        )
+
+
 async def forget_shards(conn: Any, shards: Sequence[int]) -> None:
     """Delete the whole shard runs of `shards`, shards the cell no longer holds, in the
     caller's transaction `conn`."""

@@ -9,14 +9,16 @@ tables, and:
 
 - `blockers`: a namespace that is not `active`, a namespace move or a restore of the org's
   that has not ended, a shard C2 does not hold under the same id or holds `replaced`, one C2
-  has no complete backup of since C1's last restore of it, or an org id C2 holds for another
-  org, stops the run;
+  has no complete backup of since C1's last restore of it and the last flip of a namespace
+  move of the org onto it, or an org id C2 holds for another org, stops the run;
 - `writers`: the org's content writer leases C1 still holds, which `apply` waits out after
   the Postgres fence: each C1 writer releases the buckets of a fenced org once its queue is
   empty, and a row whose holder stopped unheard expires;
 - `take_over`: once C2's switch moved each namespace one generation on
-  (`content_directory.next_generation`), each namespace's `placement` row on each of its
-  shards at that generation, naming C2, so a C1 holder's head insert fails the guard;
+  (`content_directory.next_generation`), C1's finished whole shard restores of the org's
+  shards copied to C2 and C2's row of each dedicated shard C1 holds `replaced` set so; then
+  each namespace's `placement` row on each of its shards at that generation, naming C2, so
+  a C1 holder's head insert fails the guard;
 - `leave`: at removal, an id-only `dropped` row on each of C1's pooled shards for each
   namespace of the org that has no row there, so a rewound C1 never issues those ids again;
   then C1's rows of the org's dedicated shards and its writer lease rows of the org, and
@@ -27,13 +29,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 from server.cli import cell_move as move
 from server.cli import cell_move_copy
 from server.core import content_directory, content_placement, leases, pg_generations, rmt_carry
-from server.core.content_directory import REPLACED, Entry, Shard
+from server.core.content_directory import REPLACED, Entry, Shard, Warehouse
 from server.knowledge.app import content_backups
 from server.knowledge.store import content_restores
 from server.settings import settings
@@ -52,7 +54,11 @@ _OPEN_RESTORES = (
     "AND (org = $1 OR shard = ANY($2::bigint[])) ORDER BY shard"
 )
 _OTHER_ORG = "SELECT org FROM loom.content_orgs WHERE org_id = $1 AND org <> $2"
-_CLOUD = "SELECT warehouse FROM loom.content_warehouses WHERE cloud_service <> ''"
+# When the newest namespace move of the org onto each shard flipped, on the shard's clock.
+_FLIPPED = (
+    "SELECT target, max(flipped_at) AS flipped_at FROM loom.content_moves "
+    "WHERE org = $1 AND flipped_at IS NOT NULL GROUP BY target"
+)
 
 
 async def _org_id(conn: Any, org: str) -> int | None:
@@ -71,18 +77,31 @@ def _held(mine: Shard, theirs: Shard | None) -> bool:
     )
 
 
-def _not_held(org: str, shard: Shard, theirs: Shard | None, names: list[str]) -> str:
+def _not_held(
+    org: str,
+    shard: Shard,
+    theirs: Shard | None,
+    namespaces: list[str],
+    warehouse: Warehouse | None,
+) -> str:
+    """Why C2 does not hold `shard`, and the command that registers it there: with the
+    services C1 holds for its `warehouse` when C2 has not registered that yet."""
     on = f"content shard {shard.shard} of {org!r}"
-    if names:
-        on += f" (namespaces {', '.join(names)})"
+    if namespaces:
+        on += f" (namespaces {', '.join(namespaces)})"
     if theirs is not None and theirs.state == REPLACED:
         return f"{on} is replaced here by a restore"
     if theirs is not None:
         return f"{on} is another shard here"
+    services = ""
+    if warehouse is not None:
+        services = f" --writer {warehouse.writer} --search {warehouse.search}"
+        if warehouse.cloud_service:
+            services += f" --cloud-service {warehouse.cloud_service}"
     dedicated = f" --dedicated --org {org}" if shard.kind == "dedicated" else ""
     add = (
         f"`loom content shard add --warehouse {shard.warehouse} --database {shard.database}"
-        f"{dedicated} --shard {shard.shard}`"
+        f"{services}{dedicated} --shard {shard.shard} --apply`"
     )
     if dedicated:
         return f"{on} is not registered here: register it with {add}"
@@ -96,8 +115,8 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
     """What stops a move of `org`'s content: a namespace a move, a restore or a drop runs
     on; a namespace move or a restore of the org's that has not ended; a shard of the org's
     content that C2 does not hold as C1 does, under its id, or has no complete backup of
-    since C1's last restore of it ended; a dedicated warehouse C2 holds other shards in; an
-    org id C2 holds for another org."""
+    since C1's last restore of it or move of a namespace of the org onto it (`_unbacked`); a
+    dedicated warehouse C2 holds other shards in; an org id C2 holds for another org."""
     c1, c2 = cells.source_pg, cells.target_pg
     entries = await content_directory.org_rows(c1, org)
     found = [
@@ -116,21 +135,24 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
         f"content shard {r['shard']} has a restore of {r['org'] or 'the shard'} that has not ended"
         for r in await c1.fetch(_OPEN_RESTORES, org, dedicated)
     ]
-    names: dict[int, list[str]] = {s: [] for s in dedicated if here[s].state != REPLACED}
+    namespaces_on: dict[int, list[str]] = {s: [] for s in dedicated if here[s].state != REPLACED}
     for e in entries:
         for shard_id in e.shard_ids():
-            names.setdefault(shard_id, []).append(e.namespace)
+            namespaces_on.setdefault(shard_id, []).append(e.namespace)
+    our_warehouses = await content_directory.warehouses_on(c1)
+    their_warehouses = await content_directory.warehouses_on(c2)
     held = []
-    for shard_id, on in sorted(names.items()):
-        theirs = there.get(shard_id)
-        if _held(here[shard_id], theirs):
-            held.append(here[shard_id])
-        else:
-            found.append(_not_held(org, here[shard_id], theirs, on))
+    for shard_id, namespaces in sorted(namespaces_on.items()):
+        mine, theirs = here[shard_id], there.get(shard_id)
+        if _held(mine, theirs):
+            held.append(mine)
+            continue
+        new = None if mine.warehouse in their_warehouses else our_warehouses[mine.warehouse]
+        found.append(_not_held(org, mine, theirs, namespaces, new))
     for name in sorted({here[s].warehouse for s in dedicated}):
         if any(s.warehouse == name and s.org != org for s in there.values()):
             found.append(f"content warehouse {name!r} of {org!r} holds other shards here")
-    found += await _unbacked(cells, held)
+    found += await _unbacked(cells, org, held, their_warehouses)
     if (org_id := await _org_id(c1, org)) is not None:
         found += [
             f"content org id {org_id} of {org!r} is {r['org']!r}'s here"
@@ -139,20 +161,30 @@ async def blockers(cells: move.Cells, org: str) -> list[str]:
     return found
 
 
-async def _unbacked(cells: move.Cells, shards: list[Shard]) -> list[str]:
-    """Each of `shards` that C2 backs up itself (its warehouse names no ClickHouse Cloud
-    service there) with no complete backup started after C1's last restore of it ended: a
-    restore of it at C2 has nothing to start from."""
-    clouds = {r["warehouse"] for r in await cells.target_pg.fetch(_CLOUD)}
-    ours = [s for s in shards if s.warehouse not in clouds]
+async def _unbacked(
+    cells: move.Cells, org: str, shards: list[Shard], warehouses: Mapping[str, Warehouse]
+) -> list[str]:
+    """Each of `shards` that C2 backs up itself (its warehouse in C2's `warehouses` names no
+    ClickHouse Cloud service) with no complete backup that started after C1's last restore
+    of it ended and after the newest namespace move of `org` onto it flipped: a restore of
+    it at C2 starts from C2's newest backup, which would lack what that restore wrote back
+    or that move copied, or from none."""
+    ours = [s for s in shards if not warehouses[s.warehouse].cloud_service]
     if not ours:
         return []
     ended = (await content_restores.restores(cells.source_pg)).ended
+    flipped = {
+        int(r["target"]): r["flipped_at"] for r in await cells.source_pg.fetch(_FLIPPED, org)
+    }
     found = []
     for s in ours:
-        since = ended.get(s.shard)
+        since = max((t for t in (ended.get(s.shard), flipped.get(s.shard)) if t), default=None)
         if not await content_backups.backed_up_since(s.shard, since):
-            after = " since its last restore at the source ended" if since else ""
+            after = (
+                " since the source's last restore of it or move of a namespace onto it"
+                if since
+                else ""
+            )
             found.append(
                 f"content shard {s.shard} has no complete backup here{after}: run this again "
                 "once this cell's content backups have taken one"
@@ -180,15 +212,18 @@ def _by_shard(entries: list[Entry]) -> dict[int, list[Entry]]:
 
 
 async def take_over(cells: move.Cells, org: str) -> int:
-    """After C2's switch: each namespace of `org`'s `placement` row on each of its shards
-    at the generation the switch gave it, naming this cell. A row already there passes, so
-    a re-run finds it done; Blocked by a row at that generation or later naming another
-    place. The rows written."""
+    """After C2's switch: C1's whole shard restores of `org`'s shards held at C2
+    (`_hold_restores`); then each namespace of `org`'s `placement` row on each of its
+    shards at the generation the switch gave it, naming this cell. A row already there
+    passes, so a re-run finds it done; Blocked by a row at that generation or later naming
+    another place. The rows written."""
     conn = cells.target_pg
     entries = await content_directory.org_rows(conn, org)
+    by_shard = _by_shard(entries)
+    await _hold_restores(cells, org, by_shard)
     shards = await content_directory.shards_on(conn)
     written = 0
-    for shard_id, here in sorted(_by_shard(entries).items()):
+    for shard_id, here in sorted(by_shard.items()):
         c = await content_directory.writer_on(conn, shards[shard_id])
         found = await content_placement.rows(c, here[0].org_id, [e.ns_id for e in here])
         rows = []
@@ -210,6 +245,31 @@ async def take_over(cells: move.Cells, org: str) -> int:
     return written
 
 
+async def _hold_restores(cells: move.Cells, org: str, shard_ids: Collection[int]) -> None:
+    """C1's finished whole shard restores of `org`'s dedicated shards and of `shard_ids`,
+    the shards its namespaces sit on, copied to C2, and C2's row of each dedicated shard of
+    the org that C1 holds `replaced` set so. C2 then refuses, as C1 does, a backup of a
+    restore's target that started before the restore ended; no pass of C2 reaches a shard a
+    restore at C1 replaced, which may have lost its service, and removal's look for C1's
+    backups of it passes that service's silence. A re-run finds it done."""
+    c1, c2 = cells.source_pg, cells.target_pg
+    mine = [s for s in (await content_directory.shards_on(c1)).values() if s.org == org]
+    there = await content_directory.shards_on(c2)
+    stale = [
+        s.shard
+        for s in mine
+        if s.state == REPLACED and s.shard in there and there[s.shard].state != REPLACED
+    ]
+    w = content_directory.Writing(c2)
+    async with c2.transaction():
+        ids = sorted({*shard_ids, *(s.shard for s in mine)})
+        await content_restores.copy_whole_runs(c1, c2, ids)
+        for shard_id in stale:
+            await content_directory.set_shard_state(w, shard_id, REPLACED)
+    if w.notices:
+        await pg_generations.send(w.notices, conn=c2)
+
+
 async def leave(
     cells: move.Cells, the: cell_move_copy.Move, guard: Callable[[], Awaitable[None]]
 ) -> int:
@@ -219,11 +279,12 @@ async def leave(
     shard names, their whole-shard restore rows and C1's writer lease rows of the org, and
     C1's backups of those shards. A re-run finds each done. The `dropped` rows written."""
     c1, org = cells.source_pg, the.org
+    url, cell = cells.source.content_backup_destination, cells.source.cell_number
     written = await _leave_ids(cells, await content_directory.org_rows(cells.target_pg, org))
     await guard()
     mine = [s for s in (await content_directory.shards_on(c1)).values() if s.org == org]
     # C1 backs up no replaced shard: their backups go at once, while C1 still names them.
-    await _forget_backups(cells, [s for s in mine if s.state == REPLACED])
+    await _forget(url, cell, [s for s in mine if s.state == REPLACED])
     org_id = await _org_id(c1, org)
     w = content_directory.Writing(c1)
     async with c1.transaction():
@@ -238,8 +299,22 @@ async def leave(
     if w.notices:
         # C1's processes listen on C1's Postgres.
         await pg_generations.send(w.notices, conn=c1)
+    # C1 no longer names the shards it detached, so a re-run reads them at C2, which holds
+    # each one C1 served (`blockers`) and holds `replaced` each one C1 did (`take_over`).
     there = await content_directory.shards_on(cells.target_pg)
-    await _forget_backups(cells, [s for s in there.values() if s.org == org], detached=True)
+    theirs = [s for s in there.values() if s.org == org]
+    if url and theirs:
+        # A C1 process stops reaching a detached shard within C1's stale bound, and a look
+        # that reached it before then holds the shard's backup lease while it may start a
+        # backup of it.
+        await asyncio.sleep(cells.source.acl_watermark_max_stale_seconds)
+        for shard in theirs:
+            if await _backing_up(cells, shard):
+                raise move.Blocked(
+                    f"the source cell is backing up content shard {shard.shard}: run this "
+                    "again once that backup has ended"
+                )
+        await _forget(url, cell, theirs)
     return written
 
 
@@ -268,43 +343,34 @@ async def _leave_ids(cells: move.Cells, entries: list[Entry]) -> int:
     return written
 
 
-async def _forget_backups(
-    cells: move.Cells, shards: Iterable[Shard], *, detached: bool = False
-) -> None:
-    """Delete C1's backups of `shards` at C1's destination, which no C1 process deletes
-    since C1 no longer holds them. For shards just `detached` from C1, a C1 process stops
-    reaching one within C1's stale bound, and a look that reached it before then holds the
-    shard's backup lease while it may start a backup: Blocked while one of C1's looks or
-    backups of it runs."""
-    url = cells.source.content_backup_destination
-    shards = list(shards)
-    if not url or not shards:
+async def _forget(url: str, cell: int, shards: list[Shard]) -> None:
+    """Delete cell `cell`'s backups of `shards` at its destination `url`, none without one:
+    C1's backups, which no C1 process deletes once C1 no longer holds the shards."""
+    if not url:
         return
-    cell = cells.source.cell_number
-    if detached:
-        await asyncio.sleep(cells.source.acl_watermark_max_stale_seconds)
     for shard in shards:
-        if detached and await _backing_up(cells, shard):
-            raise move.Blocked(
-                f"the source cell is backing up content shard {shard.shard}: run this again "
-                "once that backup has ended"
-            )
         await content_backups.forget_cell(url, cell, shard.shard)
 
 
 async def _backing_up(cells: move.Cells, shard: Shard) -> bool:
-    """Whether a look of C1 holds `shard`'s backup lease, or its service is taking a backup
-    of it into C1's directory. The service of a shard a restore at C2 replaced may be lost,
-    and one that does not answer takes none."""
+    """Whether a look of C1 holds the backup lease of `shard`, a row of C2's, or the shard's
+    service is taking a backup of it into C1's directory. The service of a shard a restore
+    at either cell replaced may be lost, and one that does not answer takes none."""
     lease = f"{content_backups.LEASE_KINDS[0]}:{shard.shard}"
     if await cells.source_pg.fetchval(leases.ROW_LIVE_NAMED, [lease]):
         return True
-    url, cell = cells.source.content_backup_destination, cells.source.cell_number
+    if shard.state != REPLACED:
+        # A serving shard's service answers, or removal stops: a backup may still run.
+        return await _taking(cells, shard)
     try:
-        c = await content_directory.writer_on(cells.target_pg, shard)
-        return await content_backups.taking(c, url, cell, shard.shard)
-    except Exception:
-        # A replaced shard's service need not answer; a serving one's failure stops removal.
-        if shard.state != REPLACED:
-            raise
+        return await _taking(cells, shard)
+    except Exception:  # noqa: BLE001 — removal passes a replaced shard's lost service
         return False
+
+
+async def _taking(cells: move.Cells, shard: Shard) -> bool:
+    """Whether the service of `shard`, a row of C2's, is taking a backup of it into C1's
+    directory at C1's destination."""
+    c = await content_directory.writer_on(cells.target_pg, shard)
+    url, cell = cells.source.content_backup_destination, cells.source.cell_number
+    return await content_backups.taking(c, url, cell, shard.shard)

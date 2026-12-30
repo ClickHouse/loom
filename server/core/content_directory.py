@@ -1317,6 +1317,12 @@ async def shards_on(conn: Any) -> dict[int, Shard]:
     return {s.shard: s for s in map(_shard, rows)}
 
 
+async def warehouses_on(conn: Any) -> dict[str, Warehouse]:
+    """Every warehouse row on `conn`, by name."""
+    rows = await conn.fetch(f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses")
+    return {w.name: w for w in map(_warehouse, rows)}
+
+
 async def next_generation(w: Writing, org: str) -> None:
     """At the switch of `org`'s move to this cell: every namespace of `org` one generation
     on, so a writer of the cell it left, still at the old one, fails the head-insert guard

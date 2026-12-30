@@ -3,12 +3,16 @@ on a Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_C
 one database standing for both cells, each cell by its number: the switch moves each
 namespace one generation on and its `placement` rows to the new cell, so a writer of the
 old cell fails the head-insert guard and one of the new cell passes it; the writer leases a
-run waits for; removal's id-only `dropped` rows, which a rewound old cell's next placement
-on any pooled shard refuses; and removal under the move's fence."""
+run waits for; the backup a namespace move onto a shard asks of the new cell; removal's
+id-only `dropped` rows, which a rewound old cell's next placement on any pooled shard
+refuses; and removal under the move's fence. The take-over's copy of the old cell's whole
+shard restores runs on a second database, standing for the new cell."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,8 +29,11 @@ from server.core import (
     rmt_carry,
 )
 from server.core.content_directory import ShardRefused
+from server.knowledge.app import content_backups
+from server.knowledge.store import content_restores
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
+from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -124,6 +131,94 @@ async def test_a_run_waits_for_a_held_writer_lease_until_released_or_long_expire
         past,
     )
     assert await cell_move_content.writers(conn, org) == []
+
+
+async def test_a_namespace_move_onto_a_shard_bounds_the_backup_the_new_cell_needs(
+    shards: Shards, cells: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old cell moved the org's namespace onto a shard both cells hold: the new cell's
+    backup of it must have started after that move flipped."""
+    org = unique_org("move-backed")
+    entry = await _place(org, "team", shards.pooled[0])
+    flipped = datetime(2026, 1, 3, tzinfo=UTC)
+    for at in (flipped - timedelta(hours=2), flipped):
+        await cells.source_pg.execute(
+            "INSERT INTO loom.content_moves (org, move_id, namespace, ns_id, source, target, "
+            "step, flipped_at, ended_at) "
+            "VALUES ($1, $2, 'team', $3, '[]'::jsonb, $4, 'dropped', $5, now())",
+            org,
+            uuid.uuid4(),
+            entry.ns_id,
+            shards.pooled[0],
+            at,
+        )
+    since: dict[int, datetime | None] = {}
+
+    async def backed_up_since(shard: int, at: datetime | None) -> bool:
+        since[shard] = at
+        return False
+
+    monkeypatch.setattr(content_backups, "backed_up_since", backed_up_since)
+    [found] = await cell_move_content.blockers(cells, org)
+    assert found.startswith(f"content shard {shards.pooled[0]} has no complete backup here since")
+    assert since == {shards.pooled[0]: flipped}
+
+
+async def _copy_rows(source: Any, target: Any, table: str, where: str, *args: Any) -> None:
+    for r in await source.fetch(f"SELECT * FROM loom.{table} WHERE {where}", *args):
+        names = list(r.keys())
+        marks = ", ".join(f"${i}" for i in range(1, len(names) + 1))
+        await target.execute(
+            f"INSERT INTO loom.{table} ({', '.join(names)}) VALUES ({marks})", *r.values()
+        )
+
+
+async def test_the_take_over_holds_the_old_cells_whole_shard_restores_at_the_new_cell(
+    shards: Shards, cells: Any
+) -> None:
+    """The new cell registered the org's dedicated shard before a whole shard restore at
+    the old cell replaced it: the take-over gives the new cell the old cell's record of that
+    restore, by which it refuses a backup of the shard restored into that started before the
+    run ended, and holds the lost shard `replaced`, as the old cell does."""
+    org, lost = shards.dedicated_org, shards.dedicated
+    into = lost + 1000
+    c1 = cells.source_pg
+    ended = datetime(2026, 1, 3, tzinfo=UTC)
+    run_id = uuid.uuid4()
+    await c1.execute(
+        "INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
+        "backup_started_at, target, ended_at) VALUES ('', $1, $2, 'done', 'b', $3, $4, $5)",
+        run_id,
+        lost,
+        ended - timedelta(days=1),
+        into,
+        ended,
+    )
+    async with own_database() as dsn:
+        c2 = await pg.connect_dedicated(dsn=dsn)
+        try:
+            await _copy_rows(
+                c1,
+                c2,
+                "content_warehouses",
+                "warehouse = (SELECT warehouse FROM loom.content_shards WHERE shard = $1)",
+                lost,
+            )
+            await _copy_rows(c1, c2, "content_shards", "shard = $1", lost)
+            await c1.execute(
+                "UPDATE loom.content_shards SET state = 'replaced' WHERE shard = $1", lost
+            )
+            moving = SimpleNamespace(source_pg=c1, target_pg=c2, source=cells.source)
+            assert await cell_move_content.take_over(moving, org) == 0
+            # A re-run finds it done.
+            assert await cell_move_content.take_over(moving, org) == 0
+            held = await c2.fetch("SELECT run_id, shard, target FROM loom.content_restores")
+            assert [tuple(r.values()) for r in held] == [(run_id, lost, into)]
+            assert (await content_restores.restores(c2)).ended == {into: ended}
+            states = await c2.fetch("SELECT state FROM loom.content_shards WHERE shard = $1", lost)
+            assert [r["state"] for r in states] == ["replaced"]
+        finally:
+            await c2.close()
 
 
 async def test_removal_leaves_ids_a_rewound_cell_never_places_again(

@@ -5,8 +5,9 @@ at each cell's destination."""
 from __future__ import annotations
 
 import contextlib
+import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -66,6 +67,7 @@ class _Pg:
     clouds: list[str] = field(default_factory=list)
     orgs: list[dict] = field(default_factory=list)
     moves: list[dict] = field(default_factory=list)
+    flips: list[dict] = field(default_factory=list)
     restores: list[dict] = field(default_factory=list)
     leases: list[dict] = field(default_factory=list)
     live_backup_leases: int = 0
@@ -74,9 +76,22 @@ class _Pg:
     def transaction(self) -> contextlib.AbstractAsyncContextManager[None]:
         return contextlib.nullcontext()
 
+    def _warehouses(self) -> list[dict]:
+        return [
+            {
+                "warehouse": w,
+                "services": [f"{w}-writer:9440", f"{w}-search:9440"],
+                "search_replicas_min": 1,
+                "search_replicas_max": 1,
+                "cloud_service": f"svc-{w}" if w in self.clouds else "",
+            }
+            for w in sorted({s["warehouse"] for s in self.shards})
+        ]
+
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if "FROM loom.leases" in sql:
-            assert args == ([f"content-backup:{DEDICATED}"],)
+            [[name]] = args
+            assert name.startswith("content-backup:")
             return self.live_backup_leases
         assert "FROM loom.content_orgs" in sql, sql
         return self.org_id
@@ -95,13 +110,22 @@ class _Pg:
         if "FROM loom.content_shards" in sql:
             return self.shards
         if "FROM loom.content_warehouses" in sql:
-            return [{"warehouse": w} for w in self.clouds]
+            return self._warehouses()
         if "FROM loom.content_orgs" in sql:
             return [r for r in self.orgs if r["org_id"] == args[0] and r["org"] != args[1]]
+        if "flipped_at IS NOT NULL" in sql:
+            return self.flips
         if "FROM loom.content_moves" in sql:
             return self.moves
         if "FROM loom.content_restores WHERE step <> 'done'" in sql:
             return [r for r in self.restores if r["step"] != "done"]
+        if "FROM loom.content_restores WHERE org = ''" in sql:
+            [ids] = args
+            return [
+                r
+                for r in self.restores
+                if r["org"] == "" and r["step"] == "done" and {r["shard"], r["target"]} & {*ids}
+            ]
         if "FROM loom.content_restores" in sql:
             return self.restores
         if "FROM loom.leases" in sql:
@@ -111,6 +135,10 @@ class _Pg:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.executed.append((sql, args))
+        if sql.startswith("UPDATE loom.content_shards SET state"):
+            for s in self.shards:
+                if s["shard"] == args[0]:
+                    s["state"] = args[1]
         return "DELETE 1"
 
 
@@ -221,13 +249,27 @@ async def test_a_shard_c2_does_not_hold_names_how_to_register_it(
     placed: Any, backups: _Backups
 ) -> None:
     """Every shard the org's namespaces sit on and each of its dedicated shards, one with
-    no namespace included."""
-    c1 = _c1(namespaces=[_namespace("docs", 11, LOCAL)])
+    no namespace included, with the services C1 holds for a warehouse C2 has not
+    registered, which `loom content shard add` needs then."""
+    c1 = _c1(namespaces=[_namespace("docs", 11, LOCAL)], clouds=["acme-1"])
     pooled, dedicated = await cell_move_content.blockers(_Cells(c1, _Pg()), ORG)
     assert f"content shard {LOCAL} of {ORG!r} (namespaces docs) is not registered" in pooled
-    assert f"--warehouse pool --database db2 --shard {LOCAL}`" in pooled
+    assert (
+        "`loom content shard add --warehouse pool --database db2 --writer pool-writer:9440 "
+        f"--search pool-search:9440 --shard {LOCAL} --apply`"
+    ) in pooled
     assert "`loom content move`" in pooled
-    assert f"--database db3 --dedicated --org {ORG} --shard {DEDICATED}`" in dedicated
+    assert (
+        "`loom content shard add --warehouse acme-1 --database db3 --writer acme-1-writer:9440 "
+        f"--search acme-1-search:9440 --cloud-service svc-acme-1 --dedicated --org {ORG} "
+        f"--shard {DEDICATED} --apply`"
+    ) in dedicated
+    # A warehouse C2 holds already takes no services.
+    _backed_up(backups, POOLED)
+    [pooled, _] = await cell_move_content.blockers(_Cells(c1, _Pg(shards=[_shard(POOLED)])), ORG)
+    assert f"`loom content shard add --warehouse pool --database db2 --shard {LOCAL} --apply`" in (
+        pooled
+    )
 
 
 @pytest.mark.parametrize(
@@ -285,14 +327,47 @@ async def test_a_shard_c2_has_no_backup_of_since_the_source_last_restored_it_sto
     )
     found = await cell_move_content.blockers(_Cells(c1, _c2()), ORG)
     assert found == [
-        f"content shard {POOLED} has no complete backup here since its last restore at the "
-        "source ended: run this again once this cell's content backups have taken one",
+        f"content shard {POOLED} has no complete backup here since the source's last restore "
+        "of it or move of a namespace onto it: run this again once this cell's content "
+        "backups have taken one",
         f"content shard {DEDICATED} has no complete backup here: run this again once this "
         "cell's content backups have taken one",
     ]
     assert backups.since == {POOLED: ended, DEDICATED: None}
     backups.complete[POOLED] = ended.replace(hour=1)
     assert await cell_move_content.blockers(_Cells(c1, _c2(clouds=["acme-1"])), ORG) == []
+
+
+async def test_a_shard_c2_has_no_backup_of_since_a_namespace_move_onto_it_stops_the_move(
+    placed: Any, backups: _Backups
+) -> None:
+    """A namespace C1 moved onto a shard both cells hold waited for a backup at C1 alone:
+    C2's newest backup can predate the flip and lack what the move copied. The later of
+    C1's last restore of the shard and the newest flip onto it bounds the backup."""
+    ended = datetime(2026, 1, 3, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    c1 = _c1(
+        namespaces=[_namespace("docs", 11, POOLED), _namespace("big", 12, DEDICATED)],
+        restores=[{"org": ORG, "shard": POOLED, "target": 0, "step": "done", "ended_at": ended}],
+        flips=[
+            {"target": POOLED, "flipped_at": ended + hour},
+            {"target": DEDICATED, "flipped_at": ended - hour},
+        ],
+    )
+    _backed_up(backups, POOLED, DEDICATED)
+    backups.complete[POOLED] = ended + hour / 2
+    found = await cell_move_content.blockers(_Cells(c1, _c2()), ORG)
+    assert found == [
+        f"content shard {POOLED} has no complete backup here since the source's last restore "
+        "of it or move of a namespace onto it: run this again once this cell's content "
+        "backups have taken one",
+        f"content shard {DEDICATED} has no complete backup here since the source's last "
+        "restore of it or move of a namespace onto it: run this again once this cell's "
+        "content backups have taken one",
+    ]
+    assert backups.since == {POOLED: ended + hour, DEDICATED: ended - hour}
+    backups.complete[POOLED] = backups.complete[DEDICATED] = ended + 2 * hour
+    assert await cell_move_content.blockers(_Cells(c1, _c2()), ORG) == []
 
 
 async def test_an_org_id_c2_holds_for_another_org_stops_the_move(
@@ -351,6 +426,54 @@ async def test_the_take_over_names_this_cell_at_the_new_generation_once(placed: 
     assert placed[POOLED][11] == Placed(ORG_ID, 11, 5, "active", 2, ORG, "docs")
     # A re-run finds it done.
     assert await cell_move_content.take_over(cells, ORG) == 0
+
+
+def _whole_run(shard: int, target: int) -> dict:
+    t = datetime(2026, 1, 3, tzinfo=UTC)
+    return {
+        "org": "",
+        "run_id": uuid.uuid4(),
+        "shard": shard,
+        "step": "done",
+        "started_at": t,
+        "backup": "b",
+        "backup_started_at": t,
+        "target": target,
+        "ended_at": t,
+    }
+
+
+async def test_the_take_over_holds_the_sources_whole_shard_restores_of_the_orgs_shards(
+    placed: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C2 registered the dedicated shard OLD before a restore at C1 replaced it by
+    DEDICATED: C2 takes C1's record of that restore, which refuses a backup of DEDICATED
+    taken before it ended, and holds OLD `replaced`, which no pass reaches. Another shard's
+    restore stays at C1, and the org's own restores travel with its fenced rows."""
+    sent: list[tuple[list[str], Any]] = []
+
+    async def send(notices: list[str], *, conn: Any = None) -> None:
+        sent.append((notices, conn))
+
+    monkeypatch.setattr(pg_generations, "send", send)
+    replaced = _whole_run(OLD, DEDICATED)
+    c1 = _c1(restores=[replaced, _whole_run(9, 10), {**_whole_run(POOLED, 0), "org": ORG}])
+    c1.shards.append({**_shard(OLD, "dedicated", ORG, "acme-1"), "state": "replaced"})
+    c2 = _c2(namespaces=[_namespace("big", 12, DEDICATED, generation=5)])
+    c2.shards.append(_shard(OLD, "dedicated", ORG, "acme-1"))
+    cells = _Cells(c1, c2)
+    assert await cell_move_content.take_over(cells, ORG) == 1
+    statements = [(sql.split(" (")[0].split(" WHERE")[0], args) for sql, args in c2.executed]
+    assert statements == [
+        ("INSERT INTO loom.content_restores", tuple(replaced.values())),
+        ("UPDATE loom.content_shards SET state = $2", (OLD, "replaced")),
+    ]
+    assert [s["state"] for s in c2.shards if s["shard"] == OLD] == ["replaced"]
+    assert sent == [([":content_registry"], c2)]
+    # A re-run copies the record again, which C2 keeps once, and sets nothing.
+    assert await cell_move_content.take_over(cells, ORG) == 0
+    assert [sql.split(" ")[0] for sql, _ in c2.executed[2:]] == ["INSERT"]
+    assert len(sent) == 1
 
 
 async def test_a_row_at_the_new_generation_naming_another_place_blocks(placed: Any) -> None:
@@ -446,6 +569,38 @@ async def test_removal_waits_for_a_look_or_backup_of_the_source_on_a_detached_sh
     backups.taking.clear()
     await cell_move_content.leave(cells, THE, guard)
     assert backups.forgotten[1:] == [(URL, 1, DEDICATED)]
+
+
+async def test_removal_passes_a_shard_the_source_replaced_and_c2_registered_before(
+    placed: Any, backups: _Backups, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C2 registered OLD before a restore at C1 replaced it, and OLD's service is lost: the
+    take-over set C2's row `replaced`, so removal's look for C1's backups of the shards it
+    detached passes OLD's silent service, and a serving shard's failure still stops it."""
+    cells = _removal(placed)
+    cells.target_pg.shards.append(_shard(OLD, "dedicated", ORG, "acme-1"))
+    reach = content_directory.writer_on
+
+    async def writer_on(conn: Any, shard: Shard) -> Any:
+        if shard.shard in lost:
+            raise ConnectionError(f"shard {shard.shard} does not answer")
+        return await reach(conn, shard)
+
+    async def guard() -> None:
+        return None
+
+    async def send(notices: list[str], *, conn: Any = None) -> None:
+        return None
+
+    lost = {OLD}
+    monkeypatch.setattr(content_directory, "writer_on", writer_on)
+    monkeypatch.setattr(pg_generations, "send", send)
+    await cell_move_content.take_over(cells, ORG)
+    await cell_move_content.leave(cells, THE, guard)
+    assert sorted({s for _, _, s in backups.forgotten}) == [DEDICATED, OLD]
+    lost.add(DEDICATED)
+    with pytest.raises(ConnectionError, match=f"shard {DEDICATED}"):
+        await cell_move_content.leave(cells, THE, guard)
 
 
 async def test_a_source_with_no_backup_destination_has_no_backups_to_forget(
