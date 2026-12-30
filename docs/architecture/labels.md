@@ -3959,7 +3959,11 @@ tombstoned one included.
   reusable chunks, which a write under the other name does not inherit. A head there the
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
-  before the row is stored. Its revision still numbers the write's, as the side tables
+  before the row is stored. The write's secret screen reads no person's decision on a
+  held value of that head either: each held row carries the label set and removals of the
+  document version it describes, and the screen reads only the rows the request's label
+  scope admits ([held values](../features/knowledge.md#held-values)). Its revision still
+  numbers the write's, as the side tables
   of a document are keyed by revision, and a legal hold on its source tags still refuses
   a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
   proposal's document source read the address as `knowledge.get` serves it: the outline

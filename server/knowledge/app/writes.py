@@ -1052,9 +1052,11 @@ async def _held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    doc_row: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """The held rows a write's text describes (`screening.held_rows`), placed in its
-    windows. Inserted before the document row lands."""
+    windows, with the label of `doc_row`, the row it stores. Inserted before the document
+    row lands."""
     return await screening.held_rows(
         s,
         org=org,
@@ -1065,6 +1067,7 @@ async def _held_rows(
         author=author,
         actor=actor,
         at=at,
+        label=held_items.label_of(doc_row),
     )
 
 
@@ -2012,6 +2015,7 @@ async def commit_text(
             author=plan.author,
             actor=p.stamp["actor"],
             at=p.now,
+            doc_row=doc_row,
         )
     )
     try:
@@ -4771,6 +4775,7 @@ async def _store_bulk_under_claim(
                 author=b.plans[st.entry.source_uri].author,
                 actor=b.stamp["actor"],
                 at=b.now,
+                doc_row=st.doc_row,
             )
         ]
     )

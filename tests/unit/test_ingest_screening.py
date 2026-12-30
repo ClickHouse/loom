@@ -128,6 +128,9 @@ def test_a_paragraph_that_holds_a_value_is_held_apart_and_never_embedded(
     assert row["char_starts"] == [doc["content"].index(PLACEHOLDER)]
     assert row["chunk_idx"] == chunk["chunk_idx"] and row["revision"] == doc["revision"]
     assert row["kind"] == "cloud_key" and row["sealed_span"] and CLOUD not in row["preview"]
+    # and carries the label of the version it describes, whose readers read its decision
+    label = (row["label_set_id"], row["reach_removed"], row["label_carried"])
+    assert label == (doc["label_set_id"], doc["reach_removed"], 1)
 
 
 def test_a_paragraph_with_a_comment_inside_is_left_out_whole_as_a_write_hides_it(
@@ -323,7 +326,8 @@ async def test_a_cancel_during_the_held_insert_takes_its_rows_back(
         parsed = SimpleNamespace(
             screened=None, rendered=hidden_text.Rendered("", (), {}), chunks=[]
         )
-        await ingest_run._insert_held(job, parsed, 1, datetime(2026, 1, 1), None)
+        row: Any = {"revision": 1}
+        await ingest_run._insert_held(job, parsed, row, datetime(2026, 1, 1), None)
     assert taken == [rows]
 
 

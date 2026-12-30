@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth.machines import ROLLOUT_INCOMPLETE
-from server.core import governance_journal, instances, sealed_keys
+from server.core import governance_journal, instances, label_scope, naming, sealed_keys
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
@@ -325,10 +325,14 @@ async def _screened(
 ) -> tuple[list[screen.ScreenResult], list[str]]:
     """Each text screened off the event loop, and each of `heads` (a title, a description,
     a heading in a section path) masked in the same thread call (`masked`); the decisions
-    of the documents the detector found a value in read in one statement, and the hold key
-    once, only when it found a value or failed. A detector failure holds that text
-    (`screen.held_on_error`); a read of the decisions or the key that fails raises as it
-    is."""
+    of the documents the detector found a value in read in one statement, those of the
+    held rows the request's label scope of the target admits (`held_items.decisions_for`),
+    and the hold key once, only when it found a value or failed. So a decision on a
+    document at the same address the writer cannot read (another label's in the derived
+    shadow, or one that carries a removal the writer lacks) is none, and the answer, the
+    stored text and the statements are those of an address that holds none. A detector
+    failure holds that text (`screen.held_on_error`); a read of the scope, the decisions
+    or the key that fails raises as it is."""
     found, masked_heads = await asyncio.to_thread(
         _detect_all, [t.text for t in texts], heads, pol.allow
     )
@@ -339,7 +343,8 @@ async def _screened(
             raise _unscreened()
         key = await hold_key()
         if uris := {t.source_uri for t, f in zip(texts, found, strict=True) if f and f.spans}:
-            decisions = await held_items.decisions_for(org, namespace, sorted(uris))
+            scope = await label_scope.scope(org, [naming.target_of(namespace)])
+            decisions = await held_items.decisions_for(org, namespace, sorted(uris), scope=scope)
     documents = [screen.document_key(org, namespace, t.source_uri) for t in texts]
     out = await asyncio.to_thread(_screen_all, found, texts, documents, pol, decisions, open_, key)
     if any(r is None for r in out):
@@ -467,12 +472,14 @@ async def held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    label: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """The held rows a write's stored text describes at `revision`, inserted before its
     row lands: each value this screen held, sealed, and each value an earlier write held
     whose placeholder the text keeps (a speaker erasure's or a rechunk's text, a draft's
     publish), read and placed again, its preview cut from this text. `chunk_of`: the
-    chunk that holds a place."""
+    chunk that holds a place. Every row takes `label`, the label of the version the write
+    stores (`held_items.label_of` its row), whose readers alone read its decisions."""
     if s is None:
         return []
     rows = held_items.held_rows(
@@ -489,6 +496,7 @@ async def held_rows(
         actor=actor,
         source_name=s.source_name,
         at=at,
+        label=label,
     )
     places = screen.placeholders(s.content)
     for sp in s.held:
@@ -496,7 +504,7 @@ async def held_rows(
     if places:
         kept = await held_items.held_by_ref(org, namespace, source_uri, places)
         rows += held_items.placed_again(
-            kept, places, text=s.content, revision=revision, chunk_of=chunk_of
+            kept, places, text=s.content, revision=revision, chunk_of=chunk_of, label=label
         )
     return rows
 

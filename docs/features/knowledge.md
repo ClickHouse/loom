@@ -10853,6 +10853,18 @@ A decision outlives every purge of the document's older versions, a purge's own,
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
 the purge keeps, without the sealed value or the preview.
 
+A release, a purge, or a value held at the address, applies to a later write of the same
+value only when the writer reads the document version it was made on. Each held row
+carries that version's [label](../architecture/labels.md) set and removals, and a write's
+screen reads only the rows its caller's label scope admits. A decision on another
+label's document at the address, in the namespace's derived shadow, or on a document that
+carries a removal the writer lacks, leaves the value to the policy, as if none was made:
+the answer, the stored text and the screen's statements are those of an address that
+holds no such row. A write with no caller, such as a sync or an upload's job, reads none
+in a derived shadow. A row stored before held rows carried a label is a decision in no
+derived shadow, and in a namespace only for a writer whose label scope leaves out none of
+its rows.
+
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
